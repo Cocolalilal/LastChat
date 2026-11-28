@@ -73,4 +73,26 @@ class GeminiTtsSettingsTest {
         assertFalse(voices.any { it.providerVoiceId == "Kore" })
     }
 
+    @Test fun fetchActionSitsAboveModelFieldAndTriggersCallback() {
+        var value by mutableStateOf("gemini-3.8-flash-lite-tts")
+        var fetchClicks = 0
+        compose.setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) {
+            GeminiTtsChoiceField(
+                value = value,
+                options = GeminiTtsCatalog.modelOptions(value),
+                label = "Model",
+                placeholder = "Model",
+                onFetch = { fetchClicks++ },
+                onValueChange = { value = it },
+            )
+        } } }
+        val fetchBounds = compose.onNodeWithText("Fetch").getUnclippedBoundsInRoot()
+        val fieldBounds = compose.onNodeWithContentDescription("Model").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Fetch button should sit above the input field rather than cramped inside its trailing icon",
+            fetchBounds.bottom <= fieldBounds.top,
+        )
+        compose.onNodeWithText("Fetch").performClick()
+        compose.runOnIdle { assertEquals(1, fetchClicks) }
+    }
 }
