@@ -389,32 +389,48 @@ class AnimatedAvatarContinuityTest {
     @Test
     fun wideOpenNeverOverlapsShapeChangingExpressionsDuringPokes() {
         val dt = 1f / 60f
+        var sawPokeWiden = 0
         for (seed in 1..12) {
             val s = AvatarMotionState(Random(seed))
             var ms = 1_700_000_000_000L
-            // Warm up
             repeat(60) {
                 s.tick(dt, AvatarMotionHints(), ms)
                 ms += 16L
             }
-            // Spam 16 rapid pokes across several seconds, checking every frame that the active
-            // target expression and active shape-changing accent never combine wide-open with
-            // another eye-shape expression as a goal.
             for (poke in 1..16) {
                 s.poke((poke % 3 - 1) * 0.3f, 0.1f)
+                var widenedThisPoke = false
                 repeat(15) {
                     s.tick(dt, AvatarMotionHints(), ms)
                     ms += 16L
                     val base = ExpressionDirector.normalize(s.frame.exprTo)
                     val acc = s.currentAccent
+                    if (acc == FaceAccent.Startled || base == "Surprised") widenedThisPoke = true
+                    // Surprised must NEVER overlap Startled or any shape-changing accent.
                     val shapeAccent = acc != FaceAccent.None && acc != FaceAccent.Dizzy
-                    if (base != "Neutral" && shapeAccent) {
-                        throw AssertionError(
-                            "Seed $seed poke #$poke overlapped base expression '$base' with shape accent '$acc'"
-                        )
+                    if (base == "Surprised" && shapeAccent) {
+                        throw AssertionError("Seed $seed poke #$poke overlapped Surprised with '$acc'")
+                    }
+                    // Non-Startled shape accents must NEVER stack onto non-Neutral authored expressions.
+                    if (base != "Neutral" && shapeAccent && acc != FaceAccent.Startled) {
+                        throw AssertionError("Seed $seed poke #$poke overlapped '$base' with '$acc'")
                     }
                 }
+                if (widenedThisPoke) sawPokeWiden++
+            }
+            // After settling past the brief bounce window (0.4s), wide-open must NOT rest on top
+            // of any non-Neutral expression.
+            repeat(26) {
+                s.tick(dt, AvatarMotionHints(), ms)
+                ms += 16L
+            }
+            val settledBase = ExpressionDirector.normalize(s.frame.exprTo)
+            val settledAcc = s.currentAccent
+            if (settledBase != "Neutral" && settledAcc == FaceAccent.Startled) {
+                throw AssertionError("Seed $seed rested with Startled on top of '$settledBase'")
             }
         }
+        // Almost every poke should trigger a lively wide-open bounce.
+        assertTrue("Expected almost all pokes to widen (got $sawPokeWiden / ${12 * 16})", sawPokeWiden >= 12 * 15)
     }
 }

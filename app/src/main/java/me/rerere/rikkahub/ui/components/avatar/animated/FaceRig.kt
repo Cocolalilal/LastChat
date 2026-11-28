@@ -133,6 +133,7 @@ class FaceRig(private val rng: Random) {
     }
 
     fun clear() { accent = FaceAccent.None; accentLeft = 0f }
+    fun capAccentLeft(maxSec: Float) { if (accentLeft > maxSec) accentLeft = maxSec }
 
     /** The settled look of an accent (harness galleries). */
     internal fun staticFace(a: FaceAccent, time: Float = 0f): FaceParams =

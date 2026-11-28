@@ -1109,12 +1109,16 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
                 // a small one, or none (they just look) — less often once it is used to pokes.
                 director.gesture(MotionDirector.Gesture.Recoil)
                 val usedToIt = stm.pokeFamiliar > 5.5f && pokeWindow <= 0f
-                val er = rng.nextFloat() * (if (usedToIt) 1.4f else 1f)
-                val canWidenReflex = ExpressionDirector.normalize(expr.to) == "Neutral" && !rig.active
-                when {
-                    canWidenReflex && er < 0.45f -> because("poke reflex", MindRules.P_USER) { accent(FaceAccent.Startled, if (usedToIt) 0.2f else 0.32f, force = true) }
-                    canWidenReflex && er < 0.72f -> because("poke reflex", MindRules.P_USER) { accent(FaceAccent.Startled, 0.14f, force = true) }
-                    else -> log("poke reflex: body only")
+                val baseFaceNow = ExpressionDirector.normalize(expr.to)
+                if (baseFaceNow != "Surprised") {
+                    val bounceSec = when {
+                        baseFaceNow != "Neutral" -> 0.22f
+                        usedToIt -> 0.20f
+                        else -> 0.30f
+                    }
+                    because("poke reflex", MindRules.P_USER) { accent(FaceAccent.Startled, bounceSec, force = true) }
+                } else {
+                    log("poke reflex: already Surprised")
                 }
                 repeat(pendingPokes) { stimulus(Stimulus("poke", 0f, 0f, 0.9f, direct = true), { r -> because("poke", MindRules.P_USER) { onPoke(r) } }, allowNone = false) }
             }
@@ -1952,7 +1956,8 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         if (!force && (accentCooldown > 0f || rig.active)) return false
         val shapeAccent = a != FaceAccent.None && a != FaceAccent.Dizzy
         val baseFace = ExpressionDirector.normalize(expr.to)
-        if (shapeAccent && baseFace != "Neutral") {
+        val allowTransientStartle = a == FaceAccent.Startled && baseFace != "Surprised"
+        if (shapeAccent && baseFace != "Neutral" && !allowTransientStartle) {
             log("accent $a dropped: base expression $baseFace owns eye shape")
             return false
         }
@@ -1962,11 +1967,14 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         if (spinningFace && a in MindRules.NEGATIVE_ACCENTS) return false
         if (a.name in MindRules.APPRAISED_NEGATIVE_ACCENTS && !MindRules.hasEventCause(prio, cause)) { log("accent $a dropped: no appraised cause ($cause)"); return false }
         if (!ContextRules.accentOk(ctx, a)) { log("accent $a dropped: not in context $ctx"); return false }
-        @Suppress("NAME_SHADOWING") val sec = if (prio >= MindRules.P_EVENT) sec else max(sec, MindRules.minDwell(a.name)) // spontaneous: full dwell
+        @Suppress("NAME_SHADOWING") var sec = if (prio >= MindRules.P_EVENT) sec else max(sec, MindRules.minDwell(a.name)) // spontaneous: full dwell
+        if (allowTransientStartle && baseFace != "Neutral") sec = min(sec, 0.24f)
         if (!mind.faceSafe(prio, expr.morphing) || (!force && !mind.budgetOk(prio, busy, mood.arousal))) {
             mind.propose(Intention(Lane.Face, "accent:$a", prio, cause, mind.now, if (force) 2.5f else 1.2f) {
-                if (shapeAccent && ExpressionDirector.normalize(expr.to) != "Neutral") return@Intention
-                rig.play(a, sec); mind.landAccent(a.name, prio, cause, sec); log("accent $a cause=$cause (after waiting)")
+                val curBase = ExpressionDirector.normalize(expr.to)
+                if (shapeAccent && curBase != "Neutral" && !(a == FaceAccent.Startled && curBase != "Surprised")) return@Intention
+                val effSec = if (a == FaceAccent.Startled && curBase != "Neutral") min(sec, 0.24f) else sec
+                rig.play(a, effSec); mind.landAccent(a.name, prio, cause, effSec); log("accent $a cause=$cause (after waiting)")
             })
             accentCooldown = sec + 1.5f
             return true
@@ -1974,7 +1982,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         mind.landAccent(a.name, prio, cause, sec)
         log("accent $a cause=$cause sec=${"%.2f".format(sec)}")
         rig.play(a, sec)
-        accentCooldown = sec + 1.5f + rng.nextFloat() * 2f
+        accentCooldown = if (cause == "poke reflex") sec else sec + 1.5f + rng.nextFloat() * 2f
         stage?.let { st ->
             st.entry(stageId)?.let { me -> st.emit(AvatarStage.EventKind.AvatarAccent, at = me.center, source = stageId, extra = a.ordinal) }
         }
@@ -2214,8 +2222,13 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
             return
         }
         reactionPrio = prio; reactionCause = cause; reactionWait = 0f
-        if (ExpressionDirector.normalize(e0) != "Neutral" && rig.accent != FaceAccent.Dizzy) {
-            rig.clear()
+        val normTarget = ExpressionDirector.normalize(e0)
+        if (normTarget != "Neutral") {
+            when (rig.accent) {
+                FaceAccent.Startled -> if (normTarget == "Surprised") rig.clear() else rig.capAccentLeft(0.20f)
+                FaceAccent.Dizzy, FaceAccent.None -> Unit
+                else -> rig.clear()
+            }
         }
         log("expr $from→$e0 cause=$cause")
         remember("face:$e0")
@@ -2749,7 +2762,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
                         accent(FaceAccent.Glee, 1.2f, force = true)
                     }
                 }
-                Response.CuriousTilt -> { director.gesture(MotionDirector.Gesture.Tilt); accent(FaceAccent.Curious, 1.2f) }
+                Response.CuriousTilt -> { director.gesture(MotionDirector.Gesture.Tilt); accent(FaceAccent.Curious, 1.2f, force = true) }
                 Response.Acknowledge -> director.gesture(MotionDirector.Gesture.Nod)
                 // A startling poke: the body pop is already playing; the eyes widen only sometimes.
                 else -> if (meaning == Meaning.Startled && rng.nextFloat() < 0.5f) {
