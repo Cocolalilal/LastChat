@@ -45,6 +45,12 @@ class McpConnectionKeyTest {
                 commonOptions = base.commonOptions.copy(headers = listOf("X-API-Key" to "secret"))
             ).connectionKey(false),
         )
+        assertNotEquals(
+            base.connectionKey(false),
+            base.copy(
+                commonOptions = base.commonOptions.copy(authMode = McpAuthMode.OAUTH)
+            ).connectionKey(false),
+        )
     }
 
     @Test

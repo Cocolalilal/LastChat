@@ -577,6 +577,11 @@
     <string name="setting_display_page_title">Advanced Settings</string>
     <string name="setting_mcp_page_add_header">Add Header</string>
     <string name="setting_mcp_page_add_one_to_get_started">Add one to get started</string>
+    <string name="setting_mcp_page_auth_headers">Headers</string>
+    <string name="setting_mcp_page_auth_mode">Authentication</string>
+    <string name="setting_mcp_page_auth_mode_desc">Choose how LastChat authenticates with this server</string>
+    <string name="setting_mcp_page_auth_none">None</string>
+    <string name="setting_mcp_page_auth_oauth">OAuth</string>
     <string name="setting_mcp_page_basic_settings">Basic Settings</string>
     <string name="setting_mcp_page_custom_headers">Custom Headers</string>
     <string name="setting_mcp_page_custom_headers_desc">Add custom HTTP headers for MCP server requests</string>
@@ -591,6 +596,12 @@
     <string name="setting_mcp_page_name_desc">Display name for MCP server</string>
     <string name="setting_mcp_page_name_placeholder">e.g. My MCP Server</string>
     <string name="setting_mcp_page_no_mcp_servers_found">No MCP servers found</string>
+    <string name="setting_mcp_page_oauth_desc">Sign in via browser using MCP OAuth 2.1 with automatic discovery and PKCE.</string>
+    <string name="setting_mcp_page_oauth_not_signed_in">Not signed in</string>
+    <string name="setting_mcp_page_oauth_reconnect">Reconnect</string>
+    <string name="setting_mcp_page_oauth_sign_in">Save &amp; Sign in</string>
+    <string name="setting_mcp_page_oauth_sign_out">Sign out</string>
+    <string name="setting_mcp_page_oauth_signed_in">Signed in</string>
     <string name="setting_mcp_page_import_title">Import MCP Servers</string>
     <string name="setting_mcp_page_import_desc">Paste an `mcpServers` JSON config to add servers quickly.</string>
     <string name="setting_mcp_page_import_confirm">Import Servers</string>

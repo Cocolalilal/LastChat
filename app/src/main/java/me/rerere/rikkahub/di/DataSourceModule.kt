@@ -528,10 +528,12 @@ private fun HttpRequestBuilder.appendMcpHeaders(
     headers.appendAll(StringValues.build {
         val base = config.commonOptions.headers.toMap()
         val hasManualAuthorization = base.keys.any { it.equals("Authorization", ignoreCase = true) }
-        val resolved = if (hasManualAuthorization) {
-            base
-        } else {
+        val shouldAttachOAuth = config.commonOptions.authMode == me.rerere.rikkahub.data.ai.mcp.McpAuthMode.OAUTH &&
+            !hasManualAuthorization
+        val resolved = if (shouldAttachOAuth) {
             base + oauthManager.authorizationHeaders(config.id)
+        } else {
+            base
         }
         resolved.forEach { (name, value) -> append(name, value) }
     })

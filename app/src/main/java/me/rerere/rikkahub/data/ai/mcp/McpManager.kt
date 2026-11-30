@@ -57,6 +57,7 @@ internal data class McpConnectionKey(
     val url: String,
     val clientName: String,
     val headers: List<Pair<String, String>>,
+    val authMode: McpAuthMode,
     val hasOAuthCredentials: Boolean,
 )
 
@@ -82,6 +83,8 @@ class McpManager(
                     ?: return@collect
                 if (config.commonOptions.enable && config.commonOptions.name.isNotBlank()) {
                     addClient(config)
+                } else {
+                    removeClient(config)
                 }
             }
         }
@@ -382,6 +385,7 @@ internal fun McpServerConfig.connectionKey(hasOAuthCredentials: Boolean): McpCon
         },
         clientName = commonOptions.name,
         headers = commonOptions.headers,
+        authMode = commonOptions.authMode,
         hasOAuthCredentials = hasOAuthCredentials && !hasManualAuthorization,
     )
 }
