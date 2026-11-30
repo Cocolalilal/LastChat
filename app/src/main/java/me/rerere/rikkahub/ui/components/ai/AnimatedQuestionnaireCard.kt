@@ -249,20 +249,33 @@ internal fun rememberComposerLeadingProgress(visible: Boolean): Float {
     return progress.coerceIn(0f, 1f)
 }
 
+private const val MIN_LEADING_REVEAL_SCALE = 0.0001f
+
 @Composable
 internal fun ComposerLeadingReveal(
     progress: Float,
     interactive: Boolean,
     content: @Composable () -> Unit,
 ) {
+    if (progress <= 0f) return
     val direction = LocalLayoutDirection.current
+    // Avoid zero-scale layers and detach the transform layer once settled at 1f:
+    // Compose 1.9's GraphicsLayerOwnerLayer caches NaN in inverseMatrixCache on singular
+    // transforms (scale == 0f) and skips clearing it when returning to identity, breaking hit-testing.
+    val transformModifier = if (progress < 1f) {
+        Modifier.graphicsLayer {
+            val scale = progress.coerceAtLeast(MIN_LEADING_REVEAL_SCALE)
+            alpha = progress
+            scaleX = scale
+            scaleY = scale
+            transformOrigin = TransformOrigin(if (direction == LayoutDirection.Ltr) 0f else 1f, 0.5f)
+        }
+    } else {
+        Modifier
+    }
     Box(Modifier.layout { measurable, constraints ->
         val child = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
         layout((child.width * progress).roundToInt(), child.height) { child.placeRelative(0, 0) }
-    }.graphicsLayer {
-        alpha = progress
-        scaleX = progress
-        scaleY = progress
-        transformOrigin = TransformOrigin(if (direction == LayoutDirection.Ltr) 0f else 1f, 0.5f)
-    }.then(if (interactive) Modifier else Modifier.clearAndSetSemantics {})) { content() }
+    }.then(transformModifier)
+        .then(if (interactive) Modifier else Modifier.clearAndSetSemantics {})) { content() }
 }

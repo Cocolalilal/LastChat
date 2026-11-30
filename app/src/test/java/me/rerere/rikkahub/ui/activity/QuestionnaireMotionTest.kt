@@ -20,8 +20,11 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import me.rerere.rikkahub.data.ai.tools.AskUserOption
@@ -32,6 +35,7 @@ import me.rerere.rikkahub.ui.components.ai.AnimatedQuestionnaireCard
 import me.rerere.rikkahub.ui.components.ai.ComposerLeadingReveal
 import me.rerere.rikkahub.ui.components.ai.QuestionnaireCardState
 import me.rerere.rikkahub.ui.components.ai.rememberComposerLeadingProgress
+import me.rerere.rikkahub.ui.components.chat.LastChatComposerAddButton
 import me.rerere.rikkahub.ui.components.chat.LastChatComposerRow
 import me.rerere.rikkahub.ui.context.LocalSettings
 import org.junit.Assert.assertEquals
@@ -212,5 +216,88 @@ class QuestionnaireMotionTest {
         }
         assertTrue(expanding.any { it > narrow + 1f && it < 360 * density - 1f })
         assertTrue(returning.any { it > narrow + 1f && it < 360 * density - 1f })
+    }
+
+    @Test fun leadingAddButtonRemainsClickableAfterQuestionnaireHidesAndRestoresIt() {
+        var addClicks = 0
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(LocalSettings provides Settings(), LocalLayoutDirection provides LayoutDirection.Ltr) {
+                MaterialTheme {
+                    Column(Modifier.size(360.dp, 760.dp)) {
+                        AnimatedQuestionnaireCard(
+                            state,
+                            onPrevious = {},
+                            onNext = {},
+                            onDismiss = {},
+                            onSelectOption = { answered++ },
+                            modifier = Modifier.onSizeChanged { cardHeight = it.height },
+                        )
+                        val visible = state == null
+                        val progress = rememberComposerLeadingProgress(visible)
+                        LastChatComposerRow(spacing = 8.dp * progress) {
+                            ComposerLeadingReveal(progress, visible) {
+                                LastChatComposerAddButton(
+                                    onClick = { if (visible) addClicks++ },
+                                    onLongClick = {},
+                                    modifier = Modifier.size(48.dp).onGloballyPositioned { leadingCoordinates = it },
+                                ) {}
+                            }
+                            Box(Modifier.weight(1f).height(48.dp).onGloballyPositioned {
+                                inputX = it.positionInParent().x
+                                inputCoordinates = it
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        frames(40)
+        val initialCenter = requireNotNull(leadingCoordinates).boundsInRoot().center
+        compose.onRoot().performTouchInput { click(initialCenter) }
+        frames(5)
+        assertEquals("Initial tap on + must fire", 1, addClicks)
+
+        // Show questionnaire: leading pill collapses to progress = 0f.
+        compose.runOnIdle { state = first }
+        frames(40)
+        assertEquals(0f, inputX, 1f)
+
+        // Real user interaction while hidden: tap the questionnaire option and touch composer area.
+        val optionCenter = compose.onNodeWithText("First option").fetchSemanticsNode().boundsInRoot.center
+        compose.onRoot().performTouchInput { click(optionCenter) }
+        compose.onRoot().performTouchInput { click(initialCenter) }
+        frames(5)
+        assertEquals(1, answered)
+        assertEquals("Hidden + must not receive clicks", 1, addClicks)
+
+        // Dismiss questionnaire: leading pill restores to progress = 1f.
+        compose.runOnIdle { state = null }
+        frames(40)
+        val restoredBounds = requireNotNull(leadingCoordinates).boundsInRoot()
+
+        // Multiple real pointer taps on the restored + button (center and near edge) must all succeed.
+        compose.onRoot().performTouchInput { click(restoredBounds.center) }
+        frames(5)
+        assertEquals("First tap on restored + must fire", 2, addClicks)
+        compose.onRoot().performTouchInput {
+            click(restoredBounds.center.copy(x = restoredBounds.right - 6 * density))
+        }
+        frames(5)
+        assertEquals("Second tap on restored + must fire", 3, addClicks)
+
+        // Reverse mid-animation after a pointer touch while scaled: settled + must keep full hit bounds.
+        compose.runOnIdle { state = first }
+        frames(4)
+        compose.onRoot().performTouchInput { click(initialCenter) }
+        compose.runOnIdle { state = null }
+        frames(40)
+        val reversedBounds = requireNotNull(leadingCoordinates).boundsInRoot()
+        compose.onRoot().performTouchInput { click(reversedBounds.center) }
+        compose.onRoot().performTouchInput {
+            click(reversedBounds.center.copy(x = reversedBounds.right - 6 * density))
+        }
+        frames(5)
+        assertEquals("Taps after mid-animation reversal must fire", 5, addClicks)
     }
 }
