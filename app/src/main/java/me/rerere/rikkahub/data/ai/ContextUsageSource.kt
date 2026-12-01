@@ -47,6 +47,7 @@ internal fun contextUsageSourceKey(
     assistant.enabledSkillIds,
     assistant.enabledLorebookIds,
     assistant.localTools,
+    assistant.enableGenerativeUi,
     assistant.mcpServers,
     assistant.customBodies,
     settings.learningModePrompt,

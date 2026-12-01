@@ -7,6 +7,7 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Public
@@ -237,6 +238,7 @@ internal fun getTimelineIcon(entry: TimelineEntry): ImageVector {
             "workspace_read_file", "workspace_write_file", "workspace_edit_file" -> Icons.Rounded.Description
             "workspace_view_image" -> Icons.Rounded.Image
             "manage_skills" -> Icons.Rounded.Category
+            "render_ui" -> Icons.Rounded.DashboardCustomize
             else -> if (entry.toolName.startsWith("workspace_")) Icons.Rounded.Computer else Icons.Rounded.Build
         }
 
@@ -270,6 +272,7 @@ private fun getLocalizedToolLabel(toolName: String, fallback: String): String {
         "workspace_view_image" -> stringResource(R.string.activity_timeline_tool_workspace_view_image)
         "ask_user" -> stringResource(R.string.activity_timeline_tool_ask_user)
         "manage_skills" -> stringResource(R.string.activity_timeline_tool_manage_skills)
+        "render_ui" -> stringResource(R.string.activity_timeline_tool_render_ui)
         else -> fallback
     }
 }

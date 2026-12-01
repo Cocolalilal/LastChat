@@ -1066,6 +1066,7 @@ fun ChatMessageTurn(
     onModeClick: ((me.rerere.ai.ui.UsedMode) -> Unit)? = null,
     onMemoryClick: ((me.rerere.ai.ui.UsedMemory) -> Unit)? = null,
     onExpandedStreamingCodeBlockChanged: (() -> Unit)? = null,
+    onGenerativeUiAction: (String) -> Unit = {},
 ) {
     val settings = LocalSettings.current
     val context = LocalContext.current
@@ -1230,6 +1231,7 @@ fun ChatMessageTurn(
                     onMemoryClick = onMemoryClick,
                     onExpandedStreamingCodeBlockChanged = onExpandedStreamingCodeBlockChanged,
                     ttsProviderOverride = ttsProviderOverride,
+                    onGenerativeUiAction = onGenerativeUiAction,
                     modifier = trackedModifier
                 )
             }
@@ -1460,6 +1462,7 @@ private fun AssistantMessageTurn(
     onMemoryClick: ((me.rerere.ai.ui.UsedMemory) -> Unit)?,
     onExpandedStreamingCodeBlockChanged: (() -> Unit)?,
     ttsProviderOverride: me.rerere.tts.provider.TTSProviderSetting?,
+    onGenerativeUiAction: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isTimelineLive = loading && isLastTurn
@@ -1595,12 +1598,41 @@ private fun AssistantMessageTurn(
                 onBubbleClick = handleBubbleClick,
                 onExpandedStreamingCodeBlockChanged = onExpandedStreamingCodeBlockChanged,
                 onCitationClick = onCitationClick,
+                onGenerativeUiAction = onGenerativeUiAction,
             )
         } else {
             AttachmentRow(
                 attachments = attachments,
                 alignEnd = false,
             )
+
+            val inlineA2uiItems = remember(group.generativeUiSignature(), loading) {
+                collectTurnGenerativeUiSlots(group = group, loading = loading)
+            }
+            inlineA2uiItems.forEach { uiSlot ->
+                when (uiSlot) {
+                    is AssistantStackSlot.GenerativeUi -> {
+                        me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
+                            initialSurface = uiSlot.surface,
+                            workspaceId = assistant?.workspaceId?.toString(),
+                            onSendMessage = onGenerativeUiAction,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                        )
+                    }
+                    is AssistantStackSlot.GenerativeUiLoading -> {
+                        me.rerere.rikkahub.ui.components.a2ui.A2uiStreamingPlaceholderCard(
+                            title = uiSlot.title,
+                            subtitle = uiSlot.subtitle,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                        )
+                    }
+                    else -> Unit
+                }
+            }
 
             allTextBubbles.forEachIndexed { index, (_, part) ->
                 val displayContent = remember(part.text, assistant) {
@@ -1662,12 +1694,21 @@ private sealed interface AssistantStackSlot {
     data class Picture(val attachment: RenderableAttachment.Image) : AssistantStackSlot
     data class File(val attachment: RenderableAttachment.File) : AssistantStackSlot
     data class Missing(val attachment: RenderableAttachment.Placeholder) : AssistantStackSlot
+    data class GenerativeUi(
+        val key: String,
+        val surface: me.rerere.rikkahub.data.ai.a2ui.A2uiSurfaceState,
+    ) : AssistantStackSlot
+    data class GenerativeUiLoading(
+        val key: String,
+        val title: String?,
+        val subtitle: String?,
+    ) : AssistantStackSlot
 }
 
 /**
  * One assistant turn, drawn as a stack of grouped bubbles: prose, then each
- * attachment, code block, image, or table as its own bubble. The parts stay
- * one message.
+ * attachment, code block, image, table, or A2UI generative surface as its own bubble.
+ * The parts stay one message.
  */
 @Composable
 private fun AssistantBubbleStack(
@@ -1678,6 +1719,7 @@ private fun AssistantBubbleStack(
     onBubbleClick: () -> Unit,
     onExpandedStreamingCodeBlockChanged: (() -> Unit)?,
     onCitationClick: (String) -> Unit,
+    onGenerativeUiAction: (String) -> Unit = {},
 ) {
     val settings = LocalSettings.current
     val context = LocalContext.current
@@ -1687,6 +1729,7 @@ private fun AssistantBubbleStack(
     var pendingStackFile by remember { mutableStateOf<ResolvedLocalFile?>(null) }
     val slots = remember(
         group.attachmentsSignature(),
+        group.generativeUiSignature(),
         group.filteredNodes.map { it.currentMessage.parts.filterIsInstance<UIMessagePart.Text>().joinToString { part -> part.text } },
         assistant,
         loading,
@@ -1731,6 +1774,37 @@ private fun AssistantBubbleStack(
                         .widthIn(max = maxWidth)
                         .then(if (slot.streaming) Modifier.avatarTarget(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.Target.StreamingText) else Modifier),
                 )
+            }
+            is AssistantStackSlot.GenerativeUi -> {
+                GroupedMessageBubble(
+                    position = getBubblePosition(cursor, total),
+                    role = BubbleRole.ASSISTANT,
+                    contentPaddingHorizontal = 0.dp,
+                    contentPaddingVertical = 0.dp,
+                    modifier = Modifier.widthIn(max = maxWidth),
+                ) {
+                    me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
+                        initialSurface = slot.surface,
+                        workspaceId = assistant?.workspaceId?.toString(),
+                        onSendMessage = onGenerativeUiAction,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            is AssistantStackSlot.GenerativeUiLoading -> {
+                GroupedMessageBubble(
+                    position = getBubblePosition(cursor, total),
+                    role = BubbleRole.ASSISTANT,
+                    contentPaddingHorizontal = 0.dp,
+                    contentPaddingVertical = 0.dp,
+                    modifier = Modifier.widthIn(max = maxWidth),
+                ) {
+                    me.rerere.rikkahub.ui.components.a2ui.A2uiStreamingPlaceholderCard(
+                        title = slot.title,
+                        subtitle = slot.subtitle,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
             is AssistantStackSlot.Picture -> {
                 val archivedModifier = if (slot.attachment.archived) {
@@ -1836,6 +1910,65 @@ private fun AssistantBubbleStack(
 
 }
 
+private fun MessageTurnGroup.generativeUiSignature(): Long {
+    var hash = 17L
+    filteredNodes.forEach { node ->
+        node.currentMessage.parts.forEach { part ->
+            when (part) {
+                is UIMessagePart.ToolCall -> if (part.toolName == me.rerere.rikkahub.data.ai.a2ui.RENDER_UI_TOOL_NAME) {
+                    hash = hash * 31L + part.toolCallId.hashCode() + part.arguments.length
+                }
+                is UIMessagePart.ToolResult -> if (part.metadata?.containsKey(me.rerere.rikkahub.data.ai.a2ui.A2UI_SURFACE_METADATA_KEY) == true) {
+                    hash = hash * 31L + part.toolCallId.hashCode() + 97L
+                }
+                else -> Unit
+            }
+        }
+    }
+    return hash
+}
+
+private fun collectTurnGenerativeUiSlots(
+    group: MessageTurnGroup,
+    loading: Boolean,
+): List<AssistantStackSlot> {
+    val renderedToolCallIds = mutableSetOf<String>()
+    val resultSlots = mutableListOf<AssistantStackSlot>()
+    group.filteredNodes.forEach { node ->
+        node.currentMessage.parts.forEach { part ->
+            if (part is UIMessagePart.ToolResult) {
+                val surface = me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurface(part)
+                if (surface != null) {
+                    renderedToolCallIds += part.toolCallId
+                    resultSlots += AssistantStackSlot.GenerativeUi(key = part.toolCallId, surface = surface)
+                }
+            }
+        }
+    }
+    group.filteredNodes.forEach { node ->
+        node.currentMessage.parts.forEach { part ->
+            if (part is UIMessagePart.ToolCall &&
+                part.toolName == me.rerere.rikkahub.data.ai.a2ui.RENDER_UI_TOOL_NAME &&
+                part.toolCallId !in renderedToolCallIds
+            ) {
+                val parsed = me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurfaceFromToolCall(part)
+                if (parsed != null) {
+                    renderedToolCallIds += part.toolCallId
+                    resultSlots += AssistantStackSlot.GenerativeUi(key = part.toolCallId, surface = parsed)
+                } else if (loading) {
+                    val (title, subtitle) = me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.extractStreamingHeader(part.arguments)
+                    resultSlots += AssistantStackSlot.GenerativeUiLoading(
+                        key = part.toolCallId,
+                        title = title,
+                        subtitle = subtitle,
+                    )
+                }
+            }
+        }
+    }
+    return resultSlots
+}
+
 private fun buildAssistantStackSlots(
     context: Context,
     group: MessageTurnGroup,
@@ -1848,6 +1981,13 @@ private fun buildAssistantStackSlots(
         node.currentMessage.parts.filterIsInstance<UIMessagePart.Text>().filter { it.text.isNotBlank() }
     }
     val lastText = textParts.lastOrNull()
+    val renderedUiCallIds = group.filteredNodes
+        .flatMap { it.currentMessage.parts }
+        .filterIsInstance<UIMessagePart.ToolResult>()
+        .filter { it.metadata?.containsKey(me.rerere.rikkahub.data.ai.a2ui.A2UI_SURFACE_METADATA_KEY) == true }
+        .map { it.toolCallId }
+        .toSet()
+
     return buildList {
         group.filteredNodes.forEach { node ->
             node.currentMessage.parts.forEach { part ->
@@ -1867,6 +2007,31 @@ private fun buildAssistantStackSlots(
                                     streaming = loading && part === lastText,
                                 )
                             )
+                        }
+                    }
+                    is UIMessagePart.ToolResult -> {
+                        val surface = me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurface(part)
+                        if (surface != null) {
+                            add(AssistantStackSlot.GenerativeUi(key = part.toolCallId, surface = surface))
+                        }
+                    }
+                    is UIMessagePart.ToolCall -> {
+                        if (part.toolName == me.rerere.rikkahub.data.ai.a2ui.RENDER_UI_TOOL_NAME &&
+                            part.toolCallId !in renderedUiCallIds
+                        ) {
+                            val parsed = me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurfaceFromToolCall(part)
+                            if (parsed != null) {
+                                add(AssistantStackSlot.GenerativeUi(key = part.toolCallId, surface = parsed))
+                            } else if (loading) {
+                                val (title, subtitle) = me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.extractStreamingHeader(part.arguments)
+                                add(
+                                    AssistantStackSlot.GenerativeUiLoading(
+                                        key = part.toolCallId,
+                                        title = title,
+                                        subtitle = subtitle,
+                                    )
+                                )
+                            }
                         }
                     }
                     else -> {

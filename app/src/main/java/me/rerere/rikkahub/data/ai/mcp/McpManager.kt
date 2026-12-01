@@ -125,6 +125,74 @@ class McpManager(
         return McpJson.encodeToJsonElement(result.content)
     }
 
+    /**
+     * Reads an MCP resource (e.g. `a2ui://...` or `ui://...` for MCP Apps) and returns
+     * `(mimeType, text)` for the first text resource entry, or null if unavailable.
+     */
+    suspend fun readResource(serverId: Uuid, uri: String): Pair<String?, String?>? {
+        val configured = settingsStore.settingsFlow.value.mcpServers.find { it.id == serverId }
+            ?: return null
+        oauthManager.refreshIfNeeded(serverId)
+        if (sessions[serverId]?.client == null) addClient(configured)
+        val client = sessions[serverId]?.client ?: return null
+        return runCatching {
+            val response = client.readResource(
+                request = io.modelcontextprotocol.kotlin.sdk.types.ReadResourceRequest(
+                    params = io.modelcontextprotocol.kotlin.sdk.types.ReadResourceRequestParams(uri = uri),
+                ),
+                options = RequestOptions(timeout = 30.seconds),
+            )
+            val encoded = McpJson.encodeToJsonElement(response.contents)
+            val first = (encoded as? kotlinx.serialization.json.JsonArray)?.firstOrNull() as? JsonObject
+                ?: return@runCatching null
+            val mime = (first["mimeType"] as? JsonPrimitive)?.content
+            val text = (first["text"] as? JsonPrimitive)?.content
+            if (text != null) mime to text else null
+        }.onFailure {
+            Log.w(TAG, "readResource failed for $uri on ${configured.commonOptions.name}", it)
+        }.getOrNull()
+    }
+
+    /**
+     * Executes an MCP tool and extracts any A2UI (`application/a2ui+json` / `a2ui://`) or
+     * MCP App (`ui://` / `text/html;profile=mcp-app`) UI payloads before applying [truncateContent]
+     * so rich UIs are never damaged by LLM text truncation.
+     */
+    suspend fun callToolWithUiSupport(
+        serverId: Uuid,
+        toolName: String,
+        args: JsonObject,
+        uiResourceUriHint: String? = null,
+        truncateContent: (JsonElement) -> JsonElement = { it },
+    ): JsonElement {
+        val raw = callTool(serverId, toolName, args)
+        val extracted = me.rerere.rikkahub.data.ai.a2ui.McpUiPayloadExtractor.extract(
+            serverId = serverId.toString(),
+            toolName = toolName,
+            rawContent = raw,
+            toolUiResourceUri = uiResourceUriHint,
+            readResource = { uri -> readResource(serverId, uri) },
+        )
+        val truncated = truncateContent(extracted.llmContent)
+        return me.rerere.rikkahub.data.ai.a2ui.McpUiPayloadExtractor.attachSurfaceToToolOutput(
+            truncatedContent = truncated,
+            surface = extracted.surface,
+        )
+    }
+
+    /**
+     * Invokes an MCP tool directly from an interactive A2UI surface or embedded MCP App
+     * (A2UI + MCP Pattern 2) without requiring an extra LLM round-trip.
+     */
+    suspend fun callToolForUi(
+        serverIdText: String,
+        toolName: String,
+        args: JsonObject,
+    ): Result<JsonElement> = runCatching {
+        val serverId = Uuid.parse(serverIdText)
+        callTool(serverId, toolName, args)
+    }
+
     suspend fun addClient(configInput: McpServerConfig) {
         val desired = settingsStore.settingsFlow.value.mcpServers.find { it.id == configInput.id }
         if (desired == null || !desired.commonOptions.enable || desired.commonOptions.name.isBlank()) {
@@ -353,16 +421,30 @@ internal val McpJson: Json by lazy {
 private fun mergeTools(storedTools: List<McpTool>, serverTools: List<Tool>): List<McpTool> {
     val storedByName = storedTools.associateBy { it.name }
     return serverTools.map { serverTool ->
+        val uiUri = extractMcpToolUiResourceUri(serverTool)
         storedByName[serverTool.name]?.copy(
             description = serverTool.description,
             inputSchema = serverTool.inputSchema.toSchema(),
+            uiResourceUri = uiUri,
         ) ?: McpTool(
             name = serverTool.name,
             description = serverTool.description,
             enable = true,
             inputSchema = serverTool.inputSchema.toSchema(),
+            uiResourceUri = uiUri,
         )
     }
+}
+
+private fun extractMcpToolUiResourceUri(serverTool: Tool): String? {
+    val encoded = runCatching { McpJson.encodeToJsonElement(serverTool) as? JsonObject }.getOrNull()
+        ?: return null
+    val meta = (encoded["_meta"] as? JsonObject) ?: (encoded["meta"] as? JsonObject) ?: return null
+    val uiObj = meta["ui"] as? JsonObject
+    val direct = (uiObj?.get("resourceUri") as? JsonPrimitive)?.content
+        ?: (meta["ui/resourceUri"] as? JsonPrimitive)?.content
+        ?: (meta["uiResourceUri"] as? JsonPrimitive)?.content
+    return direct?.trim()?.takeIf { it.isNotBlank() }
 }
 
 private fun ToolSchema.toSchema(): InputSchema = InputSchema.Obj(

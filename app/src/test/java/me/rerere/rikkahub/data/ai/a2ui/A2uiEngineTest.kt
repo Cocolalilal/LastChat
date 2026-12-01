@@ -1,0 +1,237 @@
+package me.rerere.rikkahub.data.ai.a2ui
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import me.rerere.ai.ui.UIMessagePart
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class A2uiEngineTest {
+
+    @Test
+    fun parseA2uiV1JsonlEnvelopes() {
+        val jsonl = """
+            {"createSurface":{"surfaceId":"trip_plan","title":"Tokyo Weekend","catalogId":"lastchat.expressive.v1"}}
+            {"updateComponents":{"surfaceId":"trip_plan","rootId":"root","components":[{"id":"root","type":"Column","children":["kpi_1","btn_1"]},{"id":"kpi_1","type":"MetricCard","label":"Budget","value":"${'$'}{/budget}"},{"id":"btn_1","type":"Button","label":"Confirm","action":{"type":"send_message","prompt":"Book trip"}}]}}
+            {"updateDataModel":{"surfaceId":"trip_plan","path":"/budget","value":"$1,250"}}
+        """.trimIndent()
+
+        val surface = A2uiPayloadParser.parseRawText(jsonl)
+        assertNotNull(surface)
+        assertEquals("trip_plan", surface!!.surfaceId)
+        assertEquals("Tokyo Weekend", surface.title)
+        assertEquals("root", surface.effectiveRootId())
+        assertEquals(3, surface.components.size)
+        val resolvedBudget = A2uiDataModel.resolveString(
+            surface.components["kpi_1"]?.props?.get("value"),
+            surface.dataModel,
+        )
+        assertEquals("$1,250", resolvedBudget)
+    }
+
+    @Test
+    fun parseA2uiV09WrappedComponentsAndContentsArray() {
+        val raw = """
+            [
+              {"surfaceUpdate":{"surfaceId":"s1","components":[
+                {"id":"root","component":{"Card":{"child":"txt"}}},
+                {"id":"txt","component":{"Text":{"text":{"path":"/greeting"}}}}
+              ]}},
+              {"dataModelUpdate":{"surfaceId":"s1","contents":[{"key":"greeting","valueString":"Hello LastChat"}]}},
+              {"beginRendering":{"surfaceId":"s1","root":"root"}}
+            ]
+        """.trimIndent()
+
+        val surface = A2uiPayloadParser.parseRawText(raw)
+        assertNotNull(surface)
+        assertEquals("Card", surface!!.components["root"]?.type)
+        assertEquals(listOf("txt"), surface.components["root"]?.children)
+        assertEquals(
+            "Hello LastChat",
+            A2uiDataModel.resolveString(surface.components["txt"]?.props?.get("text"), surface.dataModel),
+        )
+    }
+
+    @Test
+    fun parseCompactNestedTreeAndInferChartAlias() {
+        val compact = """
+            {
+              "title": "Monthly Spend",
+              "dataModel": { "qty": 3, "unitPrice": 25 },
+              "root": {
+                "type": "Column",
+                "children": [
+                  {
+                    "type": "BarChart",
+                    "title": "Categories",
+                    "data": [
+                      {"label": "Food", "value": 420},
+                      {"label": "Travel", "value": 280}
+                    ]
+                  },
+                  {
+                    "type": "MetricCard",
+                    "label": "Total",
+                    "value": { "call": "mul", "args": { "a": { "path": "/qty" }, "b": { "path": "/unitPrice" } } }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val surface = A2uiPayloadParser.parseRawText(compact)
+        assertNotNull(surface)
+        assertEquals("Monthly Spend", surface!!.title)
+        val rootNode = surface.components[surface.effectiveRootId()]
+        assertNotNull(rootNode)
+        assertEquals(2, rootNode!!.children.size)
+
+        val chartNode = surface.components[rootNode.children[0]]
+        assertEquals("Chart", chartNode?.type)
+        assertEquals("bar", chartNode?.props?.stringOrNull("chartType"))
+
+        val metricNode = surface.components[rootNode.children[1]]
+        assertEquals(75.0, A2uiDataModel.resolveDouble(metricNode?.props?.get("value"), surface.dataModel)!!, 0.001)
+    }
+
+    @Test
+    fun dataModelPointerWriteExpressionsAndValidation() {
+        val initial = buildJsonObject {
+            put("items", buildJsonArray {
+                add(buildJsonObject { put("name", "Espresso") })
+                add(buildJsonObject { put("name", "Matcha") })
+            })
+        }
+        val updated = A2uiDataModel.setAtPointer(initial, "/user/email", JsonPrimitive("dev@lastchat.app"))
+        assertEquals(
+            "dev@lastchat.app",
+            A2uiDataModel.resolveString(buildJsonObject { put("path", "/user/email") }, updated),
+        )
+
+        // Template scope + @index
+        val scope = A2uiBindScope(itemBasePath = "/items/1", itemIndex = 1)
+        assertEquals(
+            "Matcha",
+            A2uiDataModel.resolveString(buildJsonObject { put("path", "name") }, updated, scope),
+        )
+        assertEquals(1, A2uiDataModel.resolveInt(JsonPrimitive("@index"), updated, scope))
+
+        // Validation check
+        val checks = buildJsonArray {
+            add(buildJsonObject {
+                put("call", "email")
+                put("message", "Enter a valid email")
+            })
+        }
+        assertNull(A2uiDataModel.evaluateValidationChecks(checks, JsonPrimitive("ok@example.com"), updated))
+        assertEquals(
+            "Enter a valid email",
+            A2uiDataModel.evaluateValidationChecks(checks, JsonPrimitive("not-an-email"), updated),
+        )
+    }
+
+    @Test
+    fun renderUiToolLiftsSurfaceIntoToolResultMetadata() = runBlocking {
+        val tool = createGenerativeUiTool()
+        val args = buildJsonObject {
+            put("title", "Quick Counter")
+            put("dataModel", buildJsonObject { put("count", 2) })
+            put("root", buildJsonObject {
+                put("type", "Stepper")
+                put("label", "Servings")
+                put("bind", "/count")
+            })
+        }
+        val rawResult = tool.execute(args)
+        val rawPart = UIMessagePart.ToolResult(
+            toolCallId = "call_1",
+            toolName = RENDER_UI_TOOL_NAME,
+            content = rawResult,
+            arguments = args,
+        )
+
+        val extracted = extractA2uiSurfacePayloads(listOf(rawPart)).single()
+        val contentObj = extracted.content as? JsonObject
+        assertNotNull(contentObj)
+        assertFalse(contentObj!!.containsKey(TOOL_RESULT_A2UI_SURFACE_KEY))
+        assertEquals(true, contentObj.booleanOrNull("rendered"))
+
+        val surface = extractA2uiSurface(extracted)
+        assertNotNull(surface)
+        assertEquals("Quick Counter", surface!!.title)
+        assertEquals("Stepper", surface.components[surface.effectiveRootId()]?.type)
+    }
+
+    @Test
+    fun mcpExtractorHandlesA2uiOverMcpAndMcpAppsSafely() = runBlocking {
+        // 1. A2UI-over-MCP embedded resource
+        val a2uiResourceResult = buildJsonArray {
+            add(buildJsonObject {
+                put("type", "resource")
+                put("resource", buildJsonObject {
+                    put("uri", "a2ui://weather/card")
+                    put("mimeType", A2UI_MIME_TYPE)
+                    put("text", """{"title":"Weather","root":{"type":"MetricCard","label":"Temp","value":"22°C"}}""")
+                })
+            })
+        }
+        val a2uiExtracted = McpUiPayloadExtractor.extract(
+            serverId = "srv-1",
+            toolName = "get_weather",
+            rawContent = a2uiResourceResult,
+        )
+        assertNotNull(a2uiExtracted.surface)
+        assertTrue(a2uiExtracted.surface!!.source is A2uiSurfaceSource.McpA2ui)
+        assertEquals("Weather", a2uiExtracted.surface.title)
+
+        // 2. MCP App via tool-level _meta.ui.resourceUri
+        val mcpAppExtracted = McpUiPayloadExtractor.extract(
+            serverId = "srv-2",
+            toolName = "seat_picker",
+            rawContent = buildJsonArray {
+                add(buildJsonObject {
+                    put("type", "text")
+                    put("text", "Found 12 open seats")
+                })
+            },
+            toolUiResourceUri = "ui://airline/seats",
+            readResource = { uri ->
+                if (uri == "ui://airline/seats") MCP_APP_MIME_TYPE to "<div>Seat Map</div>" else null
+            },
+        )
+        assertNotNull(mcpAppExtracted.surface)
+        assertTrue(mcpAppExtracted.surface!!.source is A2uiSurfaceSource.McpApp)
+        assertEquals("McpApp", mcpAppExtracted.surface.components["root"]?.type)
+
+        // Attach survives truncation wrapper
+        val attached = McpUiPayloadExtractor.attachSurfaceToToolOutput(
+            truncatedContent = JsonPrimitive("short summary"),
+            surface = mcpAppExtracted.surface,
+        ) as JsonObject
+        assertTrue(attached.containsKey(TOOL_RESULT_A2UI_SURFACE_KEY))
+    }
+
+    @Test
+    fun streamingHeaderAndUrlSafetyChecks() {
+        val (title, subtitle) = A2uiPayloadParser.extractStreamingHeader(
+            """{"title":"Habit Tracker","subtitle":"7-day overview","root":{"type":"Col"""
+        )
+        assertEquals("Habit Tracker", title)
+        assertEquals("7-day overview", subtitle)
+
+        assertTrue(isSafeA2uiUrl("https://lastchat.app"))
+        assertTrue(isSafeA2uiUrl("data:image/png;base64,AAA", allowDataImage = true))
+        assertFalse(isSafeA2uiUrl("javascript:alert(1)"))
+        assertFalse(isSafeA2uiUrl("file:///etc/passwd"))
+        assertFalse(isSafeA2uiUrl("content://media/external/images/1"))
+    }
+}

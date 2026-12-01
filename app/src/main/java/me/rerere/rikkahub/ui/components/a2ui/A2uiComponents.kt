@@ -1,0 +1,2638 @@
+package me.rerere.rikkahub.ui.components.a2ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import me.rerere.rikkahub.data.ai.a2ui.A2UI_MAX_DEPTH
+import me.rerere.rikkahub.data.ai.a2ui.A2uiBindScope
+import me.rerere.rikkahub.data.ai.a2ui.A2uiComponentNode
+import me.rerere.rikkahub.data.ai.a2ui.A2uiDataModel
+import me.rerere.rikkahub.data.ai.a2ui.A2uiSurfaceSource
+import me.rerere.rikkahub.data.ai.a2ui.booleanOrNull
+import me.rerere.rikkahub.data.ai.a2ui.doubleOrNull
+import me.rerere.rikkahub.data.ai.a2ui.intOrNull
+import me.rerere.rikkahub.data.ai.a2ui.isSafeA2uiUrl
+import me.rerere.rikkahub.data.ai.a2ui.stringOrNull
+import me.rerere.rikkahub.ui.components.richtext.HighlightCodeBlock
+import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
+import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
+import me.rerere.rikkahub.ui.components.ui.HapticSwitch
+import me.rerere.rikkahub.ui.hooks.HapticPattern
+import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
+import me.rerere.rikkahub.ui.modifier.lastChatDialogContainerColor
+import me.rerere.rikkahub.ui.motion.ExpandableContent
+import me.rerere.rikkahub.ui.motion.LocalMotionPolicy
+import me.rerere.rikkahub.ui.theme.AppShapes
+import me.rerere.rikkahub.ui.theme.LocalExtendColors
+import me.rerere.rikkahub.ui.theme.LocalOpticalFrame
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/**
+ * Recursive A2UI v1.0 + LastChat Expressive + Tier 3 WebCanvas component dispatcher.
+ */
+@Composable
+internal fun A2uiNodeRenderer(
+    nodeId: String,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    depth: Int,
+    visited: Set<String>,
+    modifier: Modifier = Modifier,
+) {
+    if (depth > A2UI_MAX_DEPTH || nodeId in visited) return
+    val node = ctx.surface.components[nodeId] ?: return
+    if (!A2uiDataModel.isVisible(node.visibleIf, ctx.dataModel, bindScope)) return
+
+    val nextVisited = visited + nodeId
+
+    when (node.type) {
+        // ── Tier 1: A2UI v1.0 Basic Catalog ─────────────────────────────────
+        "Column" -> A2uiColumn(node, ctx, bindScope, depth, nextVisited, modifier)
+        "Row" -> A2uiRow(node, ctx, bindScope, depth, nextVisited, modifier)
+        "List" -> A2uiList(node, ctx, bindScope, depth, nextVisited, modifier)
+        "Card" -> A2uiCard(node, ctx, bindScope, depth, nextVisited, modifier)
+        "Tabs" -> A2uiTabs(node, ctx, bindScope, depth, nextVisited, modifier)
+        "Modal" -> A2uiModalTrigger(node, ctx, bindScope, depth, nextVisited, modifier)
+        "Divider" -> A2uiDivider(node, ctx, bindScope, modifier)
+        "Text" -> A2uiText(node, ctx, bindScope, modifier)
+        "Image" -> A2uiImage(node, ctx, bindScope, modifier)
+        "Icon" -> A2uiIcon(node, ctx, bindScope, modifier)
+        "Video" -> A2uiMediaCard(node, ctx, bindScope, isVideo = true, modifier = modifier)
+        "AudioPlayer" -> A2uiMediaCard(node, ctx, bindScope, isVideo = false, modifier = modifier)
+        "Button" -> A2uiButton(node, ctx, bindScope, modifier)
+        "TextField" -> A2uiTextField(node, ctx, bindScope, modifier)
+        "CheckBox" -> A2uiCheckBoxRow(node, ctx, bindScope, asSwitch = false, modifier = modifier)
+        "Switch" -> A2uiCheckBoxRow(node, ctx, bindScope, asSwitch = true, modifier = modifier)
+        "ChoicePicker" -> A2uiChoicePicker(node, ctx, bindScope, modifier)
+        "Slider" -> A2uiSlider(node, ctx, bindScope, modifier)
+        "DateTimeInput" -> A2uiDateTimeInput(node, ctx, bindScope, modifier)
+
+        // ── Tier 2: LastChat Expressive Catalog ─────────────────────────────
+        "BentoGrid" -> A2uiBentoGrid(node, ctx, bindScope, depth, nextVisited, modifier)
+        "MetricCard" -> A2uiMetricCard(node, ctx, bindScope, modifier)
+        "Chart" -> A2uiChartNode(node, ctx, bindScope, modifier)
+        "ProgressRing" -> A2uiProgressRingNode(node, ctx, bindScope, modifier)
+        "ProgressBar" -> A2uiProgressBarNode(node, ctx, bindScope, modifier)
+        "Timeline" -> A2uiTimelineNode(node, ctx, bindScope, modifier)
+        "Badge" -> A2uiBadgeNode(node, ctx, bindScope, modifier)
+        "ChipGroup" -> A2uiChipGroupNode(node, ctx, bindScope, modifier)
+        "Accordion" -> A2uiAccordionNode(node, ctx, bindScope, depth, nextVisited, modifier)
+        "DataTable" -> A2uiDataTableNode(node, ctx, bindScope, modifier)
+        "Markdown" -> A2uiMarkdownNode(node, ctx, bindScope, modifier)
+        "CodeBlock" -> A2uiCodeBlockNode(node, ctx, bindScope, modifier)
+        "Carousel" -> A2uiCarouselNode(node, ctx, bindScope, depth, nextVisited, modifier)
+        "Callout" -> A2uiCalloutNode(node, ctx, bindScope, modifier)
+        "SegmentedToggle" -> A2uiSegmentedToggleNode(node, ctx, bindScope, modifier)
+        "Rating" -> A2uiRatingNode(node, ctx, bindScope, modifier)
+        "Stepper" -> A2uiStepperNode(node, ctx, bindScope, modifier)
+
+        // ── Tier 3: Sandboxed WebCanvas & MCP Apps ──────────────────────────
+        "WebCanvas" -> A2uiWebCanvasNode(node, ctx, bindScope, isMcpApp = false, modifier = modifier)
+        "McpApp" -> A2uiWebCanvasNode(node, ctx, bindScope, isMcpApp = true, modifier = modifier)
+
+        // Graceful fallback for unknown component types (renders children if container)
+        else -> {
+            if (node.children.isNotEmpty()) {
+                Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    node.children.forEach { childId ->
+                        A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, nextVisited)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// TIER 1 — A2UI v1.0 BASIC CATALOG (LASTCHAT STYLED)
+// ═════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun A2uiColumn(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    depth: Int,
+    visited: Set<String>,
+    modifier: Modifier,
+) {
+    val gap = (node.props.intOrNull("gap") ?: node.props.intOrNull("spacing") ?: 10).coerceIn(0, 32).dp
+    val pad = (node.props.intOrNull("padding") ?: 0).coerceIn(0, 24).dp
+    val alignment = when (node.props.stringOrNull("alignment")?.lowercase()) {
+        "center" -> Alignment.CenterHorizontally
+        "end" -> Alignment.End
+        else -> Alignment.Start
+    }
+    Column(
+        modifier = modifier.fillMaxWidth().padding(pad),
+        verticalArrangement = Arrangement.spacedBy(gap),
+        horizontalAlignment = alignment,
+    ) {
+        RenderChildrenOrTemplate(node, ctx, bindScope, depth, visited)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun A2uiRow(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    depth: Int,
+    visited: Set<String>,
+    modifier: Modifier,
+) {
+    val gap = (node.props.intOrNull("gap") ?: node.props.intOrNull("spacing") ?: 8).coerceIn(0, 24).dp
+    val wrap = node.props.booleanOrNull("wrap") ?: false
+    val distribution = node.props.stringOrNull("distribution")?.lowercase()
+    val horizontalArrangement = when (distribution) {
+        "spacebetween", "space_between" -> Arrangement.SpaceBetween
+        "spacearound", "space_around" -> Arrangement.SpaceAround
+        "center" -> Arrangement.Center
+        "end" -> Arrangement.End
+        else -> Arrangement.spacedBy(gap)
+    }
+    val verticalAlignment = when (node.props.stringOrNull("alignment")?.lowercase()) {
+        "top", "start" -> Alignment.Top
+        "bottom", "end" -> Alignment.Bottom
+        else -> Alignment.CenterVertically
+    }
+
+    if (wrap) {
+        FlowRow(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            node.children.forEach { childId ->
+                A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
+            }
+        }
+    } else {
+        val hasWeights = node.children.any { (ctx.surface.components[it]?.weight ?: 0f) > 0f }
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = horizontalArrangement,
+            verticalAlignment = verticalAlignment,
+        ) {
+            node.children.forEach { childId ->
+                val childWeight = ctx.surface.components[childId]?.weight
+                val childMod = when {
+                    childWeight != null && childWeight > 0f -> Modifier.weight(childWeight)
+                    !hasWeights && distribution == null && node.children.size in 2..3 &&
+                        ctx.surface.components[childId]?.type in setOf("Card", "MetricCard", "Button", "ProgressRing") ->
+                        Modifier.weight(1f)
+                    else -> Modifier
+                }
+                Box(modifier = childMod) {
+                    A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2uiList(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    depth: Int,
+    visited: Set<String>,
+    modifier: Modifier,
+) {
+    val direction = node.props.stringOrNull("direction")?.lowercase() ?: "vertical"
+    val gap = (node.props.intOrNull("gap") ?: 8).coerceIn(0, 24).dp
+    if (direction == "horizontal") {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            RenderChildrenOrTemplate(node, ctx, bindScope, depth, visited, itemModifier = Modifier.widthIn(min = 160.dp, max = 260.dp))
+        }
+    } else {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            RenderChildrenOrTemplate(node, ctx, bindScope, depth, visited)
+        }
+    }
+}
+
+@Composable
+private fun RenderChildrenOrTemplate(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    depth: Int,
+    visited: Set<String>,
+    itemModifier: Modifier = Modifier,
+) {
+    val template = node.template
+    if (template != null) {
+        val listElement = A2uiDataModel.getAtPointer(ctx.dataModel, template.dataBinding, bindScope)
+        when (listElement) {
+            is JsonArray -> {
+                listElement.forEachIndexed { idx, _ ->
+                    val itemPath = "${template.dataBinding.trimEnd('/')}/$idx"
+                    A2uiNodeRenderer(
+                        nodeId = template.componentId,
+                        ctx = ctx,
+                        bindScope = A2uiBindScope(itemBasePath = itemPath, itemIndex = idx),
+                        depth = depth + 1,
+                        visited = visited,
+                        modifier = itemModifier,
+                    )
+                }
+            }
+            is JsonObject -> {
+                listElement.keys.forEachIndexed { idx, key ->
+                    val itemPath = "${template.dataBinding.trimEnd('/')}/$key"
+                    A2uiNodeRenderer(
+                        nodeId = template.componentId,
+                        ctx = ctx,
+                        bindScope = A2uiBindScope(itemBasePath = itemPath, itemIndex = idx),
+                        depth = depth + 1,
+                        visited = visited,
+                        modifier = itemModifier,
+                    )
+                }
+            }
+            else -> Unit
+        }
+    } else {
+        node.children.forEach { childId ->
+            A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited, modifier = itemModifier)
+        }
+    }
+}
+
+@Composable
+private fun A2uiCard(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    depth: Int,
+    visited: Set<String>,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val variant = node.props.stringOrNull("variant")?.lowercase() ?: "filled"
+    val tone = node.props.stringOrNull("tone")
+    val toneColors = rememberA2uiToneColors(tone)
+    val padding = (node.props.intOrNull("padding") ?: 12).coerceIn(6, 20).dp
+    val action = node.props["action"]
+
+    val cardRadius = concentricChildRadius(fallback = 16.dp)
+    val containerColor = when {
+        tone != null -> toneColors.container
+        variant == "accent" -> scheme.primary.copy(alpha = 0.14f)
+        variant == "tonal" -> scheme.secondaryContainer.copy(alpha = 0.55f)
+        variant == "outlined" -> Color.Transparent
+        variant == "elevated" -> scheme.surfaceContainerHighest
+        else -> scheme.surfaceContainerHigh
+    }
+    val border = when {
+        tone != null -> BorderStroke(1.dp, toneColors.border)
+        variant == "accent" -> lastChatSelectedBorder(scheme)
+        else -> lastChatSoftBorder(scheme, alpha = 0.55f)
+    }
+
+    val interaction = remember { MutableInteractionSource() }
+    val clickMod = if (action != null) {
+        Modifier
+            .lastChatPressScale(interaction, pressedScale = 0.97f)
+            .clickable(interactionSource = interaction, indication = null) {
+                ctx.onAction(action, bindScope)
+            }
+    } else {
+        Modifier
+    }
+
+    Surface(
+        shape = RoundedCornerShape(cardRadius),
+        color = containerColor,
+        border = border,
+        modifier = modifier.fillMaxWidth().then(clickMod),
+    ) {
+        CompositionLocalProvider(
+            LocalOpticalFrame provides opticalChildFrame(cardRadius, padding),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(padding),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val cardTitle = A2uiDataModel.resolveString(node.props["title"], ctx.dataModel, bindScope)
+                val cardSubtitle = A2uiDataModel.resolveString(node.props["subtitle"], ctx.dataModel, bindScope)
+                if (cardTitle.isNotBlank()) {
+                    Text(
+                        text = cardTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (tone != null) toneColors.content else scheme.onSurface,
+                    )
+                }
+                if (cardSubtitle.isNotBlank()) {
+                    Text(
+                        text = cardSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+                RenderChildrenOrTemplate(node, ctx, bindScope, depth, visited)
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2uiTabs(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    depth: Int,
+    visited: Set<String>,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+    val reduceMotion = LocalMotionPolicy.current.reduceMotion
+    val tabsArray = (node.props["tabs"] as? JsonArray) ?: (node.props["tabItems"] as? JsonArray) ?: return
+    val tabs = tabsArray.mapNotNull { it as? JsonObject }
+    if (tabs.isEmpty()) return
+
+    var selectedIdx by remember(node.id, tabs.size) { mutableIntStateOf(0) }
+    val safeIdx = selectedIdx.coerceIn(0, tabs.lastIndex)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Expressive LastChat pill tab bar
+        Surface(
+            shape = AppShapes.ButtonPill,
+            color = scheme.surfaceContainerHigh,
+            border = lastChatSoftBorder(scheme, alpha = 0.5f),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                tabs.forEachIndexed { idx, tab ->
+                    val label = A2uiDataModel.resolveString(tab["title"] ?: tab["label"], ctx.dataModel, bindScope, fallback = "Tab ${idx + 1}")
+                    val iconName = tab.stringOrNull("icon")
+                    val selected = idx == safeIdx
+                    val bg by animateColorAsState(
+                        targetValue = if (selected) scheme.primary.copy(alpha = 0.16f) else Color.Transparent,
+                        label = "a2ui_tab_bg",
+                    )
+                    val fg by animateColorAsState(
+                        targetValue = if (selected) scheme.primary else scheme.onSurfaceVariant,
+                        label = "a2ui_tab_fg",
+                    )
+                    val interaction = remember { MutableInteractionSource() }
+
+                    Surface(
+                        shape = AppShapes.ButtonPill,
+                        color = bg,
+                        border = if (selected) lastChatSelectedBorder(scheme) else null,
+                        modifier = Modifier
+                            .lastChatPressScale(interaction, pressedScale = 0.95f)
+                            .clickable(interactionSource = interaction, indication = null) {
+                                if (selectedIdx != idx) {
+                                    haptics.perform(HapticPattern.Selection)
+                                    selectedIdx = idx
+                                }
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (!iconName.isNullOrBlank()) {
+                                Icon(
+                                    imageVector = resolveA2uiIcon(iconName),
+                                    contentDescription = null,
+                                    tint = fg,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = fg,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val activeTab = tabs[safeIdx]
+        val childId = activeTab.stringOrNull("child")
+        if (!childId.isNullOrBlank()) {
+            AnimatedContent(
+                targetState = childId,
+                transitionSpec = {
+                    if (reduceMotion) fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                    else fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                },
+                label = "a2ui_tab_content",
+            ) { targetChildId ->
+                A2uiNodeRenderer(targetChildId, ctx, bindScope, depth + 1, visited)
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2uiModalTrigger(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    depth: Int,
+    visited: Set<String>,
+    modifier: Modifier,
+) {
+    val contentChildId = node.props.stringOrNull("contentChild") ?: node.children.firstOrNull() ?: return
+    val modalTitle = A2uiDataModel.resolveString(node.props["title"], ctx.dataModel, bindScope).takeIf { it.isNotBlank() }
+    val entryPointId = node.props.stringOrNull("entryPointChild") ?: node.props.stringOrNull("triggerChild")
+
+    if (!entryPointId.isNullOrBlank()) {
+        Box(
+            modifier = modifier.clickable {
+                ctx.onOpenModal(A2uiModalRequest(modalTitle, contentChildId, bindScope))
+            }
+        ) {
+            A2uiNodeRenderer(entryPointId, ctx, bindScope, depth + 1, visited)
+        }
+    } else {
+        val label = A2uiDataModel.resolveString(
+            node.props["triggerLabel"] ?: node.props["label"],
+            ctx.dataModel,
+            bindScope,
+            fallback = modalTitle ?: "View details",
+        )
+        FilledTonalButton(
+            onClick = { ctx.onOpenModal(A2uiModalRequest(modalTitle, contentChildId, bindScope)) },
+            shape = AppShapes.ButtonRounded,
+            modifier = modifier,
+        ) {
+            Text(text = label, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun A2uiDivider(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val label = A2uiDataModel.resolveString(node.props["label"], ctx.dataModel, bindScope)
+    if (label.isBlank()) {
+        HorizontalDivider(
+            modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
+            color = scheme.outlineVariant.copy(alpha = 0.55f),
+        )
+    } else {
+        Row(
+            modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            HorizontalDivider(modifier = Modifier.weight(1f), color = scheme.outlineVariant.copy(alpha = 0.5f))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+            )
+            HorizontalDivider(modifier = Modifier.weight(1f), color = scheme.outlineVariant.copy(alpha = 0.5f))
+        }
+    }
+}
+
+@Composable
+private fun A2uiText(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val text = A2uiDataModel.resolveString(
+        node.props["text"] ?: node.props["value"] ?: node.props["label"],
+        ctx.dataModel,
+        bindScope,
+    )
+    if (text.isBlank()) return
+
+    val hint = (node.props.stringOrNull("usageHint") ?: node.props.stringOrNull("variant") ?: "body").lowercase()
+    val tone = node.props.stringOrNull("tone")
+    val toneColors = rememberA2uiToneColors(tone)
+    val baseStyle = when (hint) {
+        "h1", "display" -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+        "h2", "headline" -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+        "h3", "title" -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+        "h4", "subtitle" -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+        "caption" -> MaterialTheme.typography.bodySmall
+        "label" -> MaterialTheme.typography.labelMedium
+        "mono", "code" -> MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        else -> MaterialTheme.typography.bodyMedium
+    }
+    val textColor = when {
+        tone != null -> toneColors.content
+        hint == "caption" -> scheme.onSurfaceVariant
+        else -> scheme.onSurface
+    }
+    val align = when (node.props.stringOrNull("align")?.lowercase()) {
+        "center" -> TextAlign.Center
+        "end", "right" -> TextAlign.End
+        else -> TextAlign.Start
+    }
+    val maxLines = node.props.intOrNull("maxLines") ?: Int.MAX_VALUE
+
+    Text(
+        text = text,
+        style = baseStyle,
+        color = textColor,
+        textAlign = align,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun A2uiImage(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val url = A2uiDataModel.resolveString(node.props["url"] ?: node.props["src"], ctx.dataModel, bindScope)
+    if (!isSafeA2uiUrl(url, allowDataImage = true)) return
+    val caption = A2uiDataModel.resolveString(node.props["caption"] ?: node.props["alt"], ctx.dataModel, bindScope)
+    val aspect = node.props.doubleOrNull("aspectRatio")?.toFloat()?.coerceIn(0.5f, 3f)
+    val radius = concentricChildRadius(fallback = 14.dp)
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        ZoomableAsyncImage(
+            model = url,
+            contentDescription = caption.ifBlank { null },
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (aspect != null) Modifier.aspectRatio(aspect) else Modifier.heightIn(max = 260.dp))
+                .clip(RoundedCornerShape(radius)),
+        )
+        if (caption.isNotBlank()) {
+            Text(
+                text = caption,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun A2uiIcon(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val name = A2uiDataModel.resolveString(node.props["name"] ?: node.props["icon"], ctx.dataModel, bindScope)
+    val tone = node.props.stringOrNull("tone") ?: "primary"
+    val toneColors = rememberA2uiToneColors(tone)
+    val badged = node.props.booleanOrNull("badged") ?: false
+    val sizeDp = (node.props.intOrNull("size") ?: 20).coerceIn(14, 40).dp
+
+    if (badged) {
+        Box(
+            modifier = modifier
+                .size(sizeDp + 14.dp)
+                .clip(AppShapes.Chip)
+                .background(toneColors.container),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = resolveA2uiIcon(name),
+                contentDescription = null,
+                tint = toneColors.accent,
+                modifier = Modifier.size(sizeDp),
+            )
+        }
+    } else {
+        Icon(
+            imageVector = resolveA2uiIcon(name),
+            contentDescription = null,
+            tint = toneColors.accent,
+            modifier = modifier.size(sizeDp),
+        )
+    }
+}
+
+@Composable
+private fun A2uiMediaCard(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    isVideo: Boolean,
+    modifier: Modifier,
+) {
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+    val url = A2uiDataModel.resolveString(node.props["url"] ?: node.props["src"], ctx.dataModel, bindScope)
+    val title = A2uiDataModel.resolveString(
+        node.props["title"] ?: node.props["description"],
+        ctx.dataModel,
+        bindScope,
+        fallback = if (isVideo) "Video" else "Audio Clip",
+    )
+    val radius = concentricChildRadius(fallback = 16.dp)
+    val interaction = remember { MutableInteractionSource() }
+
+    Surface(
+        shape = RoundedCornerShape(radius),
+        color = scheme.surfaceContainerHigh,
+        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+        modifier = modifier
+            .fillMaxWidth()
+            .lastChatPressScale(interaction, pressedScale = 0.97f)
+            .clickable(interactionSource = interaction, indication = null) {
+                if (isSafeA2uiUrl(url)) {
+                    haptics.perform(HapticPattern.Pop)
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+            },
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(scheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = scheme.onPrimaryContainer,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (url.isNotBlank()) {
+                    Text(
+                        text = url,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                contentDescription = null,
+                tint = scheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun A2uiButton(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+    val childText = node.children.firstOrNull()?.let { cid ->
+        ctx.surface.components[cid]?.props?.get("text")
+    }
+    val label = A2uiDataModel.resolveString(
+        node.props["label"] ?: node.props["text"] ?: childText,
+        ctx.dataModel,
+        bindScope,
+        fallback = "Action",
+    )
+    val iconName = node.props.stringOrNull("icon")
+    val variant = (node.props.stringOrNull("variant") ?: if (node.props.booleanOrNull("primary") == true) "primary" else "tonal").lowercase()
+    val action = node.props["action"]
+
+    val actionObj = action as? JsonObject
+    val busyKey = if (actionObj?.stringOrNull("type")?.lowercase() == "mcp_tool") {
+        val server = actionObj.stringOrNull("serverId") ?: when (val s = ctx.surface.source) {
+            is A2uiSurfaceSource.McpA2ui -> s.serverId
+            is A2uiSurfaceSource.McpApp -> s.serverId
+            else -> ""
+        }
+        val tool = actionObj.stringOrNull("toolName") ?: actionObj.stringOrNull("name").orEmpty()
+        "$server:$tool"
+    } else null
+    val isBusy = busyKey != null && ctx.busyActionKey == busyKey
+
+    val interaction = remember { MutableInteractionSource() }
+    val btnMod = modifier.lastChatPressScale(interaction, pressedScale = 0.95f)
+    val onClick: () -> Unit = {
+        if (!isBusy && action != null) {
+            ctx.onAction(action, bindScope)
+        } else {
+            haptics.perform(HapticPattern.Pop)
+        }
+    }
+
+    val content: @Composable () -> Unit = {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (isBusy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                )
+            } else if (!iconName.isNullOrBlank()) {
+                Icon(
+                    imageVector = resolveA2uiIcon(iconName),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+
+    when (variant) {
+        "primary", "filled" -> Button(
+            onClick = onClick,
+            shape = AppShapes.ButtonRounded,
+            interactionSource = interaction,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            modifier = btnMod,
+        ) { content() }
+
+        "destructive", "danger" -> Button(
+            onClick = onClick,
+            shape = AppShapes.ButtonRounded,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = scheme.errorContainer,
+                contentColor = scheme.onErrorContainer,
+            ),
+            interactionSource = interaction,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            modifier = btnMod,
+        ) { content() }
+
+        "outlined" -> OutlinedButton(
+            onClick = onClick,
+            shape = AppShapes.ButtonRounded,
+            border = lastChatSoftBorder(scheme),
+            interactionSource = interaction,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            modifier = btnMod,
+        ) { content() }
+
+        "text" -> TextButton(
+            onClick = onClick,
+            shape = AppShapes.ButtonRounded,
+            interactionSource = interaction,
+            modifier = btnMod,
+        ) { content() }
+
+        else -> FilledTonalButton(
+            onClick = onClick,
+            shape = AppShapes.ButtonRounded,
+            interactionSource = interaction,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            modifier = btnMod,
+        ) { content() }
+    }
+}
+
+@Composable
+private fun A2uiTextField(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val label = A2uiDataModel.resolveString(node.props["label"], ctx.dataModel, bindScope)
+    val placeholder = A2uiDataModel.resolveString(node.props["placeholder"], ctx.dataModel, bindScope)
+    val multiline = node.props.booleanOrNull("multiline") ?: (node.props.stringOrNull("variant")?.lowercase() == "longtext")
+    val bindPath = node.props.stringOrNull("bind")
+        ?: A2uiDataModel.extractBindingPath(node.props["value"] ?: node.props["text"], bindScope)
+        ?: "/input_${node.id}"
+
+    val boundValue = A2uiDataModel.resolveString(
+        node.props["value"] ?: node.props["text"] ?: JsonObject(mapOf("path" to JsonPrimitive(bindPath))),
+        ctx.dataModel,
+        bindScope,
+    )
+    var localText by remember(node.id, boundValue) { mutableStateOf(boundValue) }
+    val errorMsg = remember(localText, node.props["checks"], ctx.dataModel) {
+        A2uiDataModel.evaluateValidationChecks(
+            checks = node.props["checks"],
+            value = JsonPrimitive(localText),
+            dataModel = ctx.dataModel,
+            scope = bindScope,
+        )
+    }
+
+    OutlinedTextField(
+        value = localText,
+        onValueChange = { updated ->
+            localText = updated
+            ctx.onUpdateData(bindPath, JsonPrimitive(updated))
+        },
+        label = if (label.isNotBlank()) ({ Text(label) }) else null,
+        placeholder = if (placeholder.isNotBlank()) ({ Text(placeholder) }) else null,
+        isError = errorMsg != null,
+        supportingText = errorMsg?.let { err -> { Text(err) } },
+        singleLine = !multiline,
+        minLines = if (multiline) 3 else 1,
+        maxLines = if (multiline) 6 else 1,
+        shape = AppShapes.InputField,
+        modifier = modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun A2uiCheckBoxRow(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    asSwitch: Boolean,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+    val label = A2uiDataModel.resolveString(node.props["label"], ctx.dataModel, bindScope)
+    val subtitle = A2uiDataModel.resolveString(node.props["subtitle"] ?: node.props["description"], ctx.dataModel, bindScope)
+    val bindPath = node.props.stringOrNull("bind")
+        ?: A2uiDataModel.extractBindingPath(node.props["value"], bindScope)
+        ?: "/toggle_${node.id}"
+    val checked = A2uiDataModel.resolveBoolean(
+        node.props["value"] ?: JsonObject(mapOf("path" to JsonPrimitive(bindPath))),
+        ctx.dataModel,
+        bindScope,
+    )
+
+    val rowRadius = concentricChildRadius(fallback = 16.dp)
+    val interaction = remember { MutableInteractionSource() }
+    val bg by animateColorAsState(
+        targetValue = if (checked) scheme.primary.copy(alpha = 0.12f) else scheme.surfaceContainerHigh,
+        label = "a2ui_check_bg",
+    )
+
+    Surface(
+        shape = RoundedCornerShape(rowRadius),
+        color = bg,
+        border = if (checked) lastChatSelectedBorder(scheme) else lastChatSoftBorder(scheme, alpha = 0.55f),
+        modifier = modifier
+            .fillMaxWidth()
+            .lastChatPressScale(interaction, pressedScale = 0.98f)
+            .clickable(interactionSource = interaction, indication = null) {
+                haptics.perform(HapticPattern.Pop)
+                ctx.onUpdateData(bindPath, JsonPrimitive(!checked))
+            },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (!asSwitch) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = { next ->
+                        haptics.perform(HapticPattern.Pop)
+                        ctx.onUpdateData(bindPath, JsonPrimitive(next))
+                    },
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = if (checked) scheme.primary else scheme.onSurface,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (asSwitch) {
+                HapticSwitch(
+                    checked = checked,
+                    onCheckedChange = { next -> ctx.onUpdateData(bindPath, JsonPrimitive(next)) },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun A2uiChoicePicker(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+    val label = A2uiDataModel.resolveString(node.props["label"], ctx.dataModel, bindScope)
+    val multiple = node.props.booleanOrNull("multiple")
+        ?: (node.props.stringOrNull("variant")?.lowercase() == "multipleSelection".lowercase())
+    val layout = node.props.stringOrNull("layout")?.lowercase() ?: "list"
+    val bindPath = node.props.stringOrNull("bind")
+        ?: A2uiDataModel.extractBindingPath(node.props["value"] ?: node.props["selections"], bindScope)
+        ?: "/choice_${node.id}"
+
+    val currentSelected = A2uiDataModel.resolveStringList(
+        node.props["value"] ?: node.props["selections"] ?: JsonObject(mapOf("path" to JsonPrimitive(bindPath))),
+        ctx.dataModel,
+        bindScope,
+    ).toSet()
+
+    val rawOptions = (node.props["options"] as? JsonArray).orEmpty()
+    val options = rawOptions.mapNotNull { el ->
+        when (el) {
+            is JsonPrimitive -> el.contentOrNull?.let { Triple(it, it, null as String?) }
+            is JsonObject -> {
+                val v = A2uiDataModel.resolveString(el["value"] ?: el["id"] ?: el["label"], ctx.dataModel, bindScope)
+                val l = A2uiDataModel.resolveString(el["label"] ?: el["value"], ctx.dataModel, bindScope)
+                val d = A2uiDataModel.resolveString(el["description"] ?: el["subtitle"], ctx.dataModel, bindScope).takeIf { it.isNotBlank() }
+                if (v.isNotBlank()) Triple(v, l.ifBlank { v }, d) else null
+            }
+            else -> null
+        }
+    }
+    if (options.isEmpty()) return
+
+    fun toggleOption(value: String) {
+        haptics.perform(HapticPattern.Pop)
+        if (multiple) {
+            val next = if (value in currentSelected) currentSelected - value else currentSelected + value
+            ctx.onUpdateData(bindPath, JsonArray(next.map { JsonPrimitive(it) }))
+        } else {
+            ctx.onUpdateData(bindPath, JsonPrimitive(value))
+        }
+    }
+
+    val rowRadius = concentricChildRadius(fallback = 16.dp)
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (label.isNotBlank()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = scheme.onSurfaceVariant,
+            )
+        }
+        if (layout == "chips") {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                options.forEach { (value, optLabel, _) ->
+                    val selected = value in currentSelected
+                    val interaction = remember { MutableInteractionSource() }
+                    Surface(
+                        shape = AppShapes.Chip,
+                        color = if (selected) scheme.primary.copy(alpha = 0.14f) else scheme.surfaceContainerHigh,
+                        border = if (selected) lastChatSelectedBorder(scheme) else lastChatSoftBorder(scheme, alpha = 0.55f),
+                        modifier = Modifier
+                            .lastChatPressScale(interaction, pressedScale = 0.95f)
+                            .clickable(interactionSource = interaction, indication = null) { toggleOption(value) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = scheme.primary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                            Text(
+                                text = optLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) scheme.primary else scheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // Matches LastChat's ComposerOptionRow design language!
+            options.forEach { (value, optLabel, desc) ->
+                val selected = value in currentSelected
+                val interaction = remember { MutableInteractionSource() }
+                Surface(
+                    shape = RoundedCornerShape(rowRadius),
+                    color = if (selected) scheme.primary.copy(alpha = 0.14f) else scheme.surfaceContainerHigh,
+                    border = if (selected) lastChatSelectedBorder(scheme) else lastChatSoftBorder(scheme, alpha = 0.6f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .lastChatPressScale(interaction, pressedScale = 0.97f)
+                        .clickable(interactionSource = interaction, indication = null) { toggleOption(value) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = optLabel,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                color = if (selected) scheme.primary else scheme.onSurface,
+                            )
+                            if (!desc.isNullOrBlank()) {
+                                Text(
+                                    text = desc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = scheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2uiSlider(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+    val label = A2uiDataModel.resolveString(node.props["label"], ctx.dataModel, bindScope)
+    val prefix = node.props.stringOrNull("prefix").orEmpty()
+    val unit = node.props.stringOrNull("unit").orEmpty()
+    val minVal = (node.props.doubleOrNull("min") ?: node.props.doubleOrNull("minValue") ?: 0.0).toFloat()
+    val maxVal = (node.props.doubleOrNull("max") ?: node.props.doubleOrNull("maxValue") ?: 100.0).toFloat()
+        .coerceAtLeast(minVal + 1f)
+    val step = node.props.doubleOrNull("step")?.toFloat()?.takeIf { it > 0f }
+
+    val bindPath = node.props.stringOrNull("bind")
+        ?: A2uiDataModel.extractBindingPath(node.props["value"], bindScope)
+        ?: "/slider_${node.id}"
+
+    val boundVal = A2uiDataModel.resolveDouble(
+        node.props["value"] ?: JsonObject(mapOf("path" to JsonPrimitive(bindPath))),
+        ctx.dataModel,
+        bindScope,
+    )?.toFloat()?.coerceIn(minVal, maxVal) ?: minVal
+
+    var lastTickBucket by remember(node.id) { mutableIntStateOf(boundVal.roundToInt()) }
+    val steps = if (step != null) {
+        (((maxVal - minVal) / step).roundToInt() - 1).coerceIn(0, 50)
+    } else 0
+
+    val formattedVal = buildString {
+        if (prefix.isNotBlank()) append(prefix)
+        if (step != null && step < 1f) append(String.format(Locale.US, "%.1f", boundVal))
+        else append(boundVal.roundToInt())
+        if (unit.isNotBlank()) {
+            if (!unit.startsWith("%")) append(" ")
+            append(unit)
+        }
+    }
+
+    val radius = concentricChildRadius(fallback = 16.dp)
+    Surface(
+        shape = RoundedCornerShape(radius),
+        color = scheme.surfaceContainerHigh,
+        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = label.ifBlank { "Value" },
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = scheme.onSurface,
+                )
+                Surface(
+                    shape = AppShapes.ButtonPill,
+                    color = scheme.primary.copy(alpha = 0.14f),
+                    border = lastChatSelectedBorder(scheme),
+                ) {
+                    Text(
+                        text = formattedVal,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = scheme.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                    )
+                }
+            }
+
+            Slider(
+                value = boundVal,
+                onValueChange = { raw ->
+                    val snapped = if (step != null) {
+                        val k = ((raw - minVal) / step).roundToInt()
+                        (minVal + k * step).coerceIn(minVal, maxVal)
+                    } else raw
+                    val bucket = if (step != null) {
+                        ((snapped - minVal) / step).roundToInt()
+                    } else {
+                        (((snapped - minVal) / (maxVal - minVal)) * 20f).roundToInt()
+                    }
+                    if (bucket != lastTickBucket) {
+                        haptics.perform(HapticPattern.Tick)
+                        lastTickBucket = bucket
+                    }
+                    val outNum: Number = if (step != null && step < 1f) snapped.toDouble() else snapped.roundToInt()
+                    ctx.onUpdateData(bindPath, JsonPrimitive(outNum))
+                },
+                valueRange = minVal..maxVal,
+                steps = steps,
+            )
+        }
+    }
+}
+
+@Composable
+private fun A2uiDateTimeInput(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+    val label = A2uiDataModel.resolveString(node.props["label"], ctx.dataModel, bindScope, fallback = "Select date")
+    val mode = node.props.stringOrNull("mode")?.lowercase() ?: "date"
+    val bindPath = node.props.stringOrNull("bind")
+        ?: A2uiDataModel.extractBindingPath(node.props["value"], bindScope)
+        ?: "/datetime_${node.id}"
+
+    val currentVal = A2uiDataModel.resolveString(
+        node.props["value"] ?: JsonObject(mapOf("path" to JsonPrimitive(bindPath))),
+        ctx.dataModel,
+        bindScope,
+    )
+
+    var showPicker by remember { mutableStateOf(false) }
+    val radius = concentricChildRadius(fallback = 16.dp)
+    val interaction = remember { MutableInteractionSource() }
+
+    Surface(
+        shape = RoundedCornerShape(radius),
+        color = scheme.surfaceContainerHigh,
+        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+        modifier = modifier
+            .fillMaxWidth()
+            .lastChatPressScale(interaction, pressedScale = 0.97f)
+            .clickable(interactionSource = interaction, indication = null) {
+                haptics.perform(HapticPattern.Pop)
+                showPicker = true
+            },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = if (mode == "time") Icons.Rounded.Schedule else Icons.Rounded.CalendarMonth,
+                contentDescription = null,
+                tint = scheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurfaceVariant,
+                )
+                Text(
+                    text = currentVal.ifBlank { if (mode == "time") "Tap to choose time" else "Tap to choose date" },
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = scheme.onSurface,
+                )
+            }
+        }
+    }
+
+    if (showPicker) {
+        if (mode == "time") {
+            val timeState = rememberTimePickerState()
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showPicker = false },
+                containerColor = lastChatDialogContainerColor(),
+                shape = AppShapes.Dialog,
+                title = { Text(label) },
+                text = { TimePicker(state = timeState) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        haptics.perform(HapticPattern.Pop)
+                        val formatted = String.format(Locale.US, "%02d:%02d", timeState.hour, timeState.minute)
+                        ctx.onUpdateData(bindPath, JsonPrimitive(formatted))
+                        showPicker = false
+                    }) { Text("OK") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showPicker = false }) { Text("Cancel") }
+                },
+            )
+        } else {
+            val dateState = rememberDatePickerState()
+            DatePickerDialog(
+                onDismissRequest = { showPicker = false },
+                shape = AppShapes.Dialog,
+                confirmButton = {
+                    TextButton(onClick = {
+                        haptics.perform(HapticPattern.Pop)
+                        dateState.selectedDateMillis?.let { millis ->
+                            val formatted = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(millis))
+                            ctx.onUpdateData(bindPath, JsonPrimitive(formatted))
+                        }
+                        showPicker = false
+                    }) { Text("OK") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showPicker = false }) { Text("Cancel") }
+                },
+            ) {
+                DatePicker(state = dateState)
+            }
+        }
+    }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// TIER 2 — LASTCHAT EXPRESSIVE CATALOG
+// ═════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun A2uiBentoGrid(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    depth: Int,
+    visited: Set<String>,
+    modifier: Modifier,
+) {
+    val columns = (node.props.intOrNull("columns") ?: 2).coerceIn(1, 3)
+    val gap = (node.props.intOrNull("gap") ?: 8).coerceIn(4, 20).dp
+
+    // Group children into rows respecting optional `span` prop (e.g. span = 2 for hero tiles)
+    val rows = remember(node.children, ctx.surface.components, columns) {
+        val out = mutableListOf<List<Pair<String, Int>>>()
+        var current = mutableListOf<Pair<String, Int>>()
+        var used = 0
+        node.children.forEach { childId ->
+            val span = (ctx.surface.components[childId]?.props?.intOrNull("span") ?: 1).coerceIn(1, columns)
+            if (used + span > columns && current.isNotEmpty()) {
+                out += current
+                current = mutableListOf()
+                used = 0
+            }
+            current += (childId to span)
+            used += span
+            if (used >= columns) {
+                out += current
+                current = mutableListOf()
+                used = 0
+            }
+        }
+        if (current.isNotEmpty()) out += current
+        out
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(gap),
+    ) {
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                rowItems.forEach { (childId, span) ->
+                    Box(modifier = Modifier.weight(span.toFloat()).fillMaxHeight()) {
+                        A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited, modifier = Modifier.fillMaxHeight())
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Mirrors `:ui-core`'s `LastChatStatCard` with expressive typography, tinted `AppShapes.Chip`
+ * icon badge, trend delta pill, and optional inline sparkline.
+ */
+@Composable
+private fun A2uiMetricCard(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val label = A2uiDataModel.resolveString(node.props["label"] ?: node.props["title"], ctx.dataModel, bindScope)
+    val value = A2uiDataModel.resolveString(node.props["value"], ctx.dataModel, bindScope)
+    val subtitle = A2uiDataModel.resolveString(node.props["subtitle"], ctx.dataModel, bindScope)
+    val delta = A2uiDataModel.resolveString(node.props["delta"] ?: node.props["trend"], ctx.dataModel, bindScope)
+    val deltaTone = node.props.stringOrNull("deltaTone") ?: when {
+        delta.startsWith("+") -> "positive"
+        delta.startsWith("-") -> "negative"
+        else -> "neutral"
+    }
+    val iconName = node.props.stringOrNull("icon")
+    val tone = node.props.stringOrNull("tone")
+    val toneColors = rememberA2uiToneColors(tone ?: "primary")
+    val deltaColors = rememberA2uiToneColors(deltaTone)
+    val sparkline = (node.props["sparkline"] as? JsonArray)?.mapNotNull {
+        (it as? JsonPrimitive)?.doubleOrNull
+    }.orEmpty()
+    val action = node.props["action"]
+
+    val cardRadius = concentricChildRadius(fallback = 16.dp)
+    val interaction = remember { MutableInteractionSource() }
+
+    Surface(
+        shape = RoundedCornerShape(cardRadius),
+        color = if (tone != null) toneColors.container else scheme.surfaceContainerHigh,
+        border = if (tone != null) BorderStroke(1.dp, toneColors.border) else lastChatSoftBorder(scheme, alpha = 0.55f),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (action != null) {
+                    Modifier
+                        .lastChatPressScale(interaction, pressedScale = 0.96f)
+                        .clickable(interactionSource = interaction, indication = null) {
+                            ctx.onAction(action, bindScope)
+                        }
+                } else Modifier
+            ),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!iconName.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(AppShapes.Chip)
+                            .background(toneColors.accent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = resolveA2uiIcon(iconName),
+                            contentDescription = null,
+                            tint = toneColors.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                if (delta.isNotBlank()) {
+                    Surface(
+                        shape = AppShapes.ButtonPill,
+                        color = deltaColors.container,
+                    ) {
+                        Text(
+                            text = delta,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = deltaColors.content,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!iconName.isNullOrBlank() && label.isNotBlank()) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (sparkline.size >= 2) {
+                A2uiSparklineCanvas(
+                    values = sparkline,
+                    color = toneColors.accent,
+                    modifier = Modifier.fillMaxWidth().height(28.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2uiChartNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val chartType = A2uiDataModel.resolveString(
+        node.props["chartType"] ?: node.props["chart_type"],
+        ctx.dataModel,
+        bindScope,
+        fallback = "bar",
+    )
+    val title = A2uiDataModel.resolveString(node.props["title"], ctx.dataModel, bindScope).takeIf { it.isNotBlank() }
+    val subtitle = A2uiDataModel.resolveString(node.props["subtitle"], ctx.dataModel, bindScope).takeIf { it.isNotBlank() }
+    val prefix = node.props.stringOrNull("prefix").orEmpty()
+    val unit = node.props.stringOrNull("unit").orEmpty()
+    val heightDp = (node.props.intOrNull("height") ?: 184).coerceIn(110, 320).dp
+
+    val labels = A2uiDataModel.resolveStringList(node.props["labels"], ctx.dataModel, bindScope)
+
+    val rawData = A2uiDataModel.resolveElement(node.props["data"], ctx.dataModel, bindScope) as? JsonArray
+    val data = rawData.orEmpty().mapNotNull { el ->
+        val obj = el as? JsonObject ?: return@mapNotNull null
+        val lbl = A2uiDataModel.resolveString(obj["label"] ?: obj["name"] ?: obj["x"], ctx.dataModel, bindScope)
+        val v = A2uiDataModel.resolveDouble(obj["value"] ?: obj["y"], ctx.dataModel, bindScope) ?: return@mapNotNull null
+        val colorName = obj.stringOrNull("color")
+        A2uiChartDatum(label = lbl, value = v, colorName = colorName)
+    }
+
+    val rawSeries = A2uiDataModel.resolveElement(node.props["series"], ctx.dataModel, bindScope) as? JsonArray
+    val series = rawSeries.orEmpty().mapNotNull { el ->
+        val obj = el as? JsonObject ?: return@mapNotNull null
+        val name = A2uiDataModel.resolveString(obj["name"] ?: obj["label"], ctx.dataModel, bindScope)
+        val vals = (A2uiDataModel.resolveElement(obj["values"] ?: obj["data"], ctx.dataModel, bindScope) as? JsonArray)
+            .orEmpty()
+            .mapNotNull { vEl -> A2uiDataModel.resolveDouble(vEl, ctx.dataModel, bindScope) }
+        if (vals.isEmpty()) return@mapNotNull null
+        A2uiChartSeries(name = name, values = vals, colorName = obj.stringOrNull("color"))
+    }
+
+    A2uiChartView(
+        chartType = chartType,
+        title = title,
+        subtitle = subtitle,
+        prefix = prefix,
+        unit = unit,
+        labels = labels,
+        data = data,
+        series = series,
+        height = heightDp,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun A2uiProgressRingNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val value = A2uiDataModel.resolveDouble(node.props["value"], ctx.dataModel, bindScope) ?: 0.0
+    val maxVal = A2uiDataModel.resolveDouble(node.props["max"] ?: node.props["maxValue"], ctx.dataModel, bindScope) ?: 100.0
+    val label = A2uiDataModel.resolveString(node.props["label"] ?: node.props["title"], ctx.dataModel, bindScope).takeIf { it.isNotBlank() }
+    val centerText = A2uiDataModel.resolveString(node.props["centerText"], ctx.dataModel, bindScope).takeIf { it.isNotBlank() }
+    val subtitle = A2uiDataModel.resolveString(node.props["subtitle"], ctx.dataModel, bindScope).takeIf { it.isNotBlank() }
+    val tone = node.props.stringOrNull("tone")
+    val semiCircle = node.props.booleanOrNull("semiCircle") ?: false
+
+    A2uiProgressRingView(
+        value = value,
+        maxValue = maxVal,
+        label = label,
+        centerText = centerText,
+        subtitle = subtitle,
+        tone = tone,
+        semiCircle = semiCircle,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun A2uiProgressBarNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val value = A2uiDataModel.resolveDouble(node.props["value"], ctx.dataModel, bindScope) ?: 0.0
+    val maxVal = (A2uiDataModel.resolveDouble(node.props["max"], ctx.dataModel, bindScope) ?: 100.0).coerceAtLeast(0.001)
+    val fraction = (value / maxVal).toFloat().coerceIn(0f, 1f)
+    val label = A2uiDataModel.resolveString(node.props["label"], ctx.dataModel, bindScope)
+    val valueLabel = A2uiDataModel.resolveString(node.props["valueLabel"], ctx.dataModel, bindScope)
+        .ifBlank { "${(fraction * 100f).roundToInt()}%" }
+    val toneColors = rememberA2uiToneColors(node.props.stringOrNull("tone") ?: "primary")
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (label.isNotBlank() || valueLabel.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurface,
+                )
+                Text(
+                    text = valueLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = toneColors.accent,
+                )
+            }
+        }
+        LinearProgressIndicator(
+            progress = { fraction },
+            color = toneColors.accent,
+            trackColor = scheme.surfaceContainerHighest,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(AppShapes.ButtonPill),
+        )
+    }
+}
+
+@Composable
+private fun A2uiTimelineNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val items = (A2uiDataModel.resolveElement(node.props["items"], ctx.dataModel, bindScope) as? JsonArray)
+        .orEmpty()
+        .mapNotNull { it as? JsonObject }
+    if (items.isEmpty()) return
+
+    val cardRadius = concentricChildRadius(fallback = 16.dp)
+    Surface(
+        shape = RoundedCornerShape(cardRadius),
+        color = scheme.surfaceContainerHigh,
+        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            items.forEachIndexed { idx, item ->
+                val title = A2uiDataModel.resolveString(item["title"], ctx.dataModel, bindScope)
+                val subtitle = A2uiDataModel.resolveString(item["subtitle"] ?: item["description"], ctx.dataModel, bindScope)
+                val time = A2uiDataModel.resolveString(item["time"] ?: item["date"], ctx.dataModel, bindScope)
+                val status = item.stringOrNull("status")?.lowercase() ?: "active"
+                val tone = when (status) {
+                    "done", "completed", "success" -> "success"
+                    "warning", "delayed" -> "warning"
+                    "error", "failed" -> "error"
+                    "upcoming", "pending" -> "muted"
+                    else -> "primary"
+                }
+                val toneColors = rememberA2uiToneColors(tone)
+                val isLast = idx == items.lastIndex
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.width(20.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 3.dp)
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(toneColors.accent.copy(alpha = 0.22f))
+                                .padding(3.dp)
+                                .clip(CircleShape)
+                                .background(toneColors.accent)
+                        )
+                        if (!isLast) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.dp)
+                                    .weight(1f)
+                                    .padding(vertical = 3.dp)
+                                    .background(scheme.outlineVariant.copy(alpha = 0.6f))
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(bottom = if (isLast) 0.dp else 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = scheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (time.isNotBlank()) {
+                                Text(
+                                    text = time,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (subtitle.isNotBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2uiBadgeNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val label = A2uiDataModel.resolveString(node.props["label"] ?: node.props["text"], ctx.dataModel, bindScope)
+    if (label.isBlank()) return
+    val toneColors = rememberA2uiToneColors(node.props.stringOrNull("tone") ?: "primary")
+    val iconName = node.props.stringOrNull("icon")
+
+    Surface(
+        shape = AppShapes.ButtonPill,
+        color = toneColors.container,
+        border = BorderStroke(1.dp, toneColors.border),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (!iconName.isNullOrBlank()) {
+                Icon(
+                    imageVector = resolveA2uiIcon(iconName),
+                    contentDescription = null,
+                    tint = toneColors.content,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = toneColors.content,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun A2uiChipGroupNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+    val bindPath = node.props.stringOrNull("bind") ?: A2uiDataModel.extractBindingPath(node.props["value"], bindScope)
+    val multiple = node.props.booleanOrNull("multiple") ?: false
+    val selectedValues = if (bindPath != null) {
+        A2uiDataModel.resolveStringList(
+            node.props["value"] ?: JsonObject(mapOf("path" to JsonPrimitive(bindPath))),
+            ctx.dataModel,
+            bindScope,
+        ).toSet()
+    } else emptySet()
+
+    val rawOptions = (node.props["options"] as? JsonArray) ?: (node.props["chips"] as? JsonArray) ?: return
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        rawOptions.forEach { el ->
+            val obj = el as? JsonObject
+            val value = obj?.let { A2uiDataModel.resolveString(it["value"] ?: it["label"], ctx.dataModel, bindScope) }
+                ?: (el as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val label = obj?.let { A2uiDataModel.resolveString(it["label"] ?: it["value"], ctx.dataModel, bindScope) }
+                ?: value
+            val iconName = obj?.stringOrNull("icon")
+            val selected = value in selectedValues
+            val interaction = remember { MutableInteractionSource() }
+
+            Surface(
+                shape = AppShapes.Chip,
+                color = if (selected) scheme.primary.copy(alpha = 0.14f) else scheme.surfaceContainerHigh,
+                border = if (selected) lastChatSelectedBorder(scheme) else lastChatSoftBorder(scheme, alpha = 0.55f),
+                modifier = Modifier
+                    .lastChatPressScale(interaction, pressedScale = 0.95f)
+                    .clickable(enabled = bindPath != null, interactionSource = interaction, indication = null) {
+                        if (bindPath != null) {
+                            haptics.perform(HapticPattern.Pop)
+                            if (multiple) {
+                                val next = if (selected) selectedValues - value else selectedValues + value
+                                ctx.onUpdateData(bindPath, JsonArray(next.map { JsonPrimitive(it) }))
+                            } else {
+                                ctx.onUpdateData(bindPath, JsonPrimitive(value))
+                            }
+                        }
+                    },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!iconName.isNullOrBlank()) {
+                        Icon(
+                            imageVector = resolveA2uiIcon(iconName),
+                            contentDescription = null,
+                            tint = if (selected) scheme.primary else scheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (selected) scheme.primary else scheme.onSurface,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2uiAccordionNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    depth: Int,
+    visited: Set<String>,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+    val items = (node.props["items"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+    if (items.isEmpty()) return
+
+    val rowRadius = concentricChildRadius(fallback = 16.dp)
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        items.forEachIndexed { idx, item ->
+            val title = A2uiDataModel.resolveString(item["title"], ctx.dataModel, bindScope)
+            val subtitle = A2uiDataModel.resolveString(item["subtitle"], ctx.dataModel, bindScope)
+            val contentText = A2uiDataModel.resolveString(item["content"] ?: item["body"], ctx.dataModel, bindScope)
+            val childId = item.stringOrNull("child")
+            val iconName = item.stringOrNull("icon")
+            var expanded by remember(node.id, idx) { mutableStateOf(item.booleanOrNull("expanded") ?: (idx == 0 && items.size == 1)) }
+            val chevronAngle by animateFloatAsState(
+                targetValue = if (expanded) 180f else 0f,
+                animationSpec = spring(dampingRatio = 1f, stiffness = 360f),
+                label = "a2ui_accordion_chevron",
+            )
+            val interaction = remember { MutableInteractionSource() }
+
+            Surface(
+                shape = RoundedCornerShape(rowRadius),
+                color = if (expanded) scheme.surfaceContainerHigh else scheme.surfaceContainer,
+                border = lastChatSoftBorder(scheme, alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .lastChatPressScale(interaction, pressedScale = 0.985f)
+                            .clickable(interactionSource = interaction, indication = null) {
+                                haptics.perform(HapticPattern.Pop)
+                                expanded = !expanded
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (!iconName.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.primary.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = resolveA2uiIcon(iconName),
+                                    contentDescription = null,
+                                    tint = scheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = scheme.onSurface,
+                            )
+                            if (subtitle.isNotBlank()) {
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp).rotate(chevronAngle),
+                        )
+                    }
+
+                    ExpandableContent(visible = expanded) {
+                        CompositionLocalProvider(
+                            LocalOpticalFrame provides opticalChildFrame(rowRadius, 12.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (contentText.isNotBlank()) {
+                                    Text(
+                                        text = contentText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = scheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (!childId.isNullOrBlank()) {
+                                    A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2uiDataTableNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+    val colsRaw = (node.props["columns"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+    val rowsRaw = (A2uiDataModel.resolveElement(node.props["rows"], ctx.dataModel, bindScope) as? JsonArray)
+        .orEmpty()
+        .mapNotNull { it as? JsonObject }
+    if (colsRaw.isEmpty() || rowsRaw.isEmpty()) return
+
+    var sortKey by remember(node.id) { mutableStateOf<String?>(null) }
+    var sortAsc by remember(node.id) { mutableStateOf(true) }
+
+    val sortedRows = remember(rowsRaw, sortKey, sortAsc) {
+        val key = sortKey ?: return@remember rowsRaw
+        rowsRaw.sortedWith { a, b ->
+            val av = (a[key] as? JsonPrimitive)?.doubleOrNull
+            val bv = (b[key] as? JsonPrimitive)?.doubleOrNull
+            val cmp = if (av != null && bv != null) {
+                av.compareTo(bv)
+            } else {
+                (a[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    .compareTo((b[key] as? JsonPrimitive)?.contentOrNull.orEmpty(), ignoreCase = true)
+            }
+            if (sortAsc) cmp else -cmp
+        }
+    }
+
+    val radius = concentricChildRadius(fallback = 16.dp)
+    Surface(
+        shape = RoundedCornerShape(radius),
+        color = scheme.surfaceContainerHigh,
+        border = lastChatSoftBorder(scheme, alpha = 0.6f),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            // Header row (matches LastChat DataTable.kt surfaceContainerHighest)
+            Row(
+                modifier = Modifier
+                    .background(scheme.surfaceContainerHighest)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                colsRaw.forEach { col ->
+                    val key = col.stringOrNull("key") ?: return@forEach
+                    val label = col.stringOrNull("label") ?: key
+                    val alignRight = col.stringOrNull("align")?.lowercase() == "right"
+                    val isSorted = sortKey == key
+                    Text(
+                        text = if (isSorted) "$label ${if (sortAsc) "↑" else "↓"}" else label,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isSorted) scheme.primary else scheme.onSurface,
+                        textAlign = if (alignRight) TextAlign.End else TextAlign.Start,
+                        modifier = Modifier
+                            .widthIn(min = 84.dp, max = 160.dp)
+                            .clickable {
+                                haptics.perform(HapticPattern.Tick)
+                                if (sortKey == key) sortAsc = !sortAsc
+                                else {
+                                    sortKey = key
+                                    sortAsc = true
+                                }
+                            },
+                    )
+                }
+            }
+
+            sortedRows.forEachIndexed { rIdx, row ->
+                HorizontalDivider(thickness = 0.5.dp, color = scheme.outlineVariant.copy(alpha = 0.6f))
+                Row(
+                    modifier = Modifier
+                        .background(if (rIdx % 2 == 1) scheme.surfaceContainerLow.copy(alpha = 0.45f) else Color.Transparent)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    colsRaw.forEach { col ->
+                        val key = col.stringOrNull("key") ?: return@forEach
+                        val alignRight = col.stringOrNull("align")?.lowercase() == "right"
+                        val cellText = A2uiDataModel.resolveString(row[key], ctx.dataModel, bindScope)
+                        Text(
+                            text = cellText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurface,
+                            textAlign = if (alignRight) TextAlign.End else TextAlign.Start,
+                            modifier = Modifier.widthIn(min = 84.dp, max = 160.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2uiMarkdownNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val content = A2uiDataModel.resolveString(
+        node.props["content"] ?: node.props["text"],
+        ctx.dataModel,
+        bindScope,
+    )
+    if (content.isBlank()) return
+    MarkdownBlock(
+        content = content,
+        workspaceId = ctx.workspaceId,
+        paragraphSpacing = 8.dp,
+        modifier = modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun A2uiCodeBlockNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val code = A2uiDataModel.resolveString(node.props["code"] ?: node.props["text"], ctx.dataModel, bindScope)
+    val language = node.props.stringOrNull("language") ?: "text"
+    if (code.isBlank()) return
+    HighlightCodeBlock(
+        code = code,
+        language = language,
+        completeCodeBlock = true,
+        modifier = modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun A2uiCarouselNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    depth: Int,
+    visited: Set<String>,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    if (node.children.isEmpty()) return
+    val pagerState = rememberPagerState(pageCount = { node.children.size })
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            pageSpacing = 10.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) { page ->
+            A2uiNodeRenderer(node.children[page], ctx, bindScope, depth + 1, visited)
+        }
+        if (node.children.size > 1) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                repeat(node.children.size) { idx ->
+                    val active = idx == pagerState.currentPage
+                    Box(
+                        modifier = Modifier
+                            .height(6.dp)
+                            .width(if (active) 18.dp else 6.dp)
+                            .clip(AppShapes.ButtonPill)
+                            .background(if (active) scheme.primary else scheme.outlineVariant)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2uiCalloutNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val title = A2uiDataModel.resolveString(node.props["title"], ctx.dataModel, bindScope)
+    val body = A2uiDataModel.resolveString(node.props["body"] ?: node.props["text"], ctx.dataModel, bindScope)
+    val tone = node.props.stringOrNull("tone") ?: "info"
+    val toneColors = rememberA2uiToneColors(tone)
+    val iconName = node.props.stringOrNull("icon") ?: when (tone.lowercase()) {
+        "tip" -> "lightbulb"
+        "success" -> "check_circle"
+        "warning" -> "warning"
+        "error" -> "error"
+        else -> "info"
+    }
+    val action = node.props["action"]
+    val radius = concentricChildRadius(fallback = 16.dp)
+    val interaction = remember { MutableInteractionSource() }
+
+    Surface(
+        shape = RoundedCornerShape(radius),
+        color = toneColors.container,
+        border = BorderStroke(1.dp, toneColors.border),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (action != null) {
+                    Modifier
+                        .lastChatPressScale(interaction, pressedScale = 0.97f)
+                        .clickable(interactionSource = interaction, indication = null) {
+                            ctx.onAction(action, bindScope)
+                        }
+                } else Modifier
+            ),
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(
+                imageVector = resolveA2uiIcon(iconName),
+                contentDescription = null,
+                tint = toneColors.accent,
+                modifier = Modifier.padding(top = 1.dp).size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (title.isNotBlank()) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = toneColors.content,
+                    )
+                }
+                if (body.isNotBlank()) {
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = toneColors.content.copy(alpha = 0.88f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2uiSegmentedToggleNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+    val bindPath = node.props.stringOrNull("bind")
+        ?: A2uiDataModel.extractBindingPath(node.props["value"], bindScope)
+        ?: "/segment_${node.id}"
+    val currentVal = A2uiDataModel.resolveString(
+        node.props["value"] ?: JsonObject(mapOf("path" to JsonPrimitive(bindPath))),
+        ctx.dataModel,
+        bindScope,
+    )
+    val options = (node.props["options"] as? JsonArray).orEmpty().mapNotNull { el ->
+        when (el) {
+            is JsonPrimitive -> el.contentOrNull?.let { Triple(it, it, null as String?) }
+            is JsonObject -> {
+                val v = A2uiDataModel.resolveString(el["value"] ?: el["label"], ctx.dataModel, bindScope)
+                val l = A2uiDataModel.resolveString(el["label"] ?: el["value"], ctx.dataModel, bindScope)
+                if (v.isNotBlank()) Triple(v, l.ifBlank { v }, el.stringOrNull("icon")) else null
+            }
+            else -> null
+        }
+    }
+    if (options.isEmpty()) return
+    val activeValue = currentVal.ifBlank { options.first().first }
+
+    Surface(
+        shape = AppShapes.ButtonPill,
+        color = scheme.surfaceContainerHigh,
+        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            options.forEach { (value, label, iconName) ->
+                val selected = value == activeValue
+                val bg by animateColorAsState(
+                    targetValue = if (selected) scheme.primary else Color.Transparent,
+                    label = "a2ui_seg_bg",
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,
+                    label = "a2ui_seg_fg",
+                )
+                val interaction = remember { MutableInteractionSource() }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .lastChatPressScale(interaction, pressedScale = 0.95f)
+                        .clip(AppShapes.ButtonPill)
+                        .background(bg)
+                        .clickable(interactionSource = interaction, indication = null) {
+                            if (!selected) {
+                                haptics.perform(HapticPattern.Selection)
+                                ctx.onUpdateData(bindPath, JsonPrimitive(value))
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (!iconName.isNullOrBlank()) {
+                            Icon(
+                                imageVector = resolveA2uiIcon(iconName),
+                                contentDescription = null,
+                                tint = fg,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = fg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2uiRatingNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val extend = LocalExtendColors.current
+    val haptics = rememberPremiumHaptics()
+    val label = A2uiDataModel.resolveString(node.props["label"], ctx.dataModel, bindScope)
+    val maxStars = (node.props.intOrNull("max") ?: 5).coerceIn(3, 10)
+    val bindPath = node.props.stringOrNull("bind")
+        ?: A2uiDataModel.extractBindingPath(node.props["value"], bindScope)
+        ?: "/rating_${node.id}"
+    val current = A2uiDataModel.resolveInt(
+        node.props["value"] ?: JsonObject(mapOf("path" to JsonPrimitive(bindPath))),
+        ctx.dataModel,
+        bindScope,
+    ) ?: 0
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        if (label.isNotBlank()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = scheme.onSurface,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (i in 1..maxStars) {
+                val filled = i <= current
+                val interaction = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .lastChatBouncyPressScale(interaction, pressedScale = 0.82f)
+                        .clip(CircleShape)
+                        .clickable(interactionSource = interaction, indication = null) {
+                            haptics.perform(HapticPattern.Tick)
+                            ctx.onUpdateData(bindPath, JsonPrimitive(i))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (filled) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                        contentDescription = "$i",
+                        tint = if (filled) extend.orange6 else scheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun A2uiStepperNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+    val label = A2uiDataModel.resolveString(node.props["label"], ctx.dataModel, bindScope, fallback = "Count")
+    val unit = node.props.stringOrNull("unit").orEmpty()
+    val minVal = node.props.doubleOrNull("min") ?: 0.0
+    val maxVal = node.props.doubleOrNull("max") ?: 100.0
+    val step = (node.props.doubleOrNull("step") ?: 1.0).coerceAtLeast(0.1)
+    val bindPath = node.props.stringOrNull("bind")
+        ?: A2uiDataModel.extractBindingPath(node.props["value"], bindScope)
+        ?: "/stepper_${node.id}"
+
+    val current = A2uiDataModel.resolveDouble(
+        node.props["value"] ?: JsonObject(mapOf("path" to JsonPrimitive(bindPath))),
+        ctx.dataModel,
+        bindScope,
+    ) ?: minVal
+
+    val formatted = buildString {
+        if (step % 1.0 == 0.0 && current % 1.0 == 0.0) append(current.toLong())
+        else append(String.format(Locale.US, "%.1f", current))
+        if (unit.isNotBlank()) append(" $unit")
+    }
+
+    val radius = concentricChildRadius(fallback = 16.dp)
+    val minusInt = remember { MutableInteractionSource() }
+    val plusInt = remember { MutableInteractionSource() }
+
+    Surface(
+        shape = RoundedCornerShape(radius),
+        color = scheme.surfaceContainerHigh,
+        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = scheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .lastChatBouncyPressScale(minusInt, pressedScale = 0.85f)
+                        .clip(CircleShape)
+                        .background(scheme.surfaceContainerHighest)
+                        .clickable(enabled = current - step >= minVal - 0.0001, interactionSource = minusInt, indication = null) {
+                            haptics.perform(HapticPattern.Tick)
+                            val next = (current - step).coerceIn(minVal, maxVal)
+                            ctx.onUpdateData(bindPath, JsonPrimitive(if (step % 1.0 == 0.0) next.roundToInt() else next))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Remove, contentDescription = "Decrease", tint = scheme.onSurface, modifier = Modifier.size(18.dp))
+                }
+                Text(
+                    text = formatted,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = scheme.primary,
+                    modifier = Modifier.widthIn(min = 36.dp),
+                    textAlign = TextAlign.Center,
+                )
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .lastChatBouncyPressScale(plusInt, pressedScale = 0.85f)
+                        .clip(CircleShape)
+                        .background(scheme.primaryContainer)
+                        .clickable(enabled = current + step <= maxVal + 0.0001, interactionSource = plusInt, indication = null) {
+                            haptics.perform(HapticPattern.Tick)
+                            val next = (current + step).coerceIn(minVal, maxVal)
+                            ctx.onUpdateData(bindPath, JsonPrimitive(if (step % 1.0 == 0.0) next.roundToInt() else next))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Increase", tint = scheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// TIER 3 — SANDBOXED WEBCANVAS & MCP APPS
+// ═════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun A2uiWebCanvasNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    isMcpApp: Boolean,
+    modifier: Modifier,
+) {
+    val html = A2uiDataModel.resolveString(node.props["html"], ctx.dataModel, bindScope)
+    if (html.isBlank()) return
+    val title = A2uiDataModel.resolveString(node.props["title"], ctx.dataModel, bindScope).takeIf { it.isNotBlank() }
+    val height = node.props.intOrNull("height")
+    val serverId = node.props.stringOrNull("serverId") ?: when (val s = ctx.surface.source) {
+        is A2uiSurfaceSource.McpApp -> s.serverId
+        is A2uiSurfaceSource.McpA2ui -> s.serverId
+        else -> null
+    }
+
+    A2uiSandboxedWebCanvas(
+        rawHtml = html,
+        title = title,
+        isMcpApp = isMcpApp,
+        mcpServerId = serverId,
+        initialData = node.props["initialToolResult"] ?: ctx.dataModel,
+        requestedHeightDp = height,
+        onAction = ctx.onWebAction,
+        onStateChange = ctx.onUpdateData,
+        onMcpToolCall = ctx.onMcpToolCall,
+        onCopy = ctx.onCopy,
+        onToast = ctx.onToast,
+        modifier = modifier,
+    )
+}

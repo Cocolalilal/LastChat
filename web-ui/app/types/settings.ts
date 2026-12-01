@@ -115,6 +115,7 @@ export interface AssistantProfile {
   enableHistorySummarization?: boolean;
   autoRegenerateSummary?: boolean;
   maxHistoryMessages?: number | null;
+  enableGenerativeUi?: boolean;
   [key: string]: unknown;
 }
 

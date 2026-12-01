@@ -216,6 +216,10 @@
     <string name="assistant_profile_appearance">Appearance</string>
 
     <!-- Assistant tools -->
+    <string name="assistant_tools_generative_ui_group">Generative UI</string>
+    <string name="assistant_tools_generative_ui_title">Interactive Generative UI</string>
+    <string name="assistant_tools_generative_ui_desc">Let this character render native LastChat cards, charts, interactive controls, MCP UIs, and custom visual canvases inline</string>
+    <string name="activity_timeline_tool_render_ui">Generative UI</string>
     <string name="assistant_tools_search_group">Search</string>
     <string name="assistant_tools_search_provider">Search Provider</string>
     <string name="assistant_tools_prefer_builtin">Prefer Built-in Search</string>

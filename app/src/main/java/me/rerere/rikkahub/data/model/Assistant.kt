@@ -89,6 +89,7 @@ data class Assistant(
     val mcpServers: Set<Uuid> = emptySet(),
     @Serializable(with = LocalToolOptionListSerializer::class)
     val localTools: List<LocalToolOption> = emptyList(),
+    val enableGenerativeUi: Boolean = false,
     val background: String? = null,
     val backgroundDim: Float = 0.6f,
     val useAssistantMaterialYouColors: Boolean = false,

@@ -1722,6 +1722,11 @@ private fun ChatPageContent(
                                         inputState.editingMessage = it.id
                                         inputState.setContents(it.parts)
                                     },
+                                    onGenerativeUiAction = { actionText ->
+                                        vm.handleMessageSend(
+                                            listOf(me.rerere.ai.ui.UIMessagePart.Text(actionText))
+                                        )
+                                    },
                                     onDelete = { message ->
                                         scope.launch {
                                             val backup = frameConversation

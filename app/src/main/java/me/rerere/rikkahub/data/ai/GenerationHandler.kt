@@ -293,7 +293,9 @@ internal fun selectSmartTools(
         val score = when {
             tool.name in recentlyUsedNames -> 10_000
             tool.name == "look_at_screen" -> 8_000
-            tool.name == SKILL_MANAGEMENT_TOOL_NAME || tool.name == "ask_user" -> 2_000
+            tool.name == SKILL_MANAGEMENT_TOOL_NAME ||
+                tool.name == "ask_user" ||
+                tool.name == me.rerere.rikkahub.data.ai.a2ui.RENDER_UI_TOOL_NAME -> 2_000
             else -> semanticHits * 100 - index
         }
         RankedTool(
@@ -843,7 +845,8 @@ class GenerationHandler(
         model: Model,
     ): List<UIMessage> {
         val supportsVision = model.inputModalities.contains(Modality.IMAGE)
-        val sanitizedResults = extractInjectedImagePayloads(results, supportsVision = supportsVision)
+        val withA2uiMetadata = me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurfacePayloads(results)
+        val sanitizedResults = extractInjectedImagePayloads(withA2uiMetadata, supportsVision = supportsVision)
         return messages + UIMessage(
             role = MessageRole.TOOL,
             parts = sanitizedResults

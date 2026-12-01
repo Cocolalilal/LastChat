@@ -448,6 +448,7 @@ data class WebAssistantDto(
     val contextRecentTurns: Int? = null,
     val contextSummaryInstructions: String = "",
     val maxHistoryMessages: Int? = null,
+    val enableGenerativeUi: Boolean = false,
 )
 
 @Serializable
@@ -875,6 +876,7 @@ internal fun Assistant.toWebAssistantDto(
         contextRecentTurns = contextRecentTurns,
         contextSummaryInstructions = contextSummaryInstructions,
         maxHistoryMessages = maxHistoryMessages,
+        enableGenerativeUi = enableGenerativeUi,
     )
 }
 
@@ -1132,7 +1134,7 @@ private fun List<UIMessagePart>.toWebMessageParts(context: Context): List<WebMes
                     } else {
                         part.approvalState.toDto()
                     },
-                    metadata = (part.metadata ?: results.firstOrNull()?.metadata).stripFileId(),
+                    metadata = mergeWebToolMetadata(part.metadata, results.firstOrNull()?.metadata).stripFileId(),
                 )
             }
 
@@ -1155,6 +1157,15 @@ private fun List<UIMessagePart>.toWebMessageParts(context: Context): List<WebMes
             UIMessagePart.Search -> null
         }
     }
+}
+
+private fun mergeWebToolMetadata(
+    callMeta: kotlinx.serialization.json.JsonObject?,
+    resultMeta: kotlinx.serialization.json.JsonObject?,
+): kotlinx.serialization.json.JsonObject? {
+    if (callMeta == null) return resultMeta
+    if (resultMeta == null) return callMeta
+    return kotlinx.serialization.json.JsonObject(callMeta + resultMeta)
 }
 
 private fun UIMessage.finishedAtString(): String? {

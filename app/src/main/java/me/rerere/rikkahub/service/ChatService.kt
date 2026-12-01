@@ -2029,6 +2029,10 @@ class ChatService(
                 )
             }
 
+            if (assistant.enableGenerativeUi) {
+                add(me.rerere.rikkahub.data.ai.a2ui.createGenerativeUiTool())
+            }
+
             mcpManager.getAvailableTools(assistant).forEach { (serverId, tool) ->
                 add(
                     Tool(
@@ -2039,8 +2043,19 @@ class ChatService(
                             val contextAwareCharacterLimit = (
                                 (model.contextCapacityTokens?.toLong() ?: 16_000L) * 2L
                                 ).coerceIn(2_000L, 32_000L).toInt()
-                            mcpManager.callTool(serverId, tool.name, it.jsonObject)
-                                .truncateLargeJsonText(contextAwareCharacterLimit)
+                            val argsObj = (it as? JsonObject) ?: JsonObject(emptyMap())
+                            if (assistant.enableGenerativeUi) {
+                                mcpManager.callToolWithUiSupport(
+                                    serverId = serverId,
+                                    toolName = tool.name,
+                                    args = argsObj,
+                                    uiResourceUriHint = tool.uiResourceUri,
+                                    truncateContent = { content -> content.truncateLargeJsonText(contextAwareCharacterLimit) },
+                                )
+                            } else {
+                                mcpManager.callTool(serverId, tool.name, argsObj)
+                                    .truncateLargeJsonText(contextAwareCharacterLimit)
+                            }
                         },
                     )
                 )
