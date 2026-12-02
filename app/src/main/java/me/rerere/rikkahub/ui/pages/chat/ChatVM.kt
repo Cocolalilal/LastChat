@@ -469,6 +469,19 @@ class ChatVM(
         chatService.sendMessage(_conversationId, processedContent, answer, persistenceMode)
     }
 
+    suspend fun executeGenerativeUiTurn(
+        surfaceId: String,
+        prompt: String,
+        currentState: kotlinx.serialization.json.JsonElement? = null,
+    ): Result<kotlinx.serialization.json.JsonElement> {
+        return chatService.executeGenerativeUiTurn(
+            conversationId = _conversationId,
+            surfaceId = surfaceId,
+            prompt = prompt,
+            currentState = currentState,
+        )
+    }
+
     fun applyRoutePersistenceMode(mode: ChatPersistenceMode?) {
         if (mode == null) return
         viewModelScope.launch(Dispatchers.IO) {

@@ -40,12 +40,15 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
@@ -66,6 +69,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -88,7 +92,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -96,8 +102,11 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import java.text.NumberFormat
+import java.util.Currency
 import me.rerere.rikkahub.data.ai.a2ui.A2UI_MAX_DEPTH
 import me.rerere.rikkahub.data.ai.a2ui.A2uiBindScope
 import me.rerere.rikkahub.data.ai.a2ui.A2uiComponentNode
@@ -183,6 +192,9 @@ internal fun A2uiNodeRenderer(
         "SegmentedToggle" -> A2uiSegmentedToggleNode(node, ctx, bindScope, modifier)
         "Rating" -> A2uiRatingNode(node, ctx, bindScope, modifier)
         "Stepper" -> A2uiStepperNode(node, ctx, bindScope, modifier)
+        "Checklist" -> A2uiChecklistNode(node, ctx, bindScope, modifier)
+        "PhotoCollage" -> A2uiPhotoCollageNode(node, ctx, bindScope, modifier)
+        "ShowcaseCard" -> A2uiShowcaseCardNode(node, ctx, bindScope, modifier)
 
         // ── Tier 3: Sandboxed WebCanvas & MCP Apps ──────────────────────────
         "WebCanvas" -> A2uiWebCanvasNode(node, ctx, bindScope, isMcpApp = false, modifier = modifier)
@@ -387,16 +399,17 @@ private fun A2uiCard(
     val cardRadius = concentricChildRadius(fallback = 16.dp)
     val containerColor = when {
         tone != null -> toneColors.container
-        variant == "accent" -> scheme.primary.copy(alpha = 0.14f)
-        variant == "tonal" -> scheme.secondaryContainer.copy(alpha = 0.55f)
+        variant == "accent" -> scheme.primary.copy(alpha = 0.12f)
+        variant == "tonal" -> scheme.secondaryContainer.copy(alpha = 0.45f)
         variant == "outlined" -> Color.Transparent
-        variant == "elevated" -> scheme.surfaceContainerHighest
-        else -> scheme.surfaceContainerHigh
+        variant == "elevated" -> scheme.surfaceContainerHigh
+        else -> scheme.surfaceContainer
     }
     val border = when {
-        tone != null -> BorderStroke(1.dp, toneColors.border)
+        tone != null -> BorderStroke(0.5.dp, toneColors.border)
         variant == "accent" -> lastChatSelectedBorder(scheme)
-        else -> lastChatSoftBorder(scheme, alpha = 0.55f)
+        variant == "outlined" -> lastChatHairlineBorder(scheme, alpha = 0.34f)
+        else -> lastChatWhisperBorder(scheme)
     }
 
     val interaction = remember { MutableInteractionSource() }
@@ -471,8 +484,8 @@ private fun A2uiTabs(
         // Expressive LastChat pill tab bar
         Surface(
             shape = AppShapes.ButtonPill,
-            color = scheme.surfaceContainerHigh,
-            border = lastChatSoftBorder(scheme, alpha = 0.5f),
+            color = scheme.surfaceContainer,
+            border = lastChatWhisperBorder(scheme),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
@@ -767,8 +780,8 @@ private fun A2uiMediaCard(
 
     Surface(
         shape = RoundedCornerShape(radius),
-        color = scheme.surfaceContainerHigh,
-        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+        color = scheme.surfaceContainer,
+        border = lastChatWhisperBorder(scheme),
         modifier = modifier
             .fillMaxWidth()
             .lastChatPressScale(interaction, pressedScale = 0.97f)
@@ -851,22 +864,35 @@ private fun A2uiButton(
     )
     val iconName = node.props.stringOrNull("icon")
     val variant = (node.props.stringOrNull("variant") ?: if (node.props.booleanOrNull("primary") == true) "primary" else "tonal").lowercase()
+    val fullWidth = node.props.booleanOrNull("fullWidth") ?: node.props.booleanOrNull("full_width") ?: false
     val action = node.props["action"]
 
     val actionObj = action as? JsonObject
-    val busyKey = if (actionObj?.stringOrNull("type")?.lowercase() == "mcp_tool") {
-        val server = actionObj.stringOrNull("serverId") ?: when (val s = ctx.surface.source) {
-            is A2uiSurfaceSource.McpA2ui -> s.serverId
-            is A2uiSurfaceSource.McpApp -> s.serverId
-            else -> ""
+    val actionType = actionObj?.stringOrNull("type")?.lowercase()
+    val busyKey = when (actionType) {
+        "mcp_tool" -> {
+            val server = actionObj.stringOrNull("serverId") ?: when (val s = ctx.surface.source) {
+                is A2uiSurfaceSource.McpA2ui -> s.serverId
+                is A2uiSurfaceSource.McpApp -> s.serverId
+                else -> ""
+            }
+            val tool = actionObj.stringOrNull("toolName") ?: actionObj.stringOrNull("name").orEmpty()
+            "$server:$tool"
         }
-        val tool = actionObj.stringOrNull("toolName") ?: actionObj.stringOrNull("name").orEmpty()
-        "$server:$tool"
-    } else null
+        "ai_turn", "ask_ai" -> {
+            val actionName = actionObj.stringOrNull("name").orEmpty()
+            val targetPath = actionObj.stringOrNull("targetPath")
+            "ai_turn:${actionName.ifBlank { targetPath ?: "default" }}"
+        }
+        else -> null
+    }
     val isBusy = busyKey != null && ctx.busyActionKey == busyKey
 
     val interaction = remember { MutableInteractionSource() }
-    val btnMod = modifier.lastChatPressScale(interaction, pressedScale = 0.95f)
+    val btnShape = if (fullWidth || variant == "primary" || variant == "filled") AppShapes.ButtonPill else AppShapes.ButtonRounded
+    val btnMod = modifier
+        .then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
+        .lastChatPressScale(interaction, pressedScale = 0.96f)
     val onClick: () -> Unit = {
         if (!isBusy && action != null) {
             ctx.onAction(action, bindScope)
@@ -901,48 +927,50 @@ private fun A2uiButton(
         }
     }
 
+    val pad = if (fullWidth) PaddingValues(horizontal = 20.dp, vertical = 13.dp) else PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+
     when (variant) {
         "primary", "filled" -> Button(
             onClick = onClick,
-            shape = AppShapes.ButtonRounded,
+            shape = btnShape,
             interactionSource = interaction,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            contentPadding = pad,
             modifier = btnMod,
         ) { content() }
 
         "destructive", "danger" -> Button(
             onClick = onClick,
-            shape = AppShapes.ButtonRounded,
+            shape = btnShape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = scheme.errorContainer,
                 contentColor = scheme.onErrorContainer,
             ),
             interactionSource = interaction,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            contentPadding = pad,
             modifier = btnMod,
         ) { content() }
 
         "outlined" -> OutlinedButton(
             onClick = onClick,
-            shape = AppShapes.ButtonRounded,
-            border = lastChatSoftBorder(scheme),
+            shape = btnShape,
+            border = lastChatHairlineBorder(scheme, alpha = 0.42f),
             interactionSource = interaction,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            contentPadding = pad,
             modifier = btnMod,
         ) { content() }
 
         "text" -> TextButton(
             onClick = onClick,
-            shape = AppShapes.ButtonRounded,
+            shape = btnShape,
             interactionSource = interaction,
             modifier = btnMod,
         ) { content() }
 
         else -> FilledTonalButton(
             onClick = onClick,
-            shape = AppShapes.ButtonRounded,
+            shape = btnShape,
             interactionSource = interaction,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            contentPadding = pad,
             modifier = btnMod,
         ) { content() }
     }
@@ -1019,14 +1047,14 @@ private fun A2uiCheckBoxRow(
     val rowRadius = concentricChildRadius(fallback = 16.dp)
     val interaction = remember { MutableInteractionSource() }
     val bg by animateColorAsState(
-        targetValue = if (checked) scheme.primary.copy(alpha = 0.12f) else scheme.surfaceContainerHigh,
+        targetValue = if (checked) scheme.primary.copy(alpha = 0.10f) else scheme.surfaceContainer,
         label = "a2ui_check_bg",
     )
 
     Surface(
         shape = RoundedCornerShape(rowRadius),
         color = bg,
-        border = if (checked) lastChatSelectedBorder(scheme) else lastChatSoftBorder(scheme, alpha = 0.55f),
+        border = if (checked) lastChatSelectedBorder(scheme) else lastChatWhisperBorder(scheme),
         modifier = modifier
             .fillMaxWidth()
             .lastChatPressScale(interaction, pressedScale = 0.98f)
@@ -1085,8 +1113,8 @@ private fun A2uiChoicePicker(
     val haptics = rememberPremiumHaptics()
     val label = A2uiDataModel.resolveString(node.props["label"], ctx.dataModel, bindScope)
     val multiple = node.props.booleanOrNull("multiple")
-        ?: (node.props.stringOrNull("variant")?.lowercase() == "multipleSelection".lowercase())
-    val layout = node.props.stringOrNull("layout")?.lowercase() ?: "list"
+        ?: (node.props.stringOrNull("variant")?.lowercase() == "multipleselection")
+    val style = (node.props.stringOrNull("style") ?: node.props.stringOrNull("layout") ?: "minimal").lowercase()
     val bindPath = node.props.stringOrNull("bind")
         ?: A2uiDataModel.extractBindingPath(node.props["value"] ?: node.props["selections"], bindScope)
         ?: "/choice_${node.id}"
@@ -1132,85 +1160,166 @@ private fun A2uiChoicePicker(
                 color = scheme.onSurfaceVariant,
             )
         }
-        if (layout == "chips") {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                options.forEach { (value, optLabel, _) ->
-                    val selected = value in currentSelected
-                    val interaction = remember { MutableInteractionSource() }
-                    Surface(
-                        shape = AppShapes.Chip,
-                        color = if (selected) scheme.primary.copy(alpha = 0.14f) else scheme.surfaceContainerHigh,
-                        border = if (selected) lastChatSelectedBorder(scheme) else lastChatSoftBorder(scheme, alpha = 0.55f),
-                        modifier = Modifier
-                            .lastChatPressScale(interaction, pressedScale = 0.95f)
-                            .clickable(interactionSource = interaction, indication = null) { toggleOption(value) },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        when (style) {
+            "chips" -> {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    options.forEach { (value, optLabel, _) ->
+                        val selected = value in currentSelected
+                        val interaction = remember { MutableInteractionSource() }
+                        Surface(
+                            shape = AppShapes.ButtonPill,
+                            color = if (selected) scheme.primary.copy(alpha = 0.14f) else scheme.surfaceContainer,
+                            border = if (selected) lastChatSelectedBorder(scheme) else lastChatWhisperBorder(scheme),
+                            modifier = Modifier
+                                .lastChatPressScale(interaction, pressedScale = 0.95f)
+                                .clickable(interactionSource = interaction, indication = null) { toggleOption(value) },
                         ) {
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = scheme.primary,
-                                    modifier = Modifier.size(15.dp),
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = scheme.primary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                                Text(
+                                    text = optLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) scheme.primary else scheme.onSurface,
                                 )
                             }
-                            Text(
-                                text = optLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) scheme.primary else scheme.onSurface,
-                            )
                         }
                     }
                 }
             }
-        } else {
-            // Matches LastChat's ComposerOptionRow design language!
-            options.forEach { (value, optLabel, desc) ->
-                val selected = value in currentSelected
-                val interaction = remember { MutableInteractionSource() }
-                Surface(
-                    shape = RoundedCornerShape(rowRadius),
-                    color = if (selected) scheme.primary.copy(alpha = 0.14f) else scheme.surfaceContainerHigh,
-                    border = if (selected) lastChatSelectedBorder(scheme) else lastChatSoftBorder(scheme, alpha = 0.6f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .lastChatPressScale(interaction, pressedScale = 0.97f)
-                        .clickable(interactionSource = interaction, indication = null) { toggleOption(value) },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+
+            "cards", "list" -> {
+                options.forEach { (value, optLabel, desc) ->
+                    val selected = value in currentSelected
+                    val interaction = remember { MutableInteractionSource() }
+                    Surface(
+                        shape = RoundedCornerShape(rowRadius),
+                        color = if (selected) scheme.primary.copy(alpha = 0.12f) else scheme.surfaceContainer,
+                        border = if (selected) lastChatSelectedBorder(scheme) else lastChatWhisperBorder(scheme),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .lastChatPressScale(interaction, pressedScale = 0.98f)
+                            .clickable(interactionSource = interaction, indication = null) { toggleOption(value) },
                     ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = optLabel,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                color = if (selected) scheme.primary else scheme.onSurface,
-                            )
-                            if (!desc.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = desc,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
+                                    text = optLabel,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = if (selected) scheme.primary else scheme.onSurface,
+                                )
+                                if (!desc.isNullOrBlank()) {
+                                    Text(
+                                        text = desc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = scheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = scheme.primary,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = scheme.primary,
-                                modifier = Modifier.size(20.dp),
+                    }
+                }
+            }
+
+            else -> {
+                // Editorial minimal radio / circular check list (zero boxed chrome!)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    options.forEachIndexed { idx, (value, optLabel, desc) ->
+                        val selected = value in currentSelected
+                        val interaction = remember { MutableInteractionSource() }
+                        val ringColor by animateColorAsState(
+                            targetValue = if (selected) scheme.primary else scheme.outline.copy(alpha = 0.7f),
+                            label = "a2ui_radio_ring",
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .lastChatPressScale(interaction, pressedScale = 0.985f)
+                                .clickable(interactionSource = interaction, indication = null) { toggleOption(value) }
+                                .padding(vertical = 9.dp, horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) scheme.primary else Color.Transparent)
+                                    .border(1.5.dp, ringColor, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (selected) {
+                                    if (multiple) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = scheme.onPrimary,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(scheme.onPrimary),
+                                        )
+                                    }
+                                }
+                            }
+
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = optLabel,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = scheme.onSurface,
+                                )
+                                if (!desc.isNullOrBlank()) {
+                                    Text(
+                                        text = desc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = scheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (idx < options.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = scheme.outlineVariant.copy(alpha = 0.22f),
                             )
                         }
                     }
@@ -1265,8 +1374,8 @@ private fun A2uiSlider(
     val radius = concentricChildRadius(fallback = 16.dp)
     Surface(
         shape = RoundedCornerShape(radius),
-        color = scheme.surfaceContainerHigh,
-        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+        color = scheme.surfaceContainer,
+        border = lastChatWhisperBorder(scheme),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
@@ -1286,7 +1395,6 @@ private fun A2uiSlider(
                 Surface(
                     shape = AppShapes.ButtonPill,
                     color = scheme.primary.copy(alpha = 0.14f),
-                    border = lastChatSelectedBorder(scheme),
                 ) {
                     Text(
                         text = formattedVal,
@@ -1350,11 +1458,11 @@ private fun A2uiDateTimeInput(
 
     Surface(
         shape = RoundedCornerShape(radius),
-        color = scheme.surfaceContainerHigh,
-        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+        color = scheme.surfaceContainer,
+        border = lastChatWhisperBorder(scheme),
         modifier = modifier
             .fillMaxWidth()
-            .lastChatPressScale(interaction, pressedScale = 0.97f)
+            .lastChatPressScale(interaction, pressedScale = 0.98f)
             .clickable(interactionSource = interaction, indication = null) {
                 haptics.perform(HapticPattern.Pop)
                 showPicker = true
@@ -1492,8 +1600,8 @@ private fun A2uiBentoGrid(
 }
 
 /**
- * Mirrors `:ui-core`'s `LastChatStatCard` with expressive typography, tinted `AppShapes.Chip`
- * icon badge, trend delta pill, and optional inline sparkline.
+ * Sleek LastChat metric tile with expressive typography, optional semantic-colored value,
+ * optional trend delta pill, optional sparkline, and optional embedded interactive `slider`.
  */
 @Composable
 private fun A2uiMetricCard(
@@ -1503,6 +1611,7 @@ private fun A2uiMetricCard(
     modifier: Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
     val label = A2uiDataModel.resolveString(node.props["label"] ?: node.props["title"], ctx.dataModel, bindScope)
     val value = A2uiDataModel.resolveString(node.props["value"], ctx.dataModel, bindScope)
     val subtitle = A2uiDataModel.resolveString(node.props["subtitle"], ctx.dataModel, bindScope)
@@ -1519,6 +1628,7 @@ private fun A2uiMetricCard(
     val sparkline = (node.props["sparkline"] as? JsonArray)?.mapNotNull {
         (it as? JsonPrimitive)?.doubleOrNull
     }.orEmpty()
+    val sliderObj = node.props["slider"] as? JsonObject
     val action = node.props["action"]
 
     val cardRadius = concentricChildRadius(fallback = 16.dp)
@@ -1526,14 +1636,14 @@ private fun A2uiMetricCard(
 
     Surface(
         shape = RoundedCornerShape(cardRadius),
-        color = if (tone != null) toneColors.container else scheme.surfaceContainerHigh,
-        border = if (tone != null) BorderStroke(1.dp, toneColors.border) else lastChatSoftBorder(scheme, alpha = 0.55f),
+        color = scheme.surfaceContainer,
+        border = lastChatWhisperBorder(scheme),
         modifier = modifier
             .fillMaxWidth()
             .then(
                 if (action != null) {
                     Modifier
-                        .lastChatPressScale(interaction, pressedScale = 0.96f)
+                        .lastChatPressScale(interaction, pressedScale = 0.97f)
                         .clickable(interactionSource = interaction, indication = null) {
                             ctx.onAction(action, bindScope)
                         }
@@ -1541,38 +1651,44 @@ private fun A2uiMetricCard(
             ),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (!iconName.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(AppShapes.Chip)
-                            .background(toneColors.accent.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = resolveA2uiIcon(iconName),
-                            contentDescription = null,
-                            tint = toneColors.accent,
-                            modifier = Modifier.size(18.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (!iconName.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(AppShapes.Chip)
+                                .background(toneColors.accent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = resolveA2uiIcon(iconName),
+                                contentDescription = null,
+                                tint = toneColors.accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                    if (label.isNotBlank()) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                } else {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
                 }
 
                 if (delta.isNotBlank()) {
@@ -1593,20 +1709,11 @@ private fun A2uiMetricCard(
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = value,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                    color = scheme.onSurface,
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (tone != null) toneColors.accent else scheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (!iconName.isNullOrBlank() && label.isNotBlank()) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
                 if (subtitle.isNotBlank()) {
                     Text(
                         text = subtitle,
@@ -1622,7 +1729,52 @@ private fun A2uiMetricCard(
                 A2uiSparklineCanvas(
                     values = sparkline,
                     color = toneColors.accent,
-                    modifier = Modifier.fillMaxWidth().height(28.dp),
+                    modifier = Modifier.fillMaxWidth().height(26.dp),
+                )
+            }
+
+            if (sliderObj != null) {
+                val minVal = (sliderObj.doubleOrNull("min") ?: 0.0).toFloat()
+                val maxVal = (sliderObj.doubleOrNull("max") ?: 100.0).toFloat().coerceAtLeast(minVal + 1f)
+                val step = sliderObj.doubleOrNull("step")?.toFloat()?.takeIf { it > 0f }
+                val sliderBind = sliderObj.stringOrNull("bind")
+                    ?: A2uiDataModel.extractBindingPath(sliderObj["value"], bindScope)
+                    ?: "/metric_${node.id}"
+                val sliderVal = A2uiDataModel.resolveDouble(
+                    sliderObj["value"] ?: JsonObject(mapOf("path" to JsonPrimitive(sliderBind))),
+                    ctx.dataModel,
+                    bindScope,
+                )?.toFloat()?.coerceIn(minVal, maxVal) ?: minVal
+
+                var lastBucket by remember(node.id) { mutableIntStateOf(sliderVal.roundToInt()) }
+                val accentColor = if (tone != null) toneColors.accent else scheme.primary
+
+                Slider(
+                    value = sliderVal,
+                    onValueChange = { raw ->
+                        val snapped = if (step != null) {
+                            val k = ((raw - minVal) / step).roundToInt()
+                            (minVal + k * step).coerceIn(minVal, maxVal)
+                        } else raw
+                        val bucket = if (step != null) {
+                            ((snapped - minVal) / step).roundToInt()
+                        } else {
+                            (((snapped - minVal) / (maxVal - minVal)) * 20f).roundToInt()
+                        }
+                        if (bucket != lastBucket) {
+                            haptics.perform(HapticPattern.Tick)
+                            lastBucket = bucket
+                        }
+                        val outNum: Number = if (step != null && step < 1f) snapped.toDouble() else snapped.roundToInt()
+                        ctx.onUpdateData(sliderBind, JsonPrimitive(outNum))
+                    },
+                    valueRange = minVal..maxVal,
+                    colors = SliderDefaults.colors(
+                        thumbColor = accentColor,
+                        activeTrackColor = accentColor,
+                        inactiveTrackColor = scheme.surfaceContainerHighest,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -1774,8 +1926,8 @@ private fun A2uiTimelineNode(
     val cardRadius = concentricChildRadius(fallback = 16.dp)
     Surface(
         shape = RoundedCornerShape(cardRadius),
-        color = scheme.surfaceContainerHigh,
-        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+        color = scheme.surfaceContainer,
+        border = lastChatWhisperBorder(scheme),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1939,9 +2091,9 @@ private fun A2uiChipGroupNode(
             val interaction = remember { MutableInteractionSource() }
 
             Surface(
-                shape = AppShapes.Chip,
-                color = if (selected) scheme.primary.copy(alpha = 0.14f) else scheme.surfaceContainerHigh,
-                border = if (selected) lastChatSelectedBorder(scheme) else lastChatSoftBorder(scheme, alpha = 0.55f),
+                shape = AppShapes.ButtonPill,
+                color = if (selected) scheme.primary.copy(alpha = 0.14f) else scheme.surfaceContainer,
+                border = if (selected) lastChatSelectedBorder(scheme) else lastChatWhisperBorder(scheme),
                 modifier = Modifier
                     .lastChatPressScale(interaction, pressedScale = 0.95f)
                     .clickable(enabled = bindPath != null, interactionSource = interaction, indication = null) {
@@ -2014,8 +2166,8 @@ private fun A2uiAccordionNode(
 
             Surface(
                 shape = RoundedCornerShape(rowRadius),
-                color = if (expanded) scheme.surfaceContainerHigh else scheme.surfaceContainer,
-                border = lastChatSoftBorder(scheme, alpha = 0.55f),
+                color = if (expanded) scheme.surfaceContainer else Color.Transparent,
+                border = lastChatHairlineBorder(scheme, alpha = 0.28f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -2134,15 +2286,14 @@ private fun A2uiDataTableNode(
     val radius = concentricChildRadius(fallback = 16.dp)
     Surface(
         shape = RoundedCornerShape(radius),
-        color = scheme.surfaceContainerHigh,
-        border = lastChatSoftBorder(scheme, alpha = 0.6f),
+        color = Color.Transparent,
+        border = lastChatHairlineBorder(scheme, alpha = 0.28f),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            // Header row (matches LastChat DataTable.kt surfaceContainerHighest)
             Row(
                 modifier = Modifier
-                    .background(scheme.surfaceContainerHighest)
+                    .background(scheme.surfaceContainer)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -2379,8 +2530,8 @@ private fun A2uiSegmentedToggleNode(
 
     Surface(
         shape = AppShapes.ButtonPill,
-        color = scheme.surfaceContainerHigh,
-        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+        color = scheme.surfaceContainer,
+        border = lastChatWhisperBorder(scheme),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -2538,8 +2689,8 @@ private fun A2uiStepperNode(
 
     Surface(
         shape = RoundedCornerShape(radius),
-        color = scheme.surfaceContainerHigh,
-        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+        color = scheme.surfaceContainer,
+        border = lastChatWhisperBorder(scheme),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -2562,7 +2713,7 @@ private fun A2uiStepperNode(
                         .size(32.dp)
                         .lastChatBouncyPressScale(minusInt, pressedScale = 0.85f)
                         .clip(CircleShape)
-                        .background(scheme.surfaceContainerHighest)
+                        .background(scheme.surfaceContainerHigh)
                         .clickable(enabled = current - step >= minVal - 0.0001, interactionSource = minusInt, indication = null) {
                             haptics.perform(HapticPattern.Tick)
                             val next = (current - step).coerceIn(minVal, maxVal)
@@ -2599,6 +2750,714 @@ private fun A2uiStepperNode(
     }
 }
 
+private fun formatChecklistAmount(amount: Double, currency: String): String {
+    val isWhole = amount % 1.0 == 0.0
+    val nf = NumberFormat.getNumberInstance(Locale.US).apply {
+        minimumFractionDigits = if (isWhole) 0 else 2
+        maximumFractionDigits = 2
+    }
+    val numStr = nf.format(amount)
+    val cur = currency.trim()
+    return when (cur.uppercase()) {
+        "" -> numStr
+        "USD", "$" -> "$$numStr"
+        "EUR", "€" -> "€$numStr"
+        "GBP", "£" -> "£$numStr"
+        "JPY", "¥" -> "¥$numStr"
+        else -> "$numStr $cur"
+    }
+}
+
+/**
+ * Interactive LastChat editorial checklist supporting:
+ * - Budget / PC Builder mode: circular checkboxes, optional strikethrough, right-aligned prices,
+ *   and live computed total sum + `"X of Y selected"` footer.
+ * - Live Task Manager mode: remaining count pill, animated strikethrough, live add-task pill input,
+ *   and discreet per-row delete action.
+ */
+@Composable
+private fun A2uiChecklistNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+
+    val bindPath = node.props.stringOrNull("bind")
+        ?: A2uiDataModel.extractBindingPath(node.props["items"], bindScope)
+        ?: "/checklist_${node.id}"
+
+    val boundArray = A2uiDataModel.getAtPointer(ctx.dataModel, bindPath, bindScope) as? JsonArray
+    val fallbackArray = node.props["items"] as? JsonArray
+    val rawArray = boundArray ?: fallbackArray ?: JsonArray(emptyList())
+    val items = rawArray.mapNotNull { it as? JsonObject }
+
+    val strikeChecked = node.props.booleanOrNull("strikeChecked") ?: true
+    val allowAdd = node.props.booleanOrNull("allowAdd") ?: false
+    val allowDelete = node.props.booleanOrNull("allowDelete") ?: false
+    val showRemaining = node.props.booleanOrNull("showRemaining") ?: false
+    val hasAnyAmount = items.any { it.doubleOrNull("amount") != null || it.doubleOrNull("price") != null }
+    val showTotal = node.props.booleanOrNull("showTotal") ?: hasAnyAmount
+    val currency = node.props.stringOrNull("currency").orEmpty()
+    val totalLabel = node.props.stringOrNull("totalLabel") ?: "Total"
+    val addPlaceholder = node.props.stringOrNull("addPlaceholder") ?: "Add a task..."
+    val addButtonLabel = node.props.stringOrNull("addButtonLabel") ?: "Add"
+
+    var draftText by remember(node.id) { mutableStateOf("") }
+
+    fun ensureArraySeeded(): JsonArray {
+        if (boundArray == null && fallbackArray != null) {
+            ctx.onUpdateData(bindPath, fallbackArray)
+            return fallbackArray
+        }
+        return rawArray
+    }
+
+    fun toggleItem(index: Int, currentChecked: Boolean) {
+        val source = ensureArraySeeded()
+        val itemObj = source.getOrNull(index) as? JsonObject ?: return
+        val updatedObj = JsonObject(itemObj + ("checked" to JsonPrimitive(!currentChecked)))
+        val nextList = source.toMutableList().apply { this[index] = updatedObj }
+        haptics.perform(HapticPattern.Pop)
+        ctx.onUpdateData(bindPath, JsonArray(nextList))
+    }
+
+    fun addItem() {
+        val text = draftText.trim()
+        if (text.isBlank()) return
+        ensureArraySeeded()
+        haptics.perform(HapticPattern.Pop)
+        val newItem = buildJsonObject {
+            put("id", JsonPrimitive("item_${System.currentTimeMillis()}"))
+            put("label", JsonPrimitive(text))
+            put("checked", JsonPrimitive(false))
+        }
+        ctx.onAppendArray(bindPath, newItem)
+        draftText = ""
+    }
+
+    fun deleteItem(index: Int) {
+        ensureArraySeeded()
+        haptics.perform(HapticPattern.Cancel)
+        ctx.onRemoveArray(bindPath, index)
+    }
+
+    val checkedCount = items.count { it.booleanOrNull("checked") == true }
+    val remainingCount = (items.size - checkedCount).coerceAtLeast(0)
+    val selectedTotal = items.sumOf { item ->
+        if (item.booleanOrNull("checked") == true) {
+            item.doubleOrNull("amount") ?: item.doubleOrNull("price") ?: 0.0
+        } else 0.0
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (showRemaining) {
+            val remainingTone = rememberA2uiToneColors(if (remainingCount == 0 && items.isNotEmpty()) "success" else "primary")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = AppShapes.ButtonPill,
+                    color = remainingTone.container,
+                    border = BorderStroke(0.5.dp, remainingTone.border),
+                ) {
+                    Text(
+                        text = if (remainingCount == 0 && items.isNotEmpty()) "All done" else "$remainingCount remaining",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = remainingTone.content,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+            items.forEachIndexed { idx, item ->
+                val checked = item.booleanOrNull("checked") ?: false
+                val itemLabel = A2uiDataModel.resolveString(item["label"] ?: item["title"], ctx.dataModel, bindScope)
+                val itemSubtitle = A2uiDataModel.resolveString(item["subtitle"] ?: item["description"], ctx.dataModel, bindScope)
+                val itemAmount = item.doubleOrNull("amount") ?: item.doubleOrNull("price")
+                val rowInteraction = remember { MutableInteractionSource() }
+                val ringColor by animateColorAsState(
+                    targetValue = if (checked) scheme.primary else scheme.outline.copy(alpha = 0.65f),
+                    label = "a2ui_cl_ring",
+                )
+                val textColor by animateColorAsState(
+                    targetValue = if (checked && strikeChecked) scheme.onSurfaceVariant.copy(alpha = 0.72f) else scheme.onSurface,
+                    label = "a2ui_cl_text",
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .lastChatPressScale(rowInteraction, pressedScale = 0.985f)
+                        .clickable(interactionSource = rowInteraction, indication = null) {
+                            toggleItem(idx, checked)
+                        }
+                        .padding(vertical = 10.dp, horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(if (checked) scheme.primary else Color.Transparent)
+                            .border(1.5.dp, ringColor, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (checked) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = scheme.onPrimary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = itemLabel,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.Medium,
+                                textDecoration = if (checked && strikeChecked) TextDecoration.LineThrough else TextDecoration.None,
+                            ),
+                            color = textColor,
+                        )
+                        if (itemSubtitle.isNotBlank()) {
+                            Text(
+                                text = itemSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    if (itemAmount != null) {
+                        Text(
+                            text = formatChecklistAmount(itemAmount, currency),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (checked) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        )
+                    }
+
+                    if (allowDelete) {
+                        val delInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .lastChatBouncyPressScale(delInteraction, pressedScale = 0.85f)
+                                .clip(CircleShape)
+                                .clickable(interactionSource = delInteraction, indication = null) {
+                                    deleteItem(idx)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete",
+                                tint = scheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (idx < items.lastIndex) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = scheme.outlineVariant.copy(alpha = 0.22f),
+                    )
+                }
+            }
+        }
+
+        if (showTotal && items.isNotEmpty()) {
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = scheme.outlineVariant.copy(alpha = 0.34f),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = totalLabel,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = scheme.onSurface,
+                    )
+                    Text(
+                        text = "$checkedCount of ${items.size} selected",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = formatChecklistAmount(selectedTotal, currency),
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = scheme.onSurface,
+                )
+            }
+        }
+
+        if (allowAdd) {
+            Spacer(modifier = Modifier.height(2.dp))
+            OutlinedTextField(
+                value = draftText,
+                onValueChange = { draftText = it },
+                placeholder = { Text(addPlaceholder, style = MaterialTheme.typography.bodyMedium) },
+                singleLine = true,
+                shape = AppShapes.InputField,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { addItem() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            val addInteraction = remember { MutableInteractionSource() }
+            Button(
+                onClick = { addItem() },
+                enabled = draftText.isNotBlank(),
+                shape = AppShapes.ButtonPill,
+                interactionSource = addInteraction,
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .lastChatPressScale(addInteraction, pressedScale = 0.97f),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = addButtonLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Borderless editorial photo bento grid (`20.dp` outer clip, `4.dp` gaps, 1 / 2 / 3+ layout
+ * with `+N` overflow badge and pinch-to-zoom via `ZoomableAsyncImage`).
+ */
+@Composable
+private fun A2uiPhotoCollageNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val rawImages = (A2uiDataModel.resolveElement(node.props["images"], ctx.dataModel, bindScope) as? JsonArray)
+        .orEmpty()
+    val photos = rawImages.mapNotNull { el ->
+        when (el) {
+            is JsonPrimitive -> el.contentOrNull?.takeIf { isSafeA2uiUrl(it, allowDataImage = true) }?.let { Triple(it, null as String?, null as String?) }
+            is JsonObject -> {
+                val url = A2uiDataModel.resolveString(el["url"] ?: el["src"], ctx.dataModel, bindScope)
+                if (!isSafeA2uiUrl(url, allowDataImage = true)) null
+                else {
+                    val badge = A2uiDataModel.resolveString(el["badge"] ?: el["source"], ctx.dataModel, bindScope).takeIf { it.isNotBlank() }
+                    val alt = A2uiDataModel.resolveString(el["caption"] ?: el["alt"], ctx.dataModel, bindScope).takeIf { it.isNotBlank() }
+                    Triple(url, badge, alt)
+                }
+            }
+            else -> null
+        }
+    }
+    if (photos.isEmpty()) return
+
+    val outerRadius = concentricChildRadius(fallback = 20.dp, minRadius = 16.dp)
+    val gap = 4.dp
+
+    @Composable
+    fun PhotoTile(
+        url: String,
+        badge: String?,
+        alt: String?,
+        overflowCount: Int = 0,
+        tileModifier: Modifier,
+    ) {
+        Box(modifier = tileModifier) {
+            ZoomableAsyncImage(
+                model = url,
+                contentDescription = alt,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+            if (!badge.isNullOrBlank()) {
+                Surface(
+                    shape = AppShapes.ButtonPill,
+                    color = Color.Black.copy(alpha = 0.62f),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp),
+                ) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
+            }
+            if (overflowCount > 0) {
+                Surface(
+                    shape = AppShapes.ButtonPill,
+                    color = Color.Black.copy(alpha = 0.68f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp),
+                ) {
+                    Text(
+                        text = "+$overflowCount",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(outerRadius)),
+    ) {
+        when (photos.size) {
+            1 -> {
+                val (url, badge, alt) = photos[0]
+                PhotoTile(
+                    url = url,
+                    badge = badge,
+                    alt = alt,
+                    tileModifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 10f),
+                )
+            }
+            2 -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(188.dp),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    photos.forEach { (url, badge, alt) ->
+                        PhotoTile(
+                            url = url,
+                            badge = badge,
+                            alt = alt,
+                            tileModifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        )
+                    }
+                }
+            }
+            else -> {
+                val overflow = (photos.size - 3).coerceAtLeast(0)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(216.dp),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    PhotoTile(
+                        url = photos[0].first,
+                        badge = photos[0].second,
+                        alt = photos[0].third,
+                        tileModifier = Modifier
+                            .weight(1.35f)
+                            .fillMaxHeight(),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(gap),
+                    ) {
+                        PhotoTile(
+                            url = photos[1].first,
+                            badge = photos[1].second,
+                            alt = photos[1].third,
+                            tileModifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        )
+                        PhotoTile(
+                            url = photos[2].first,
+                            badge = photos[2].second,
+                            alt = photos[2].third,
+                            overflowCount = overflow,
+                            tileModifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Borderless editorial product / media / recommendation card (vertical hero or compact horizontal
+ * thumbnail row) with source pill overlay, semantic badge, crisp spec bullets, and bold price.
+ */
+@Composable
+private fun A2uiShowcaseCardNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val layout = node.props.stringOrNull("layout")?.lowercase() ?: "vertical"
+    val imageUrl = A2uiDataModel.resolveString(node.props["image"] ?: node.props["imageUrl"], ctx.dataModel, bindScope)
+    val validImage = imageUrl.takeIf { isSafeA2uiUrl(it, allowDataImage = true) }
+    val imageBadge = A2uiDataModel.resolveString(node.props["imageBadge"] ?: node.props["source"], ctx.dataModel, bindScope)
+    val title = A2uiDataModel.resolveString(node.props["title"], ctx.dataModel, bindScope)
+    val badge = A2uiDataModel.resolveString(node.props["badge"], ctx.dataModel, bindScope)
+    val badgeTone = rememberA2uiToneColors(node.props.stringOrNull("badgeTone") ?: "primary")
+    val description = A2uiDataModel.resolveString(node.props["description"] ?: node.props["subtitle"], ctx.dataModel, bindScope)
+    val bullets = A2uiDataModel.resolveStringList(node.props["bullets"] ?: node.props["specs"], ctx.dataModel, bindScope).take(5)
+    val price = A2uiDataModel.resolveString(node.props["price"], ctx.dataModel, bindScope)
+    val priceSubtitle = A2uiDataModel.resolveString(node.props["priceSubtitle"], ctx.dataModel, bindScope)
+    val action = node.props["action"]
+
+    val interaction = remember { MutableInteractionSource() }
+    val clickMod = if (action != null) {
+        Modifier
+            .lastChatPressScale(interaction, pressedScale = 0.98f)
+            .clickable(interactionSource = interaction, indication = null) {
+                ctx.onAction(action, bindScope)
+            }
+    } else Modifier
+
+    if (layout == "horizontal") {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .then(clickMod),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            if (validImage != null) {
+                Box(
+                    modifier = Modifier
+                        .size(88.dp)
+                        .clip(RoundedCornerShape(16.dp)),
+                ) {
+                    ZoomableAsyncImage(
+                        model = validImage,
+                        contentDescription = title.ifBlank { null },
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (badge.isNotBlank()) {
+                    Surface(
+                        shape = AppShapes.ButtonPill,
+                        color = badgeTone.container,
+                    ) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = badgeTone.content,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                if (title.isNotBlank()) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = scheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (description.isNotBlank()) {
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (price.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = price,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = scheme.onSurface,
+                        )
+                        if (priceSubtitle.isNotBlank()) {
+                            Text(
+                                text = priceSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .then(clickMod),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (validImage != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 10f)
+                        .clip(RoundedCornerShape(18.dp)),
+                ) {
+                    ZoomableAsyncImage(
+                        model = validImage,
+                        contentDescription = title.ifBlank { null },
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                    if (imageBadge.isNotBlank()) {
+                        Surface(
+                            shape = AppShapes.ButtonPill,
+                            color = Color.Black.copy(alpha = 0.64f),
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(10.dp),
+                        ) {
+                            Text(
+                                text = imageBadge,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (title.isNotBlank() || badge.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (title.isNotBlank()) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = scheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (badge.isNotBlank()) {
+                        Surface(
+                            shape = AppShapes.ButtonPill,
+                            color = badgeTone.container,
+                            border = BorderStroke(0.5.dp, badgeTone.border),
+                        ) {
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = badgeTone.content,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (description.isNotBlank()) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+
+            if (bullets.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    bullets.forEach { bullet ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text(
+                                text = "•",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.primary,
+                            )
+                            Text(
+                                text = bullet,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (price.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = price,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = scheme.onSurface,
+                    )
+                    if (priceSubtitle.isNotBlank()) {
+                        Text(
+                            text = priceSubtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // TIER 3 — SANDBOXED WEBCANVAS & MCP APPS
 // ═════════════════════════════════════════════════════════════════════════════
@@ -2622,6 +3481,7 @@ private fun A2uiWebCanvasNode(
     }
 
     A2uiSandboxedWebCanvas(
+        surfaceId = ctx.surface.surfaceId,
         rawHtml = html,
         title = title,
         isMcpApp = isMcpApp,
@@ -2630,6 +3490,7 @@ private fun A2uiWebCanvasNode(
         requestedHeightDp = height,
         onAction = ctx.onWebAction,
         onStateChange = ctx.onUpdateData,
+        onRequestAiTurn = ctx.onRequestAiTurn,
         onMcpToolCall = ctx.onMcpToolCall,
         onCopy = ctx.onCopy,
         onToast = ctx.onToast,

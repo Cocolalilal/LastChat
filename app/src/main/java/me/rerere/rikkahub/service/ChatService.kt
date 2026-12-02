@@ -2445,6 +2445,92 @@ class ChatService(
         }
     }
 
+    /**
+     * Executes a fast, in-place AI turn directly for a live interactive Generative UI surface
+     * (e.g., playing an opponent move in Chess/Tic-Tac-Toe, updating a live game/simulator,
+     * or answering a widget action without spamming duplicate chat bubbles).
+     */
+    suspend fun executeGenerativeUiTurn(
+        conversationId: Uuid,
+        surfaceId: String,
+        prompt: String,
+        currentState: JsonElement? = null,
+    ): Result<JsonElement> = withContext(Dispatchers.IO) {
+        runCatching {
+            val settings = settingsStore.settingsFlow.first()
+            val conversation = getConversationSnapshot(conversationId)
+                ?: getConversationFlow(conversationId).value
+            val conversationContext = settings.resolveConversationContext(conversation)
+            val assistant = conversationContext.assistant
+            val model = conversationContext.chatModel
+                ?: error("No chat model configured for this assistant")
+            val provider = model.findProvider(settings.providers)
+                ?: error("No provider configured for model ${model.displayName}")
+            val providerHandler = providerManager.getProviderByType(provider)
+
+            val personaSnippet = assistant.systemPrompt.trim().take(1200)
+            val systemText = buildString {
+                if (personaSnippet.isNotBlank()) {
+                    appendLine(personaSnippet)
+                    appendLine()
+                }
+                appendLine("You are responding directly inside a live interactive UI widget (surfaceId=\"$surfaceId\").")
+                appendLine("Respond concisely and stay in character where appropriate.")
+                append("If the prompt asks for JSON, output ONLY valid JSON with no markdown code fences or extra text.")
+            }
+
+            val recentContext = conversation.currentMessages
+                .takeLast(4)
+                .mapNotNull { msg ->
+                    val txt = msg.toContentText().trim()
+                    if (txt.isBlank()) null else "${msg.role.name.lowercase()}: ${txt.take(400)}"
+                }
+                .joinToString("\n")
+
+            val userPrompt = buildString {
+                if (recentContext.isNotBlank()) {
+                    appendLine("Recent conversation context:")
+                    appendLine(recentContext)
+                    appendLine()
+                }
+                if (currentState != null && currentState != kotlinx.serialization.json.JsonNull) {
+                    appendLine("Current UI state:")
+                    appendLine(currentState.toString().take(8000))
+                    appendLine()
+                }
+                append(prompt)
+            }
+
+            val result = providerHandler.generateText(
+                providerSetting = provider,
+                messages = listOf(
+                    UIMessage.system(systemText),
+                    UIMessage.user(userPrompt),
+                ),
+                params = TextGenerationParams(
+                    model = model,
+                    temperature = assistant.temperature ?: 0.5f,
+                    maxTokens = 1024,
+                    thinkingBudget = 0,
+                ),
+            )
+            val raw = result.choices.firstOrNull()?.message?.toContentText()?.trim().orEmpty()
+            val unwrapped = Regex("^```(?:json)?\\s*([\\s\\S]*?)\\s*```$", RegexOption.IGNORE_CASE)
+                .find(raw)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.trim()
+                ?: raw
+            runCatching { me.rerere.rikkahub.utils.JsonInstant.parseToJsonElement(unwrapped) }
+                .getOrElse {
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("text", JsonPrimitive(raw))
+                        put("comment", JsonPrimitive(raw))
+                    }
+                }
+        }
+    }
+
     // 生成建议
     suspend fun generateSuggestion(
         conversationId: Uuid,

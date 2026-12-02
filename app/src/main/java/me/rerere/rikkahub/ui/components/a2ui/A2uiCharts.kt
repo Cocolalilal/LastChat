@@ -13,12 +13,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -35,30 +33,36 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
 import me.rerere.rikkahub.ui.motion.LocalMotionPolicy
 import me.rerere.rikkahub.ui.theme.AppShapes
 import me.rerere.rikkahub.ui.theme.LocalExtendColors
-import kotlin.math.PI
 import kotlin.math.atan2
-import kotlin.math.cos
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlin.math.sqrt
 
 internal data class A2uiChartDatum(
@@ -74,9 +78,12 @@ internal data class A2uiChartSeries(
 )
 
 /**
- * Native Jetpack Compose Canvas chart suite for LastChat A2UI:
- * supports `bar`, `line`, `area`, `pie`, `donut`, and `sparkline` with smooth draw-in animation,
- * interactive touch scrubbing, floating value readout pill, and `HapticPattern.Tick` per point.
+ * Editorial, borderless-inside-card native Jetpack Compose Canvas chart suite:
+ * - Zero redundant nested boxes!
+ * - Clean Y-axis scale ticks + dashed horizontal gridlines + crisp baseline
+ * - Crisp non-truncated value labels drawn right above each bar
+ * - Rounded-top / flat-bottom bars & smooth Bezier line/area curves
+ * - Interactive touch scrubbing with floating pill readout and `HapticPattern.Tick`
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -89,7 +96,7 @@ internal fun A2uiChartView(
     labels: List<String>,
     data: List<A2uiChartDatum>,
     series: List<A2uiChartSeries>,
-    height: Dp = 188.dp,
+    height: Dp = 204.dp,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -97,6 +104,7 @@ internal fun A2uiChartView(
     val palette = rememberA2uiChartPalette()
     val haptics = rememberPremiumHaptics()
     val reduceMotion = LocalMotionPolicy.current.reduceMotion
+    val textMeasurer = rememberTextMeasurer()
 
     val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
     LaunchedEffect(chartType, data, series, reduceMotion) {
@@ -104,7 +112,7 @@ internal fun A2uiChartView(
             progress.snapTo(1f)
         } else {
             progress.snapTo(0f)
-            progress.animateTo(1f, animationSpec = tween(520, easing = FastOutSlowInEasing))
+            progress.animateTo(1f, animationSpec = tween(480, easing = FastOutSlowInEasing))
         }
     }
 
@@ -129,339 +137,398 @@ internal fun A2uiChartView(
 
     var selectedIndex by remember(chartType, data, series) { mutableIntStateOf(-1) }
 
-    val cardRadius = concentricChildRadius(fallback = 16.dp)
-    val innerWellRadius = (cardRadius - 8.dp).coerceAtLeast(8.dp)
-
-    Surface(
-        shape = RoundedCornerShape(cardRadius),
-        color = scheme.surfaceContainerHigh,
-        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+    Column(
         modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (!title.isNullOrBlank() || !subtitle.isNullOrBlank() || selectedIndex >= 0) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+        if (!title.isNullOrBlank() || !subtitle.isNullOrBlank() || selectedIndex >= 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        if (!title.isNullOrBlank()) {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = scheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (!subtitle.isNullOrBlank()) {
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                    if (!title.isNullOrBlank()) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = scheme.onSurface,
+                        )
                     }
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
 
-                    // Active scrubbed readout pill
-                    if (selectedIndex >= 0) {
-                        val activeLabel = effectiveLabels.getOrNull(selectedIndex).orEmpty()
-                        val activeVal = when {
-                            normalizedType == "pie" || normalizedType == "donut" ->
-                                data.getOrNull(selectedIndex)?.value
-                            else -> effectiveSeries.firstOrNull()?.values?.getOrNull(selectedIndex)
-                        }
-                        if (activeVal != null) {
-                            Surface(
-                                shape = AppShapes.ButtonPill,
-                                color = scheme.primary.copy(alpha = 0.14f),
-                                border = lastChatSelectedBorder(scheme),
-                            ) {
-                                Text(
-                                    text = buildString {
-                                        if (activeLabel.isNotBlank()) append("$activeLabel · ")
-                                        append(formatChartNumber(activeVal, prefix, unit))
-                                    },
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = scheme.primary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
+                if (selectedIndex >= 0) {
+                    val activeLabel = effectiveLabels.getOrNull(selectedIndex).orEmpty()
+                    val activeVal = when {
+                        normalizedType == "pie" || normalizedType == "donut" ->
+                            data.getOrNull(selectedIndex)?.value
+                        else -> effectiveSeries.firstOrNull()?.values?.getOrNull(selectedIndex)
+                    }
+                    if (activeVal != null) {
+                        Surface(
+                            shape = AppShapes.ButtonPill,
+                            color = scheme.primary.copy(alpha = 0.14f),
+                            border = lastChatSelectedBorder(scheme),
+                        ) {
+                            Text(
+                                text = buildString {
+                                    if (activeLabel.isNotBlank()) append("$activeLabel · ")
+                                    append(formatChartNumber(activeVal, prefix, unit))
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = scheme.primary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
                         }
                     }
                 }
             }
+        }
 
-            if (normalizedType == "pie" || normalizedType == "donut") {
-                val pieItems = if (data.isNotEmpty()) {
-                    data
-                } else {
-                    effectiveLabels.mapIndexed { idx, lbl ->
-                        A2uiChartDatum(lbl, effectiveSeries.firstOrNull()?.values?.getOrNull(idx) ?: 0.0)
-                    }
+        if (normalizedType == "pie" || normalizedType == "donut") {
+            val pieItems = if (data.isNotEmpty()) {
+                data
+            } else {
+                effectiveLabels.mapIndexed { idx, lbl ->
+                    A2uiChartDatum(lbl, effectiveSeries.firstOrNull()?.values?.getOrNull(idx) ?: 0.0)
                 }
-                A2uiDonutChartContent(
-                    items = pieItems,
-                    isDonut = normalizedType != "pie",
-                    progress = progress.value,
-                    selectedIndex = selectedIndex,
-                    onSelect = { idx ->
-                        if (idx != selectedIndex) {
-                            haptics.perform(HapticPattern.Tick)
-                            selectedIndex = idx
-                        }
-                    },
-                    prefix = prefix,
-                    unit = unit,
-                    palette = palette,
-                    wellRadius = innerWellRadius,
-                )
-            } else if (normalizedType == "sparkline") {
-                val values = effectiveSeries.firstOrNull()?.values.orEmpty()
-                A2uiSparklineCanvas(
-                    values = values,
-                    color = resolveNamedChartColor(effectiveSeries.firstOrNull()?.colorName, palette, 0, scheme, extend),
-                    progress = progress.value,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
+            }
+            A2uiDonutChartContent(
+                items = pieItems,
+                isDonut = normalizedType != "pie",
+                progress = progress.value,
+                selectedIndex = selectedIndex,
+                onSelect = { idx ->
+                    if (idx != selectedIndex) {
+                        haptics.perform(HapticPattern.Tick)
+                        selectedIndex = idx
+                    }
+                },
+                prefix = prefix,
+                unit = unit,
+                palette = palette,
+            )
+        } else if (normalizedType == "sparkline") {
+            val values = effectiveSeries.firstOrNull()?.values.orEmpty()
+            A2uiSparklineCanvas(
+                values = values,
+                color = resolveNamedChartColor(effectiveSeries.firstOrNull()?.colorName, palette, 0, scheme, extend),
+                progress = progress.value,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
+            )
+        } else {
+            val isBar = normalizedType == "bar"
+            val isArea = normalizedType == "area"
+            val pointCount = max(effectiveLabels.size, effectiveSeries.maxOfOrNull { it.values.size } ?: 0)
+            if (pointCount == 0) {
+                Text(
+                    text = "No chart data",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
                 )
             } else {
-                val isBar = normalizedType == "bar"
-                val isArea = normalizedType == "area"
-                val pointCount = max(effectiveLabels.size, effectiveSeries.maxOfOrNull { it.values.size } ?: 0)
-                if (pointCount == 0) {
-                    Text(
-                        text = "No chart data",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(innerWellRadius))
-                            .background(scheme.surfaceContainerLow)
-                            .padding(horizontal = 10.dp, vertical = 12.dp),
-                    ) {
-                        val gridColor = scheme.outlineVariant.copy(alpha = 0.35f)
-                        val guideColor = scheme.primary.copy(alpha = 0.45f)
-                        val seriesColors = effectiveSeries.mapIndexed { sIdx, s ->
-                            resolveNamedChartColor(s.colorName, palette, sIdx, scheme, extend)
-                        }
-                        val barItemColors = data.mapIndexed { idx, d ->
-                            if (d.colorName != null) {
-                                resolveNamedChartColor(d.colorName, palette, idx, scheme, extend)
-                            } else {
-                                scheme.primary
+                val allValues = effectiveSeries.flatMap { it.values }
+                val rawMin = allValues.minOrNull() ?: 0.0
+                val rawMax = allValues.maxOrNull() ?: 1.0
+                val minVal = if (isBar) min(0.0, rawMin) else rawMin
+                val niceMax = computeNiceCeiling(if (rawMax <= minVal) minVal + 1.0 else rawMax)
+                val span = (niceMax - minVal).coerceAtLeast(1.0)
+                val tickSteps = 4
+
+                val gridColor = scheme.outlineVariant.copy(alpha = 0.28f)
+                val baselineColor = scheme.outlineVariant.copy(alpha = 0.55f)
+                val guideColor = scheme.primary.copy(alpha = 0.45f)
+                val axisTextStyle = MaterialTheme.typography.labelSmall.copy(
+                    color = scheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                )
+                val barValueStyle = MaterialTheme.typography.labelSmall.copy(
+                    color = scheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                )
+                val seriesColors = effectiveSeries.mapIndexed { sIdx, s ->
+                    resolveNamedChartColor(s.colorName, palette, sIdx, scheme, extend)
+                }
+                val barItemColors = data.mapIndexed { idx, d ->
+                    if (d.colorName != null) {
+                        resolveNamedChartColor(d.colorName, palette, idx, scheme, extend)
+                    } else {
+                        scheme.primary
+                    }
+                }
+                val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f) }
+
+                // Compute left gutter width for clean Y-axis labels
+                val tickLabels = remember(minVal, niceMax, prefix, unit) {
+                    (0..tickSteps).map { step ->
+                        val v = niceMax - (span * step / tickSteps.toDouble())
+                        formatAxisTick(v, prefix, unit)
+                    }
+                }
+                val maxTickWidthPx = remember(tickLabels, axisTextStyle) {
+                    tickLabels.maxOfOrNull { lbl ->
+                        textMeasurer.measure(lbl, axisTextStyle).size.width
+                    } ?: 0
+                }
+
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(height)
+                        .pointerInput(pointCount, maxTickWidthPx) {
+                            detectTapGestures { offset ->
+                                val plotLeft = maxTickWidthPx + 10.dp.toPx()
+                                val plotW = (size.width - plotLeft).coerceAtLeast(1f)
+                                val relX = (offset.x - plotLeft).coerceIn(0f, plotW - 1f)
+                                val idx = ((relX / plotW) * pointCount).toInt().coerceIn(0, pointCount - 1)
+                                haptics.perform(HapticPattern.Tick)
+                                selectedIndex = if (selectedIndex == idx) -1 else idx
                             }
                         }
-
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(height)
-                                .pointerInput(pointCount) {
-                                    detectTapGestures { offset ->
-                                        val idx = ((offset.x / size.width.coerceAtLeast(1)) * pointCount)
-                                            .toInt()
-                                            .coerceIn(0, pointCount - 1)
+                        .pointerInput(pointCount, maxTickWidthPx) {
+                            detectHorizontalDragGestures(
+                                onHorizontalDrag = { change, _ ->
+                                    val plotLeft = maxTickWidthPx + 10.dp.toPx()
+                                    val plotW = (size.width - plotLeft).coerceAtLeast(1f)
+                                    val relX = (change.position.x - plotLeft).coerceIn(0f, plotW - 1f)
+                                    val idx = ((relX / plotW) * pointCount).toInt().coerceIn(0, pointCount - 1)
+                                    if (idx != selectedIndex) {
                                         haptics.perform(HapticPattern.Tick)
-                                        selectedIndex = if (selectedIndex == idx) -1 else idx
+                                        selectedIndex = idx
                                     }
-                                }
-                                .pointerInput(pointCount) {
-                                    detectHorizontalDragGestures(
-                                        onHorizontalDrag = { change, _ ->
-                                            val idx = ((change.position.x / size.width.coerceAtLeast(1)) * pointCount)
-                                                .toInt()
-                                                .coerceIn(0, pointCount - 1)
-                                            if (idx != selectedIndex) {
-                                                haptics.perform(HapticPattern.Tick)
-                                                selectedIndex = idx
-                                            }
-                                        },
-                                    )
                                 },
-                        ) {
-                            val allValues = effectiveSeries.flatMap { it.values }
-                            val rawMin = allValues.minOrNull() ?: 0.0
-                            val rawMax = allValues.maxOrNull() ?: 1.0
-                            val minVal = if (isBar) min(0.0, rawMin) else rawMin
-                            val maxVal = if (rawMax == minVal) minVal + 1.0 else rawMax
-                            val span = maxVal - minVal
+                            )
+                        },
+                ) {
+                    val leftGutter = maxTickWidthPx + 10.dp.toPx()
+                    val plotWidth = (size.width - leftGutter).coerceAtLeast(1f)
+                    val topPad = 20.dp.toPx()
+                    val bottomPad = 22.dp.toPx()
+                    val plotHeight = (size.height - topPad - bottomPad).coerceAtLeast(1f)
+                    val baselineY = topPad + plotHeight
 
-                            val topPad = 10.dp.toPx()
-                            val bottomPad = 6.dp.toPx()
-                            val plotHeight = (size.height - topPad - bottomPad).coerceAtLeast(1f)
+                    // Dashed horizontal gridlines + Y-axis labels
+                    for (step in 0..tickSteps) {
+                        val y = topPad + plotHeight * (step / tickSteps.toFloat())
+                        val isBase = step == tickSteps
+                        drawLine(
+                            color = if (isBase) baselineColor else gridColor,
+                            start = Offset(leftGutter, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 1.dp.toPx(),
+                            pathEffect = if (isBase) null else dashEffect,
+                        )
+                        val tickLayout = textMeasurer.measure(tickLabels[step], axisTextStyle)
+                        drawText(
+                            textLayoutResult = tickLayout,
+                            topLeft = Offset(
+                                x = (leftGutter - 8.dp.toPx() - tickLayout.size.width).coerceAtLeast(0f),
+                                y = y - tickLayout.size.height / 2f,
+                            ),
+                        )
+                    }
 
-                            // Subtle horizontal gridlines
-                            for (step in 0..3) {
-                                val y = topPad + plotHeight * (step / 3f)
-                                drawLine(
-                                    color = gridColor,
-                                    start = Offset(0f, y),
-                                    end = Offset(size.width, y),
-                                    strokeWidth = 1.dp.toPx(),
+                    if (isBar) {
+                        val slotW = plotWidth / pointCount.toFloat()
+                        val seriesCount = effectiveSeries.size.coerceAtLeast(1)
+                        val groupW = (slotW * 0.72f).coerceAtMost(64.dp.toPx() * seriesCount)
+                        val barW = (groupW / seriesCount).coerceAtLeast(6.dp.toPx())
+                        val topCorner = (barW * 0.24f).coerceIn(5.dp.toPx(), 11.dp.toPx())
+
+                        for (i in 0 until pointCount) {
+                            val slotStart = leftGutter + i * slotW
+                            val groupStart = slotStart + (slotW - groupW) / 2f
+
+                            for (sIdx in effectiveSeries.indices) {
+                                val v = effectiveSeries[sIdx].values.getOrNull(i) ?: 0.0
+                                val ratio = ((v - minVal) / span).toFloat().coerceIn(0f, 1f) * progress.value
+                                val barH = (plotHeight * ratio).coerceAtLeast(3.dp.toPx())
+                                val x = groupStart + sIdx * barW + (if (seriesCount > 1) 1.dp.toPx() else 0f)
+                                val actualBarW = (barW - if (seriesCount > 1) 2.dp.toPx() else 0f).coerceAtLeast(2f)
+                                val y = baselineY - barH
+                                val baseColor = if (seriesCount == 1 && barItemColors.size == pointCount) {
+                                    barItemColors[i]
+                                } else {
+                                    seriesColors[sIdx]
+                                }
+                                val drawColor = if (selectedIndex < 0 || selectedIndex == i) {
+                                    baseColor
+                                } else {
+                                    baseColor.copy(alpha = 0.35f)
+                                }
+
+                                // Rounded top corners, crisp flat bottom anchored on baseline
+                                val barPath = Path().apply {
+                                    addRoundRect(
+                                        RoundRect(
+                                            left = x,
+                                            top = y,
+                                            right = x + actualBarW,
+                                            bottom = baselineY,
+                                            topLeftCornerRadius = CornerRadius(topCorner, topCorner),
+                                            topRightCornerRadius = CornerRadius(topCorner, topCorner),
+                                            bottomLeftCornerRadius = CornerRadius.Zero,
+                                            bottomRightCornerRadius = CornerRadius.Zero,
+                                        )
+                                    )
+                                }
+                                drawPath(path = barPath, color = drawColor)
+
+                                // Value label right above each bar (for single series <= 6 bars or selected bar)
+                                if (progress.value > 0.75f && (seriesCount == 1 && pointCount <= 6 || selectedIndex == i)) {
+                                    val valText = formatCompactBarValue(v, prefix, unit)
+                                    val valLayout = textMeasurer.measure(valText, barValueStyle)
+                                    val tx = (x + actualBarW / 2f - valLayout.size.width / 2f)
+                                        .coerceIn(leftGutter, size.width - valLayout.size.width)
+                                    drawText(
+                                        textLayoutResult = valLayout,
+                                        topLeft = Offset(tx, (y - valLayout.size.height - 4.dp.toPx()).coerceAtLeast(0f)),
+                                    )
+                                }
+                            }
+
+                            // X-axis label centered under slot
+                            val stride = if (pointCount <= 6) 1 else (pointCount / 5).coerceAtLeast(2)
+                            if (i % stride == 0 || i == pointCount - 1) {
+                                val lbl = effectiveLabels.getOrNull(i).orEmpty()
+                                val lblStyle = if (i == selectedIndex) {
+                                    axisTextStyle.copy(color = scheme.primary, fontWeight = FontWeight.SemiBold)
+                                } else axisTextStyle
+                                val lblLayout = textMeasurer.measure(
+                                    text = lbl,
+                                    style = lblStyle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    constraints = androidx.compose.ui.unit.Constraints(maxWidth = slotW.roundToInt().coerceAtLeast(20)),
+                                )
+                                drawText(
+                                    textLayoutResult = lblLayout,
+                                    topLeft = Offset(
+                                        x = slotStart + (slotW - lblLayout.size.width) / 2f,
+                                        y = baselineY + 6.dp.toPx(),
+                                    ),
                                 )
                             }
+                        }
+                    } else {
+                        val stepX = if (pointCount > 1) plotWidth / (pointCount - 1).toFloat() else 0f
+                        effectiveSeries.forEachIndexed { sIdx, s ->
+                            val color = seriesColors[sIdx]
+                            val pts = s.values.mapIndexed { idx, v ->
+                                val x = if (pointCount == 1) leftGutter + plotWidth / 2f else leftGutter + idx * stepX
+                                val ratio = ((v - minVal) / span).toFloat().coerceIn(0f, 1f)
+                                val y = topPad + plotHeight * (1f - ratio * progress.value)
+                                Offset(x, y)
+                            }
+                            if (pts.isEmpty()) return@forEachIndexed
 
-                            if (isBar) {
-                                val slotW = size.width / pointCount.toFloat()
-                                val seriesCount = effectiveSeries.size.coerceAtLeast(1)
-                                val groupW = slotW * 0.68f
-                                val barW = (groupW / seriesCount).coerceAtLeast(4.dp.toPx())
-                                val corner = (barW * 0.35f).coerceAtMost(8.dp.toPx())
-
-                                for (i in 0 until pointCount) {
-                                    val groupStart = i * slotW + (slotW - groupW) / 2f
-                                    for (sIdx in effectiveSeries.indices) {
-                                        val v = effectiveSeries[sIdx].values.getOrNull(i) ?: 0.0
-                                        val ratio = ((v - minVal) / span).toFloat().coerceIn(0f, 1f) * progress.value
-                                        val barH = (plotHeight * ratio).coerceAtLeast(3.dp.toPx())
-                                        val x = groupStart + sIdx * barW + (if (seriesCount > 1) 1.dp.toPx() else 0f)
-                                        val y = topPad + (plotHeight - barH)
-                                        val baseColor = if (seriesCount == 1 && barItemColors.size == pointCount) {
-                                            barItemColors[i]
-                                        } else {
-                                            seriesColors[sIdx]
-                                        }
-                                        val drawColor = if (selectedIndex < 0 || selectedIndex == i) {
-                                            baseColor
-                                        } else {
-                                            baseColor.copy(alpha = 0.35f)
-                                        }
-                                        drawRoundRect(
-                                            color = drawColor,
-                                            topLeft = Offset(x, y),
-                                            size = Size((barW - if (seriesCount > 1) 2.dp.toPx() else 0f).coerceAtLeast(2f), barH),
-                                            cornerRadius = CornerRadius(corner, corner),
-                                        )
-                                    }
+                            val linePath = buildSmoothCurvePath(pts)
+                            if (isArea && pts.size > 1) {
+                                val fillPath = Path().apply {
+                                    addPath(linePath)
+                                    lineTo(pts.last().x, baselineY)
+                                    lineTo(pts.first().x, baselineY)
+                                    close()
                                 }
-                            } else {
-                                val stepX = if (pointCount > 1) size.width / (pointCount - 1).toFloat() else 0f
-                                effectiveSeries.forEachIndexed { sIdx, s ->
-                                    val color = seriesColors[sIdx]
-                                    val pts = s.values.mapIndexed { idx, v ->
-                                        val x = if (pointCount == 1) size.width / 2f else idx * stepX
-                                        val ratio = ((v - minVal) / span).toFloat().coerceIn(0f, 1f)
-                                        val y = topPad + plotHeight * (1f - ratio * progress.value)
-                                        Offset(x, y)
-                                    }
-                                    if (pts.isEmpty()) return@forEachIndexed
-
-                                    val linePath = buildSmoothCurvePath(pts)
-                                    if (isArea && pts.size > 1) {
-                                        val fillPath = Path().apply {
-                                            addPath(linePath)
-                                            lineTo(pts.last().x, topPad + plotHeight)
-                                            lineTo(pts.first().x, topPad + plotHeight)
-                                            close()
-                                        }
-                                        drawPath(
-                                            path = fillPath,
-                                            brush = Brush.verticalGradient(
-                                                colors = listOf(color.copy(alpha = 0.28f), color.copy(alpha = 0.02f)),
-                                                startY = topPad,
-                                                endY = topPad + plotHeight,
-                                            ),
-                                        )
-                                    }
-                                    drawPath(
-                                        path = linePath,
+                                drawPath(
+                                    path = fillPath,
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(color.copy(alpha = 0.26f), color.copy(alpha = 0.0f)),
+                                        startY = topPad,
+                                        endY = baselineY,
+                                    ),
+                                )
+                            }
+                            drawPath(
+                                path = linePath,
+                                color = color,
+                                style = Stroke(
+                                    width = 2.6.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round,
+                                ),
+                            )
+                            pts.forEachIndexed { idx, pt ->
+                                val active = idx == selectedIndex
+                                if (active || pts.size <= 7) {
+                                    drawCircle(
+                                        color = scheme.background,
+                                        radius = if (active) 6.dp.toPx() else 3.5.dp.toPx(),
+                                        center = pt,
+                                    )
+                                    drawCircle(
                                         color = color,
-                                        style = Stroke(
-                                            width = 2.5.dp.toPx(),
-                                            cap = StrokeCap.Round,
-                                            join = StrokeJoin.Round,
-                                        ),
-                                    )
-                                    pts.forEachIndexed { idx, pt ->
-                                        val active = idx == selectedIndex
-                                        if (active || pts.size <= 8) {
-                                            drawCircle(
-                                                color = scheme.surfaceContainerLow,
-                                                radius = if (active) 6.dp.toPx() else 3.5.dp.toPx(),
-                                                center = pt,
-                                            )
-                                            drawCircle(
-                                                color = color,
-                                                radius = if (active) 4.dp.toPx() else 2.2.dp.toPx(),
-                                                center = pt,
-                                            )
-                                        }
-                                    }
-                                }
-                                if (selectedIndex in 0 until pointCount && pointCount > 1) {
-                                    val gx = selectedIndex * stepX
-                                    drawLine(
-                                        color = guideColor,
-                                        start = Offset(gx, topPad),
-                                        end = Offset(gx, topPad + plotHeight),
-                                        strokeWidth = 1.2.dp.toPx(),
+                                        radius = if (active) 4.dp.toPx() else 2.4.dp.toPx(),
+                                        center = pt,
                                     )
                                 }
                             }
                         }
-                    }
 
-                    // X-axis labels (intelligently thinned for mobile width)
-                    if (effectiveLabels.isNotEmpty()) {
-                        val stride = when {
-                            effectiveLabels.size <= 6 -> 1
-                            effectiveLabels.size <= 12 -> 2
-                            else -> (effectiveLabels.size / 5).coerceAtLeast(2)
+                        if (selectedIndex in 0 until pointCount && pointCount > 1) {
+                            val gx = leftGutter + selectedIndex * stepX
+                            drawLine(
+                                color = guideColor,
+                                start = Offset(gx, topPad),
+                                end = Offset(gx, baselineY),
+                                strokeWidth = 1.2.dp.toPx(),
+                            )
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            effectiveLabels.forEachIndexed { idx, label ->
-                                if (idx % stride == 0 || idx == effectiveLabels.lastIndex) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (idx == selectedIndex) scheme.primary else scheme.onSurfaceVariant,
-                                        fontWeight = if (idx == selectedIndex) FontWeight.SemiBold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+
+                        val stride = if (pointCount <= 6) 1 else (pointCount / 5).coerceAtLeast(2)
+                        for (i in 0 until pointCount) {
+                            if (i % stride == 0 || i == pointCount - 1) {
+                                val lbl = effectiveLabels.getOrNull(i).orEmpty()
+                                val lblStyle = if (i == selectedIndex) {
+                                    axisTextStyle.copy(color = scheme.primary, fontWeight = FontWeight.SemiBold)
+                                } else axisTextStyle
+                                val lblLayout = textMeasurer.measure(lbl, lblStyle, maxLines = 1)
+                                val cx = if (pointCount == 1) leftGutter + plotWidth / 2f else leftGutter + i * stepX
+                                val tx = (cx - lblLayout.size.width / 2f).coerceIn(leftGutter, size.width - lblLayout.size.width)
+                                drawText(
+                                    textLayoutResult = lblLayout,
+                                    topLeft = Offset(tx, baselineY + 6.dp.toPx()),
+                                )
                             }
                         }
                     }
+                }
 
-                    // Multi-series legend
-                    if (effectiveSeries.size > 1) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            effectiveSeries.forEachIndexed { sIdx, s ->
-                                val c = resolveNamedChartColor(s.colorName, palette, sIdx, scheme, extend)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(c)
-                                    )
-                                    Text(
-                                        text = s.name.ifBlank { "Series ${sIdx + 1}" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = scheme.onSurfaceVariant,
-                                    )
-                                }
+                if (effectiveSeries.size > 1) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        effectiveSeries.forEachIndexed { sIdx, s ->
+                            val c = resolveNamedChartColor(s.colorName, palette, sIdx, scheme, extend)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(c)
+                                )
+                                Text(
+                                    text = s.name.ifBlank { "Series ${sIdx + 1}" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }
@@ -481,7 +548,6 @@ private fun A2uiDonutChartContent(
     prefix: String,
     unit: String,
     palette: List<Color>,
-    wellRadius: Dp,
 ) {
     val scheme = MaterialTheme.colorScheme
     val extend = LocalExtendColors.current
@@ -491,21 +557,17 @@ private fun A2uiDonutChartContent(
     }
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(wellRadius))
-            .background(scheme.surfaceContainerLow)
-            .padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.size(124.dp),
+            modifier = Modifier.size(126.dp),
             contentAlignment = Alignment.Center,
         ) {
             Canvas(
                 modifier = Modifier
-                    .size(124.dp)
+                    .size(126.dp)
                     .pointerInput(items) {
                         detectTapGestures { offset ->
                             val cx = size.width / 2f
@@ -527,7 +589,7 @@ private fun A2uiDonutChartContent(
                         }
                     },
             ) {
-                val strokePx = if (isDonut) 18.dp.toPx() else size.minDimension / 2f
+                val strokePx = if (isDonut) 17.dp.toPx() else size.minDimension / 2f
                 val inset = if (isDonut) strokePx / 2f + 4.dp.toPx() else 4.dp.toPx()
                 val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
                 var startAngle = -90f
@@ -591,7 +653,7 @@ private fun A2uiDonutChartContent(
 
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             items.take(6).forEachIndexed { idx, item ->
                 val pct = ((item.value.coerceAtLeast(0.0) / total) * 100.0).roundToInt()
@@ -662,7 +724,7 @@ internal fun A2uiSparklineCanvas(
         drawPath(
             path = fill,
             brush = Brush.verticalGradient(
-                colors = listOf(color.copy(alpha = 0.24f), Color.Transparent),
+                colors = listOf(color.copy(alpha = 0.22f), Color.Transparent),
             ),
         )
         drawPath(
@@ -674,9 +736,6 @@ internal fun A2uiSparklineCanvas(
     }
 }
 
-/**
- * Animated LastChat ProgressRing / Semicircular Gauge component.
- */
 @Composable
 internal fun A2uiProgressRingView(
     value: Double,
@@ -696,14 +755,14 @@ internal fun A2uiProgressRingView(
     val anim = remember { Animatable(if (reduceMotion) fraction else 0f) }
     LaunchedEffect(fraction, reduceMotion) {
         if (reduceMotion) anim.snapTo(fraction)
-        else anim.animateTo(fraction, animationSpec = tween(550, easing = FastOutSlowInEasing))
+        else anim.animateTo(fraction, animationSpec = tween(520, easing = FastOutSlowInEasing))
     }
 
     val cardRadius = concentricChildRadius(fallback = 16.dp)
     Surface(
         shape = RoundedCornerShape(cardRadius),
-        color = scheme.surfaceContainerHigh,
-        border = lastChatSoftBorder(scheme, alpha = 0.55f),
+        color = scheme.surfaceContainer,
+        border = lastChatWhisperBorder(scheme),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -712,12 +771,12 @@ internal fun A2uiProgressRingView(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Box(
-                modifier = Modifier.size(if (semiCircle) 92.dp else 76.dp, if (semiCircle) 64.dp else 76.dp),
+                modifier = Modifier.size(if (semiCircle) 92.dp else 72.dp, if (semiCircle) 62.dp else 72.dp),
                 contentAlignment = if (semiCircle) Alignment.BottomCenter else Alignment.Center,
             ) {
                 val trackColor = scheme.surfaceContainerHighest
                 Canvas(modifier = Modifier.matchParentSize()) {
-                    val stroke = 9.dp.toPx()
+                    val stroke = 8.dp.toPx()
                     val inset = stroke / 2f + 2.dp.toPx()
                     val arcSize = if (semiCircle) {
                         Size(size.width - inset * 2, (size.width - inset * 2))
@@ -776,6 +835,22 @@ internal fun A2uiProgressRingView(
     }
 }
 
+private fun computeNiceCeiling(maxVal: Double): Double {
+    if (maxVal <= 0.0) return 10.0
+    val exp = floor(log10(maxVal))
+    val base = 10.0.pow(exp)
+    val norm = maxVal / base
+    val niceNorm = when {
+        norm <= 1.0 -> 1.0
+        norm <= 2.0 -> 2.0
+        norm <= 2.5 -> 2.5
+        norm <= 5.0 -> 5.0
+        else -> 10.0
+    }
+    val candidate = niceNorm * base
+    return if (candidate < maxVal * 1.06) ceil(maxVal / (base * 0.5)) * (base * 0.5) else candidate
+}
+
 private fun buildSmoothCurvePath(points: List<Offset>): Path {
     val path = Path()
     if (points.isEmpty()) return path
@@ -788,6 +863,35 @@ private fun buildSmoothCurvePath(points: List<Offset>): Path {
         path.cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
     }
     return path
+}
+
+private fun formatAxisTick(value: Double, prefix: String, unit: String): String {
+    val num = when {
+        value >= 1_000_000 -> String.format("%.1fM", value / 1_000_000)
+        value >= 10_000 -> String.format("%.0fk", value / 1_000)
+        value % 1.0 == 0.0 -> value.toLong().toString()
+        else -> String.format("%.1f", value)
+    }
+    return buildString {
+        if (prefix.isNotBlank()) append(prefix)
+        append(num)
+        if (unit.isNotBlank() && unit.length <= 4) {
+            if (!unit.startsWith("%")) append(" ")
+            append(unit)
+        }
+    }
+}
+
+private fun formatCompactBarValue(value: Double, prefix: String, unit: String): String {
+    val num = if (value % 1.0 == 0.0) value.toLong().toString() else String.format("%.1f", value)
+    return buildString {
+        if (prefix.isNotBlank()) append(prefix)
+        append(num)
+        if (unit.isNotBlank() && unit.length <= 4) {
+            if (!unit.startsWith("%")) append(" ")
+            append(unit)
+        }
+    }
 }
 
 private fun formatChartNumber(value: Double, prefix: String, unit: String): String {

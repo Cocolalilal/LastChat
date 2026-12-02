@@ -8,7 +8,9 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -23,14 +25,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DashboardCustomize
-import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,7 +45,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -67,6 +67,7 @@ import me.rerere.rikkahub.data.ai.a2ui.A2uiDataModel
 import me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser
 import me.rerere.rikkahub.data.ai.a2ui.A2uiSurfaceSource
 import me.rerere.rikkahub.data.ai.a2ui.A2uiSurfaceState
+import me.rerere.rikkahub.data.ai.a2ui.booleanOrNull
 import me.rerere.rikkahub.data.ai.a2ui.isSafeA2uiUrl
 import me.rerere.rikkahub.data.ai.a2ui.stringOrNull
 import me.rerere.rikkahub.data.ai.mcp.McpManager
@@ -94,30 +95,49 @@ internal data class A2uiRenderContext(
     val workspaceId: String?,
     val busyActionKey: String?,
     val onUpdateData: (path: String, value: JsonElement) -> Unit,
+    val onAppendArray: (path: String, item: JsonElement) -> Unit,
+    val onRemoveArray: (path: String, index: Int) -> Unit,
     val onAction: (action: JsonElement, scope: A2uiBindScope) -> Unit,
     val onWebAction: (name: String, payload: JsonObject) -> Unit,
+    val onRequestAiTurn: (suspend (surfaceId: String, prompt: String, stateJson: JsonElement?) -> Result<JsonElement>)?,
     val onOpenModal: (A2uiModalRequest) -> Unit,
     val onCopy: (String) -> Unit,
     val onToast: (String) -> Unit,
     val onMcpToolCall: (suspend (serverId: String, toolName: String, args: JsonObject) -> Result<JsonElement>)?,
 )
 
+private val AutoBorderlessRootTypes = setOf(
+    "PhotoCollage",
+    "ShowcaseCard",
+    "Carousel",
+    "Image",
+    "WebCanvas",
+    "McpApp",
+)
+
 /**
- * Top-level LastChat A2UI surface card rendered inline inside assistant turns.
+ * Editorial, canvas-integrated LastChat A2UI surface rendered seamlessly inline inside assistant turns
+ * (both from inline ```lastchat-ui``` Markdown blocks and from `render_ui` / MCP tool results).
  *
- * Integrates seamlessly with LastChat's grouped message bubble stack (`LocalMessageBubbleShape`),
- * propagates concentric optical roundness (`LocalOpticalFrame`), uses LastChat's normalized
- * Material You 3 surface ladder, wires `PremiumHaptics` and `MotionPolicy`, and supports
- * live local `dataModel` reactivity, direct MCP tool callbacks, and fullscreen expansion.
+ * Adapts automatically to the active chat surface:
+ * - Clean AMOLED / light canvas (no custom wallpaper, non-bubble mode): transparent hairline frame or
+ *   completely borderless for editorial media/showcase/game surfaces — zero heavy outer box or header bar.
+ * - Custom character background image: legible translucent frosted `surfaceContainerLow` card.
+ * - Bubble mode (`GroupedMessageBubble`): blends directly into the parent bubble with zero double-boxing.
  */
 @Composable
 fun A2uiSurfaceCard(
     initialSurface: A2uiSurfaceState,
     workspaceId: String? = null,
-    onSendMessage: (String) -> Unit = {},
+    onSendMessage: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val env = LocalA2uiEnvironment.current
+    val effectiveWorkspaceId = workspaceId ?: env.workspaceId
+    val effectiveSendMessage = onSendMessage ?: env.onSendMessage
+    val effectiveAiTurn = env.onRequestAiTurn
+
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val toaster = LocalToaster.current
@@ -125,7 +145,7 @@ fun A2uiSurfaceCard(
     val scope = rememberCoroutineScope()
     val mcpManager = koinInject<McpManager>()
 
-    var surface by remember(initialSurface.surfaceId, initialSurface.components.size) {
+    var surface by remember(initialSurface.surfaceId, initialSurface.components.size, initialSurface.title) {
         mutableStateOf(initialSurface)
     }
     var dataModel by remember(initialSurface.surfaceId, initialSurface.dataModel) {
@@ -165,7 +185,6 @@ fun A2uiSurfaceCard(
                 }
             }
             is JsonArray -> {
-                // A2UI v0.9 context array: [{ key: "foo", value: { path: "/foo" } }]
                 rawContext.forEach { item ->
                     val obj = item as? JsonObject ?: return@forEach
                     val k = obj.stringOrNull("key") ?: return@forEach
@@ -184,7 +203,7 @@ fun A2uiSurfaceCard(
             val text = (actionEl as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
             if (text.isNotBlank()) {
                 haptics.perform(HapticPattern.Send)
-                onSendMessage(text)
+                effectiveSendMessage(text)
             }
             return
         }
@@ -225,6 +244,85 @@ fun A2uiSurfaceCard(
                 } else {
                     haptics.perform(HapticPattern.Error)
                     showToast("Blocked unsafe URL", ToastType.Warning)
+                }
+            }
+
+            "ai_turn", "ask_ai" -> {
+                val callback = effectiveAiTurn
+                if (callback == null) {
+                    // Graceful fallback to sending a regular follow-up message
+                    val fallbackPrompt = A2uiDataModel.resolveString(
+                        obj["prompt"] ?: obj["message"],
+                        dataModel,
+                        bindScope,
+                    ).trim()
+                    if (fallbackPrompt.isNotBlank()) {
+                        haptics.perform(HapticPattern.Send)
+                        effectiveSendMessage(fallbackPrompt)
+                    }
+                    return
+                }
+
+                val prompt = A2uiDataModel.resolveString(
+                    obj["prompt"] ?: obj["message"],
+                    dataModel,
+                    bindScope,
+                ).trim().ifBlank { "Respond to the user's latest interaction in this widget." }
+
+                val statePaths = (obj["statePaths"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    .orEmpty()
+                val stateSnapshot: JsonElement = if (statePaths.isNotEmpty()) {
+                    buildJsonObject {
+                        statePaths.forEach { p ->
+                            val value = A2uiDataModel.getAtPointer(dataModel, p, bindScope)
+                            if (value != null) put(p.removePrefix("/"), value)
+                        }
+                    }
+                } else {
+                    dataModel
+                }
+
+                val targetPath = obj.stringOrNull("targetPath")
+                val mergePatch = obj.booleanOrNull("mergePatch") ?: (targetPath == null)
+                val key = "ai_turn:${actionName.ifBlank { targetPath ?: "default" }}"
+                if (busyActionKey == key) return
+                busyActionKey = key
+                haptics.perform(HapticPattern.Pop)
+
+                scope.launch(Dispatchers.IO) {
+                    val result = callback(surface.surfaceId, prompt, stateSnapshot)
+                    launch(Dispatchers.Main) {
+                        busyActionKey = null
+                        result.onSuccess { responseEl ->
+                            var nextSurface = surface.copy(dataModel = dataModel)
+                            var nextData = dataModel
+                            if (responseEl is JsonObject) {
+                                val hasSurfacePatch = responseEl.containsKey("components") ||
+                                    responseEl.containsKey("root") ||
+                                    responseEl.containsKey("dataModel")
+                                if (hasSurfacePatch) {
+                                    nextSurface = A2uiPayloadParser.applyPatch(nextSurface, responseEl)
+                                    nextData = nextSurface.dataModel
+                                } else if (mergePatch) {
+                                    nextData = A2uiDataModel.mergeDataModel(nextData, responseEl)
+                                }
+                            }
+                            if (!targetPath.isNullOrBlank()) {
+                                val valueToWrite = (responseEl as? JsonObject)
+                                    ?.takeIf { it.size == 1 }
+                                    ?.get("text")
+                                    ?: responseEl
+                                nextData = A2uiDataModel.setAtPointer(nextData, targetPath, valueToWrite, bindScope)
+                            }
+                            surface = nextSurface
+                            dataModel = nextData
+                            haptics.perform(HapticPattern.Success)
+                        }.onFailure { err ->
+                            haptics.perform(HapticPattern.Error)
+                            showToast(err.message ?: "Live update failed", ToastType.Error)
+                        }
+                    }
                 }
             }
 
@@ -269,7 +367,6 @@ fun A2uiSurfaceCard(
             }
 
             else -> {
-                // Default A2UI `send_message` / `submit` / custom event -> dispatch clean follow-up to chat
                 val prompt = A2uiDataModel.resolveString(
                     obj["prompt"] ?: obj["message"],
                     dataModel,
@@ -289,7 +386,7 @@ fun A2uiSurfaceCard(
                 }.trim()
                 if (outgoing.isNotBlank()) {
                     haptics.perform(HapticPattern.Send)
-                    onSendMessage(outgoing)
+                    effectiveSendMessage(outgoing)
                 }
             }
         }
@@ -298,10 +395,16 @@ fun A2uiSurfaceCard(
     val renderContext = A2uiRenderContext(
         surface = surface,
         dataModel = dataModel,
-        workspaceId = workspaceId,
+        workspaceId = effectiveWorkspaceId,
         busyActionKey = busyActionKey,
         onUpdateData = { path, value ->
             dataModel = A2uiDataModel.setAtPointer(dataModel, path, value)
+        },
+        onAppendArray = { path, item ->
+            dataModel = A2uiDataModel.appendToArrayAtPointer(dataModel, path, item)
+        },
+        onRemoveArray = { path, index ->
+            dataModel = A2uiDataModel.removeFromArrayAtPointer(dataModel, path, index)
         },
         onAction = { actionEl, bindScope -> handleAction(actionEl, bindScope) },
         onWebAction = { name, payload ->
@@ -319,9 +422,10 @@ fun A2uiSurfaceCard(
             }
             if (message.isNotBlank()) {
                 haptics.perform(HapticPattern.Send)
-                onSendMessage(message)
+                effectiveSendMessage(message)
             }
         },
+        onRequestAiTurn = effectiveAiTurn,
         onOpenModal = { req ->
             haptics.perform(HapticPattern.Pop)
             activeModal = req
@@ -333,117 +437,137 @@ fun A2uiSurfaceCard(
         },
     )
 
+    val rootId = surface.effectiveRootId()
+    val rootType = surface.components[rootId]?.type
+    val isWebRoot = rootType == "WebCanvas" || rootType == "McpApp"
+    val chromeMode = surface.chrome?.trim()?.lowercase()
+    val isBorderless = chromeMode == "borderless" ||
+        ((chromeMode == null || chromeMode == "auto") && rootType in AutoBorderlessRootTypes)
+    val isMcpSource = surface.source is A2uiSurfaceSource.McpA2ui || surface.source is A2uiSurfaceSource.McpApp
+
+    val showEditorialHeader = !isWebRoot && (
+        !surface.title.isNullOrBlank() ||
+            !surface.subtitle.isNullOrBlank() ||
+            !surface.badge.isNullOrBlank() ||
+            isMcpSource ||
+            surface.expandable
+        )
+    val showExpandAction = surface.expandable && !isWebRoot
+
+    val surfaceBody: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (showEditorialHeader) {
+                A2uiEditorialTitleRow(
+                    title = surface.title,
+                    subtitle = surface.subtitle,
+                    badge = surface.badge ?: if (isMcpSource) "MCP" else null,
+                    badgeTone = surface.badgeTone ?: if (isMcpSource) "secondary" else "primary",
+                    showExpand = showExpandAction,
+                    onExpand = {
+                        haptics.perform(HapticPattern.Pop)
+                        fullscreenOpen = true
+                    },
+                )
+            }
+
+            if (rootId.isNotBlank()) {
+                A2uiNodeRenderer(
+                    nodeId = rootId,
+                    ctx = renderContext,
+                    bindScope = A2uiBindScope(),
+                    depth = 0,
+                    visited = emptySet(),
+                )
+            }
+
+            if (!surface.footnote.isNullOrBlank()) {
+                Text(
+                    text = surface.footnote.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+
     val bubbleShape = LocalMessageBubbleShape.current
     val outerShape = bubbleShape ?: AppShapes.CardMedium
-    val outerPadding = 12.dp
-    val isMcpSource = surface.source is A2uiSurfaceSource.McpA2ui || surface.source is A2uiSurfaceSource.McpApp
-    val showHeader = !surface.title.isNullOrBlank() || isMcpSource
-    val expandInteraction = remember { MutableInteractionSource() }
 
-    Surface(
-        shape = outerShape,
-        color = scheme.surfaceContainerLow,
-        border = lastChatSoftBorder(scheme),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        CompositionLocalProvider(
-            LocalOpticalFrame provides OpticalFrame(outer = 24.dp, inset = outerPadding),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(outerPadding),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+    when {
+        // 1. Inside a GroupedMessageBubble (bubble mode already supplies the bubble fill & shape)
+        env.insideBubble -> {
+            val innerPad = if (isBorderless && !showEditorialHeader) 0.dp else 14.dp
+            CompositionLocalProvider(
+                LocalOpticalFrame provides OpticalFrame(outer = 20.dp, inset = innerPad),
             ) {
-                if (showHeader) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        // 30.dp tinted icon badge matching LastChat's TimelineAccordionEntry
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(scheme.primary.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (isMcpSource) Icons.Rounded.Extension else Icons.Rounded.DashboardCustomize,
-                                contentDescription = null,
-                                tint = scheme.primary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
+                Box(
+                    modifier = modifier
+                        .fillMaxWidth()
+                        .padding(innerPad),
+                ) {
+                    surfaceBody()
+                }
+            }
+        }
 
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = surface.title ?: "Interactive UI",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = scheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!surface.subtitle.isNullOrBlank()) {
-                                Text(
-                                    text = surface.subtitle.orEmpty(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
+        // 2. Borderless editorial surface on clean AMOLED / light canvas (zero outer card/box!)
+        isBorderless && !env.hasCustomBackground -> {
+            CompositionLocalProvider(
+                LocalOpticalFrame provides OpticalFrame(outer = 20.dp, inset = 0.dp),
+            ) {
+                Box(modifier = modifier.fillMaxWidth()) {
+                    surfaceBody()
+                }
+            }
+        }
 
-                        if (isMcpSource) {
-                            Surface(
-                                shape = AppShapes.Chip,
-                                color = scheme.secondaryContainer,
-                            ) {
-                                Text(
-                                    text = "MCP",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = scheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .lastChatBouncyPressScale(expandInteraction, pressedScale = 0.85f)
-                                .clip(CircleShape)
-                                .background(scheme.surfaceContainerHigh)
-                                .clickable(
-                                    interactionSource = expandInteraction,
-                                    indication = null,
-                                ) {
-                                    haptics.perform(HapticPattern.Pop)
-                                    fullscreenOpen = true
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Fullscreen,
-                                contentDescription = "Expand",
-                                tint = scheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
+        // 3. Borderless media/web surface over a custom wallpaper (crisp frosted container only if needed)
+        isBorderless && env.hasCustomBackground -> {
+            val pad = if (showEditorialHeader || !surface.footnote.isNullOrBlank()) 12.dp else 0.dp
+            Surface(
+                shape = outerShape,
+                color = scheme.surfaceContainerLow.copy(alpha = 0.88f),
+                border = lastChatHairlineBorder(scheme, alpha = 0.42f),
+                modifier = modifier.fillMaxWidth(),
+            ) {
+                CompositionLocalProvider(
+                    LocalOpticalFrame provides OpticalFrame(outer = 24.dp, inset = pad),
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(pad)) {
+                        surfaceBody()
                     }
                 }
+            }
+        }
 
-                val rootId = surface.effectiveRootId()
-                if (rootId.isNotBlank()) {
-                    A2uiNodeRenderer(
-                        nodeId = rootId,
-                        ctx = renderContext,
-                        bindScope = A2uiBindScope(),
-                        depth = 0,
-                        visited = emptySet(),
-                    )
+        // 4. Hairline card on clean canvas OR frosted card over custom character background
+        else -> {
+            val containerColor = when {
+                env.hasCustomBackground -> scheme.surfaceContainerLow.copy(alpha = 0.90f)
+                chromeMode == "card" -> scheme.surfaceContainerLow
+                else -> Color.Transparent
+            }
+            val borderStroke = if (env.hasCustomBackground) {
+                lastChatHairlineBorder(scheme, alpha = 0.45f)
+            } else {
+                lastChatHairlineBorder(scheme, alpha = 0.34f)
+            }
+            val pad = 16.dp
+            Surface(
+                shape = outerShape,
+                color = containerColor,
+                border = borderStroke,
+                modifier = modifier.fillMaxWidth(),
+            ) {
+                CompositionLocalProvider(
+                    LocalOpticalFrame provides OpticalFrame(outer = 24.dp, inset = 12.dp),
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(pad)) {
+                        surfaceBody()
+                    }
                 }
             }
         }
@@ -488,7 +612,7 @@ fun A2uiSurfaceCard(
         }
     }
 
-    // Fullscreen expanded surface sheet (shares live dataModel!)
+    // Fullscreen expanded sheet (only when surface.expandable == true; shares live dataModel!)
     if (fullscreenOpen) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -515,7 +639,7 @@ fun A2uiSurfaceCard(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = surface.title ?: "Interactive UI",
+                                text = surface.title ?: "Interactive View",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = scheme.onSurface,
                                 maxLines = 1,
@@ -547,7 +671,6 @@ fun A2uiSurfaceCard(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        val rootId = surface.effectiveRootId()
                         if (rootId.isNotBlank()) {
                             A2uiNodeRenderer(
                                 nodeId = rootId,
@@ -565,8 +688,88 @@ fun A2uiSurfaceCard(
     }
 }
 
+@Composable
+private fun A2uiEditorialTitleRow(
+    title: String?,
+    subtitle: String?,
+    badge: String?,
+    badgeTone: String?,
+    showExpand: Boolean,
+    onExpand: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val toneColors = rememberA2uiToneColors(badgeTone ?: "primary")
+    val expandInteraction = remember { MutableInteractionSource() }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (!title.isNullOrBlank()) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = scheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (!badge.isNullOrBlank()) {
+            Surface(
+                shape = AppShapes.ButtonPill,
+                color = toneColors.container,
+                border = BorderStroke(0.5.dp, toneColors.border),
+            ) {
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = toneColors.content,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        if (showExpand) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .lastChatBouncyPressScale(expandInteraction, pressedScale = 0.85f)
+                    .clip(CircleShape)
+                    .background(scheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                    .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.35f), CircleShape)
+                    .clickable(interactionSource = expandInteraction, indication = null, onClick = onExpand),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.OpenInFull,
+                    contentDescription = "Expand",
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+    }
+}
+
 /**
- * Calm, LastChat-native streaming skeleton shown while `render_ui` arguments are streaming in.
+ * Discreet, calm inline breathing indicator shown while a ```lastchat-ui``` block or `render_ui`
+ * tool call is still streaming in — replaces chunky multi-box skeletons.
  */
 @Composable
 fun A2uiStreamingPlaceholderCard(
@@ -575,91 +778,54 @@ fun A2uiStreamingPlaceholderCard(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val env = LocalA2uiEnvironment.current
     val reduceMotion = LocalMotionPolicy.current.reduceMotion
     val pulseAlpha = if (reduceMotion) {
-        0.55f
+        0.7f
     } else {
-        val transition = rememberInfiniteTransition(label = "a2ui_skeleton")
+        val transition = rememberInfiniteTransition(label = "a2ui_stream_dot")
         transition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 0.85f,
-            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-            label = "a2ui_skeleton_alpha",
+            initialValue = 0.3f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
+            label = "a2ui_stream_dot_alpha",
         ).value
     }
-    val outerShape = LocalMessageBubbleShape.current ?: AppShapes.CardMedium
+
+    val containerColor = when {
+        env.insideBubble -> Color.Transparent
+        env.hasCustomBackground -> scheme.surfaceContainerLow.copy(alpha = 0.88f)
+        else -> Color.Transparent
+    }
+    val border = if (env.insideBubble) null else lastChatHairlineBorder(scheme, alpha = 0.32f)
+    val labelText = title?.takeIf { it.isNotBlank() }
+        ?: subtitle?.takeIf { it.isNotBlank() }
+        ?: "Building interactive view…"
 
     Surface(
-        shape = outerShape,
-        color = scheme.surfaceContainerLow,
-        border = lastChatSoftBorder(scheme),
+        shape = AppShapes.CardSmall,
+        color = containerColor,
+        border = border,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(scheme.primary.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = scheme.primary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title ?: "Crafting interactive UI…",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = scheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = subtitle ?: "Assembling native LastChat components",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(64.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(scheme.surfaceContainerHigh.copy(alpha = pulseAlpha))
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(64.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(scheme.surfaceContainerHigh.copy(alpha = pulseAlpha))
-                )
-            }
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(scheme.surfaceContainerHigh.copy(alpha = pulseAlpha * 0.85f))
+                    .size(8.dp)
+                    .alpha(pulseAlpha)
+                    .clip(CircleShape)
+                    .background(scheme.primary),
+            )
+            Text(
+                text = labelText,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

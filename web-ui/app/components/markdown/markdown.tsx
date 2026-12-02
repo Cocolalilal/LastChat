@@ -11,6 +11,12 @@ import { resolveFileUrl } from "~/lib/files";
 import { getCodePreviewLanguage } from "~/components/workbench/code-preview-language";
 import { useOptionalWorkbench } from "~/components/workbench/workbench-context";
 import type { DisplaySetting } from "~/types";
+import {
+  A2uiStreamingBadge,
+  A2uiSurfaceCard,
+  isInlineA2uiFenceLanguage,
+  parseInlineA2uiPayload,
+} from "~/components/message/parts/a2ui-surface";
 import { CodeBlock } from "./code-block";
 import remarkRp from "./remark-rp";
 import "katex/dist/katex.min.css";
@@ -195,6 +201,15 @@ export default function Markdown({
 
     if (match || isBlock || isIncomplete) {
       const language = match?.[1] || "";
+      if (isInlineA2uiFenceLanguage(language)) {
+        if (isIncomplete) {
+          return <A2uiStreamingBadge />;
+        }
+        const parsed = parseInlineA2uiPayload(code);
+        if (parsed) {
+          return <A2uiSurfaceCard surface={parsed} className="my-2.5" />;
+        }
+      }
       return (
         <CodeBlock
           language={language}
@@ -339,21 +354,25 @@ export default function Markdown({
         </Streamdown>
       ) : null}
       {trailingIncompleteFence ? (
-        <CodeBlock
-          language={trailingIncompleteFence.language}
-          code={trailingIncompleteFence.code}
-          autoCollapse={displaySetting?.codeBlockAutoCollapse ?? true}
-          isIncomplete
-          showLineNumbers={displaySetting?.showLineNumbers ?? false}
-          wrapLines={displaySetting?.codeBlockAutoWrap ?? false}
-          onPreview={
-            allowCodePreview && workbench
-              ? () => {
-                  handlePreviewCode(trailingIncompleteFence.language, trailingIncompleteFence.code);
-                }
-              : undefined
-          }
-        />
+        isInlineA2uiFenceLanguage(trailingIncompleteFence.language) ? (
+          <A2uiStreamingBadge />
+        ) : (
+          <CodeBlock
+            language={trailingIncompleteFence.language}
+            code={trailingIncompleteFence.code}
+            autoCollapse={displaySetting?.codeBlockAutoCollapse ?? true}
+            isIncomplete
+            showLineNumbers={displaySetting?.showLineNumbers ?? false}
+            wrapLines={displaySetting?.codeBlockAutoWrap ?? false}
+            onPreview={
+              allowCodePreview && workbench
+                ? () => {
+                    handlePreviewCode(trailingIncompleteFence.language, trailingIncompleteFence.code);
+                  }
+                : undefined
+            }
+          />
+        )
       ) : null}
     </div>
   );

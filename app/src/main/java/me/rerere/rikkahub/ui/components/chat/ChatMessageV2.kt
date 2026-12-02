@@ -1067,6 +1067,7 @@ fun ChatMessageTurn(
     onMemoryClick: ((me.rerere.ai.ui.UsedMemory) -> Unit)? = null,
     onExpandedStreamingCodeBlockChanged: (() -> Unit)? = null,
     onGenerativeUiAction: (String) -> Unit = {},
+    onRequestGenerativeUiTurn: (suspend (surfaceId: String, prompt: String, stateJson: kotlinx.serialization.json.JsonElement?) -> Result<kotlinx.serialization.json.JsonElement>)? = null,
 ) {
     val settings = LocalSettings.current
     val context = LocalContext.current
@@ -1232,6 +1233,7 @@ fun ChatMessageTurn(
                     onExpandedStreamingCodeBlockChanged = onExpandedStreamingCodeBlockChanged,
                     ttsProviderOverride = ttsProviderOverride,
                     onGenerativeUiAction = onGenerativeUiAction,
+                    onRequestGenerativeUiTurn = onRequestGenerativeUiTurn,
                     modifier = trackedModifier
                 )
             }
@@ -1463,6 +1465,7 @@ private fun AssistantMessageTurn(
     onExpandedStreamingCodeBlockChanged: (() -> Unit)?,
     ttsProviderOverride: me.rerere.tts.provider.TTSProviderSetting?,
     onGenerativeUiAction: (String) -> Unit = {},
+    onRequestGenerativeUiTurn: (suspend (surfaceId: String, prompt: String, stateJson: kotlinx.serialization.json.JsonElement?) -> Result<kotlinx.serialization.json.JsonElement>)? = null,
     modifier: Modifier = Modifier
 ) {
     val isTimelineLive = loading && isLastTurn
@@ -1589,71 +1592,132 @@ private fun AssistantMessageTurn(
             nameAlpha = nameAlpha,
             pill = assistantPill,
         )
-        if (showAssistantBubbles) {
-            AssistantBubbleStack(
-                group = group,
-                assistant = assistant,
-                loading = loading,
-                maxWidth = maxWidth,
-                onBubbleClick = handleBubbleClick,
-                onExpandedStreamingCodeBlockChanged = onExpandedStreamingCodeBlockChanged,
-                onCitationClick = onCitationClick,
-                onGenerativeUiAction = onGenerativeUiAction,
+        val a2uiEnvironment = remember(
+            assistant?.background,
+            showAssistantBubbles,
+            assistant?.workspaceId,
+            onGenerativeUiAction,
+            onRequestGenerativeUiTurn,
+        ) {
+            me.rerere.rikkahub.ui.components.a2ui.A2uiEnvironment(
+                hasCustomBackground = !assistant?.background.isNullOrBlank(),
+                insideBubble = showAssistantBubbles,
+                workspaceId = assistant?.workspaceId?.toString(),
+                onSendMessage = onGenerativeUiAction,
+                onRequestAiTurn = onRequestGenerativeUiTurn,
             )
-        } else {
-            AttachmentRow(
-                attachments = attachments,
-                alignEnd = false,
-            )
-
-            val inlineA2uiItems = remember(group.generativeUiSignature(), loading) {
-                collectTurnGenerativeUiSlots(group = group, loading = loading)
-            }
-            inlineA2uiItems.forEach { uiSlot ->
-                when (uiSlot) {
-                    is AssistantStackSlot.GenerativeUi -> {
-                        me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
-                            initialSurface = uiSlot.surface,
-                            workspaceId = assistant?.workspaceId?.toString(),
-                            onSendMessage = onGenerativeUiAction,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                        )
-                    }
-                    is AssistantStackSlot.GenerativeUiLoading -> {
-                        me.rerere.rikkahub.ui.components.a2ui.A2uiStreamingPlaceholderCard(
-                            title = uiSlot.title,
-                            subtitle = uiSlot.subtitle,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                        )
-                    }
-                    else -> Unit
-                }
-            }
-
-            allTextBubbles.forEachIndexed { index, (_, part) ->
-                val displayContent = remember(part.text, assistant) {
-                    part.text.trimStart()
-                        .replaceRegexes(
-                            assistant = assistant,
-                            scope = AssistantAffectScope.ASSISTANT,
-                            visual = true,
-                        )
-                }
-                MarkdownBlock(
-                    workspaceId = assistant?.workspaceId?.toString(),
-                    content = displayContent,
-                    paragraphSpacing = 12.dp,
-                    streamingTextReveal = loading && index == allTextBubbles.lastIndex,
+        }
+        androidx.compose.runtime.CompositionLocalProvider(
+            me.rerere.rikkahub.ui.components.a2ui.LocalA2uiEnvironment provides a2uiEnvironment,
+        ) {
+            if (showAssistantBubbles) {
+                AssistantBubbleStack(
+                    group = group,
+                    assistant = assistant,
+                    loading = loading,
+                    maxWidth = maxWidth,
+                    onBubbleClick = handleBubbleClick,
                     onExpandedStreamingCodeBlockChanged = onExpandedStreamingCodeBlockChanged,
-                    onClickCitation = { id -> onCitationClick(id) },
-                    modifier = Modifier
-                        .clickable { handleBubbleClick() }
-                        .then(if (loading && index == allTextBubbles.lastIndex) Modifier.avatarTarget(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.Target.StreamingText) else Modifier)
+                    onCitationClick = onCitationClick,
+                    onGenerativeUiAction = onGenerativeUiAction,
                 )
+            } else {
+                AttachmentRow(
+                    attachments = attachments,
+                    alignEnd = false,
+                )
+
+                val renderedUiCallIds = remember(group.generativeUiSignature()) {
+                    group.filteredNodes
+                        .flatMap { it.currentMessage.parts }
+                        .filterIsInstance<UIMessagePart.ToolResult>()
+                        .filter { it.metadata?.containsKey(me.rerere.rikkahub.data.ai.a2ui.A2UI_SURFACE_METADATA_KEY) == true }
+                        .map { it.toolCallId }
+                        .toSet()
+                }
+                val lastTextPart = allTextBubbles.lastOrNull()?.second
+
+                group.filteredNodes.forEach { node ->
+                    node.currentMessage.parts.forEach { part ->
+                        when (part) {
+                            is UIMessagePart.Text -> {
+                                if (part.text.isBlank()) return@forEach
+                                val isLastText = part === lastTextPart
+                                val displayContent = remember(part.text, assistant) {
+                                    part.text.trimStart()
+                                        .replaceRegexes(
+                                            assistant = assistant,
+                                            scope = AssistantAffectScope.ASSISTANT,
+                                            visual = true,
+                                        )
+                                }
+                                MarkdownBlock(
+                                    workspaceId = assistant?.workspaceId?.toString(),
+                                    content = displayContent,
+                                    paragraphSpacing = 12.dp,
+                                    streamingTextReveal = loading && isLastText,
+                                    onExpandedStreamingCodeBlockChanged = onExpandedStreamingCodeBlockChanged,
+                                    onClickCitation = { id -> onCitationClick(id) },
+                                    modifier = Modifier
+                                        .clickable { handleBubbleClick() }
+                                        .then(
+                                            if (loading && isLastText) {
+                                                Modifier.avatarTarget(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.Target.StreamingText)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                )
+                            }
+                            is UIMessagePart.ToolResult -> {
+                                val surface = remember(part.toolCallId, part.metadata) {
+                                    me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurface(part)
+                                }
+                                if (surface != null) {
+                                    me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
+                                        initialSurface = surface,
+                                        workspaceId = assistant?.workspaceId?.toString(),
+                                        onSendMessage = onGenerativeUiAction,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp),
+                                    )
+                                }
+                            }
+                            is UIMessagePart.ToolCall -> {
+                                if (part.toolName == me.rerere.rikkahub.data.ai.a2ui.RENDER_UI_TOOL_NAME &&
+                                    part.toolCallId !in renderedUiCallIds
+                                ) {
+                                    val parsed = remember(part.toolCallId, part.arguments) {
+                                        me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurfaceFromToolCall(part)
+                                    }
+                                    if (parsed != null) {
+                                        me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
+                                            initialSurface = parsed,
+                                            workspaceId = assistant?.workspaceId?.toString(),
+                                            onSendMessage = onGenerativeUiAction,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 6.dp),
+                                        )
+                                    } else if (loading) {
+                                        val (title, subtitle) = remember(part.arguments) {
+                                            me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.extractStreamingHeader(part.arguments)
+                                        }
+                                        me.rerere.rikkahub.ui.components.a2ui.A2uiStreamingPlaceholderCard(
+                                            title = title,
+                                            subtitle = subtitle,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
             }
         }
         
@@ -1926,47 +1990,6 @@ private fun MessageTurnGroup.generativeUiSignature(): Long {
         }
     }
     return hash
-}
-
-private fun collectTurnGenerativeUiSlots(
-    group: MessageTurnGroup,
-    loading: Boolean,
-): List<AssistantStackSlot> {
-    val renderedToolCallIds = mutableSetOf<String>()
-    val resultSlots = mutableListOf<AssistantStackSlot>()
-    group.filteredNodes.forEach { node ->
-        node.currentMessage.parts.forEach { part ->
-            if (part is UIMessagePart.ToolResult) {
-                val surface = me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurface(part)
-                if (surface != null) {
-                    renderedToolCallIds += part.toolCallId
-                    resultSlots += AssistantStackSlot.GenerativeUi(key = part.toolCallId, surface = surface)
-                }
-            }
-        }
-    }
-    group.filteredNodes.forEach { node ->
-        node.currentMessage.parts.forEach { part ->
-            if (part is UIMessagePart.ToolCall &&
-                part.toolName == me.rerere.rikkahub.data.ai.a2ui.RENDER_UI_TOOL_NAME &&
-                part.toolCallId !in renderedToolCallIds
-            ) {
-                val parsed = me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurfaceFromToolCall(part)
-                if (parsed != null) {
-                    renderedToolCallIds += part.toolCallId
-                    resultSlots += AssistantStackSlot.GenerativeUi(key = part.toolCallId, surface = parsed)
-                } else if (loading) {
-                    val (title, subtitle) = me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.extractStreamingHeader(part.arguments)
-                    resultSlots += AssistantStackSlot.GenerativeUiLoading(
-                        key = part.toolCallId,
-                        title = title,
-                        subtitle = subtitle,
-                    )
-                }
-            }
-        }
-    }
-    return resultSlots
 }
 
 private fun buildAssistantStackSlots(

@@ -1871,10 +1871,27 @@ private fun MarkdownNode(
 
         // 代码块
         MarkdownElementTypes.CODE_FENCE -> {
+            val language =
+                node.findChildOfTypeRecursive(MarkdownTokenTypes.FENCE_LANG)?.getTextInNode(content) ?: "plaintext"
+            val isInlineUiFence = me.rerere.rikkahub.data.ai.a2ui.isInlineA2uiFenceLanguage(language)
+            val hasEnd = node.findChildOfTypeRecursive(MarkdownTokenTypes.CODE_FENCE_END) != null
+            val paragraphSpacing = LocalMarkdownParagraphSpacing.current
+
             // 这里不能直接取CODE_FENCE_CONTENT的内容，因为首行indent没有包含在内
             // 因此，需要往上找到最后一个EOL元素，用它来作为代码块的起始offset
             val contentStartIndex = node.children.indexOfFirst { it.type == MarkdownTokenTypes.CODE_FENCE_CONTENT }
-            if (contentStartIndex == -1) return
+            if (contentStartIndex == -1) {
+                if (isInlineUiFence && !hasEnd) {
+                    me.rerere.rikkahub.ui.components.a2ui.A2uiStreamingPlaceholderCard(
+                        title = null,
+                        subtitle = null,
+                        modifier = modifier
+                            .mediaEdgePadding(node, paragraphSpacing)
+                            .fillMaxWidth(),
+                    )
+                }
+                return
+            }
             val eolElement =
                 node.children.subList(0, contentStartIndex).findLast { it.type == MarkdownTokenTypes.EOL } ?: return
             val codeContentStartOffset = eolElement.endOffset
@@ -1884,15 +1901,46 @@ private fun MarkdownNode(
                 codeContentStartOffset, codeContentEndOffset
             ).trimIndent()
 
-            val language =
-                node.findChildOfTypeRecursive(MarkdownTokenTypes.FENCE_LANG)?.getTextInNode(content) ?: "plaintext"
             val normalizedLanguage = normalizeCodeBlockLanguage(language)
-            val hasEnd = node.findChildOfTypeRecursive(MarkdownTokenTypes.CODE_FENCE_END) != null
-            val paragraphSpacing = LocalMarkdownParagraphSpacing.current
 
-            // Mermaid diagrams: render directly without HighlightCodeBlock wrapper
+            // Inline LastChat A2UI blocks & Mermaid diagrams: render directly without HighlightCodeBlock wrapper
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                if (hasEnd && normalizedLanguage == "mermaid") {
+                if (isInlineUiFence) {
+                    if (hasEnd) {
+                        val parsedSurface = remember(code) {
+                            me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.parseRawText(code)
+                        }
+                        if (parsedSurface != null && parsedSurface.isRenderable) {
+                            me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
+                                initialSurface = parsedSurface,
+                                modifier = modifier
+                                    .mediaEdgePadding(node, paragraphSpacing)
+                                    .fillMaxWidth(),
+                            )
+                        } else {
+                            HighlightCodeBlock(
+                                code = code,
+                                language = "json",
+                                modifier = modifier
+                                    .mediaEdgePadding(node, paragraphSpacing)
+                                    .fillMaxWidth(),
+                                onExpandedStreamingContentChanged = onExpandedStreamingCodeBlockChanged,
+                                completeCodeBlock = true,
+                            )
+                        }
+                    } else {
+                        val (streamTitle, streamSubtitle) = remember(code) {
+                            me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.extractStreamingHeader(code)
+                        }
+                        me.rerere.rikkahub.ui.components.a2ui.A2uiStreamingPlaceholderCard(
+                            title = streamTitle,
+                            subtitle = streamSubtitle,
+                            modifier = modifier
+                                .mediaEdgePadding(node, paragraphSpacing)
+                                .fillMaxWidth(),
+                        )
+                    }
+                } else if (hasEnd && normalizedLanguage == "mermaid") {
                     Mermaid(
                         code = code,
                         modifier = modifier

@@ -234,4 +234,84 @@ class A2uiEngineTest {
         assertFalse(isSafeA2uiUrl("file:///etc/passwd"))
         assertFalse(isSafeA2uiUrl("content://media/external/images/1"))
     }
+
+    @Test
+    fun inlineFenceLanguagesAndEditorialEnvelopeAndNewComponents() {
+        assertTrue(isInlineA2uiFenceLanguage("lastchat-ui"))
+        assertTrue(isInlineA2uiFenceLanguage("LASTCHAT_UI"))
+        assertTrue(isInlineA2uiFenceLanguage("a2ui"))
+        assertTrue(isInlineA2uiFenceLanguage("genui"))
+        assertFalse(isInlineA2uiFenceLanguage("json"))
+        assertFalse(isInlineA2uiFenceLanguage("mermaid"))
+        assertFalse(isInlineA2uiFenceLanguage(null))
+
+        val payload = """
+            ```lastchat-ui
+            {
+              "title": "System Monitor",
+              "badge": "System online",
+              "badgeTone": "success",
+              "footnote": "Move sliders to simulate load.",
+              "chrome": "hairline",
+              "expandable": true,
+              "dataModel": {
+                "tasks": [
+                  { "id": "t1", "label": "Buy SSD", "checked": true, "amount": 450 }
+                ]
+              },
+              "root": {
+                "type": "Column",
+                "children": [
+                  { "type": "TaskList", "bind": "/tasks", "allowAdd": true, "allowDelete": true },
+                  { "type": "ImageGrid", "images": ["https://example.com/a.jpg"] },
+                  { "type": "ProductCard", "title": "RTX 5070", "price": "$599" }
+                ]
+              }
+            }
+            ```
+        """.trimIndent()
+
+        val surface = A2uiPayloadParser.parseRawText(payload)
+        assertNotNull(surface)
+        assertEquals("System Monitor", surface!!.title)
+        assertEquals("System online", surface.badge)
+        assertEquals("success", surface.badgeTone)
+        assertEquals("Move sliders to simulate load.", surface.footnote)
+        assertEquals("hairline", surface.chrome)
+        assertTrue(surface.expandable)
+
+        val rootChildren = surface.components[surface.effectiveRootId()]?.children.orEmpty()
+        assertEquals(3, rootChildren.size)
+        assertEquals("Checklist", surface.components[rootChildren[0]]?.type)
+        assertEquals("PhotoCollage", surface.components[rootChildren[1]]?.type)
+        assertEquals("ShowcaseCard", surface.components[rootChildren[2]]?.type)
+    }
+
+    @Test
+    fun arrayAppendAndRemoveDataModelHelpers() {
+        val base = buildJsonObject {
+            put("tasks", buildJsonArray {
+                add(buildJsonObject { put("label", "One") })
+                add(buildJsonObject { put("label", "Two") })
+            })
+        }
+        val appended = A2uiDataModel.appendToArrayAtPointer(
+            base,
+            "/tasks",
+            buildJsonObject { put("label", "Three") },
+        )
+        val afterAppend = A2uiDataModel.getAtPointer(appended, "/tasks") as? JsonArray
+        assertNotNull(afterAppend)
+        assertEquals(3, afterAppend!!.size)
+
+        val removed = A2uiDataModel.removeFromArrayAtPointer(appended, "/tasks", 1)
+        val afterRemove = A2uiDataModel.getAtPointer(removed, "/tasks") as? JsonArray
+        assertNotNull(afterRemove)
+        assertEquals(2, afterRemove!!.size)
+        assertEquals(
+            "Three",
+            A2uiDataModel.resolveString(buildJsonObject { put("path", "/tasks/1/label") }, removed),
+        )
+    }
 }
+

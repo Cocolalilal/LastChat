@@ -10,6 +10,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.serialization.json.JsonElement
 import me.rerere.rikkahub.ui.motion.LocalMotionPolicy
 import me.rerere.rikkahub.ui.motion.rememberControlPressValue
 import me.rerere.rikkahub.ui.theme.AppShapes
@@ -28,6 +30,25 @@ import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import me.rerere.rikkahub.ui.theme.LocalExtendColors
 import me.rerere.rikkahub.ui.theme.LocalOpticalFrame
 import me.rerere.rikkahub.ui.theme.OpticalFrame
+
+/**
+ * Ambient chat context provided to every inline A2UI surface (whether rendered from a
+ * Markdown ```lastchat-ui``` block or from a tool / MCP result).
+ *
+ * Allows surfaces to adapt seamlessly:
+ * - No custom wallpaper & non-bubble mode -> transparent/AMOLED canvas-integrated hairline or borderless UI
+ * - Custom character background image or bubble mode -> legible frosted/charcoal LastChat surface
+ */
+@Immutable
+data class A2uiEnvironment(
+    val hasCustomBackground: Boolean = false,
+    val insideBubble: Boolean = false,
+    val workspaceId: String? = null,
+    val onSendMessage: (String) -> Unit = {},
+    val onRequestAiTurn: (suspend (surfaceId: String, prompt: String, stateJson: JsonElement?) -> Result<JsonElement>)? = null,
+)
+
+val LocalA2uiEnvironment = compositionLocalOf { A2uiEnvironment() }
 
 @Immutable
 internal data class A2uiToneColors(
@@ -59,49 +80,49 @@ internal fun rememberA2uiToneColors(tone: String?): A2uiToneColors {
                 container = scheme.secondaryContainer,
                 content = scheme.onSecondaryContainer,
                 accent = scheme.secondary,
-                border = scheme.secondary.copy(alpha = 0.30f),
+                border = scheme.secondary.copy(alpha = 0.28f),
             )
-            "tertiary" -> A2uiToneColors(
+            "tertiary", "purple", "violet" -> A2uiToneColors(
                 container = scheme.tertiaryContainer,
                 content = scheme.onTertiaryContainer,
                 accent = scheme.tertiary,
-                border = scheme.tertiary.copy(alpha = 0.30f),
+                border = scheme.tertiary.copy(alpha = 0.28f),
             )
             "success", "positive", "green" -> A2uiToneColors(
                 container = extend.green2,
                 content = extend.green9,
                 accent = extend.green6,
-                border = extend.green6.copy(alpha = 0.32f),
+                border = extend.green6.copy(alpha = 0.30f),
             )
             "warning", "orange", "amber" -> A2uiToneColors(
                 container = extend.orange2,
                 content = extend.orange8,
                 accent = extend.orange6,
-                border = extend.orange6.copy(alpha = 0.32f),
+                border = extend.orange6.copy(alpha = 0.30f),
             )
             "error", "negative", "danger", "red" -> A2uiToneColors(
                 container = extend.red2,
                 content = extend.red8,
                 accent = extend.red6,
-                border = extend.red6.copy(alpha = 0.32f),
+                border = extend.red6.copy(alpha = 0.30f),
             )
             "info", "tip", "blue" -> A2uiToneColors(
                 container = extend.blue2,
                 content = extend.blue8,
                 accent = extend.blue6,
-                border = extend.blue6.copy(alpha = 0.32f),
+                border = extend.blue6.copy(alpha = 0.30f),
             )
             "muted", "neutral" -> A2uiToneColors(
-                container = scheme.surfaceContainerHighest,
+                container = scheme.surfaceContainerHigh,
                 content = scheme.onSurfaceVariant,
                 accent = scheme.onSurfaceVariant,
-                border = scheme.outlineVariant.copy(alpha = 0.55f),
+                border = scheme.outlineVariant.copy(alpha = 0.35f),
             )
             else -> A2uiToneColors(
-                container = scheme.surfaceContainerHigh,
+                container = scheme.surfaceContainer,
                 content = scheme.onSurface,
                 accent = scheme.primary,
-                border = scheme.outlineVariant.copy(alpha = AppSurface.SoftEdgeAlpha),
+                border = scheme.outlineVariant.copy(alpha = 0.34f),
             )
         }
     }
@@ -114,7 +135,7 @@ internal fun rememberA2uiToneColors(tone: String?): A2uiToneColors {
 @Composable
 internal fun concentricChildRadius(
     fallback: Dp = 16.dp,
-    minRadius: Dp = 8.dp,
+    minRadius: Dp = 10.dp,
 ): Dp {
     val frame = LocalOpticalFrame.current
     return if (frame.nested) {
@@ -127,11 +148,17 @@ internal fun concentricChildRadius(
 internal fun opticalChildFrame(outerRadius: Dp, innerPadding: Dp): OpticalFrame =
     OpticalFrame(outer = outerRadius, inset = innerPadding)
 
+internal fun lastChatHairlineBorder(scheme: ColorScheme, alpha: Float = 0.34f): BorderStroke =
+    BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = alpha))
+
+internal fun lastChatWhisperBorder(scheme: ColorScheme): BorderStroke =
+    BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = 0.22f))
+
 internal fun lastChatSoftBorder(scheme: ColorScheme, alpha: Float = AppSurface.SoftEdgeAlpha): BorderStroke =
     BorderStroke(AppSurface.SoftEdgeWidth, scheme.outlineVariant.copy(alpha = alpha))
 
 internal fun lastChatSelectedBorder(scheme: ColorScheme): BorderStroke =
-    BorderStroke(AppSurface.SoftEdgeWidth, scheme.primary.copy(alpha = 0.35f))
+    BorderStroke(AppSurface.SoftEdgeWidth, scheme.primary.copy(alpha = 0.42f))
 
 /**
  * Harmonious chart palette derived from the active Material You 3 + LastChat [ExtendColors] theme.
@@ -143,11 +170,11 @@ internal fun rememberA2uiChartPalette(): List<Color> {
     return remember(scheme, extend) {
         listOf(
             scheme.primary,
-            scheme.tertiary,
-            scheme.secondary,
-            extend.blue6,
             extend.green6,
+            extend.blue6,
+            scheme.tertiary,
             extend.orange6,
+            scheme.secondary,
             extend.red6,
         )
     }
@@ -157,7 +184,7 @@ internal fun resolveNamedChartColor(name: String?, palette: List<Color>, index: 
     return when (name?.trim()?.lowercase()) {
         "primary" -> scheme.primary
         "secondary" -> scheme.secondary
-        "tertiary" -> scheme.tertiary
+        "tertiary", "purple" -> scheme.tertiary
         "green", "success", "positive" -> extend.green6
         "blue", "info" -> extend.blue6
         "orange", "warning" -> extend.orange6
@@ -182,9 +209,6 @@ internal fun parseHexColorOrNull(hex: String): Color? {
     }
 }
 
-/**
- * Interruptible LastChat control press scale (`rememberControlPressValue`) respecting [LocalMotionPolicy].
- */
 internal fun Modifier.lastChatPressScale(
     interactionSource: MutableInteractionSource,
     pressedScale: Float = 0.97f,
@@ -202,13 +226,9 @@ internal fun Modifier.lastChatPressScale(
     }
 }
 
-/**
- * LastChat bouncy/clicky press scale (`spring(dampingRatio = 0.6f, stiffness = 300f)` -> `0.85f`
- * like `BackButton` and `CodeBlockActionButton`), respecting [LocalMotionPolicy].
- */
 internal fun Modifier.lastChatBouncyPressScale(
     interactionSource: MutableInteractionSource,
-    pressedScale: Float = 0.88f,
+    pressedScale: Float = 0.86f,
     label: String = "a2ui_bouncy_press",
 ): Modifier = composed {
     val pressed by interactionSource.collectIsPressedAsState()
@@ -225,20 +245,25 @@ internal fun Modifier.lastChatBouncyPressScale(
 }
 
 /**
- * Generates CSS custom properties for Tier 3 [A2uiWebCanvas] so any sandboxed HTML/SVG/Canvas
- * widget inherits LastChat's live Material You 3 palette, dark/light contrast, and optical radii.
+ * Generates CSS custom properties for Tier 3 [A2uiSandboxedWebCanvas] matching LastChat's live
+ * Material You 3 palette, dark/light contrast, canvas transparency, and optical corner radii.
  */
 @Composable
-internal fun rememberLastChatWebCssVars(outerRadiusDp: Float = 16f): String {
+internal fun rememberLastChatWebCssVars(
+    outerRadiusDp: Float = 20f,
+    transparentCanvas: Boolean = true,
+): String {
     val scheme = MaterialTheme.colorScheme
     val extend = LocalExtendColors.current
     val dark = LocalDarkMode.current
-    return remember(scheme, extend, dark, outerRadiusDp) {
+    return remember(scheme, extend, dark, outerRadiusDp, transparentCanvas) {
         val innerRadius = (outerRadiusDp - 8f).coerceAtLeast(8f)
+        val bgValue = if (transparentCanvas) "transparent" else scheme.surfaceContainerLow.toCssHex()
         """
         :root {
           color-scheme: ${if (dark) "dark" else "light"};
-          --lc-bg: ${scheme.surfaceContainerLow.toCssHex()};
+          --lc-bg: $bgValue;
+          --lc-canvas: ${scheme.background.toCssHex()};
           --lc-surface: ${scheme.surfaceContainer.toCssHex()};
           --lc-surface-high: ${scheme.surfaceContainerHigh.toCssHex()};
           --lc-surface-highest: ${scheme.surfaceContainerHighest.toCssHex()};
@@ -252,7 +277,7 @@ internal fun rememberLastChatWebCssVars(outerRadiusDp: Float = 16f): String {
           --lc-tertiary-container: ${scheme.tertiaryContainer.toCssHex()};
           --lc-text: ${scheme.onSurface.toCssHex()};
           --lc-text-muted: ${scheme.onSurfaceVariant.toCssHex()};
-          --lc-border: ${scheme.outlineVariant.toCssRgba(0.6f)};
+          --lc-border: ${scheme.outlineVariant.toCssRgba(0.36f)};
           --lc-radius: ${outerRadiusDp.toInt()}px;
           --lc-radius-inner: ${innerRadius.toInt()}px;
           --lc-success: ${extend.green6.toCssHex()};
@@ -286,4 +311,4 @@ internal fun Color.toCssRgba(alphaOverride: Float = alpha): String {
 
 internal val A2uiChipShape = AppShapes.Chip
 internal val A2uiPillShape = AppShapes.ButtonPill
-internal val A2uiCardInnerShape = RoundedCornerShape(12.dp)
+internal val A2uiCardInnerShape = RoundedCornerShape(14.dp)

@@ -15,11 +15,201 @@ export interface A2uiSurfaceState {
   surfaceId?: string;
   title?: string | null;
   subtitle?: string | null;
+  badge?: string | null;
+  badgeTone?: string | null;
+  footnote?: string | null;
+  chrome?: string | null;
+  expandable?: boolean;
   catalogId?: string;
   rootId?: string;
   components: Record<string, A2uiComponentNode>;
   dataModel?: Record<string, unknown>;
   source?: { type?: string; serverId?: string; toolName?: string } | null;
+}
+
+const AUTO_BORDERLESS_ROOTS = new Set([
+  "PhotoCollage",
+  "ShowcaseCard",
+  "Carousel",
+  "Image",
+  "WebCanvas",
+  "McpApp",
+]);
+
+const RESERVED_KEYS = new Set([
+  "id",
+  "type",
+  "component",
+  "children",
+  "child",
+  "props",
+  "template",
+  "weight",
+  "visibleIf",
+  "visible_if",
+]);
+
+export function isInlineA2uiFenceLanguage(lang?: string | null): boolean {
+  const normalized = (lang ?? "").trim().toLowerCase();
+  return (
+    normalized === "lastchat-ui" ||
+    normalized === "lastchat_ui" ||
+    normalized === "a2ui" ||
+    normalized === "genui"
+  );
+}
+
+function normalizeComponentType(raw: string): string {
+  const lower = raw.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  const map: Record<string, string> = {
+    column: "Column",
+    row: "Row",
+    list: "List",
+    card: "Card",
+    tabs: "Tabs",
+    divider: "Divider",
+    text: "Text",
+    image: "Image",
+    button: "Button",
+    textfield: "TextField",
+    checkbox: "CheckBox",
+    switch: "Switch",
+    choicepicker: "ChoicePicker",
+    slider: "Slider",
+    bentogrid: "BentoGrid",
+    metriccard: "MetricCard",
+    statcard: "MetricCard",
+    chart: "Chart",
+    progressring: "ProgressRing",
+    progressbar: "ProgressBar",
+    timeline: "Timeline",
+    badge: "Badge",
+    chipgroup: "ChipGroup",
+    accordion: "Accordion",
+    datatable: "DataTable",
+    markdown: "Markdown",
+    carousel: "Carousel",
+    callout: "Callout",
+    segmentedtoggle: "SegmentedToggle",
+    rating: "Rating",
+    stepper: "Stepper",
+    checklist: "Checklist",
+    tasklist: "Checklist",
+    todolist: "Checklist",
+    photocollage: "PhotoCollage",
+    imagegrid: "PhotoCollage",
+    showcasecard: "ShowcaseCard",
+    productcard: "ShowcaseCard",
+    webcanvas: "WebCanvas",
+    mcpapp: "McpApp",
+  };
+  return map[lower] ?? raw;
+}
+
+export function parseInlineA2uiPayload(raw: string): A2uiSurfaceState | null {
+  try {
+    const parsed = JSON.parse(raw.trim());
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    const components: Record<string, A2uiComponentNode> = {};
+    let autoIdx = 0;
+
+    const registerNested = (nodeObj: Record<string, unknown>, suggestedId?: string): string => {
+      const id = typeof nodeObj.id === "string" && nodeObj.id.trim()
+        ? nodeObj.id.trim()
+        : suggestedId ?? `n_${autoIdx++}`;
+      const rawType = typeof nodeObj.type === "string"
+        ? nodeObj.type
+        : typeof nodeObj.component === "string"
+          ? nodeObj.component
+          : "Column";
+      const type = normalizeComponentType(rawType);
+      const props: Record<string, unknown> =
+        nodeObj.props && typeof nodeObj.props === "object" && !Array.isArray(nodeObj.props)
+          ? { ...(nodeObj.props as Record<string, unknown>) }
+          : {};
+      for (const [k, v] of Object.entries(nodeObj)) {
+        if (!RESERVED_KEYS.has(k) && !(k in props)) {
+          props[k] = v;
+        }
+      }
+      const children: string[] = [];
+      const rawChildren = Array.isArray(nodeObj.children)
+        ? nodeObj.children
+        : nodeObj.child
+          ? [nodeObj.child]
+          : [];
+      for (const ch of rawChildren) {
+        if (typeof ch === "string") {
+          children.push(ch);
+        } else if (ch && typeof ch === "object" && !Array.isArray(ch)) {
+          children.push(registerNested(ch as Record<string, unknown>));
+        }
+      }
+      components[id] = {
+        id,
+        type,
+        props,
+        children,
+        template: (nodeObj.template as A2uiComponentNode["template"]) ?? null,
+        weight: typeof nodeObj.weight === "number" ? nodeObj.weight : null,
+        visibleIf: nodeObj.visibleIf ?? nodeObj.visible_if,
+      };
+      return id;
+    };
+
+    let rootId = typeof obj.rootId === "string" ? obj.rootId : "root";
+
+    if (typeof obj.html === "string" && obj.html.trim()) {
+      components["root"] = {
+        id: "root",
+        type: "WebCanvas",
+        props: {
+          html: obj.html,
+          title: obj.title,
+          height: obj.height,
+        },
+        children: [],
+      };
+      rootId = "root";
+    } else if (obj.root && typeof obj.root === "object" && !Array.isArray(obj.root)) {
+      rootId = registerNested(obj.root as Record<string, unknown>, "root");
+    } else if (Array.isArray(obj.components)) {
+      for (const item of obj.components) {
+        if (item && typeof item === "object" && !Array.isArray(item)) {
+          registerNested(item as Record<string, unknown>);
+        }
+      }
+      if (!components[rootId]) {
+        rootId = Object.keys(components)[0] ?? "root";
+      }
+    } else if (obj.components && typeof obj.components === "object" && !Array.isArray(obj.components)) {
+      Object.assign(components, obj.components as Record<string, A2uiComponentNode>);
+    } else if (typeof obj.type === "string") {
+      rootId = registerNested(obj, "root");
+    }
+
+    if (Object.keys(components).length === 0) return null;
+
+    return {
+      surfaceId: typeof obj.surfaceId === "string" ? obj.surfaceId : "surface_inline",
+      title: typeof obj.title === "string" ? obj.title : null,
+      subtitle: typeof obj.subtitle === "string" ? obj.subtitle : null,
+      badge: typeof obj.badge === "string" ? obj.badge : null,
+      badgeTone: typeof obj.badgeTone === "string" ? obj.badgeTone : null,
+      footnote: typeof obj.footnote === "string" ? obj.footnote : null,
+      chrome: typeof obj.chrome === "string" ? obj.chrome : null,
+      expandable: Boolean(obj.expandable),
+      rootId,
+      components,
+      dataModel:
+        obj.dataModel && typeof obj.dataModel === "object" && !Array.isArray(obj.dataModel)
+          ? (obj.dataModel as Record<string, unknown>)
+          : {},
+    };
+  } catch {
+    return null;
+  }
 }
 
 function getAtPointer(root: Record<string, unknown>, pointer?: string, basePath?: string): unknown {
@@ -108,6 +298,76 @@ function resolveText(
   return typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : fallback;
 }
 
+function formatAmount(amount: number, currency: string): string {
+  const isWhole = Number.isInteger(amount);
+  const numStr = amount.toLocaleString("en-US", {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+  const cur = currency.trim();
+  switch (cur.toUpperCase()) {
+    case "":
+      return numStr;
+    case "USD":
+    case "$":
+      return `$${numStr}`;
+    case "EUR":
+    case "€":
+      return `€${numStr}`;
+    case "GBP":
+    case "£":
+      return `£${numStr}`;
+    default:
+      return `${numStr} ${cur}`;
+  }
+}
+
+function toneBadgeClass(tone?: string | null): string {
+  switch ((tone ?? "").toLowerCase()) {
+    case "success":
+    case "positive":
+    case "green":
+      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+    case "warning":
+    case "orange":
+    case "amber":
+      return "bg-amber-500/15 text-amber-400 border-amber-500/30";
+    case "error":
+    case "danger":
+    case "red":
+      return "bg-rose-500/15 text-rose-400 border-rose-500/30";
+    case "info":
+    case "blue":
+      return "bg-sky-500/15 text-sky-400 border-sky-500/30";
+    default:
+      return "bg-primary/15 text-primary border-primary/30";
+  }
+}
+
+function toneValueClass(tone?: string | null): string {
+  switch ((tone ?? "").toLowerCase()) {
+    case "success":
+    case "positive":
+    case "green":
+      return "text-emerald-400";
+    case "warning":
+    case "orange":
+    case "amber":
+      return "text-amber-400";
+    case "error":
+    case "danger":
+    case "red":
+      return "text-rose-400";
+    case "info":
+    case "blue":
+      return "text-sky-400";
+    case "primary":
+      return "text-primary";
+    default:
+      return "text-foreground";
+  }
+}
+
 export function extractA2uiSurfaceFromMetadata(metadata?: Record<string, unknown> | null): A2uiSurfaceState | null {
   if (!metadata || typeof metadata !== "object") return null;
   const raw = metadata["lastchat_a2ui_surface"];
@@ -116,6 +376,15 @@ export function extractA2uiSurfaceFromMetadata(metadata?: Record<string, unknown
   if (!candidate.components || typeof candidate.components !== "object") return null;
   if (Object.keys(candidate.components).length === 0) return null;
   return candidate as A2uiSurfaceState;
+}
+
+export function A2uiStreamingBadge({ label }: { label?: string | null }) {
+  return (
+    <div className="my-2 flex w-full items-center gap-2.5 rounded-[16px] border border-border/40 bg-transparent px-3.5 py-2.5 text-xs text-muted-foreground">
+      <span className="h-2 w-2 animate-pulse rounded-full bg-primary" />
+      <span className="truncate font-medium">{label || "Building interactive view…"}</span>
+    </div>
+  );
 }
 
 export function A2uiSurfaceCard({
@@ -177,26 +446,46 @@ export function A2uiSurfaceCard({
 
   if (!rootId) return null;
 
+  const rootType = surface.components[rootId]?.type;
+  const isWebRoot = rootType === "WebCanvas" || rootType === "McpApp";
+  const chromeMode = (surface.chrome ?? "").trim().toLowerCase();
+  const isBorderless =
+    chromeMode === "borderless" ||
+    ((!chromeMode || chromeMode === "auto") && AUTO_BORDERLESS_ROOTS.has(rootType ?? ""));
   const isMcp = surface.source?.type === "mcp_a2ui" || surface.source?.type === "mcp_app";
+  const badgeText = surface.badge || (isMcp ? "MCP" : null);
+  const showHeader = !isWebRoot && Boolean(surface.title || surface.subtitle || badgeText);
 
   return (
     <div
       className={cn(
-        "w-full rounded-[24px] border border-border/60 bg-card/90 p-3 text-card-foreground shadow-none",
+        "w-full text-card-foreground",
+        isBorderless
+          ? "bg-transparent"
+          : chromeMode === "card"
+            ? "rounded-[24px] border border-border/45 bg-card/85 p-4"
+            : "rounded-[24px] border border-border/40 bg-transparent p-4",
         className,
       )}
     >
-      {(surface.title || isMcp) ? (
+      {showHeader ? (
         <div className="mb-3 flex items-center justify-between gap-2.5">
           <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-semibold">{surface.title || "Interactive UI"}</div>
+            {surface.title ? (
+              <div className="truncate text-[15px] font-semibold tracking-tight">{surface.title}</div>
+            ) : null}
             {surface.subtitle ? (
               <div className="truncate text-xs text-muted-foreground">{surface.subtitle}</div>
             ) : null}
           </div>
-          {isMcp ? (
-            <span className="rounded-xl bg-secondary px-2 py-0.5 text-[11px] font-semibold text-secondary-foreground">
-              MCP
+          {badgeText ? (
+            <span
+              className={cn(
+                "shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold",
+                toneBadgeClass(surface.badgeTone),
+              )}
+            >
+              {badgeText}
             </span>
           ) : null}
         </div>
@@ -211,6 +500,173 @@ export function A2uiSurfaceCard({
         depth={0}
         visited={new Set()}
       />
+
+      {surface.footnote ? (
+        <div className="mt-3 text-xs text-muted-foreground">{surface.footnote}</div>
+      ) : null}
+    </div>
+  );
+}
+
+function A2uiChecklist({
+  node,
+  dataModel,
+  onUpdateData,
+  basePath,
+  itemIndex,
+}: {
+  node: A2uiComponentNode;
+  dataModel: Record<string, unknown>;
+  onUpdateData: (path: string, value: unknown) => void;
+  basePath?: string;
+  itemIndex?: number;
+}) {
+  const props = node.props ?? {};
+  const bindPath = String(props.bind ?? `/checklist_${node.id}`);
+  const bound = getAtPointer(dataModel, bindPath, basePath);
+  const items = Array.isArray(bound)
+    ? (bound as Array<Record<string, unknown>>)
+    : Array.isArray(props.items)
+      ? (props.items as Array<Record<string, unknown>>)
+      : [];
+  const strikeChecked = props.strikeChecked !== false;
+  const allowAdd = Boolean(props.allowAdd);
+  const allowDelete = Boolean(props.allowDelete);
+  const showRemaining = Boolean(props.showRemaining);
+  const hasAnyAmount = items.some((it) => typeof it.amount === "number" || typeof it.price === "number");
+  const showTotal = props.showTotal !== undefined ? Boolean(props.showTotal) : hasAnyAmount;
+  const currency = String(props.currency ?? "");
+  const totalLabel = String(props.totalLabel ?? "Total");
+  const addPlaceholder = String(props.addPlaceholder ?? "Add a task...");
+  const [draft, setDraft] = React.useState("");
+
+  const checkedCount = items.filter((it) => Boolean(it.checked)).length;
+  const remaining = Math.max(0, items.length - checkedCount);
+  const total = items.reduce(
+    (acc, it) => (it.checked ? acc + Number(it.amount ?? it.price ?? 0) : acc),
+    0,
+  );
+
+  const toggle = (idx: number) => {
+    const next = items.map((it, i) => (i === idx ? { ...it, checked: !it.checked } : it));
+    onUpdateData(bindPath, next);
+  };
+
+  const remove = (idx: number) => {
+    const next = items.filter((_, i) => i !== idx);
+    onUpdateData(bindPath, next);
+  };
+
+  const add = () => {
+    const label = draft.trim();
+    if (!label) return;
+    onUpdateData(bindPath, [...items, { id: `item_${Date.now()}`, label, checked: false }]);
+    setDraft("");
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      {showRemaining ? (
+        <div className="flex justify-end">
+          <span
+            className={cn(
+              "rounded-full border px-2.5 py-0.5 text-[11px] font-semibold",
+              toneBadgeClass(remaining === 0 && items.length > 0 ? "success" : "primary"),
+            )}
+          >
+            {remaining === 0 && items.length > 0 ? "All done" : `${remaining} remaining`}
+          </span>
+        </div>
+      ) : null}
+
+      <div className="divide-y divide-border/25">
+        {items.map((item, idx) => {
+          const checked = Boolean(item.checked);
+          const label = resolveText(item.label ?? item.title, dataModel, basePath, itemIndex);
+          const subtitle = resolveText(item.subtitle ?? item.description, dataModel, basePath, itemIndex);
+          const amt = typeof item.amount === "number" ? item.amount : typeof item.price === "number" ? item.price : null;
+          return (
+            <div
+              key={String(item.id ?? idx)}
+              onClick={() => toggle(idx)}
+              className="flex cursor-pointer items-center gap-3 py-2.5 transition-opacity"
+            >
+              <span
+                className={cn(
+                  "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors",
+                  checked ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/50",
+                )}
+              >
+                {checked ? "✓" : null}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div
+                  className={cn(
+                    "text-sm font-medium",
+                    checked && strikeChecked ? "text-muted-foreground line-through" : "text-foreground",
+                  )}
+                >
+                  {label}
+                </div>
+                {subtitle ? <div className="text-xs text-muted-foreground">{subtitle}</div> : null}
+              </div>
+              {amt !== null ? (
+                <span className={cn("text-sm font-semibold", checked ? "text-foreground" : "text-muted-foreground/60")}>
+                  {formatAmount(amt, currency)}
+                </span>
+              ) : null}
+              {allowDelete ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    remove(idx);
+                  }}
+                  className="rounded-full px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground"
+                  aria-label="Delete"
+                >
+                  ✕
+                </button>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+
+      {showTotal && items.length > 0 ? (
+        <div className="flex items-center justify-between border-t border-border/35 pt-3">
+          <div>
+            <div className="text-sm font-semibold">{totalLabel}</div>
+            <div className="text-xs text-muted-foreground">
+              {checkedCount} of {items.length} selected
+            </div>
+          </div>
+          <div className="text-lg font-bold">{formatAmount(total, currency)}</div>
+        </div>
+      ) : null}
+
+      {allowAdd ? (
+        <div className="mt-1 flex flex-col gap-2">
+          <input
+            type="text"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") add();
+            }}
+            placeholder={addPlaceholder}
+            className="w-full rounded-[16px] border border-border/50 bg-transparent px-3.5 py-2 text-sm outline-none focus:border-primary"
+          />
+          <button
+            type="button"
+            disabled={!draft.trim()}
+            onClick={add}
+            className="w-full rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground disabled:opacity-40"
+          >
+            + Add
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -293,7 +749,7 @@ function A2uiNode({
     case "BentoGrid": {
       const cols = Math.min(3, Math.max(1, Number(props.columns ?? 2)));
       return (
-        <div className={cn("grid gap-2", cols === 3 ? "grid-cols-3" : cols === 1 ? "grid-cols-1" : "grid-cols-2")}>
+        <div className={cn("grid gap-2.5", cols === 3 ? "grid-cols-3" : cols === 1 ? "grid-cols-1" : "grid-cols-2")}>
           {(node.children ?? []).map((cid) => {
             const span = Number(components[cid]?.props?.span ?? 1);
             return (
@@ -313,7 +769,7 @@ function A2uiNode({
         <div
           onClick={props.action ? () => onAction(props.action, basePath, itemIndex) : undefined}
           className={cn(
-            "rounded-[16px] border border-border/55 bg-muted/50 p-3",
+            "rounded-[16px] border border-border/30 bg-muted/35 p-3.5",
             props.action ? "cursor-pointer transition-transform active:scale-[0.98]" : "",
           )}
         >
@@ -331,8 +787,18 @@ function A2uiNode({
       const value = resolveText(props.value, dataModel, basePath, itemIndex);
       const delta = resolveText(props.delta ?? props.trend, dataModel, basePath, itemIndex);
       const subtitle = resolveText(props.subtitle, dataModel, basePath, itemIndex);
+      const tone = typeof props.tone === "string" ? props.tone : null;
+      const sliderObj =
+        props.slider && typeof props.slider === "object" && !Array.isArray(props.slider)
+          ? (props.slider as Record<string, unknown>)
+          : null;
+      const sliderBind = sliderObj ? String(sliderObj.bind ?? `/metric_${node.id}`) : "";
+      const sliderVal = sliderObj
+        ? Number(resolveValue(sliderObj.value ?? { path: sliderBind }, dataModel, basePath, itemIndex) ?? Number(sliderObj.min ?? 0))
+        : 0;
+
       return (
-        <div className="flex h-full flex-col justify-between gap-2 rounded-[16px] border border-border/55 bg-muted/50 p-3">
+        <div className="flex h-full flex-col justify-between gap-2 rounded-[16px] border border-border/25 bg-muted/35 p-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="truncate text-xs font-medium text-muted-foreground">{label}</span>
             {delta ? (
@@ -342,8 +808,202 @@ function A2uiNode({
             ) : null}
           </div>
           <div>
-            <div className="text-xl font-bold tracking-tight">{value}</div>
+            <div className={cn("text-2xl font-bold tracking-tight", toneValueClass(tone))}>{value}</div>
             {subtitle ? <div className="text-xs text-muted-foreground">{subtitle}</div> : null}
+          </div>
+          {sliderObj ? (
+            <input
+              type="range"
+              min={Number(sliderObj.min ?? 0)}
+              max={Number(sliderObj.max ?? 100)}
+              step={Number(sliderObj.step ?? 1)}
+              value={sliderVal}
+              onChange={(e) => onUpdateData(sliderBind, Number(e.target.value))}
+              className="mt-1 w-full accent-primary"
+            />
+          ) : null}
+        </div>
+      );
+    }
+
+    case "Checklist":
+      return (
+        <A2uiChecklist
+          node={node}
+          dataModel={dataModel}
+          onUpdateData={onUpdateData}
+          basePath={basePath}
+          itemIndex={itemIndex}
+        />
+      );
+
+    case "PhotoCollage": {
+      const rawImgs = Array.isArray(props.images) ? props.images : [];
+      const imgs = rawImgs
+        .map((it) => {
+          if (typeof it === "string") return { url: it, badge: "" };
+          if (it && typeof it === "object") {
+            const o = it as Record<string, unknown>;
+            return {
+              url: resolveText(o.url ?? o.src, dataModel, basePath, itemIndex),
+              badge: resolveText(o.badge ?? o.source, dataModel, basePath, itemIndex),
+            };
+          }
+          return null;
+        })
+        .filter((x): x is { url: string; badge: string } => Boolean(x && /^https?:|^data:image\//i.test(x.url)));
+
+      if (imgs.length === 0) return null;
+      if (imgs.length === 1) {
+        return (
+          <div className="relative overflow-hidden rounded-[20px]">
+            <img src={imgs[0].url} alt="" className="aspect-[16/10] w-full object-cover" />
+          </div>
+        );
+      }
+      if (imgs.length === 2) {
+        return (
+          <div className="grid grid-cols-2 gap-1 overflow-hidden rounded-[20px]">
+            {imgs.map((img, i) => (
+              <img key={i} src={img.url} alt="" className="h-44 w-full object-cover" />
+            ))}
+          </div>
+        );
+      }
+      const overflow = Math.max(0, imgs.length - 3);
+      return (
+        <div className="grid h-52 grid-cols-5 gap-1 overflow-hidden rounded-[20px]">
+          <img src={imgs[0].url} alt="" className="col-span-3 h-full w-full object-cover" />
+          <div className="col-span-2 grid grid-rows-2 gap-1">
+            <img src={imgs[1].url} alt="" className="h-full w-full object-cover" />
+            <div className="relative h-full w-full">
+              <img src={imgs[2].url} alt="" className="h-full w-full object-cover" />
+              {overflow > 0 ? (
+                <span className="absolute bottom-2 right-2 rounded-full bg-black/70 px-2.5 py-0.5 text-xs font-semibold text-white">
+                  +{overflow}
+                </span>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    case "ShowcaseCard": {
+      const layout = String(props.layout ?? "vertical").toLowerCase();
+      const img = resolveText(props.image ?? props.imageUrl, dataModel, basePath, itemIndex);
+      const imageBadge = resolveText(props.imageBadge ?? props.source, dataModel, basePath, itemIndex);
+      const title = resolveText(props.title, dataModel, basePath, itemIndex);
+      const badge = resolveText(props.badge, dataModel, basePath, itemIndex);
+      const description = resolveText(props.description ?? props.subtitle, dataModel, basePath, itemIndex);
+      const bullets = Array.isArray(props.bullets) ? props.bullets.map((b) => String(b)).slice(0, 5) : [];
+      const price = resolveText(props.price, dataModel, basePath, itemIndex);
+      const priceSubtitle = resolveText(props.priceSubtitle, dataModel, basePath, itemIndex);
+      const validImg = /^https?:|^data:image\//i.test(img) ? img : "";
+
+      if (layout === "horizontal") {
+        return (
+          <div
+            onClick={props.action ? () => onAction(props.action, basePath, itemIndex) : undefined}
+            className={cn("flex gap-3", props.action ? "cursor-pointer" : "")}
+          >
+            {validImg ? <img src={validImg} alt={title} className="h-20 w-20 shrink-0 rounded-[16px] object-cover" /> : null}
+            <div className="min-w-0 flex-1 space-y-1">
+              {badge ? (
+                <span className={cn("inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold", toneBadgeClass(String(props.badgeTone ?? "")))}>
+                  {badge}
+                </span>
+              ) : null}
+              {title ? <div className="text-sm font-semibold">{title}</div> : null}
+              {description ? <div className="line-clamp-2 text-xs text-muted-foreground">{description}</div> : null}
+              {price ? (
+                <div className="flex items-baseline gap-1.5">
+                  <span className="text-sm font-bold">{price}</span>
+                  {priceSubtitle ? <span className="text-xs text-muted-foreground">{priceSubtitle}</span> : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        );
+      }
+
+      return (
+        <div
+          onClick={props.action ? () => onAction(props.action, basePath, itemIndex) : undefined}
+          className={cn("flex flex-col gap-2", props.action ? "cursor-pointer" : "")}
+        >
+          {validImg ? (
+            <div className="relative overflow-hidden rounded-[18px]">
+              <img src={validImg} alt={title} className="aspect-[16/10] w-full object-cover" />
+              {imageBadge ? (
+                <span className="absolute bottom-2.5 left-2.5 rounded-full bg-black/65 px-2.5 py-0.5 text-[11px] font-medium text-white">
+                  {imageBadge}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+          <div className="flex items-center justify-between gap-2">
+            {title ? <div className="text-[15px] font-semibold">{title}</div> : null}
+            {badge ? (
+              <span className={cn("shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold", toneBadgeClass(String(props.badgeTone ?? "")))}>
+                {badge}
+              </span>
+            ) : null}
+          </div>
+          {description ? <div className="text-xs text-muted-foreground">{description}</div> : null}
+          {bullets.length > 0 ? (
+            <ul className="space-y-0.5 text-xs text-muted-foreground">
+              {bullets.map((b, i) => (
+                <li key={i}>• {b}</li>
+              ))}
+            </ul>
+          ) : null}
+          {price ? (
+            <div className="flex items-baseline gap-2">
+              <span className="text-base font-bold">{price}</span>
+              {priceSubtitle ? <span className="text-xs text-muted-foreground">{priceSubtitle}</span> : null}
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+
+    case "ChoicePicker": {
+      const label = resolveText(props.label, dataModel, basePath, itemIndex);
+      const bind = String(props.bind ?? `/choice_${node.id}`);
+      const current = resolveText(props.value ?? { path: bind }, dataModel, basePath, itemIndex);
+      const options = Array.isArray(props.options) ? props.options : [];
+      return (
+        <div className="flex flex-col gap-1.5">
+          {label ? <div className="text-xs font-semibold text-muted-foreground">{label}</div> : null}
+          <div className="divide-y divide-border/25">
+            {options.map((opt, i) => {
+              const val = typeof opt === "string" ? opt : String((opt as Record<string, unknown>).value ?? (opt as Record<string, unknown>).label ?? "");
+              const lbl = typeof opt === "string" ? opt : String((opt as Record<string, unknown>).label ?? val);
+              const desc = typeof opt === "object" && opt ? String((opt as Record<string, unknown>).description ?? "") : "";
+              const selected = current === val;
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  onClick={() => onUpdateData(bind, val)}
+                  className="flex w-full items-center gap-3 py-2.5 text-left"
+                >
+                  <span
+                    className={cn(
+                      "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border",
+                      selected ? "border-primary bg-primary" : "border-muted-foreground/50",
+                    )}
+                  >
+                    {selected ? <span className="h-2 w-2 rounded-full bg-primary-foreground" /> : null}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className={cn("text-sm", selected ? "font-semibold" : "font-normal")}>{lbl}</div>
+                    {desc ? <div className="text-xs text-muted-foreground">{desc}</div> : null}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       );
@@ -368,14 +1028,14 @@ function A2uiNode({
     case "Badge": {
       const label = resolveText(props.label ?? props.text, dataModel, basePath, itemIndex);
       return (
-        <span className="inline-flex items-center rounded-full border border-primary/35 bg-primary/15 px-2.5 py-0.5 text-xs font-semibold text-primary">
+        <span className={cn("inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold", toneBadgeClass(String(props.tone ?? "")))}>
           {label}
         </span>
       );
     }
 
     case "Divider":
-      return <hr className="my-1 border-border/50" />;
+      return <hr className="my-1 border-border/35" />;
 
     case "ProgressBar": {
       const val = Number(resolveValue(props.value, dataModel, basePath, itemIndex) ?? 0);
@@ -405,7 +1065,7 @@ function A2uiNode({
       const r = 28;
       const c = 2 * Math.PI * r;
       return (
-        <div className="flex items-center gap-3 rounded-[16px] border border-border/55 bg-muted/50 p-3">
+        <div className="flex items-center gap-3 rounded-[16px] border border-border/25 bg-muted/35 p-3">
           <div className="relative flex h-16 w-16 shrink-0 items-center justify-center">
             <svg className="h-16 w-16 -rotate-90" viewBox="0 0 72 72">
               <circle cx="36" cy="36" r={r} fill="none" stroke="currentColor" strokeWidth="7" className="text-muted" />
@@ -435,18 +1095,23 @@ function A2uiNode({
     case "Chart": {
       const data = Array.isArray(props.data) ? (props.data as Array<Record<string, unknown>>) : [];
       const title = resolveText(props.title, dataModel, basePath, itemIndex);
+      const prefix = String(props.prefix ?? "");
+      const unit = String(props.unit ?? "");
       const maxVal = Math.max(1, ...data.map((d) => Number(d.value ?? 0)));
       return (
-        <div className="rounded-[16px] border border-border/55 bg-muted/50 p-3">
-          {title ? <div className="mb-2 text-sm font-semibold">{title}</div> : null}
-          <div className="flex h-36 items-end gap-2 rounded-[10px] bg-background/60 p-2.5">
+        <div className="flex flex-col gap-2">
+          {title ? <div className="text-sm font-semibold">{title}</div> : null}
+          <div className="flex h-40 items-end gap-2.5 pt-4">
             {data.map((d, idx) => {
               const v = Number(d.value ?? 0);
               const pct = Math.max(4, Math.round((v / maxVal) * 100));
               return (
-                <div key={idx} className="flex h-full flex-1 flex-col items-center justify-end gap-1">
-                  <div className="w-full rounded-t-md bg-primary/85 transition-all" style={{ height: `${pct}%` }} title={`${d.label}: ${v}`} />
-                  <span className="max-w-full truncate text-[10px] text-muted-foreground">{String(d.label ?? "")}</span>
+                <div key={idx} className="flex h-full flex-1 flex-col items-center justify-end gap-1.5">
+                  <span className="text-[11px] font-semibold text-muted-foreground">
+                    {prefix}{v}{unit ? ` ${unit}` : ""}
+                  </span>
+                  <div className="w-full max-w-[44px] rounded-t-md bg-primary/90 transition-all" style={{ height: `${pct}%` }} />
+                  <span className="max-w-full truncate text-[11px] text-muted-foreground">{String(d.label ?? "")}</span>
                 </div>
               );
             })}
@@ -458,16 +1123,18 @@ function A2uiNode({
     case "Button": {
       const label = resolveText(props.label ?? props.text, dataModel, basePath, itemIndex, "Action");
       const variant = String(props.variant ?? "tonal").toLowerCase();
+      const fullWidth = Boolean(props.fullWidth ?? props.full_width);
       return (
         <button
           type="button"
           onClick={() => onAction(props.action, basePath, itemIndex)}
           className={cn(
-            "inline-flex items-center justify-center rounded-[20px] px-4 py-2 text-xs font-semibold transition-transform active:scale-95",
+            "inline-flex items-center justify-center rounded-full px-4 py-2.5 text-xs font-semibold transition-transform active:scale-[0.98]",
+            fullWidth ? "w-full" : "",
             variant === "primary" || variant === "filled"
               ? "bg-primary text-primary-foreground"
               : variant === "outlined"
-                ? "border border-border bg-transparent text-foreground"
+                ? "border border-border/50 bg-transparent text-foreground"
                 : "bg-secondary text-secondary-foreground",
           )}
         >
@@ -485,7 +1152,7 @@ function A2uiNode({
       const val = Number(resolveValue(props.value ?? { path: bind }, dataModel, basePath, itemIndex) ?? min);
       const unit = String(props.unit ?? "");
       return (
-        <div className="rounded-[16px] border border-border/55 bg-muted/50 px-3.5 py-2.5">
+        <div className="rounded-[16px] border border-border/25 bg-muted/35 px-3.5 py-2.5">
           <div className="mb-1.5 flex items-center justify-between text-xs">
             <span className="font-medium">{label}</span>
             <span className="rounded-full bg-primary/15 px-2 py-0.5 font-semibold text-primary">
@@ -510,7 +1177,7 @@ function A2uiNode({
       const options = Array.isArray(props.options) ? props.options : [];
       const current = resolveText(props.value ?? { path: bind }, dataModel, basePath, itemIndex);
       return (
-        <div className="flex rounded-full border border-border/55 bg-muted/50 p-1">
+        <div className="flex rounded-full border border-border/25 bg-muted/35 p-1">
           {options.map((opt, idx) => {
             const val = typeof opt === "string" ? opt : String((opt as Record<string, unknown>).value ?? (opt as Record<string, unknown>).label ?? "");
             const lbl = typeof opt === "string" ? opt : String((opt as Record<string, unknown>).label ?? val);
@@ -548,9 +1215,9 @@ function A2uiNode({
       const cols = Array.isArray(props.columns) ? (props.columns as Array<Record<string, unknown>>) : [];
       const rows = Array.isArray(props.rows) ? (props.rows as Array<Record<string, unknown>>) : [];
       return (
-        <div className="overflow-x-auto rounded-[16px] border border-border/60 bg-muted/40">
+        <div className="overflow-x-auto rounded-[16px] border border-border/35 bg-transparent">
           <table className="w-full border-collapse text-xs">
-            <thead className="bg-muted">
+            <thead className="bg-muted/50">
               <tr>
                 {cols.map((c, i) => (
                   <th key={i} className="px-3 py-2 text-left font-semibold">{String(c.label ?? c.key ?? "")}</th>
@@ -559,7 +1226,7 @@ function A2uiNode({
             </thead>
             <tbody>
               {rows.map((r, ri) => (
-                <tr key={ri} className="border-t border-border/50">
+                <tr key={ri} className="border-t border-border/30">
                   {cols.map((c, ci) => (
                     <td key={ci} className="px-3 py-2">{resolveText(r[String(c.key ?? "")], dataModel, basePath, itemIndex)}</td>
                   ))}
@@ -574,14 +1241,11 @@ function A2uiNode({
     case "WebCanvas":
     case "McpApp": {
       const html = resolveText(props.html, dataModel, basePath, itemIndex);
-      const title = resolveText(props.title, dataModel, basePath, itemIndex, node.type === "McpApp" ? "MCP App" : "Interactive Canvas");
-      const height = Math.min(540, Math.max(140, Number(props.height ?? 280)));
+      const title = resolveText(props.title, dataModel, basePath, itemIndex, node.type === "McpApp" ? "MCP App" : "Interactive View");
+      const height = Math.min(540, Math.max(140, Number(props.height ?? 300)));
       if (!html) return null;
       return (
-        <div className="overflow-hidden rounded-[16px] border border-border/55 bg-muted/40">
-          <div className="border-b border-border/40 bg-muted/70 px-3 py-1.5 text-xs font-medium text-muted-foreground">
-            {title}
-          </div>
+        <div className="overflow-hidden rounded-[20px]">
           <iframe
             title={title}
             srcDoc={html}

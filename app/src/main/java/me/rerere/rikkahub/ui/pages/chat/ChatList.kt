@@ -324,6 +324,7 @@ fun ChatList(
     onUpdateMessage: (MessageNode) -> Unit = {},
     onJumpToMessage: (Int) -> Unit = {},
     onGenerativeUiAction: (String) -> Unit = {},
+    onRequestGenerativeUiTurn: (suspend (surfaceId: String, prompt: String, stateJson: kotlinx.serialization.json.JsonElement?) -> Result<kotlinx.serialization.json.JsonElement>)? = null,
 ) {
     SharedTransitionLayout {
         AnimatedContent(
@@ -362,6 +363,7 @@ fun ChatList(
                     onDelete = onDelete,
                     onUpdateMessage = onUpdateMessage,
                     onGenerativeUiAction = onGenerativeUiAction,
+                    onRequestGenerativeUiTurn = onRequestGenerativeUiTurn,
                     animatedVisibilityScope = this@AnimatedContent,
                 )
             }
@@ -387,6 +389,7 @@ private fun SharedTransitionScope.ChatListNormal(
     onDelete: (UIMessage) -> Unit,
     onUpdateMessage: (MessageNode) -> Unit,
     onGenerativeUiAction: (String) -> Unit,
+    onRequestGenerativeUiTurn: (suspend (surfaceId: String, prompt: String, stateJson: kotlinx.serialization.json.JsonElement?) -> Result<kotlinx.serialization.json.JsonElement>)?,
     animatedVisibilityScope: AnimatedVisibilityScope,
 ) {
     val scope = rememberCoroutineScope()
@@ -885,6 +888,7 @@ private fun SharedTransitionScope.ChatListNormal(
                                 showRegenerate = showRegenerate,
                                 onExpandedStreamingCodeBlockChanged = null,
                                 onGenerativeUiAction = onGenerativeUiAction,
+                                onRequestGenerativeUiTurn = onRequestGenerativeUiTurn,
                                 modifier = Modifier,
                             )
                             }

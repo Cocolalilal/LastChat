@@ -89,6 +89,28 @@ object A2uiDataModel {
         return JsonObject(merged)
     }
 
+    fun appendToArrayAtPointer(
+        root: JsonObject,
+        pointer: String,
+        item: JsonElement,
+        scope: A2uiBindScope = A2uiBindScope(),
+    ): JsonObject {
+        val current = getAtPointer(root, pointer, scope) as? JsonArray ?: JsonArray(emptyList())
+        return setAtPointer(root, pointer, JsonArray(current + item), scope)
+    }
+
+    fun removeFromArrayAtPointer(
+        root: JsonObject,
+        pointer: String,
+        index: Int,
+        scope: A2uiBindScope = A2uiBindScope(),
+    ): JsonObject {
+        val current = getAtPointer(root, pointer, scope) as? JsonArray ?: return root
+        if (index !in current.indices) return root
+        val next = current.toMutableList().apply { removeAt(index) }
+        return setAtPointer(root, pointer, JsonArray(next), scope)
+    }
+
     fun extractBindingPath(element: JsonElement?, scope: A2uiBindScope = A2uiBindScope()): String? {
         val obj = element as? JsonObject ?: return null
         val rawPath = obj.stringOrNull("path") ?: obj.stringOrNull("bind") ?: return null

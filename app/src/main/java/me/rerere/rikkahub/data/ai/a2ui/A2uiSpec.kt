@@ -75,11 +75,23 @@ data class A2uiComponentNode(
     val visibleIf: JsonElement? = null,
 )
 
+fun isInlineA2uiFenceLanguage(language: String?): Boolean {
+    return when (language?.trim()?.lowercase()) {
+        "lastchat-ui", "lastchat_ui", "a2ui", "genui" -> true
+        else -> false
+    }
+}
+
 @Serializable
 data class A2uiSurfaceState(
     val surfaceId: String = "surface_main",
     val title: String? = null,
     val subtitle: String? = null,
+    val badge: String? = null,
+    val badgeTone: String? = null,
+    val footnote: String? = null,
+    val chrome: String? = null, // "auto" | "hairline" | "borderless" | "card"
+    val expandable: Boolean = false,
     val catalogId: String = LASTCHAT_EXPRESSIVE_CATALOG_ID,
     val rootId: String = "root",
     val components: Map<String, A2uiComponentNode> = emptyMap(),
@@ -232,6 +244,11 @@ object A2uiPayloadParser {
             val acc = SurfaceAccumulator(
                 title = obj.stringOrNull("title") ?: fallbackTitle,
                 subtitle = obj.stringOrNull("subtitle"),
+                badge = obj.stringOrNull("badge"),
+                badgeTone = obj.stringOrNull("badgeTone") ?: obj.stringOrNull("badge_tone"),
+                footnote = obj.stringOrNull("footnote"),
+                chrome = obj.stringOrNull("chrome"),
+                expandable = obj.booleanOrNull("expandable") ?: false,
                 surfaceId = obj.stringOrNull("surfaceId") ?: "surface_main",
                 themeHint = obj.stringOrNull("themeHint") ?: obj.stringOrNull("theme"),
                 source = source,
@@ -245,6 +262,11 @@ object A2uiPayloadParser {
         val acc = SurfaceAccumulator(
             title = obj.stringOrNull("title") ?: fallbackTitle,
             subtitle = obj.stringOrNull("subtitle"),
+            badge = obj.stringOrNull("badge"),
+            badgeTone = obj.stringOrNull("badgeTone") ?: obj.stringOrNull("badge_tone"),
+            footnote = obj.stringOrNull("footnote"),
+            chrome = obj.stringOrNull("chrome"),
+            expandable = obj.booleanOrNull("expandable") ?: false,
             surfaceId = obj.stringOrNull("surfaceId") ?: "surface_main",
             catalogId = obj.stringOrNull("catalogId") ?: LASTCHAT_EXPRESSIVE_CATALOG_ID,
             rootId = obj.stringOrNull("rootId") ?: obj.stringOrNull("root") ?: "root",
@@ -276,6 +298,11 @@ object A2uiPayloadParser {
         var surfaceId: String = "surface_main",
         var title: String? = null,
         var subtitle: String? = null,
+        var badge: String? = null,
+        var badgeTone: String? = null,
+        var footnote: String? = null,
+        var chrome: String? = null,
+        var expandable: Boolean = false,
         var catalogId: String = LASTCHAT_EXPRESSIVE_CATALOG_ID,
         var rootId: String = "root",
         var themeHint: String? = null,
@@ -614,6 +641,11 @@ object A2uiPayloadParser {
                 surfaceId = surfaceId,
                 title = title?.takeIf { it.isNotBlank() },
                 subtitle = subtitle?.takeIf { it.isNotBlank() },
+                badge = badge?.takeIf { it.isNotBlank() },
+                badgeTone = badgeTone?.takeIf { it.isNotBlank() },
+                footnote = footnote?.takeIf { it.isNotBlank() },
+                chrome = chrome?.takeIf { it.isNotBlank() },
+                expandable = expandable,
                 catalogId = catalogId,
                 rootId = resolvedRoot,
                 components = components.toMap(),
@@ -648,20 +680,13 @@ object A2uiPayloadParser {
             "slider", "range" -> "Slider"
             "datetimeinput", "datepicker", "timepicker" -> "DateTimeInput"
 
-            // Tier 2: LastChat Expressive Catalog
+            // Tier 2: LastChat Expressive & Editorial Catalog
             "metriccard", "statcard", "kpi", "metric" -> "MetricCard"
             "bentogrid", "bento", "grid" -> "BentoGrid"
-            "chart", "barchart", "linechart", "areachart", "piechart", "donutchart", "sparkline" -> {
-                when (raw.trim().lowercase()) {
-                    "barchart" -> "Chart"
-                    "linechart" -> "Chart"
-                    "areachart" -> "Chart"
-                    "piechart" -> "Chart"
-                    "donutchart" -> "Chart"
-                    "sparkline" -> "Chart"
-                    else -> "Chart"
-                }
-            }
+            "chart", "barchart", "linechart", "areachart", "piechart", "donutchart", "sparkline" -> "Chart"
+            "checklist", "tasklist", "tasks", "todolist", "builder" -> "Checklist"
+            "photocollage", "mediagrid", "imagegrid", "photogrid", "collage", "gallerygrid" -> "PhotoCollage"
+            "showcasecard", "productcard", "itemcard", "itemrow", "featurecard" -> "ShowcaseCard"
             "progressring", "gauge", "radialgauge" -> "ProgressRing"
             "progressbar", "progress", "linearprogress" -> "ProgressBar"
             "timeline" -> "Timeline"
@@ -704,7 +729,7 @@ object A2uiPayloadParser {
 
     private fun stripCodeFences(raw: String): String {
         val trimmed = raw.trim()
-        val match = Regex("^```(?:json|jsonl|a2ui)?\\s*([\\s\\S]*?)\\s*```$", RegexOption.IGNORE_CASE)
+        val match = Regex("^```(?:json|jsonl|a2ui|lastchat-ui|lastchat_ui|genui)?\\s*([\\s\\S]*?)\\s*```$", RegexOption.IGNORE_CASE)
             .find(trimmed)
         return match?.groupValues?.getOrNull(1) ?: trimmed
     }

@@ -14,6 +14,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -30,14 +30,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.Fullscreen
-import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -45,6 +42,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,9 +51,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
@@ -70,15 +68,18 @@ import me.rerere.rikkahub.ui.modifier.lastChatSheetContainerColor
 import me.rerere.rikkahub.ui.theme.AppShapes
 
 /**
- * Tier 3 sandboxed WebView escape-hatch component inside A2UI surfaces.
+ * Tier 3 seamless sandboxed WebView host for bespoke interactive visuals (Chess, games,
+ * custom SVG/Canvas simulations) and MCP Apps (`ui://`).
  *
- * Powers both:
- * 1. `WebCanvas` — bespoke LLM-authored HTML/CSS/SVG/Canvas/JS visuals styled with injected
- *    LastChat Material You 3 CSS variables (`--lc-*`) and the `window.lastchat` tactile bridge.
- * 2. `McpApp` — third-party MCP Apps (`ui://` SEP-1865) with `postMessage` JSON-RPC bridge.
+ * Design highlights:
+ * - Zero heavy header bar! Only a discreet translucent floating expand circle in the top-right corner.
+ * - Adapts background seamlessly to AMOLED / light canvas (or frosted surface over character wallpapers).
+ * - Exposes `window.lastchat.askAi(prompt, state)` so games like Chess play against the active
+ *   LastChat character live right inside the same board!
  */
 @Composable
 internal fun A2uiSandboxedWebCanvas(
+    surfaceId: String,
     rawHtml: String,
     title: String?,
     isMcpApp: Boolean,
@@ -87,109 +88,89 @@ internal fun A2uiSandboxedWebCanvas(
     requestedHeightDp: Int? = null,
     onAction: (name: String, payload: JsonObject) -> Unit,
     onStateChange: (path: String, value: JsonElement) -> Unit,
+    onRequestAiTurn: (suspend (surfaceId: String, prompt: String, stateJson: JsonElement?) -> Result<JsonElement>)? = null,
     onMcpToolCall: (suspend (serverId: String, toolName: String, args: JsonObject) -> Result<JsonElement>)? = null,
     onCopy: (String) -> Unit,
     onToast: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val env = LocalA2uiEnvironment.current
     val haptics = rememberPremiumHaptics()
-    val cardRadius = concentricChildRadius(fallback = 16.dp)
-    val cssVars = rememberLastChatWebCssVars(outerRadiusDp = cardRadius.value)
+    val cardRadius = concentricChildRadius(fallback = 20.dp)
+    val transparentCanvas = !env.hasCustomBackground && !env.insideBubble
+    val cssVars = rememberLastChatWebCssVars(
+        outerRadiusDp = cardRadius.value,
+        transparentCanvas = transparentCanvas,
+    )
 
     var measuredHeightDp by remember(rawHtml, requestedHeightDp) {
-        mutableStateOf((requestedHeightDp ?: 260).coerceIn(120, 540).dp)
+        mutableStateOf((requestedHeightDp ?: 300).coerceIn(120, 620).dp)
     }
     var fullscreenOpen by remember { mutableStateOf(false) }
 
-    val fullHtml = remember(rawHtml, cssVars, isMcpApp, initialData) {
+    val fullHtml = remember(rawHtml, cssVars, isMcpApp, initialData, transparentCanvas) {
         buildSandboxedLastChatHtml(
             rawHtml = rawHtml,
             cssVars = cssVars,
             isMcpApp = isMcpApp,
             initialData = initialData,
+            transparentCanvas = transparentCanvas,
         )
     }
 
     val expandInteraction = remember { MutableInteractionSource() }
 
-    Surface(
-        shape = RoundedCornerShape(cardRadius),
-        color = scheme.surfaceContainerHigh,
-        border = lastChatSoftBorder(scheme, alpha = 0.55f),
-        modifier = modifier.fillMaxWidth(),
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(cardRadius)),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Subtle LastChat header band matching HighlightCodeBlock / Mermaid
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(scheme.surfaceContainerHighest)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(
-                        imageVector = if (isMcpApp) Icons.Rounded.Extension else Icons.Rounded.Palette,
-                        contentDescription = null,
-                        tint = scheme.primary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = title?.takeIf { it.isNotBlank() } ?: if (isMcpApp) "MCP App" else "Interactive Canvas",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+        SandboxedWebViewHost(
+            surfaceId = surfaceId,
+            html = fullHtml,
+            mcpServerId = mcpServerId,
+            onMeasuredHeightDp = { h ->
+                val clamped = h.coerceIn(120, 640).dp
+                if (clamped != measuredHeightDp) {
+                    measuredHeightDp = clamped
                 }
+            },
+            onAction = onAction,
+            onStateChange = onStateChange,
+            onRequestAiTurn = onRequestAiTurn,
+            onMcpToolCall = onMcpToolCall,
+            onCopy = onCopy,
+            onToast = onToast,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(measuredHeightDp),
+        )
 
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .lastChatBouncyPressScale(expandInteraction, pressedScale = 0.85f)
-                        .clip(CircleShape)
-                        .clickable(
-                            interactionSource = expandInteraction,
-                            indication = null,
-                        ) {
-                            haptics.perform(HapticPattern.Pop)
-                            fullscreenOpen = true
-                        },
-                    contentAlignment = Alignment.Center,
+        // Discreet floating translucent expand pill in top-right (zero header bar!)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+                .size(30.dp)
+                .lastChatBouncyPressScale(expandInteraction, pressedScale = 0.85f)
+                .clip(CircleShape)
+                .background(scheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.4f), CircleShape)
+                .clickable(
+                    interactionSource = expandInteraction,
+                    indication = null,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Fullscreen,
-                        contentDescription = "Expand",
-                        tint = scheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-
-            // Sandboxed WebView body
-            SandboxedWebViewHost(
-                html = fullHtml,
-                mcpServerId = mcpServerId,
-                onMeasuredHeightDp = { h ->
-                    val clamped = h.coerceIn(110, 560).dp
-                    if (clamped != measuredHeightDp) {
-                        measuredHeightDp = clamped
-                    }
+                    haptics.perform(HapticPattern.Pop)
+                    fullscreenOpen = true
                 },
-                onAction = onAction,
-                onStateChange = onStateChange,
-                onMcpToolCall = onMcpToolCall,
-                onCopy = onCopy,
-                onToast = onToast,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(measuredHeightDp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.OpenInFull,
+                contentDescription = "Expand",
+                tint = scheme.onSurface.copy(alpha = 0.85f),
+                modifier = Modifier.size(14.dp),
             )
         }
     }
@@ -207,9 +188,9 @@ internal fun A2uiSandboxedWebCanvas(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.88f)
+                    .fillMaxHeight(0.9f)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -217,7 +198,7 @@ internal fun A2uiSandboxedWebCanvas(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = title?.takeIf { it.isNotBlank() } ?: if (isMcpApp) "MCP App" else "Interactive Canvas",
+                        text = title?.takeIf { it.isNotBlank() } ?: if (isMcpApp) "MCP App" else "Interactive View",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = scheme.onSurface,
                         maxLines = 1,
@@ -236,11 +217,13 @@ internal fun A2uiSandboxedWebCanvas(
                     }
                 }
                 SandboxedWebViewHost(
+                    surfaceId = surfaceId,
                     html = fullHtml,
                     mcpServerId = mcpServerId,
                     onMeasuredHeightDp = {},
                     onAction = onAction,
                     onStateChange = onStateChange,
+                    onRequestAiTurn = onRequestAiTurn,
                     onMcpToolCall = onMcpToolCall,
                     onCopy = onCopy,
                     onToast = onToast,
@@ -257,11 +240,13 @@ internal fun A2uiSandboxedWebCanvas(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun SandboxedWebViewHost(
+    surfaceId: String,
     html: String,
     mcpServerId: String?,
     onMeasuredHeightDp: (Int) -> Unit,
     onAction: (name: String, payload: JsonObject) -> Unit,
     onStateChange: (path: String, value: JsonElement) -> Unit,
+    onRequestAiTurn: (suspend (surfaceId: String, prompt: String, stateJson: JsonElement?) -> Result<JsonElement>)?,
     onMcpToolCall: (suspend (serverId: String, toolName: String, args: JsonObject) -> Result<JsonElement>)?,
     onCopy: (String) -> Unit,
     onToast: (String) -> Unit,
@@ -269,20 +254,21 @@ private fun SandboxedWebViewHost(
 ) {
     val context = LocalContext.current
     val haptics = rememberPremiumHaptics()
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val currentOnHeight by rememberUpdatedState(onMeasuredHeightDp)
     val currentOnAction by rememberUpdatedState(onAction)
     val currentOnStateChange by rememberUpdatedState(onStateChange)
     val currentOnCopy by rememberUpdatedState(onCopy)
     val currentOnToast by rememberUpdatedState(onToast)
+    val currentOnAiTurn by rememberUpdatedState(onRequestAiTurn)
     val currentOnMcpCall by rememberUpdatedState(onMcpToolCall)
     val currentMcpServerId by rememberUpdatedState(mcpServerId)
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedHtml by remember { mutableStateOf<String?>(null) }
 
-    val bridge = remember(haptics, scope) {
+    val bridge = remember(haptics, scope, surfaceId) {
         LastChatWebCanvasBridge(
             mainHandler = mainHandler,
             onHeight = { h -> currentOnHeight(h) },
@@ -321,6 +307,25 @@ private fun SandboxedWebViewHost(
                     }
                 }
             },
+            onAskAi = { reqId, prompt, stateJson ->
+                val caller = currentOnAiTurn
+                if (caller != null) {
+                    val stateEl = stateJson.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
+                        ?.let { runCatching { A2uiJson.parseToJsonElement(it) }.getOrNull() }
+                    launchJsonRpcReply(
+                        scope = scope,
+                        webViewProvider = { webViewRef },
+                        requestId = reqId,
+                        call = { caller(surfaceId, prompt, stateEl) },
+                    )
+                } else {
+                    deliverJsonRpcError(
+                        webViewProvider = { webViewRef },
+                        requestId = reqId,
+                        message = "Live AI turn unavailable",
+                    )
+                }
+            },
             onMcpRpc = { reqId, toolName, argsJson ->
                 val server = currentMcpServerId
                 val caller = currentOnMcpCall
@@ -328,7 +333,7 @@ private fun SandboxedWebViewHost(
                     val argsObj = runCatching {
                         A2uiJson.parseToJsonElement(argsJson) as? JsonObject
                     }.getOrNull() ?: JsonObject(emptyMap())
-                    launchMcpRpc(
+                    launchJsonRpcReply(
                         scope = scope,
                         webViewProvider = { webViewRef },
                         requestId = reqId,
@@ -408,8 +413,8 @@ private fun SandboxedWebViewHost(
     )
 }
 
-private fun launchMcpRpc(
-    scope: kotlinx.coroutines.CoroutineScope,
+private fun launchJsonRpcReply(
+    scope: CoroutineScope,
     webViewProvider: () -> WebView?,
     requestId: String,
     call: suspend () -> Result<JsonElement>,
@@ -430,21 +435,42 @@ private fun launchMcpRpc(
                     put("id", JsonPrimitive(requestId))
                     put("error", buildJsonObject {
                         put("code", JsonPrimitive(-32000))
-                        put("message", JsonPrimitive(err.message ?: "MCP call failed"))
+                        put("message", JsonPrimitive(err.message ?: "Request failed"))
                     })
                 }.toString()
             },
         )
-        Handler(Looper.getMainLooper()).post {
-            val escaped = payload
-                .replace("\\", "\\\\")
-                .replace("'", "\\'")
-                .replace("\n", "\\n")
-            webViewProvider()?.evaluateJavascript(
-                "window.dispatchEvent(new MessageEvent('message', { data: JSON.parse('$escaped') }));",
-                null,
-            )
-        }
+        postJsonRpcToWebView(webViewProvider, payload)
+    }
+}
+
+private fun deliverJsonRpcError(
+    webViewProvider: () -> WebView?,
+    requestId: String,
+    message: String,
+) {
+    val payload = buildJsonObject {
+        put("jsonrpc", JsonPrimitive("2.0"))
+        put("id", JsonPrimitive(requestId))
+        put("error", buildJsonObject {
+            put("code", JsonPrimitive(-32000))
+            put("message", JsonPrimitive(message))
+        })
+    }.toString()
+    postJsonRpcToWebView(webViewProvider, payload)
+}
+
+private fun postJsonRpcToWebView(webViewProvider: () -> WebView?, payload: String) {
+    Handler(Looper.getMainLooper()).post {
+        val escaped = payload
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\n", "\\n")
+            .replace("\r", "")
+        webViewProvider()?.evaluateJavascript(
+            "window.dispatchEvent(new MessageEvent('message', { data: JSON.parse('$escaped') }));",
+            null,
+        )
     }
 }
 
@@ -457,6 +483,7 @@ private class LastChatWebCanvasBridge(
     private val onCopy: (String) -> Unit,
     private val onToast: (String) -> Unit,
     private val onOpenUrl: (String) -> Unit,
+    private val onAskAi: (String, String, String) -> Unit,
     private val onMcpRpc: (String, String, String) -> Unit,
 ) {
     @JavascriptInterface
@@ -495,21 +522,22 @@ private class LastChatWebCanvasBridge(
     }
 
     @JavascriptInterface
+    fun askAi(requestId: String, prompt: String, stateJson: String) {
+        onAskAi(requestId, prompt, stateJson)
+    }
+
+    @JavascriptInterface
     fun callMcpTool(requestId: String, toolName: String, argsJson: String) {
         onMcpRpc(requestId, toolName, argsJson)
     }
 }
 
-/**
- * Wraps LLM HTML or MCP App HTML with LastChat's live Material You 3 CSS variables,
- * strict CSP, auto-height ResizeObserver, `window.lastchat` tactile bridge, and
- * MCP Apps `postMessage` JSON-RPC compatibility.
- */
 internal fun buildSandboxedLastChatHtml(
     rawHtml: String,
     cssVars: String,
     isMcpApp: Boolean,
     initialData: JsonElement? = null,
+    transparentCanvas: Boolean = true,
 ): String {
     val csp = if (isMcpApp) {
         "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: https: blob:; font-src data: https:; connect-src 'none';"
@@ -517,6 +545,7 @@ internal fun buildSandboxedLastChatHtml(
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; connect-src 'none';"
     }
     val initialDataJson = initialData?.toString() ?: "null"
+    val bodyPad = if (transparentCanvas) "2px" else "12px"
     val injectedHead = """
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
@@ -534,18 +563,15 @@ internal fun buildSandboxedLastChatHtml(
             line-height: 1.45;
             overflow-x: hidden;
           }
-          body { padding: 14px; }
-          button, input, select, textarea {
-            font: inherit;
-            color: var(--lc-text);
-          }
+          body { padding: $bodyPad; }
+          button, input, select, textarea { font: inherit; color: var(--lc-text); }
           button {
-            background: var(--lc-surface-high);
+            background: var(--lc-surface);
             border: 1px solid var(--lc-border);
-            border-radius: var(--lc-radius-inner);
-            padding: 8px 14px;
+            border-radius: 999px;
+            padding: 7px 14px;
             cursor: pointer;
-            transition: transform 140ms ease, background 140ms ease;
+            transition: transform 130ms ease, background 130ms ease;
           }
           button:active { transform: scale(0.95); }
           a { color: var(--lc-primary); }
@@ -554,6 +580,21 @@ internal fun buildSandboxedLastChatHtml(
           (function() {
             const nativeBridge = window.LastChatNative || null;
             window.__LASTCHAT_INITIAL_DATA__ = $initialDataJson;
+            function createRpcPromise(invoke) {
+              return new Promise(function(resolve, reject) {
+                if (!nativeBridge) return reject(new Error('No native bridge'));
+                var id = 'lc_' + Math.random().toString(36).slice(2) + '_' + Date.now();
+                function onMsg(ev) {
+                  if (ev && ev.data && ev.data.id === id) {
+                    window.removeEventListener('message', onMsg);
+                    if (ev.data.error) reject(new Error(ev.data.error.message || 'RPC error'));
+                    else resolve(ev.data.result);
+                  }
+                }
+                window.addEventListener('message', onMsg);
+                invoke(id);
+              });
+            }
             window.lastchat = {
               haptic: function(pattern) {
                 if (nativeBridge) nativeBridge.haptic(String(pattern || 'pop'));
@@ -573,23 +614,17 @@ internal fun buildSandboxedLastChatHtml(
               openUrl: function(url) {
                 if (nativeBridge) nativeBridge.openUrl(String(url || ''));
               },
+              askAi: function(prompt, state) {
+                return createRpcPromise(function(id) {
+                  nativeBridge.askAi(id, String(prompt || ''), JSON.stringify(state === undefined ? null : state));
+                });
+              },
               callMcpTool: function(toolName, args) {
-                return new Promise(function(resolve, reject) {
-                  if (!nativeBridge) return reject(new Error('No native bridge'));
-                  var id = 'lc_' + Math.random().toString(36).slice(2);
-                  function onMsg(ev) {
-                    if (ev && ev.data && ev.data.id === id) {
-                      window.removeEventListener('message', onMsg);
-                      if (ev.data.error) reject(new Error(ev.data.error.message || 'MCP error'));
-                      else resolve(ev.data.result);
-                    }
-                  }
-                  window.addEventListener('message', onMsg);
+                return createRpcPromise(function(id) {
                   nativeBridge.callMcpTool(id, String(toolName), JSON.stringify(args || {}));
                 });
               }
             };
-            // MCP Apps (SEP-1865) postMessage shim -> LastChatNative
             if (window.parent === window && nativeBridge) {
               var origPost = window.postMessage.bind(window);
               window.parent.postMessage = function(msg) {
@@ -621,7 +656,7 @@ internal fun buildSandboxedLastChatHtml(
                 new ResizeObserver(reportHeight).observe(document.body);
               }
               setTimeout(reportHeight, 120);
-              setTimeout(reportHeight, 400);
+              setTimeout(reportHeight, 450);
             });
           })();
         </script>

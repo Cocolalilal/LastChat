@@ -1727,6 +1727,7 @@ private fun ChatPageContent(
                                             listOf(me.rerere.ai.ui.UIMessagePart.Text(actionText))
                                         )
                                     },
+                                    onRequestGenerativeUiTurn = vm::executeGenerativeUiTurn,
                                     onDelete = { message ->
                                         scope.launch {
                                             val backup = frameConversation
