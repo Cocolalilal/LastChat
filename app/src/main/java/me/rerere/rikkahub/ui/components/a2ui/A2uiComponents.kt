@@ -2944,32 +2944,39 @@ private fun A2uiChecklistNode(
                         }
                     }
 
-                    if (itemAmount != null) {
-                        Text(
-                            text = formatChecklistAmount(itemAmount, currency),
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (checked) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.55f),
-                        )
-                    }
-
-                    if (allowDelete) {
-                        val delInteraction = remember { MutableInteractionSource() }
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .lastChatBouncyPressScale(delInteraction, pressedScale = 0.85f)
-                                .clip(CircleShape)
-                                .clickable(interactionSource = delInteraction, indication = null) {
-                                    deleteItem(idx)
-                                },
-                            contentAlignment = Alignment.Center,
+                    if (itemAmount != null || allowDelete) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete",
-                                tint = scheme.onSurfaceVariant.copy(alpha = 0.72f),
-                                modifier = Modifier.size(18.dp),
-                            )
+                            if (itemAmount != null) {
+                                Text(
+                                    text = formatChecklistAmount(itemAmount, currency),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (checked) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                )
+                            }
+
+                            if (allowDelete) {
+                                val delInteraction = remember { MutableInteractionSource() }
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .lastChatBouncyPressScale(delInteraction, pressedScale = 0.85f)
+                                        .clip(CircleShape)
+                                        .clickable(interactionSource = delInteraction, indication = null) {
+                                            deleteItem(idx)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete",
+                                        tint = scheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -313,5 +313,57 @@ class A2uiEngineTest {
             A2uiDataModel.resolveString(buildJsonObject { put("path", "/tasks/1/label") }, removed),
         )
     }
+
+    @Test
+    fun resolveActionContextPreservesArraysOfObjectsAndChecklists() {
+        val dataModel = buildJsonObject {
+            put("parts", buildJsonArray {
+                add(buildJsonObject {
+                    put("id", "p1")
+                    put("label", "16 GB DDR4")
+                    put("checked", true)
+                    put("amount", 185)
+                })
+                add(buildJsonObject {
+                    put("id", "p2")
+                    put("label", "Monitor Light Bar")
+                    put("checked", false)
+                    put("amount", 160)
+                })
+            })
+            put("tags", buildJsonArray {
+                add(JsonPrimitive("desk"))
+                add(JsonPrimitive("minimal"))
+            })
+            put("custom", buildJsonArray {
+                add(buildJsonObject {
+                    put("sku", "KB-75")
+                    put("qty", 2)
+                })
+            })
+            put("emptyList", buildJsonArray {})
+        }
+
+        val rawCtx = buildJsonObject {
+            put("parts", buildJsonObject { put("path", "/parts") })
+            put("tags", buildJsonObject { put("path", "/tags") })
+            put("custom", buildJsonObject { put("path", "/custom") })
+            put("emptyList", buildJsonObject { put("path", "/emptyList") })
+        }
+
+        val resolved = A2uiDataModel.resolveActionContext(rawCtx, dataModel)
+        assertEquals(
+            "- [x] 16 GB DDR4 (185)\n- [ ] Monitor Light Bar (160)",
+            resolved["parts"],
+        )
+        assertEquals("desk, minimal", resolved["tags"])
+        assertEquals("""[{"sku":"KB-75","qty":2}]""", resolved["custom"])
+        assertEquals("[]", resolved["emptyList"])
+
+        // String interpolation with array of objects should also preserve data
+        val interpolated = A2uiDataModel.interpolateString("Items:\n\${/parts}", dataModel)
+        assertTrue(interpolated.contains("[x] 16 GB DDR4 (185)"))
+        assertTrue(interpolated.contains("[ ] Monitor Light Bar (160)"))
+    }
 }
 

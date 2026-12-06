@@ -438,8 +438,72 @@ export function A2uiSurfaceCard({
         }
         return;
       }
-      const prompt = resolveText(obj.prompt ?? obj.message ?? obj.name, dataModel, basePath, itemIndex);
-      if (prompt) onSendMessage?.(prompt);
+      const prompt = resolveText(obj.prompt ?? obj.message ?? obj.name, dataModel, basePath, itemIndex).trim();
+      const formatCtxVal = (val: unknown): string => {
+        if (val == null) return "";
+        if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") return String(val);
+        if (Array.isArray(val)) {
+          if (val.length === 0) return "[]";
+          if (val.every((el) => el == null || typeof el !== "object")) {
+            return val.filter((el) => el != null && String(el).trim()).map(String).join(", ");
+          }
+          const knownKeys = new Set(["id", "label", "title", "subtitle", "description", "checked", "amount", "price", "badge"]);
+          const isChecklist = val.every((el) => {
+            if (!el || typeof el !== "object" || Array.isArray(el)) return false;
+            const o = el as Record<string, unknown>;
+            const hasLabel = typeof o.label === "string" || typeof o.title === "string";
+            const hasChecked = typeof o.checked === "boolean";
+            const onlyKnown = Object.keys(o).every((k) => knownKeys.has(k));
+            return hasLabel && hasChecked && onlyKnown;
+          });
+          if (isChecklist) {
+            return val
+              .map((el) => {
+                const o = el as Record<string, unknown>;
+                const mark = o.checked ? "[x]" : "[ ]";
+                const lbl = String(o.label ?? o.title ?? "");
+                const amt = typeof o.amount === "number" ? o.amount : typeof o.price === "number" ? o.price : null;
+                return `- ${mark} ${lbl}${amt !== null ? ` (${amt})` : ""}`;
+              })
+              .join("\n");
+          }
+          return JSON.stringify(val);
+        }
+        return JSON.stringify(val);
+      };
+
+      const ctxLines: string[] = [];
+      const rawCtx = obj.context;
+      if (rawCtx && typeof rawCtx === "object" && !Array.isArray(rawCtx)) {
+        for (const [k, v] of Object.entries(rawCtx as Record<string, unknown>)) {
+          const formatted = formatCtxVal(resolveValue(v, dataModel, basePath, itemIndex));
+          if (formatted) {
+            ctxLines.push(
+              formatted.includes("\n")
+                ? `- ${k}:\n${formatted.split("\n").map((l) => `  ${l}`).join("\n")}`
+                : `- ${k}: ${formatted}`,
+            );
+          }
+        }
+      } else if (Array.isArray(rawCtx)) {
+        for (const item of rawCtx) {
+          if (!item || typeof item !== "object") continue;
+          const o = item as Record<string, unknown>;
+          const k = typeof o.key === "string" ? o.key : "";
+          if (!k) continue;
+          const formatted = formatCtxVal(resolveValue(o.value, dataModel, basePath, itemIndex));
+          if (formatted) {
+            ctxLines.push(
+              formatted.includes("\n")
+                ? `- ${k}:\n${formatted.split("\n").map((l) => `  ${l}`).join("\n")}`
+                : `- ${k}: ${formatted}`,
+            );
+          }
+        }
+      }
+
+      const outgoing = [prompt, ...ctxLines].filter(Boolean).join("\n").trim();
+      if (outgoing) onSendMessage?.(outgoing);
     },
     [dataModel, onSendMessage, updateData],
   );

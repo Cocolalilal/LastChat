@@ -285,9 +285,95 @@ object A2uiDataModel {
             val value = getAtPointer(dataModel, expr, scope)
             when (value) {
                 is JsonPrimitive -> value.contentOrNull.orEmpty()
+                is JsonArray, is JsonObject -> formatContextValue(value)
                 else -> ""
             }
         }
+    }
+
+    private val checklistKnownKeys = setOf(
+        "id",
+        "label",
+        "title",
+        "subtitle",
+        "description",
+        "checked",
+        "amount",
+        "price",
+        "badge",
+    )
+
+    /**
+     * Formats any resolved JSON value from an A2UI `dataModel` into clean, lossless text for
+     * `send_message` context payloads and string interpolation:
+     * - Primitives -> plain string
+     * - Primitive arrays -> comma-separated list
+     * - Checklist-style object arrays (`label`/`title` + `checked`) -> readable `- [x] Label (amount)` lines
+     * - Arbitrary objects / object arrays -> compact JSON so structured data is never dropped
+     */
+    fun formatContextValue(element: JsonElement?): String {
+        return when (element) {
+            null, is JsonNull -> ""
+            is JsonPrimitive -> element.contentOrNull.orEmpty()
+            is JsonArray -> {
+                if (element.isEmpty()) return "[]"
+                if (element.all { it is JsonPrimitive }) {
+                    element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                        .filter { it.isNotBlank() }
+                        .joinToString(", ")
+                } else {
+                    val objects = element.mapNotNull { it as? JsonObject }
+                    val isChecklistArray = objects.size == element.size && objects.all { obj ->
+                        val hasLabel = obj.stringOrNull("label") != null || obj.stringOrNull("title") != null
+                        val hasChecked = obj.booleanOrNull("checked") != null
+                        val onlyKnownKeys = obj.keys.all { it in checklistKnownKeys }
+                        hasLabel && hasChecked && onlyKnownKeys
+                    }
+                    if (isChecklistArray) {
+                        objects.joinToString("\n") { obj ->
+                            val mark = if (obj.booleanOrNull("checked") == true) "[x]" else "[ ]"
+                            val label = obj.stringOrNull("label") ?: obj.stringOrNull("title").orEmpty()
+                            val amount = obj.doubleOrNull("amount") ?: obj.doubleOrNull("price")
+                            val amountStr = amount?.let { num ->
+                                if (num % 1.0 == 0.0) " (${num.toLong()})" else " ($num)"
+                            }.orEmpty()
+                            "- $mark $label$amountStr"
+                        }
+                    } else {
+                        element.toString()
+                    }
+                }
+            }
+            is JsonObject -> element.toString()
+        }
+    }
+
+    fun resolveActionContext(
+        rawContext: JsonElement?,
+        dataModel: JsonObject,
+        scope: A2uiBindScope = A2uiBindScope(),
+    ): Map<String, String> {
+        val result = linkedMapOf<String, String>()
+        when (rawContext) {
+            is JsonObject -> {
+                rawContext.forEach { (k, v) ->
+                    val resolved = resolveElement(v, dataModel, scope)
+                    val formatted = formatContextValue(resolved)
+                    if (formatted.isNotBlank()) result[k] = formatted
+                }
+            }
+            is JsonArray -> {
+                rawContext.forEach { item ->
+                    val obj = item as? JsonObject ?: return@forEach
+                    val k = obj.stringOrNull("key") ?: return@forEach
+                    val resolved = resolveElement(obj["value"], dataModel, scope)
+                    val formatted = formatContextValue(resolved)
+                    if (formatted.isNotBlank()) result[k] = formatted
+                }
+            }
+            else -> Unit
+        }
+        return result
     }
 
     private fun evaluateFunction(

@@ -170,33 +170,8 @@ fun A2uiSurfaceCard(
         if (msg.isNotBlank()) toaster.show(msg, type = type)
     }
 
-    fun resolveActionContext(rawContext: JsonElement?, bindScope: A2uiBindScope): Map<String, String> {
-        val result = linkedMapOf<String, String>()
-        when (rawContext) {
-            is JsonObject -> {
-                rawContext.forEach { (k, v) ->
-                    val resolved = A2uiDataModel.resolveElement(v, dataModel, bindScope)
-                    val formatted = when (resolved) {
-                        is JsonPrimitive -> resolved.contentOrNull.orEmpty()
-                        is JsonArray -> resolved.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.joinToString(", ")
-                        else -> resolved?.toString().orEmpty()
-                    }
-                    if (formatted.isNotBlank()) result[k] = formatted
-                }
-            }
-            is JsonArray -> {
-                rawContext.forEach { item ->
-                    val obj = item as? JsonObject ?: return@forEach
-                    val k = obj.stringOrNull("key") ?: return@forEach
-                    val resolved = A2uiDataModel.resolveElement(obj["value"], dataModel, bindScope)
-                    val formatted = (resolved as? JsonPrimitive)?.contentOrNull ?: resolved?.toString().orEmpty()
-                    if (formatted.isNotBlank()) result[k] = formatted
-                }
-            }
-            else -> Unit
-        }
-        return result
-    }
+    fun resolveActionContext(rawContext: JsonElement?, bindScope: A2uiBindScope): Map<String, String> =
+        A2uiDataModel.resolveActionContext(rawContext, dataModel, bindScope)
 
     fun handleAction(actionEl: JsonElement, bindScope: A2uiBindScope) {
         val obj = actionEl as? JsonObject ?: run {
@@ -381,7 +356,13 @@ fun A2uiSurfaceCard(
                     }
                     if (ctx.isNotEmpty()) {
                         if (isNotEmpty()) append("\n")
-                        ctx.entries.joinTo(this, separator = "\n") { (k, v) -> "- $k: $v" }
+                        ctx.entries.joinTo(this, separator = "\n") { (k, v) ->
+                            if (v.contains('\n')) {
+                                "- $k:\n${v.lines().joinToString("\n") { line -> "  $line" }}"
+                            } else {
+                                "- $k: $v"
+                            }
+                        }
                     }
                 }.trim()
                 if (outgoing.isNotBlank()) {
