@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -40,8 +41,10 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
@@ -686,6 +689,128 @@ private fun A2uiText(
     )
 }
 
+/**
+ * Aspect-aware image wrapper for Generative UI cards & thumbnails:
+ * - Tall portraits / full-body character renders (`imgRatio < 0.80`) or ultra-wide banners (`> 2.2`)
+ *   automatically use [ContentScale.Fit] inside a calm `surfaceContainer` frame so heads/limbs/logos
+ *   are never sliced off.
+ * - Moderate portrait photos (`0.80..0.98`) crop with [Alignment.TopCenter] to preserve faces.
+ * - Square/landscape photos crop edge-to-edge cleanly.
+ * - Honors explicit `scaleOverride` (`"fit"` / `"contain"` / `"crop"` / `"cover"`).
+ */
+@Composable
+private fun A2uiSmartImage(
+    url: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    scaleOverride: String? = null,
+    preferFitWhileLoading: Boolean = false,
+    allowFitForPortraits: Boolean = true,
+    fitPaddingDp: Int = 4,
+) {
+    val scheme = MaterialTheme.colorScheme
+    var resolvedRatio by remember(url) { mutableStateOf<Float?>(null) }
+    val normalizedOverride = scaleOverride?.trim()?.lowercase()
+
+    val useFit = when (normalizedOverride) {
+        "fit", "contain", "inside" -> true
+        "crop", "cover", "fill" -> false
+        else -> {
+            val r = resolvedRatio
+            when {
+                r == null -> preferFitWhileLoading
+                allowFitForPortraits && (r < 0.80f || r > 2.2f) -> true
+                else -> false
+            }
+        }
+    }
+    val alignment = when {
+        useFit -> Alignment.Center
+        (resolvedRatio ?: 1f) < 0.98f -> Alignment.TopCenter
+        else -> Alignment.Center
+    }
+
+    Box(
+        modifier = modifier.then(
+            if (useFit) Modifier.background(scheme.surfaceContainer.copy(alpha = 0.65f))
+            else Modifier
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        ZoomableAsyncImage(
+            model = url,
+            contentDescription = contentDescription,
+            alignment = alignment,
+            contentScale = if (useFit) ContentScale.Fit else ContentScale.Crop,
+            onSizeResolved = { size ->
+                if (size.width > 0f && size.height > 0f) {
+                    resolvedRatio = size.width / size.height
+                }
+            },
+            modifier = Modifier
+                .matchParentSize()
+                .then(if (useFit && fitPaddingDp > 0) Modifier.padding(fitPaddingDp.dp) else Modifier),
+        )
+    }
+}
+
+/**
+ * Clean editorial body text that displays up to [collapsedMaxLines] naturally and only shows a
+ * discreet `"Show more"` / `"Show less"` inline toggle when the text genuinely overflows.
+ */
+@Composable
+private fun A2uiExpandableText(
+    text: String,
+    style: androidx.compose.ui.text.TextStyle,
+    color: Color,
+    collapsedMaxLines: Int = 4,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberPremiumHaptics()
+    val reduceMotion = LocalMotionPolicy.current.reduceMotion
+    var expanded by remember(text) { mutableStateOf(false) }
+    var hasOverflow by remember(text) { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier.then(
+            if (reduceMotion) Modifier
+            else Modifier.animateContentSize(animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f))
+        ),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = text,
+            style = style,
+            color = color,
+            maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { result ->
+                if (!expanded) {
+                    hasOverflow = result.hasVisualOverflow
+                }
+            },
+        )
+        if (hasOverflow || expanded) {
+            Text(
+                text = if (expanded) "Show less" else "Show more",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = scheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        haptics.perform(HapticPattern.Pop)
+                        expanded = !expanded
+                    }
+                    .padding(vertical = 2.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun A2uiImage(
     node: A2uiComponentNode,
@@ -697,16 +822,20 @@ private fun A2uiImage(
     if (!isSafeA2uiUrl(url, allowDataImage = true)) return
     val caption = A2uiDataModel.resolveString(node.props["caption"] ?: node.props["alt"], ctx.dataModel, bindScope)
     val aspect = node.props.doubleOrNull("aspectRatio")?.toFloat()?.coerceIn(0.5f, 3f)
+    val imageScale = node.props.stringOrNull("imageScale") ?: node.props.stringOrNull("fit")
     val radius = concentricChildRadius(fallback = 14.dp)
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        ZoomableAsyncImage(
-            model = url,
+        A2uiSmartImage(
+            url = url,
             contentDescription = caption.ifBlank { null },
-            contentScale = ContentScale.Crop,
+            scaleOverride = imageScale,
+            preferFitWhileLoading = false,
+            allowFitForPortraits = true,
+            fitPaddingDp = 0,
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (aspect != null) Modifier.aspectRatio(aspect) else Modifier.heightIn(max = 260.dp))
+                .then(if (aspect != null) Modifier.aspectRatio(aspect) else Modifier.height(220.dp))
                 .clip(RoundedCornerShape(radius)),
         )
         if (caption.isNotBlank()) {
@@ -1230,7 +1359,7 @@ private fun A2uiChoicePicker(
                                         text = desc,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = scheme.onSurfaceVariant,
-                                        maxLines = 2,
+                                        maxLines = 4,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
@@ -1309,7 +1438,7 @@ private fun A2uiChoicePicker(
                                         text = desc,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = scheme.onSurfaceVariant,
-                                        maxLines = 2,
+                                        maxLines = 4,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
@@ -1600,6 +1729,57 @@ private fun A2uiBentoGrid(
 }
 
 /**
+ * Auto-fits a Bento/MetricCard headline value cleanly inside any column width without ellipsis:
+ * 1. Scales down smoothly from `26.sp` to `15.sp` on a single crisp line (intrinsic-safe for `BentoGrid`).
+ * 2. If the value still overflows at `15.sp`, wraps gracefully up to 3 lines at `titleMedium` Bold
+ *    instead of chopping off the end with `...`.
+ */
+@Composable
+private fun A2uiAutoFitMetricValue(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    var allowWrap by remember(text) { mutableStateOf(false) }
+    val baseStyle = MaterialTheme.typography.headlineMedium.copy(
+        fontWeight = FontWeight.Bold,
+        color = color,
+    )
+    if (allowWrap) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.Bold,
+                lineHeight = 20.sp,
+            ),
+            color = color,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier.fillMaxWidth(),
+        )
+    } else {
+        BasicText(
+            text = text,
+            style = baseStyle,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            autoSize = TextAutoSize.StepBased(
+                minFontSize = 15.sp,
+                maxFontSize = 26.sp,
+                stepSize = 1.sp,
+            ),
+            onTextLayout = { result ->
+                if (result.hasVisualOverflow) {
+                    allowWrap = true
+                }
+            },
+            modifier = modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/**
  * Sleek LastChat metric tile with expressive typography, optional semantic-colored value,
  * optional trend delta pill, optional sparkline, and optional embedded interactive `slider`.
  */
@@ -1685,7 +1865,7 @@ private fun A2uiMetricCard(
                             text = label,
                             style = MaterialTheme.typography.labelMedium,
                             color = scheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -1706,20 +1886,17 @@ private fun A2uiMetricCard(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                A2uiAutoFitMetricValue(
                     text = value,
-                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                     color = if (tone != null) toneColors.accent else scheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 if (subtitle.isNotBlank()) {
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -2938,7 +3115,7 @@ private fun A2uiChecklistNode(
                                 text = itemSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant,
-                                maxLines = 2,
+                                maxLines = 4,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -3099,13 +3276,16 @@ private fun A2uiPhotoCollageNode(
         badge: String?,
         alt: String?,
         overflowCount: Int = 0,
+        allowFitForPortraits: Boolean = false,
         tileModifier: Modifier,
     ) {
         Box(modifier = tileModifier) {
-            ZoomableAsyncImage(
-                model = url,
+            A2uiSmartImage(
+                url = url,
                 contentDescription = alt,
-                contentScale = ContentScale.Crop,
+                preferFitWhileLoading = false,
+                allowFitForPortraits = allowFitForPortraits,
+                fitPaddingDp = 0,
                 modifier = Modifier.matchParentSize(),
             )
             if (!badge.isNullOrBlank()) {
@@ -3157,6 +3337,7 @@ private fun A2uiPhotoCollageNode(
                     url = url,
                     badge = badge,
                     alt = alt,
+                    allowFitForPortraits = true,
                     tileModifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 10f),
@@ -3229,7 +3410,8 @@ private fun A2uiPhotoCollageNode(
 
 /**
  * Borderless editorial product / media / recommendation card (vertical hero or compact horizontal
- * thumbnail row) with source pill overlay, semantic badge, crisp spec bullets, and bold price.
+ * thumbnail row) with aspect-aware image framing, semantic badge, expandable description,
+ * crisp spec bullets, and bold price.
  */
 @Composable
 private fun A2uiShowcaseCardNode(
@@ -3242,6 +3424,7 @@ private fun A2uiShowcaseCardNode(
     val layout = node.props.stringOrNull("layout")?.lowercase() ?: "vertical"
     val imageUrl = A2uiDataModel.resolveString(node.props["image"] ?: node.props["imageUrl"], ctx.dataModel, bindScope)
     val validImage = imageUrl.takeIf { isSafeA2uiUrl(it, allowDataImage = true) }
+    val imageScale = node.props.stringOrNull("imageScale") ?: node.props.stringOrNull("fit")
     val imageBadge = A2uiDataModel.resolveString(node.props["imageBadge"] ?: node.props["source"], ctx.dataModel, bindScope)
     val title = A2uiDataModel.resolveString(node.props["title"], ctx.dataModel, bindScope)
     val badge = A2uiDataModel.resolveString(node.props["badge"], ctx.dataModel, bindScope)
@@ -3270,18 +3453,18 @@ private fun A2uiShowcaseCardNode(
             verticalAlignment = Alignment.Top,
         ) {
             if (validImage != null) {
-                Box(
+                A2uiSmartImage(
+                    url = validImage,
+                    contentDescription = title.ifBlank { null },
+                    scaleOverride = imageScale,
+                    preferFitWhileLoading = true,
+                    allowFitForPortraits = true,
+                    fitPaddingDp = 4,
                     modifier = Modifier
-                        .size(88.dp)
+                        .width(88.dp)
+                        .height(104.dp)
                         .clip(RoundedCornerShape(16.dp)),
-                ) {
-                    ZoomableAsyncImage(
-                        model = validImage,
-                        contentDescription = title.ifBlank { null },
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.matchParentSize(),
-                    )
-                }
+                )
             }
             Column(
                 modifier = Modifier.weight(1f),
@@ -3305,18 +3488,39 @@ private fun A2uiShowcaseCardNode(
                         text = title,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = scheme.onSurface,
-                        maxLines = 2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (description.isNotBlank()) {
-                    Text(
+                    A2uiExpandableText(
                         text = description,
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        collapsedMaxLines = 4,
                     )
+                }
+                if (bullets.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        bullets.forEach { bullet ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(
+                                    text = "•",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.primary,
+                                )
+                                Text(
+                                    text = bullet,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
                 }
                 if (price.isNotBlank()) {
                     Row(
@@ -3353,10 +3557,13 @@ private fun A2uiShowcaseCardNode(
                         .aspectRatio(16f / 10f)
                         .clip(RoundedCornerShape(18.dp)),
                 ) {
-                    ZoomableAsyncImage(
-                        model = validImage,
+                    A2uiSmartImage(
+                        url = validImage,
                         contentDescription = title.ifBlank { null },
-                        contentScale = ContentScale.Crop,
+                        scaleOverride = imageScale,
+                        preferFitWhileLoading = false,
+                        allowFitForPortraits = true,
+                        fitPaddingDp = 0,
                         modifier = Modifier.matchParentSize(),
                     )
                     if (imageBadge.isNotBlank()) {
@@ -3389,7 +3596,7 @@ private fun A2uiShowcaseCardNode(
                             text = title,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = scheme.onSurface,
-                            maxLines = 2,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
@@ -3412,10 +3619,11 @@ private fun A2uiShowcaseCardNode(
             }
 
             if (description.isNotBlank()) {
-                Text(
+                A2uiExpandableText(
                     text = description,
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
+                    collapsedMaxLines = 5,
                 )
             }
 

@@ -861,19 +861,26 @@ function A2uiNode({
         ? Number(resolveValue(sliderObj.value ?? { path: sliderBind }, dataModel, basePath, itemIndex) ?? Number(sliderObj.min ?? 0))
         : 0;
 
+      const valueSizeClass =
+        value.length > 18
+          ? "text-base leading-snug"
+          : value.length > 11
+            ? "text-lg leading-tight"
+            : "text-2xl leading-tight";
+
       return (
         <div className="flex h-full flex-col justify-between gap-2 rounded-[16px] border border-border/25 bg-muted/35 p-3.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-xs font-medium text-muted-foreground">{label}</span>
+            <span className="line-clamp-2 text-xs font-medium text-muted-foreground">{label}</span>
             {delta ? (
-              <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-semibold text-primary">
+              <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-semibold text-primary">
                 {delta}
               </span>
             ) : null}
           </div>
           <div>
-            <div className={cn("text-2xl font-bold tracking-tight", toneValueClass(tone))}>{value}</div>
-            {subtitle ? <div className="text-xs text-muted-foreground">{subtitle}</div> : null}
+            <div className={cn("break-words font-bold tracking-tight", valueSizeClass, toneValueClass(tone))}>{value}</div>
+            {subtitle ? <div className="mt-0.5 text-xs text-muted-foreground">{subtitle}</div> : null}
           </div>
           {sliderObj ? (
             <input
@@ -921,7 +928,7 @@ function A2uiNode({
       if (imgs.length === 1) {
         return (
           <div className="relative overflow-hidden rounded-[20px]">
-            <img src={imgs[0].url} alt="" className="aspect-[16/10] w-full object-cover" />
+            <img src={imgs[0].url} alt="" className="aspect-[16/10] w-full object-cover object-top" />
           </div>
         );
       }
@@ -929,7 +936,7 @@ function A2uiNode({
         return (
           <div className="grid grid-cols-2 gap-1 overflow-hidden rounded-[20px]">
             {imgs.map((img, i) => (
-              <img key={i} src={img.url} alt="" className="h-44 w-full object-cover" />
+              <img key={i} src={img.url} alt="" className="h-44 w-full object-cover object-top" />
             ))}
           </div>
         );
@@ -937,11 +944,11 @@ function A2uiNode({
       const overflow = Math.max(0, imgs.length - 3);
       return (
         <div className="grid h-52 grid-cols-5 gap-1 overflow-hidden rounded-[20px]">
-          <img src={imgs[0].url} alt="" className="col-span-3 h-full w-full object-cover" />
+          <img src={imgs[0].url} alt="" className="col-span-3 h-full w-full object-cover object-top" />
           <div className="col-span-2 grid grid-rows-2 gap-1">
-            <img src={imgs[1].url} alt="" className="h-full w-full object-cover" />
+            <img src={imgs[1].url} alt="" className="h-full w-full object-cover object-top" />
             <div className="relative h-full w-full">
-              <img src={imgs[2].url} alt="" className="h-full w-full object-cover" />
+              <img src={imgs[2].url} alt="" className="h-full w-full object-cover object-top" />
               {overflow > 0 ? (
                 <span className="absolute bottom-2 right-2 rounded-full bg-black/70 px-2.5 py-0.5 text-xs font-semibold text-white">
                   +{overflow}
@@ -971,7 +978,11 @@ function A2uiNode({
             onClick={props.action ? () => onAction(props.action, basePath, itemIndex) : undefined}
             className={cn("flex gap-3", props.action ? "cursor-pointer" : "")}
           >
-            {validImg ? <img src={validImg} alt={title} className="h-20 w-20 shrink-0 rounded-[16px] object-cover" /> : null}
+            {validImg ? (
+              <div className="flex h-24 w-20 shrink-0 items-center justify-center overflow-hidden rounded-[16px] bg-muted/40 p-1">
+                <img src={validImg} alt={title} className="h-full w-full object-contain" />
+              </div>
+            ) : null}
             <div className="min-w-0 flex-1 space-y-1">
               {badge ? (
                 <span className={cn("inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold", toneBadgeClass(String(props.badgeTone ?? "")))}>
@@ -979,7 +990,14 @@ function A2uiNode({
                 </span>
               ) : null}
               {title ? <div className="text-sm font-semibold">{title}</div> : null}
-              {description ? <div className="line-clamp-2 text-xs text-muted-foreground">{description}</div> : null}
+              {description ? <div className="text-xs leading-relaxed text-muted-foreground">{description}</div> : null}
+              {bullets.length > 0 ? (
+                <ul className="space-y-0.5 text-xs text-muted-foreground">
+                  {bullets.map((b, i) => (
+                    <li key={i}>• {b}</li>
+                  ))}
+                </ul>
+              ) : null}
               {price ? (
                 <div className="flex items-baseline gap-1.5">
                   <span className="text-sm font-bold">{price}</span>
