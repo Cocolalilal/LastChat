@@ -361,11 +361,13 @@ private fun JsonElement.lightSignature(depth: Int = 0): Int {
 internal fun MessageTurnGroup.activityStateSignature(
     loading: Boolean,
     includeReasoningText: Boolean = false,
+    showSearchSiteIcons: Boolean = true,
 ): Long {
     var hash = SIGNATURE_OFFSET
         .mix(role.hashCode())
         .mix(activeVersionTag.hashCode())
         .mix(if (loading) 1 else 0)
+        .mix(if (showSearchSiteIcons) 1 else 0)
 
     filteredNodes.forEach { node ->
         val message = node.currentMessage
@@ -385,7 +387,7 @@ internal fun MessageTurnGroup.activityStateSignature(
 
                 is UIMessageAnnotation.UrlCitation -> hash
                     .mix(annotation::class.hashCode())
-                    .mix(sampledStringHash(annotation.url))
+                    .let { if (showSearchSiteIcons) it.mix(sampledStringHash(annotation.url)) else it }
 
                 else -> hash.mix(annotation::class.hashCode())
             }
@@ -426,7 +428,7 @@ internal fun MessageTurnGroup.activityStateSignature(
                         .mix(4)
                         .mix(sampledStringHash(part.toolCallId))
                         .mix(sampledStringHash(part.toolName))
-                    if (isWebSearchToolName(part.toolName)) {
+                    if (showSearchSiteIcons && isWebSearchToolName(part.toolName)) {
                         val urls = extractSearchUrlsFromJson(
                             toolName = part.toolName,
                             argumentsJson = part.arguments,
@@ -1022,7 +1024,8 @@ private fun extractLiveSearchUrls(
 internal fun deriveActivityState(
     parts: List<UIMessagePart>,
     annotations: List<UIMessageAnnotation> = emptyList(),
-    loading: Boolean
+    loading: Boolean,
+    showSearchSiteIcons: Boolean = true,
 ): ActivityState {
     val reasoningParts = parts.filterIsInstance<UIMessagePart.Reasoning>()
     val toolCalls = parts.filterIsInstance<UIMessagePart.ToolCall>()
@@ -1053,7 +1056,7 @@ internal fun deriveActivityState(
         val hasReasoning = totalReasoningMs > 0 || reasoningParts.isNotEmpty()
         val hasTools = toolCategories.isNotEmpty()
         val hasOcr = ocrAnnotations.isNotEmpty()
-        val completedSearchUrls = if (ActivityType.SEARCH in toolCategories) {
+        val completedSearchUrls = if (showSearchSiteIcons && ActivityType.SEARCH in toolCategories) {
             extractTurnSearchUrls(toolCallMatches, annotations)
         } else {
             emptyList()
@@ -1109,7 +1112,7 @@ internal fun deriveActivityState(
     val activeTool = toolCallMatches.lastOrNull { it.result == null }?.call
     if (activeTool != null) {
         val resolvedToolName = resolveActivityToolName(activeTool.toolName, activeTool.arguments)
-        val liveSearchUrls = if (isWebSearchToolName(resolvedToolName)) {
+        val liveSearchUrls = if (showSearchSiteIcons && isWebSearchToolName(resolvedToolName)) {
             extractLiveSearchUrls(parts, toolCallMatches)
         } else {
             emptyList()
@@ -1130,23 +1133,25 @@ internal fun deriveActivityState(
 
     // Keep the search pill visible with the newly returned website favicons while the model
     // digests the search results before emitting reasoning, another search, or its reply.
-    val lastSignificantPart = parts.lastOrNull { part ->
-        part !is UIMessagePart.Text || part.text.isNotBlank()
-    }
-    if (lastSignificantPart is UIMessagePart.ToolResult && isWebSearchToolName(lastSignificantPart.toolName)) {
-        val lastSearchMatch = toolCallMatches.lastOrNull { match ->
-            match.result != null && isWebSearchToolName(resolveActivityToolName(match.call.toolName, match.call.arguments))
+    if (showSearchSiteIcons) {
+        val lastSignificantPart = parts.lastOrNull { part ->
+            part !is UIMessagePart.Text || part.text.isNotBlank()
         }
-        if (lastSearchMatch != null) {
-            val urls = extractSearchUrlsFromMatch(lastSearchMatch)
-            if (urls.isNotEmpty()) {
-                val resolvedToolName = resolveActivityToolName(lastSearchMatch.call.toolName, lastSearchMatch.call.arguments)
-                return ActivityState.ToolUse(
-                    toolName = resolvedToolName,
-                    displayName = getToolDisplayName(resolvedToolName, lastSearchMatch.call.arguments),
-                    startTimeMs = System.currentTimeMillis(),
-                    searchUrls = urls,
-                )
+        if (lastSignificantPart is UIMessagePart.ToolResult && isWebSearchToolName(lastSignificantPart.toolName)) {
+            val lastSearchMatch = toolCallMatches.lastOrNull { match ->
+                match.result != null && isWebSearchToolName(resolveActivityToolName(match.call.toolName, match.call.arguments))
+            }
+            if (lastSearchMatch != null) {
+                val urls = extractSearchUrlsFromMatch(lastSearchMatch)
+                if (urls.isNotEmpty()) {
+                    val resolvedToolName = resolveActivityToolName(lastSearchMatch.call.toolName, lastSearchMatch.call.arguments)
+                    return ActivityState.ToolUse(
+                        toolName = resolvedToolName,
+                        displayName = getToolDisplayName(resolvedToolName, lastSearchMatch.call.arguments),
+                        startTimeMs = System.currentTimeMillis(),
+                        searchUrls = urls,
+                    )
+                }
             }
         }
     }
@@ -1233,15 +1238,18 @@ fun ChatMessageTurn(
     // compare large JsonElement tool payloads on the UI thread.
     val isTimelineLive = loading && isLastTurn
     val includeReasoningText = timelineOpen || effectiveDisplay.reasoningPreviewEnabled
+    val showSearchSiteIcons = effectiveDisplay.showSearchSiteIcons
     val activitySignature = group.activityStateSignature(
         loading = isTimelineLive,
-        includeReasoningText = includeReasoningText
+        includeReasoningText = includeReasoningText,
+        showSearchSiteIcons = showSearchSiteIcons,
     )
     val activityState = remember(activitySignature) {
         deriveActivityState(
             parts = group.allParts,
             annotations = group.allAnnotations,
             loading = isTimelineLive,
+            showSearchSiteIcons = showSearchSiteIcons,
         )
     }
 
@@ -1645,6 +1653,7 @@ private fun AssistantMessageTurn(
                         else Modifier
                     ),
                 reasoningPreviewEnabled = effectiveDisplay.reasoningPreviewEnabled,
+                showSearchSiteIcons = effectiveDisplay.showSearchSiteIcons,
                 maxBubbleWidth = maxWidth,
                 timelineOpen = timelineOpen,
                 timelineEntries = timelineEntries,

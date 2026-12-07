@@ -493,6 +493,7 @@ internal fun ActivityPillRow(
     modifier: Modifier = Modifier,
     connectsToBubbleBelow: Boolean = true,
     reasoningPreviewEnabled: Boolean = false,
+    showSearchSiteIcons: Boolean = true,
     maxBubbleWidth: Dp = Dp.Infinity,
     timelineOpen: Boolean = false,
     timelineEntries: List<TimelineEntry> = emptyList(),
@@ -539,6 +540,7 @@ internal fun ActivityPillRow(
                     onClick = onClick,
                     connectsToBubbleBelow = connectsToBubbleBelow,
                     reasoningPreviewEnabled = reasoningPreviewEnabled,
+                    showSearchSiteIcons = showSearchSiteIcons,
                     maxBubbleWidth = maxBubbleWidth,
                     timelineOpen = timelineOpen,
                     timelineEntries = timelineEntries,
@@ -572,6 +574,7 @@ internal fun ActivityPillRow(
                     onClick = onClick,
                     connectsToBubbleBelow = connectsToBubbleBelow,
                     reasoningPreviewEnabled = reasoningPreviewEnabled,
+                    showSearchSiteIcons = showSearchSiteIcons,
                     maxBubbleWidth = maxBubbleWidth,
                     timelineOpen = timelineOpen,
                     timelineEntries = timelineEntries,
@@ -599,6 +602,7 @@ private fun AnimatedSinglePill(
     onClick: (ActivityType?) -> Unit,
     connectsToBubbleBelow: Boolean,
     reasoningPreviewEnabled: Boolean,
+    showSearchSiteIcons: Boolean,
     maxBubbleWidth: Dp,
     timelineOpen: Boolean,
     timelineEntries: List<TimelineEntry>,
@@ -830,6 +834,7 @@ private fun AnimatedSinglePill(
                 state = state,
                 expanded = visibleExpanded,
                 reasoningState = activeReasoningState,
+                showSearchSiteIcons = showSearchSiteIcons,
             )
         }
         val anchorHeader = headerPair != null
@@ -853,6 +858,7 @@ private fun AnimatedSinglePill(
                             assistantId = targetContentState.assistantId,
                             scrollHandoffMode = targetContentState.scrollHandoffMode,
                             isLive = targetContentState.isLive,
+                            showSearchSiteIcons = showSearchSiteIcons,
                             onTimelineClick = onTimelineDismiss,
                             animateSize = false,
                             pillAnchored = true,
@@ -901,7 +907,9 @@ private fun AnimatedSinglePill(
                         contentKey = { stateToKey(it) }
                     ) { targetState ->
                         if (targetState is ActivityState.CompletedMultiple) {
-                            val items = buildActivityItemsFromMultiple(targetState)
+                            val items = buildActivityItemsFromMultiple(targetState).let { built ->
+                                if (showSearchSiteIcons) built else built.map { it.copy(searchUrls = emptyList()) }
+                            }
                             val siblingCount = (items.size - 1).coerceAtLeast(0)
                             val reveal = if (siblingCount > 0) siblingReveal.value else 1f
                             Row(
@@ -996,9 +1004,10 @@ private fun AnimatedSinglePill(
                                         ToolUseContent(
                                             toolName = liveTool.toolName,
                                             displayName = liveTool.displayName,
-                                            searchUrls = liveTool.searchUrls,
+                                            searchUrls = if (showSearchSiteIcons) liveTool.searchUrls else emptyList(),
                                             ringColor = pillColor,
                                             isLive = true,
+                                            showSearchSiteIcons = showSearchSiteIcons,
                                             animateFavicons = !wasCompletedInitially,
                                         )
                                     }
@@ -1039,7 +1048,7 @@ private fun AnimatedSinglePill(
                                             durationMs = targetState.durationMs,
                                             count = targetState.count,
                                             displayName = targetState.displayName,
-                                            searchUrls = targetState.searchUrls,
+                                            searchUrls = if (showSearchSiteIcons) targetState.searchUrls else emptyList(),
                                         )
                                         ExpandedActivityContent(
                                             item = item,
@@ -1105,6 +1114,7 @@ private fun pillHeaderPair(
     state: ActivityState,
     expanded: SinglePillContentState?,
     reasoningState: ActivityState.Reasoning?,
+    showSearchSiteIcons: Boolean = true,
 ): Pair<PillHeaderModel, PillHeaderModel>? {
     if (expanded == null || expanded is SinglePillContentState.Compact) return null
     val tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1140,11 +1150,11 @@ private fun pillHeaderPair(
                 title = getTimelineLabel(entry) + durationLabel,
                 trailing = null,
                 shimmer = false,
-                faviconUrls = entry.searchFaviconUrls(),
+                faviconUrls = if (showSearchSiteIcons) entry.searchFaviconUrls() else emptyList(),
             )
         }
     }
-    val closed = compactPillHeader(state, nowMs, tint) ?: return null
+    val closed = compactPillHeader(state, nowMs, tint, showSearchSiteIcons = showSearchSiteIcons) ?: return null
     return closed to open
 }
 
@@ -1153,6 +1163,7 @@ private fun compactPillHeader(
     state: ActivityState,
     nowMs: Long,
     tint: Color,
+    showSearchSiteIcons: Boolean = true,
 ): PillHeaderModel? {
     return when (state) {
         is ActivityState.Reasoning -> PillHeaderModel(
@@ -1169,7 +1180,7 @@ private fun compactPillHeader(
             title = state.displayName,
             trailing = null,
             shimmer = true,
-            faviconUrls = state.searchUrls,
+            faviconUrls = if (showSearchSiteIcons) state.searchUrls else emptyList(),
         )
         is ActivityState.Ocr -> PillHeaderModel(
             icon = Icons.Rounded.Image,
@@ -1179,12 +1190,13 @@ private fun compactPillHeader(
             shimmer = true,
         )
         is ActivityState.CompletedSingle -> {
+            val effectiveUrls = if (showSearchSiteIcons) state.searchUrls else emptyList()
             val item = ActivityItem(
                 type = state.type,
                 durationMs = state.durationMs,
                 count = state.count,
                 displayName = state.displayName,
-                searchUrls = state.searchUrls,
+                searchUrls = effectiveUrls,
             )
             PillHeaderModel(
                 icon = state.type.getIcon(),
@@ -1192,7 +1204,7 @@ private fun compactPillHeader(
                 title = expandedActivityLabel(item),
                 trailing = null,
                 shimmer = false,
-                faviconUrls = state.searchUrls,
+                faviconUrls = effectiveUrls,
             )
         }
         else -> null
@@ -1884,11 +1896,12 @@ private fun RowScope.ToolUseContent(
     searchUrls: List<String> = emptyList(),
     ringColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     isLive: Boolean,
+    showSearchSiteIcons: Boolean = true,
     animateFavicons: Boolean = true,
 ) {
     val type = categorizeToolName(toolName)
 
-    if (type == ActivityType.SEARCH) {
+    if (showSearchSiteIcons && type == ActivityType.SEARCH) {
         AnimatedSearchFaviconBadge(
             urls = searchUrls,
             ringColor = ringColor,

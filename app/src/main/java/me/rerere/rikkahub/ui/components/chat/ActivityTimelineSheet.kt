@@ -301,6 +301,7 @@ internal fun ActivityTimelineSheet(
     initialOpenRequest: TimelineOpenRequest? = null,
     assistantId: String? = null,
     isLive: Boolean = false,
+    showSearchSiteIcons: Boolean = true,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     ModalBottomSheet(
@@ -318,6 +319,7 @@ internal fun ActivityTimelineSheet(
             initialOpenRequest = initialOpenRequest,
             assistantId = assistantId,
             isLive = isLive,
+            showSearchSiteIcons = showSearchSiteIcons,
             scrollHandoffMode = TimelineScrollHandoffMode.LockedToPanel,
         )
     }
@@ -332,6 +334,7 @@ internal fun ActivityTimelinePanel(
     memoryActions: TimelineMemoryActions? = null,
     scrollHandoffMode: TimelineScrollHandoffMode = TimelineScrollHandoffMode.LockedToPanel,
     isLive: Boolean = false,
+    showSearchSiteIcons: Boolean = true,
     listState: LazyListState = rememberLazyListState(),
     onTimelineClick: () -> Unit = {},
     animateSize: Boolean = true,
@@ -677,6 +680,7 @@ internal fun ActivityTimelinePanel(
                         },
                         canRestore = assistantId != null,
                         isLive = isLive,
+                        showSearchSiteIcons = showSearchSiteIcons,
                         followLiveContent = isLive &&
                             autoFollowCurrentEntry &&
                             currentEntryId != null &&
@@ -833,6 +837,7 @@ private fun TimelineEntryItem(
     onRevertMemory: (Int, String) -> Unit,
     canRestore: Boolean,
     isLive: Boolean = false,
+    showSearchSiteIcons: Boolean = true,
     followLiveContent: Boolean,
     animateRowSize: Boolean = true,
     onClickEntry: () -> Unit,
@@ -876,6 +881,7 @@ private fun TimelineEntryItem(
             onRestoreMemory = onRestoreMemory,
             onRevertMemory = onRevertMemory,
             canRestore = canRestore,
+            showSearchSiteIcons = showSearchSiteIcons,
             animateRowSize = animateRowSize,
             onToggleExpanded = onToggleExpanded,
             onCopyEntry = onCopyEntry,
@@ -900,8 +906,12 @@ private fun TimelineEntryItem(
         val durationLabel = if (entry is TimelineEntry.Reasoning) {
             formatTimelineDuration(entry.durationMs)?.let { " · $it" } ?: ""
         } else ""
-        val isWebSearchEntry = entry is TimelineEntry.ToolCall && isWebSearchToolName(entry.toolName)
-        val searchFaviconUrls = remember(entry) { entry.searchFaviconUrls() }
+        val isWebSearchEntry = showSearchSiteIcons &&
+            entry is TimelineEntry.ToolCall &&
+            isWebSearchToolName(entry.toolName)
+        val searchFaviconUrls = remember(entry, showSearchSiteIcons) {
+            if (showSearchSiteIcons) entry.searchFaviconUrls() else emptyList()
+        }
 
         if (isSingleEntry) {
             Row(
@@ -1025,6 +1035,7 @@ private fun TimelineAccordionEntry(
     onRestoreMemory: (String) -> Unit,
     onRevertMemory: (Int, String) -> Unit,
     canRestore: Boolean,
+    showSearchSiteIcons: Boolean = true,
     animateRowSize: Boolean = true,
     onToggleExpanded: () -> Unit,
     onCopyEntry: () -> Unit,
@@ -1046,7 +1057,9 @@ private fun TimelineAccordionEntry(
     } else {
         MaterialTheme.colorScheme.surfaceContainer
     }
-    val searchFaviconUrls = remember(entry) { entry.searchFaviconUrls() }
+    val searchFaviconUrls = remember(entry, showSearchSiteIcons) {
+        if (showSearchSiteIcons) entry.searchFaviconUrls() else emptyList()
+    }
 
     Surface(
         shape = shape,

@@ -7,6 +7,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.MessageNode
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.datastore.getEffectiveDisplaySetting
 import me.rerere.rikkahub.ui.components.ui.distinctFaviconUrls
 import me.rerere.rikkahub.ui.components.ui.faviconHostSignature
 import me.rerere.rikkahub.ui.components.ui.searchFaviconRippleEnter
@@ -329,5 +330,65 @@ class ActivitySearchFaviconTest {
             assertEquals(0f, settled.translationYFraction, 0.0001f)
             assertEquals(1f, settled.scale, 0.0001f)
         }
+    }
+
+    @Test
+    fun deriveActivityState_classicModeDisablesSearchSiteIconsAndPostSearchHold() {
+        val call = UIMessagePart.ToolCall(
+            toolCallId = "s1",
+            toolName = "search_web",
+            arguments = """{"query":"step 1"}""",
+        )
+        val result = UIMessagePart.ToolResult(
+            toolCallId = "s1",
+            toolName = "search_web",
+            arguments = buildJsonObject { put("query", "step 1") },
+            content = searchResultJson("https://pcgamer.com/1", "https://theverge.com/1"),
+        )
+        val scrapeCall = UIMessagePart.ToolCall(
+            toolCallId = "sc1",
+            toolName = "scrape_web",
+            arguments = """{"url":"https://pcgamer.com/1"}""",
+        )
+
+        // Post-search live handoff returns Waiting in classic mode
+        assertEquals(
+            ActivityState.Waiting,
+            deriveActivityState(
+                parts = listOf(call, result),
+                loading = true,
+                showSearchSiteIcons = false,
+            ),
+        )
+
+        // Active scrape_web has empty searchUrls in classic mode
+        val liveScrape = deriveActivityState(
+            parts = listOf(scrapeCall),
+            loading = true,
+            showSearchSiteIcons = false,
+        ) as ActivityState.ToolUse
+        assertTrue(liveScrape.searchUrls.isEmpty())
+
+        // Completed single has empty searchUrls in classic mode
+        val completed = deriveActivityState(
+            parts = listOf(call, result),
+            loading = false,
+            showSearchSiteIcons = false,
+        ) as ActivityState.CompletedSingle
+        assertTrue(completed.searchUrls.isEmpty())
+    }
+
+    @Test
+    fun effectiveDisplaySetting_respectsGlobalAndAssistantSearchSiteIconsOverride() {
+        val globalOff = me.rerere.rikkahub.data.datastore.Settings(
+            displaySetting = me.rerere.rikkahub.data.datastore.DisplaySetting(showSearchSiteIcons = false),
+        )
+        val assistantDefault = me.rerere.rikkahub.data.model.Assistant()
+        val assistantForceOn = me.rerere.rikkahub.data.model.Assistant(
+            uiSettings = me.rerere.rikkahub.data.model.AssistantUISettings(showSearchSiteIcons = true),
+        )
+
+        assertEquals(false, globalOff.getEffectiveDisplaySetting(assistantDefault).showSearchSiteIcons)
+        assertEquals(true, globalOff.getEffectiveDisplaySetting(assistantForceOn).showSearchSiteIcons)
     }
 }

@@ -23,6 +23,7 @@ data class AssistantUISettings(
     val showAssistantBubbles: Boolean? = null,
     val showTokenUsage: Boolean? = null,
     val autoCloseThinking: Boolean? = null,
+    val showSearchSiteIcons: Boolean? = null,
     val showMessageJumper: Boolean? = null,
     val messageJumperOnLeft: Boolean? = null,
     val fontSizeRatio: Float? = null,

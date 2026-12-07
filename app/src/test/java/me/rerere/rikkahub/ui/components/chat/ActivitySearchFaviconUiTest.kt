@@ -234,4 +234,61 @@ class ActivitySearchFaviconUiTest {
         compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertIsDisplayed()
     }
+
+    @Test
+    fun classicModeHidesStackedFaviconsInPillAndTimeline() {
+        var pillState by mutableStateOf<ActivityState>(
+            ActivityState.ToolUse(
+                toolName = "search_web",
+                displayName = "Searching web",
+                searchUrls = step1Urls,
+            )
+        )
+        var entries by mutableStateOf<List<TimelineEntry>>(listOf(searchEntry("single-search")))
+
+        compose.setContent {
+            MaterialTheme {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    me.rerere.rikkahub.ui.context.LocalToaster provides androidx.compose.runtime.remember {
+                        me.rerere.rikkahub.ui.components.ui.AppToasterState()
+                    }
+                ) {
+                    androidx.compose.foundation.layout.Column {
+                        ActivityPillRow(
+                            state = pillState,
+                            onClick = {},
+                            showSearchSiteIcons = false,
+                            maxBubbleWidth = 320.dp,
+                        )
+                        ActivityTimelinePanel(
+                            entries = entries,
+                            showSearchSiteIcons = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).assertDoesNotExist()
+
+        // Completed single & multi-entry accordion also stay on classic globe icon
+        pillState = ActivityState.CompletedMultiple(
+            reasoningDurationMs = 1200L,
+            activityTypes = listOf(ActivityType.SEARCH),
+            searchUrls = step1Urls,
+        )
+        entries = listOf(
+            TimelineEntry.Reasoning(
+                id = "reasoning-1",
+                content = "Planning search",
+                durationMs = 1200L,
+            ),
+            searchEntry("accordion-search"),
+        )
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).assertDoesNotExist()
+    }
 }
