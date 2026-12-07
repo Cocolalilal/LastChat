@@ -364,6 +364,7 @@ internal fun syncFreshModelMetadata(
                 } else {
                     freshModel.contextLimitSource ?: savedModel.contextLimitSource
                 },
+                privacyTier = freshModel.privacyTier ?: savedModel.privacyTier,
             )
         } else {
             savedModel

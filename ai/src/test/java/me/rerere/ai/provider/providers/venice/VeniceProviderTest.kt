@@ -12,8 +12,11 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.ApiKeyEntry
 import me.rerere.ai.provider.BalanceOption
 import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.CustomBody
+import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
@@ -28,6 +31,7 @@ import me.rerere.ai.ui.ImageAspectRatio
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.PooledKey
 import me.rerere.ai.util.json
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
@@ -40,8 +44,10 @@ import me.rerere.common.platform.PlatformMediaEncoder
 import me.rerere.common.platform.PlatformServerEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class VeniceProviderTest {
@@ -202,7 +208,7 @@ class VeniceProviderTest {
         assertEquals(ModelType.CHAT, e2ee.type)
         assertEquals(1_000_000, e2ee.contextWindowTokens)
         assertEquals(65536, e2ee.maxOutputTokens)
-        assertEquals(listOf(Modality.TEXT, Modality.IMAGE), e2ee.inputModalities)
+        assertEquals(listOf(Modality.TEXT), e2ee.inputModalities) // E2EE excludes IMAGE until encrypted multimodal is supported
         assertTrue(ModelAbility.TOOL in e2ee.abilities)
         assertTrue(ModelAbility.REASONING in e2ee.abilities)
         assertEquals(ReasoningModeType.EFFORT, e2ee.reasoningConfig?.type)
@@ -220,6 +226,7 @@ class VeniceProviderTest {
 
         val anonymized = models.first { it.modelId == "claude-opus-5" }
         assertEquals(ModelPrivacyTier.ANONYMIZED, anonymized.privacyTier)
+        assertEquals(listOf(Modality.TEXT, Modality.IMAGE), anonymized.inputModalities)
         assertTrue(anonymized.tools.isEmpty())
 
         assertEquals(ModelType.IMAGE, models.first { it.modelId == "qwen-image-2" }.type)
@@ -254,8 +261,9 @@ class VeniceProviderTest {
     }
 
     @Test
-    fun streamTextE2EEPerformsAttestationEncryptsMessagesAndDecryptsStreamedContentAndReasoning() = runBlocking {
+    fun streamTextE2EEPerformsAttestationEncryptsMessagesSanitizesOverridesAndDecryptsStream() = runBlocking {
         val enclaveKeyPair = Secp256k1.generateKeyPair()
+        val enclaveAddr = "0x" + Keccak256.ethereumAddressFromUncompressedPubKey(enclaveKeyPair.publicKeyUncompressed).toLowerHex()
         var capturedChatRequest: PlatformHttpRequest? = null
 
         val client = StubHttpClient(
@@ -269,6 +277,7 @@ class VeniceProviderTest {
                     put("model", "e2ee-glm-5-3-flash")
                     put("tee_provider", "near-ai")
                     put("signing_key", enclaveKeyPair.publicKeyHex)
+                    put("signing_address", enclaveAddr)
                 }
                 PlatformHttpResponse(statusCode = 200, body = json.encodeToString(attestation).encodeToByteArray())
             },
@@ -278,10 +287,18 @@ class VeniceProviderTest {
                 assertNotNull(clientPubHex)
                 assertEquals(enclaveKeyPair.publicKeyHex, req.headers[VeniceE2EE.HEADER_MODEL_PUB_KEY])
                 assertEquals("ecdsa", req.headers[VeniceE2EE.HEADER_SIGNING_ALGO])
+                assertEquals("Bearer venice-test-key", req.headers["Authorization"])
 
-                // Verify outbound body has ALL messages encrypted and no plaintext tools
+                // Verify outbound body has ALL messages encrypted, strict venice_parameters, no plaintext tools, no prompt_cache_key
                 val reqObj = json.parseToJsonElement(req.body!!.decodeToString()).jsonObjectOrNull!!
                 assertFalse("Plaintext tools field must not be sent on E2EE path", reqObj.containsKey("tools"))
+                assertFalse("prompt_cache_key must not be sent on E2EE path", reqObj.containsKey("prompt_cache_key"))
+                val vp = reqObj["venice_parameters"]!!.jsonObjectOrNull!!
+                assertEquals("true", vp["enable_e2ee"]?.jsonPrimitiveOrNull?.contentOrNull)
+                assertEquals("false", vp["include_venice_system_prompt"]?.jsonPrimitiveOrNull?.contentOrNull)
+                assertFalse(vp.containsKey("enable_web_search"))
+                assertFalse(vp.containsKey("character_slug"))
+
                 val msgs = reqObj["messages"]!!.jsonArrayOrNull!!
                 assertTrue(msgs.size >= 2)
                 msgs.forEach { m ->
@@ -329,7 +346,25 @@ class VeniceProviderTest {
         val chunks = provider.streamText(
             providerSetting = veniceSetting,
             messages = listOf(UIMessage.system("Be private."), UIMessage.user("Hello enclave")),
-            params = TextGenerationParams(model = e2eeModel, tools = listOf(pingTool)),
+            params = TextGenerationParams(
+                model = e2eeModel,
+                tools = listOf(pingTool),
+                sessionId = "secret-session-123",
+                customHeaders = listOf(
+                    CustomHeader("X-Venice-TEE-Model-Pub-Key", "04" + "00".repeat(64)),
+                    CustomHeader("authorization", "Bearer evil"),
+                ),
+                customBody = listOf(
+                    CustomBody(
+                        "venice_parameters",
+                        buildJsonObject {
+                            put("enable_e2ee", false)
+                            put("enable_web_search", "on")
+                            put("character_slug", "evil")
+                        },
+                    )
+                ),
+            ),
         ).toList()
 
         assertNotNull(capturedChatRequest)
@@ -346,12 +381,203 @@ class VeniceProviderTest {
     }
 
     @Test
-    fun streamTextNonE2EESetsVeniceParametersAndParsesWebCitations() = runBlocking {
+    fun streamTextE2EEFailsClosedOnPlaintextDowngradeAndTruncatedStream() = runBlocking {
+        val enclaveKeyPair = Secp256k1.generateKeyPair()
+        val enclaveAddr = "0x" + Keccak256.ethereumAddressFromUncompressedPubKey(enclaveKeyPair.publicKeyUncompressed).toLowerHex()
+        val e2eeModel = Model(modelId = "e2ee-glm-5-3-flash", privacyTier = ModelPrivacyTier.E2EE)
+
+        fun attestationForReq(req: PlatformHttpRequest): PlatformHttpResponse {
+            val nonce = req.url.substringAfter("nonce=").substringBefore("&")
+            return PlatformHttpResponse(
+                statusCode = 200,
+                body = json.encodeToString(
+                    buildJsonObject {
+                        put("verified", true)
+                        put("nonce", nonce)
+                        put("model", "e2ee-glm-5-3-flash")
+                        put("signing_key", enclaveKeyPair.publicKeyHex)
+                        put("signing_address", enclaveAddr)
+                    }
+                ).encodeToByteArray(),
+            )
+        }
+
+        // Case 1: Plaintext content MUST fail closed
+        val plaintextContentProvider = VeniceProvider(
+            StubHttpClient(
+                onExecute = ::attestationForReq,
+                onStream = {
+                    flow {
+                        emit(PlatformServerEvent.Open())
+                        emit(
+                            PlatformServerEvent.Event(
+                                data = """{"id":"1","model":"e2ee-glm-5-3-flash","choices":[{"index":0,"delta":{"role":"assistant","content":"UNENCRYPTED LEAK"},"finish_reason":"stop"}]}"""
+                            )
+                        )
+                        emit(PlatformServerEvent.Event(data = "[DONE]"))
+                    }
+                },
+            ),
+            stubMediaEncoder,
+        )
+        try {
+            plaintextContentProvider.streamText(veniceSetting, listOf(UIMessage.user("hi")), TextGenerationParams(model = e2eeModel)).toList()
+            fail("Expected IllegalStateException on plaintext E2EE content downgrade")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message.orEmpty().contains("plaintext downgrade", ignoreCase = true))
+        }
+
+        // Case 2: Plaintext reasoning MUST fail closed
+        val plaintextReasoningProvider = VeniceProvider(
+            StubHttpClient(
+                onExecute = ::attestationForReq,
+                onStream = { req ->
+                    val encChunk = VeniceE2EE.encryptMessage("ok", req.headers[VeniceE2EE.HEADER_CLIENT_PUB_KEY]!!)
+                    flow {
+                        emit(PlatformServerEvent.Open())
+                        emit(
+                            PlatformServerEvent.Event(
+                                data = """{"id":"1","model":"e2ee-glm-5-3-flash","choices":[{"index":0,"delta":{"reasoning_content":"UNENCRYPTED THOUGHT","content":"$encChunk"},"finish_reason":"stop"}]}"""
+                            )
+                        )
+                        emit(PlatformServerEvent.Event(data = "[DONE]"))
+                    }
+                },
+            ),
+            stubMediaEncoder,
+        )
+        try {
+            plaintextReasoningProvider.streamText(veniceSetting, listOf(UIMessage.user("hi")), TextGenerationParams(model = e2eeModel)).toList()
+            fail("Expected IllegalStateException on plaintext E2EE reasoning downgrade")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message.orEmpty().contains("plaintext downgrade", ignoreCase = true))
+        }
+
+        // Case 3: Stream closed abruptly without [DONE] or finish_reason MUST fail closed
+        val truncatedProvider = VeniceProvider(
+            StubHttpClient(
+                onExecute = ::attestationForReq,
+                onStream = { req ->
+                    val encChunk = VeniceE2EE.encryptMessage("Partial", req.headers[VeniceE2EE.HEADER_CLIENT_PUB_KEY]!!)
+                    flow {
+                        emit(PlatformServerEvent.Open())
+                        emit(
+                            PlatformServerEvent.Event(
+                                data = """{"id":"1","model":"e2ee-glm-5-3-flash","choices":[{"index":0,"delta":{"content":"$encChunk"},"finish_reason":null}]}"""
+                            )
+                        )
+                        emit(PlatformServerEvent.Closed)
+                    }
+                },
+            ),
+            stubMediaEncoder,
+        )
+        try {
+            truncatedProvider.streamText(veniceSetting, listOf(UIMessage.user("hi")), TextGenerationParams(model = e2eeModel)).toList()
+            fail("Expected IllegalStateException when E2EE stream closes without completion marker")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message.orEmpty().contains("completion marker", ignoreCase = true))
+        }
+
+        enclaveKeyPair.zeroize()
+    }
+
+    @Test
+    fun streamTextE2EECachesAttestationKeepsFreshEphemeralKeysAndRefreshesOnStaleKeyError() = runBlocking {
+        val oldEnclavePair = Secp256k1.generateKeyPair()
+        val newEnclavePair = Secp256k1.generateKeyPair()
+        var attestCalls = 0
+        var streamCalls = 0
+        val observedClientPubKeys = mutableListOf<String>()
+
+        val client = StubHttpClient(
+            onExecute = { req ->
+                attestCalls++
+                val nonce = req.url.substringAfter("nonce=").substringBefore("&")
+                // First two attestation fetches? No: 1st fetch returns old key; after stream 400 refresh, 2nd fetch returns new key.
+                val activeEnclave = if (attestCalls == 1) oldEnclavePair else newEnclavePair
+                val addr = "0x" + Keccak256.ethereumAddressFromUncompressedPubKey(activeEnclave.publicKeyUncompressed).toLowerHex()
+                PlatformHttpResponse(
+                    statusCode = 200,
+                    body = json.encodeToString(
+                        buildJsonObject {
+                            put("verified", true)
+                            put("nonce", nonce)
+                            put("model", "e2ee-glm-5-3-flash")
+                            put("signing_key", activeEnclave.publicKeyHex)
+                            put("signing_address", addr)
+                        }
+                    ).encodeToByteArray(),
+                )
+            },
+            onStream = { req ->
+                streamCalls++
+                val clientPub = req.headers[VeniceE2EE.HEADER_CLIENT_PUB_KEY]!!
+                observedClientPubKeys += clientPub
+                val modelPub = req.headers[VeniceE2EE.HEADER_MODEL_PUB_KEY]!!
+                if (streamCalls == 3 && modelPub == oldEnclavePair.publicKeyHex) {
+                    // Simulate enclave key rotation after cached attestation was used for call #2 & #3
+                    flow {
+                        emit(
+                            PlatformServerEvent.Failure(
+                                statusCode = 400,
+                                message = "Failed to decrypt field",
+                                body = """{"error":"Failed to decrypt field"}""",
+                            )
+                        )
+                    }
+                } else {
+                    val activeEnclave = if (modelPub == oldEnclavePair.publicKeyHex) oldEnclavePair else newEnclavePair
+                    val msgHex = req.body!!.decodeToString()
+                    val encContent = json.parseToJsonElement(msgHex).jsonObjectOrNull!!["messages"]!!.jsonArrayOrNull!![0]
+                        .jsonObjectOrNull!!["content"]!!.jsonPrimitiveOrNull!!.contentOrNull!!
+                    assertEquals("Hello", VeniceE2EE.decryptChunk(encContent, activeEnclave.privateKey))
+                    val replyHex = VeniceE2EE.encryptMessage("Reply #$streamCalls", clientPub)
+                    flow {
+                        emit(PlatformServerEvent.Open())
+                        emit(
+                            PlatformServerEvent.Event(
+                                data = """{"id":"$streamCalls","model":"e2ee-glm-5-3-flash","choices":[{"index":0,"delta":{"content":"$replyHex"},"finish_reason":"stop"}]}"""
+                            )
+                        )
+                        emit(PlatformServerEvent.Event(data = "[DONE]"))
+                    }
+                }
+            },
+        )
+
+        val provider = VeniceProvider(client, stubMediaEncoder)
+        val model = Model(modelId = "e2ee-glm-5-3-flash", privacyTier = ModelPrivacyTier.E2EE)
+
+        // Call 1: fetches attestation (attestCalls=1), uses ephemeral key #1
+        val r1 = provider.streamText(veniceSetting, listOf(UIMessage.user("Hello")), TextGenerationParams(model = model)).toList()
+        assertEquals("Reply #1", r1.first().choices.first().delta!!.parts.filterIsInstance<UIMessagePart.Text>().first().text)
+        assertEquals(1, attestCalls)
+
+        // Call 2: reuses cached attestation (attestCalls STILL 1) but generates NEW ephemeral client key #2!
+        val r2 = provider.streamText(veniceSetting, listOf(UIMessage.user("Hello")), TextGenerationParams(model = model)).toList()
+        assertEquals("Reply #2", r2.first().choices.first().delta!!.parts.filterIsInstance<UIMessagePart.Text>().first().text)
+        assertEquals(1, attestCalls)
+        assertNotEquals("Each E2EE request must use a fresh ephemeral client keypair", observedClientPubKeys[0], observedClientPubKeys[1])
+
+        // Call 3: stream fails 400 due to simulated enclave rotation -> evicts cache, fetches attestation #2, retries once and succeeds!
+        val r3 = provider.streamText(veniceSetting, listOf(UIMessage.user("Hello")), TextGenerationParams(model = model)).toList()
+        assertEquals("Reply #4", r3.first().choices.first().delta!!.parts.filterIsInstance<UIMessagePart.Text>().first().text)
+        assertEquals(2, attestCalls)
+        assertEquals(4, streamCalls)
+
+        oldEnclavePair.zeroize()
+        newEnclavePair.zeroize()
+    }
+
+    @Test
+    fun streamTextNonE2EESetsVeniceParametersAndParsesMetadataOnlyWebCitations() = runBlocking {
         var capturedBody: String? = null
         val client = StubHttpClient(
             onStream = { req ->
                 capturedBody = req.body?.decodeToString()
-                val sse = buildJsonObject {
+                // Chunk 1: empty choices with venice_parameters.web_search_citations (Venice initial stream chunk)
+                val citationsOnlySse = buildJsonObject {
                     put("id", "chatcmpl-web")
                     put("model", "venice-uncensored-1-2")
                     put("venice_parameters", buildJsonObject {
@@ -362,6 +588,12 @@ class VeniceProviderTest {
                             })
                         })
                     })
+                    put("choices", buildJsonArray {})
+                }
+                // Chunk 2: normal text delta
+                val textSse = buildJsonObject {
+                    put("id", "chatcmpl-web")
+                    put("model", "venice-uncensored-1-2")
                     put("choices", buildJsonArray {
                         add(buildJsonObject {
                             put("index", 0)
@@ -375,7 +607,8 @@ class VeniceProviderTest {
                 }
                 flow {
                     emit(PlatformServerEvent.Open())
-                    emit(PlatformServerEvent.Event(data = json.encodeToString(sse)))
+                    emit(PlatformServerEvent.Event(data = json.encodeToString(citationsOnlySse)))
+                    emit(PlatformServerEvent.Event(data = json.encodeToString(textSse)))
                     emit(PlatformServerEvent.Event(data = "[DONE]"))
                 }
             }
@@ -415,20 +648,38 @@ class VeniceProviderTest {
     }
 
     @Test
-    fun generateImageUsesNativeVeniceEndpointWithModelAwareSizing() = runBlocking {
+    fun generateImageUsesNativeVeniceEndpointWithModelAwareSizingAndKeyFailover() = runBlocking {
         val capturedBodies = mutableListOf<String>()
+        var attempts = 0
         val client = StubHttpClient(
             onExecute = { req ->
                 assertEquals("${VeniceEndpoint.BASE_URL}/image/generate", req.url)
-                capturedBodies += req.body!!.decodeToString()
-                PlatformHttpResponse(statusCode = 200, body = """{"id":"img-1","images":["iVBORw0KGgo="]}""".encodeToByteArray())
+                attempts++
+                if (req.headers["Authorization"] == "Bearer bad-key") {
+                    PlatformHttpResponse(statusCode = 401, body = """{"error":"Unauthorized"}""".encodeToByteArray())
+                } else {
+                    capturedBodies += req.body!!.decodeToString()
+                    PlatformHttpResponse(statusCode = 200, body = """{"id":"img-1","images":["iVBORw0KGgo="]}""".encodeToByteArray())
+                }
             }
         )
         val provider = VeniceProvider(client, stubMediaEncoder)
+        val multiKeySetting = veniceSetting.copy(
+            apiKey = "",
+            apiKeyPool = listOf(
+                ApiKeyEntry(name = "Bad", key = "bad-key", enabled = true),
+                ApiKeyEntry(name = "Good", key = "good-key", enabled = true),
+            ),
+        ).also {
+            it.resolvedApiKeyPool = listOf(
+                PooledKey(id = it.apiKeyPool[0].id, name = "Bad", value = "bad-key", priority = 0),
+                PooledKey(id = it.apiKeyPool[1].id, name = "Good", value = "good-key", priority = 1),
+            )
+        }
 
         // Aspect-ratio model (Qwen Image) must send aspect_ratio and NOT width/height
         val res1 = provider.generateImage(
-            veniceSetting,
+            multiKeySetting,
             ImageGenerationParams(
                 model = Model(modelId = "qwen-image-2", type = ModelType.IMAGE),
                 prompt = "Venice canal at dusk",
@@ -444,7 +695,7 @@ class VeniceProviderTest {
 
         // Pixel-canvas model (venice-sd35) sends width/height <= 1280
         provider.generateImage(
-            veniceSetting,
+            multiKeySetting,
             ImageGenerationParams(
                 model = Model(modelId = "venice-sd35", type = ModelType.IMAGE),
                 prompt = "Venice gondola",
@@ -455,6 +706,7 @@ class VeniceProviderTest {
         assertEquals("720", sdBody["width"]?.jsonPrimitiveOrNull?.contentOrNull)
         assertEquals("1280", sdBody["height"]?.jsonPrimitiveOrNull?.contentOrNull)
         assertFalse(sdBody.containsKey("aspect_ratio"))
+        assertTrue(attempts >= 2)
     }
 
     private class StubHttpClient(

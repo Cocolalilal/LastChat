@@ -301,11 +301,11 @@ class ChatCompletionsAPI(
                                 index = 0,
                                 delta = UIMessage(
                                     role = MessageRole.ASSISTANT,
-                                    parts = emptyList(),
+                                    parts = listOf(UIMessagePart.Text("")),
                                     annotations = veniceCitations,
                                 ),
                                 message = null,
-                                finishReason = null,
+                                finishReason = "unknown",
                             )
                         )
                     }

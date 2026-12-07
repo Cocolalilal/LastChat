@@ -9,6 +9,7 @@ import kotlinx.serialization.json.put
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
+import me.rerere.common.http.urlHostOrNull
 import me.rerere.common.platform.PlatformHttpClient
 import me.rerere.common.platform.PlatformHttpRequest
 import me.rerere.common.platform.PlatformLog
@@ -85,7 +86,9 @@ class OpenAITTSProvider(
     ): List<TTSModelInfo> = withContext(me.rerere.tts.provider.ttsIoDispatcher) {
         if (providerSetting.apiKey.isBlank()) return@withContext emptyList()
         runCatching {
-            val isVenice = providerSetting.baseUrl.contains("venice.ai", ignoreCase = true)
+            val isVenice = providerSetting.baseUrl.urlHostOrNull()?.lowercase()?.let {
+                it == "api.venice.ai" || it.endsWith(".venice.ai")
+            } == true
             val modelsUrl = if (isVenice) {
                 "${providerSetting.baseUrl.trimEnd('/')}/models?type=tts"
             } else {

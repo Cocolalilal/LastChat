@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.venice
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
@@ -9,6 +10,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -59,9 +61,11 @@ import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.providerHttpError
+import me.rerere.ai.util.providerIoDispatcher
 import me.rerere.ai.util.reportHttpStatusFailure
 import me.rerere.ai.util.streamWithProviderKeyFailover
 import me.rerere.ai.util.toProviderError
+import me.rerere.ai.util.withProviderKeyFailover
 import me.rerere.common.http.getByKey
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
@@ -73,19 +77,24 @@ import me.rerere.common.platform.PlatformHttpRequest
 import me.rerere.common.platform.PlatformLog
 import me.rerere.common.platform.PlatformMediaEncoder
 import me.rerere.common.platform.PlatformServerEvent
-import kotlin.math.round
+import kotlin.concurrent.Volatile
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 private const val TAG = "VeniceProvider"
+private val ATTESTATION_CACHE_TTL = 5.minutes
+private const val ATTESTATION_CACHE_MAX_ENTRIES = 16
 
 /**
  * Full-featured Venice AI provider supporting:
  * - Complete model discovery (`GET /models?type=all`) with privacy/security tier tagging
  *   (E2EE, TEE, Private, Anonymized), capabilities, context limits, and reasoning effort options
  * - Credit/balance reporting (`GET /api_keys/rate_limits` for DIEM, USD, and bundled credits)
- * - Client-side End-to-End Encryption (E2EE) with TEE attestation verification, ephemeral
- *   secp256k1 ECDH + HKDF-SHA256 + AES-256-GCM encryption, per-chunk streaming decryption,
- *   and encrypted-channel tool calling
+ * - Client-side End-to-End Encryption (E2EE) with fail-closed TEE attestation verification,
+ *   fresh per-request ephemeral secp256k1 ECDH + HKDF-SHA256 + AES-256-GCM encryption,
+ *   per-chunk streaming decryption, and encrypted-channel tool calling
  * - Built-in web search, web scraping, web citations, reasoning controls, and prompt caching
  * - Native Venice image generation (`POST /image/generate`) and OpenAI-compatible embeddings
  */
@@ -103,28 +112,91 @@ class VeniceProvider(
         mediaEncoder = mediaEncoder,
     )
 
-    override suspend fun listModels(providerSetting: ProviderSetting.OpenAI): List<Model> =
-        withContext(me.rerere.ai.util.providerIoDispatcher) {
-            val key = keyRoulette.selectProviderKey(providerSetting).value
-            val baseUrl = providerSetting.baseUrl.trimEnd('/')
-            val response = httpClient.execute(
-                PlatformHttpRequest(
-                    method = "GET",
-                    url = "$baseUrl/models?type=all",
-                    headers = buildMap {
-                        if (key.isNotBlank()) put("Authorization", "Bearer $key")
-                    },
-                    proxy = providerSetting.proxy.toPlatformProxy(),
-                )
-            )
-            if (response.statusCode !in 200..299) {
-                error("Failed to get Venice models: ${response.statusCode} ${response.body.decodeToString()}")
+    private data class CachedAttestation(
+        val verified: VeniceE2EE.VerifiedAttestation,
+        val expiresAt: TimeMark,
+    )
+
+    private val attestationCacheLock = Any()
+    private val attestationCache = LinkedHashMap<Pair<String, String>, CachedAttestation>()
+
+    internal fun clearAttestationCache() {
+        synchronized(attestationCacheLock) {
+            attestationCache.clear()
+        }
+    }
+
+    private fun getCachedAttestation(baseUrl: String, modelId: String): VeniceE2EE.VerifiedAttestation? {
+        val key = baseUrl to modelId
+        return synchronized(attestationCacheLock) {
+            val entry = attestationCache[key] ?: return null
+            if (entry.expiresAt.hasPassedNow()) {
+                attestationCache.remove(key)
+                null
+            } else {
+                entry.verified
             }
-            parseVeniceModels(response.body.decodeToString())
+        }
+    }
+
+    private fun putCachedAttestation(baseUrl: String, modelId: String, verified: VeniceE2EE.VerifiedAttestation) {
+        val key = baseUrl to modelId
+        val expiresAt = TimeSource.Monotonic.markNow() + ATTESTATION_CACHE_TTL
+        synchronized(attestationCacheLock) {
+            val iter = attestationCache.entries.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().value.expiresAt.hasPassedNow()) {
+                    iter.remove()
+                }
+            }
+            while (attestationCache.size >= ATTESTATION_CACHE_MAX_ENTRIES && !attestationCache.containsKey(key)) {
+                val eldest = attestationCache.entries.firstOrNull()?.key ?: break
+                attestationCache.remove(eldest)
+            }
+            attestationCache[key] = CachedAttestation(verified, expiresAt)
+        }
+    }
+
+    private fun evictCachedAttestation(baseUrl: String, modelId: String) {
+        synchronized(attestationCacheLock) {
+            attestationCache.remove(baseUrl to modelId)
+        }
+    }
+
+    override suspend fun listModels(providerSetting: ProviderSetting.OpenAI): List<Model> =
+        withContext(providerIoDispatcher) {
+            withProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
+                val baseUrl = providerSetting.baseUrl.trimEnd('/')
+                val response = httpClient.execute(
+                    PlatformHttpRequest(
+                        method = "GET",
+                        url = "$baseUrl/models?type=all",
+                        headers = buildMap {
+                            if (selectedKey.value.isNotBlank()) put("Authorization", "Bearer ${selectedKey.value}")
+                        },
+                        proxy = providerSetting.proxy.toPlatformProxy(),
+                    )
+                )
+                if (response.statusCode !in 200..299) {
+                    val errBody = response.body.decodeToString()
+                    keyRoulette.reportHttpStatusFailure(
+                        key = selectedKey,
+                        providerSetting = providerSetting,
+                        statusCode = response.statusCode,
+                        errorBody = errBody,
+                    )
+                    throw KeyRequestException(
+                        statusCode = response.statusCode,
+                        message = "Failed to get Venice models: ${response.statusCode} $errBody",
+                    )
+                }
+                keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
+                parseVeniceModels(response.body.decodeToString())
+            }
         }
 
     override suspend fun getBalance(providerSetting: ProviderSetting.OpenAI): String =
-        withContext(me.rerere.ai.util.providerIoDispatcher) {
+        withContext(providerIoDispatcher) {
             val keysToQuery = providerSetting.buildEffectiveApiKeyPool()
                 .map { it.value }
                 .filter { it.isNotBlank() }
@@ -232,9 +304,8 @@ class VeniceProvider(
     override suspend fun generateImage(
         providerSetting: ProviderSetting,
         params: ImageGenerationParams,
-    ): ImageGenerationResult = withContext(me.rerere.ai.util.providerIoDispatcher) {
+    ): ImageGenerationResult = withContext(providerIoDispatcher) {
         require(providerSetting is ProviderSetting.OpenAI) { "Expected OpenAI provider setting for Venice" }
-        val key = keyRoulette.selectProviderKey(providerSetting).value
         val modelId = params.model.modelId
         val usePixelCanvas = isPixelCanvasImageModel(modelId)
 
@@ -265,45 +336,60 @@ class VeniceProvider(
         }.mergeCustomBody(params.customBody)
 
         val encoded = json.encodeToString(requestJson)
-        val response = httpClient.execute(
-            PlatformHttpRequest(
-                method = "POST",
-                url = "${providerSetting.baseUrl.trimEnd('/')}/image/generate",
-                headers = params.customHeaders.toHeaderMap() + mapOf(
-                    "Authorization" to "Bearer $key",
-                    "Content-Type" to "application/json",
-                ),
-                body = encoded.encodeToByteArray(),
-                mediaType = "application/json",
-                proxy = providerSetting.proxy.toPlatformProxy(),
-            )
-        )
-        if (response.statusCode !in 200..299) {
-            error("Failed to generate Venice image: ${response.statusCode} ${response.body.decodeToString()}")
-        }
+        val encodedBytes = encoded.encodeToByteArray()
 
-        val bodyJson = json.parseToJsonElement(response.body.decodeToString()).jsonObjectOrNull
-            ?: error("Invalid Venice image response")
-        val images = bodyJson["images"]?.jsonArrayOrNull
-            ?: error("No images in Venice response")
-        if (images.isEmpty()) {
-            error("Venice returned no images (possibly rejected by content policy)")
-        }
-        val items = images.mapNotNull { elem ->
-            val raw = elem.jsonPrimitiveOrNull?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val mimeType = when {
-                raw.startsWith("data:image/webp;base64,") -> "image/webp"
-                raw.startsWith("data:image/jpeg;base64,") -> "image/jpeg"
-                raw.startsWith("data:image/png;base64,") -> "image/png"
-                else -> "image/png"
+        withProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
+            val response = httpClient.execute(
+                PlatformHttpRequest(
+                    method = "POST",
+                    url = "${providerSetting.baseUrl.trimEnd('/')}/image/generate",
+                    headers = params.customHeaders.toHeaderMap() + mapOf(
+                        "Authorization" to "Bearer ${selectedKey.value}",
+                        "Content-Type" to "application/json",
+                    ),
+                    body = encodedBytes,
+                    mediaType = "application/json",
+                    proxy = providerSetting.proxy.toPlatformProxy(),
+                )
+            )
+            if (response.statusCode !in 200..299) {
+                val errBody = response.body.decodeToString()
+                keyRoulette.reportHttpStatusFailure(
+                    key = selectedKey,
+                    providerSetting = providerSetting,
+                    statusCode = response.statusCode,
+                    errorBody = errBody,
+                )
+                throw KeyRequestException(
+                    statusCode = response.statusCode,
+                    message = "Failed to generate Venice image: ${response.statusCode} $errBody",
+                )
             }
-            val b64 = if (raw.startsWith("data:")) raw.substringAfter("base64,") else raw
-            ImageGenerationItem(data = b64, mimeType = mimeType)
+            keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
+
+            val bodyJson = json.parseToJsonElement(response.body.decodeToString()).jsonObjectOrNull
+                ?: error("Invalid Venice image response")
+            val images = bodyJson["images"]?.jsonArrayOrNull
+                ?: error("No images in Venice response")
+            if (images.isEmpty()) {
+                error("Venice returned no images (possibly rejected by content policy)")
+            }
+            val items = images.mapNotNull { elem ->
+                val raw = elem.jsonPrimitiveOrNull?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val mimeType = when {
+                    raw.startsWith("data:image/webp;base64,") -> "image/webp"
+                    raw.startsWith("data:image/jpeg;base64,") -> "image/jpeg"
+                    raw.startsWith("data:image/png;base64,") -> "image/png"
+                    else -> "image/png"
+                }
+                val b64 = if (raw.startsWith("data:")) raw.substringAfter("base64,") else raw
+                ImageGenerationItem(data = b64, mimeType = mimeType)
+            }
+            if (items.isEmpty()) {
+                error("Venice image response contained no valid image data")
+            }
+            ImageGenerationResult(items = items)
         }
-        if (items.isEmpty()) {
-            error("Venice image response contained no valid image data")
-        }
-        ImageGenerationResult(items = items)
     }
 
     override suspend fun createEmbedding(
@@ -318,204 +404,300 @@ class VeniceProvider(
         params: TextGenerationParams,
         selectedKey: PooledKey,
     ): Flow<MessageChunk> = callbackFlow {
-        val clientKeyPair = Secp256k1.generateKeyPair()
-        val job = launch {
+        val keyHolder = ActiveKeyHolder()
+
+        val job = launch(providerIoDispatcher) {
             try {
                 val baseUrl = providerSetting.baseUrl.trimEnd('/')
-                val clientNonce = VeniceE2EE.generateClientNonceHex()
-
-                // 1. Fetch & verify TEE attestation before encrypting anything
-                val attestationResponse = httpClient.execute(
-                    PlatformHttpRequest(
-                        method = "GET",
-                        url = "$baseUrl/tee/attestation?model=${params.model.modelId.urlEncode()}&nonce=$clientNonce",
-                        headers = mapOf("Authorization" to "Bearer ${selectedKey.value}"),
-                        proxy = providerSetting.proxy.toPlatformProxy(),
-                    )
-                )
-                if (attestationResponse.statusCode !in 200..299) {
-                    val errBody = attestationResponse.body.decodeToString()
-                    keyRoulette.reportHttpStatusFailure(
-                        key = selectedKey,
-                        providerSetting = providerSetting,
-                        statusCode = attestationResponse.statusCode,
-                        errorBody = errBody,
-                    )
-                    throw KeyRequestException(
-                        statusCode = attestationResponse.statusCode,
-                        message = "Venice TEE attestation failed (${attestationResponse.statusCode}): $errBody",
-                    )
+                if (VeniceEndpoint.matches(baseUrl) && !baseUrl.startsWith("https://", ignoreCase = true)) {
+                    throw IllegalStateException("Venice E2EE requires HTTPS")
                 }
-                val attestationJson = json.parseToJsonElement(attestationResponse.body.decodeToString()).jsonObjectOrNull
-                    ?: error("Invalid Venice TEE attestation JSON")
-                val verified = VeniceE2EE.verifyAttestation(
-                    attestation = attestationJson,
-                    expectedModelId = params.model.modelId,
-                    expectedNonceHex = clientNonce,
-                )
-                PlatformLog.i(
-                    TAG,
-                    "Venice E2EE attestation verified for ${params.model.modelId} (tee=${verified.teeProvider ?: "unknown"})"
-                )
 
-                // 2. Fold tools into encrypted prompt channel when tools are enabled
-                val useEncryptedTools = params.model.abilities.contains(ModelAbility.TOOL) && params.tools.isNotEmpty()
-                val preparedMessages = if (useEncryptedTools) {
-                    E2EEToolCalling.foldMessagesWithTools(messages, params.tools)
-                } else {
-                    messages
-                }
-                val e2eeVeniceParams = buildJsonObject {
-                    put("enable_e2ee", true)
-                    put("include_venice_system_prompt", false)
-                    if (params.model.abilities.contains(ModelAbility.REASONING) &&
-                        ReasoningLevel.fromBudgetTokens(params.thinkingBudget) == ReasoningLevel.OFF
-                    ) {
-                        put("disable_thinking", true)
-                    }
-                }
-                val e2eeParams = params.copy(
-                    tools = emptyList(), // Never leak tool schemas in plaintext outside the enclave
-                    builtInTools = emptySet(), // E2EE disables server-side web search/scraping
-                    customBody = listOf(CustomBody("venice_parameters", e2eeVeniceParams)) + params.customBody,
-                )
-
-                val rawRequestBody = chatCompletionsAPI.buildRequestPayload(
-                    messages = preparedMessages,
-                    params = e2eeParams,
-                    providerSetting = providerSetting,
-                    stream = true,
-                )
-
-                // 3. Encrypt every message in the messages array
-                val rawMessages = rawRequestBody["messages"]?.jsonArrayOrNull ?: JsonArray(emptyList())
-                val encryptedMessages = VeniceE2EE.encryptMessagesArray(rawMessages, verified.modelPublicKeyHex)
-                val encryptedBody = JsonObject(
-                    rawRequestBody.toMutableMap().apply {
-                        put("messages", encryptedMessages)
-                        remove("tools")
-                    }
-                )
-
-                val e2eeHeaders = VeniceE2EE.buildE2EEHeaders(
-                    clientPublicKeyHex = clientKeyPair.publicKeyHex,
-                    modelPublicKeyHex = verified.modelPublicKeyHex,
-                )
-                val request = PlatformHttpRequest(
-                    method = "POST",
-                    url = "$baseUrl${providerSetting.chatCompletionsPath}",
-                    headers = params.customHeaders.toHeaderMap() +
-                        e2eeHeaders +
-                        mapOf(
-                            "Authorization" to "Bearer ${selectedKey.value}",
-                            "Content-Type" to "application/json",
-                        ),
-                    body = json.encodeToString(encryptedBody).encodeToByteArray(),
-                    mediaType = "application/json",
-                    proxy = providerSetting.proxy.toPlatformProxy(),
-                )
-
-                // 4. Stream and decrypt every chunk client-side
-                val toolParser = if (useEncryptedTools) E2EEToolCalling.StreamParser(params.tools) else null
-                var lastId = ""
-                var lastModel = params.model.modelId
-                var hasEmittedChunk = false
-
-                suspend fun flushToolParser() {
-                    val parser = toolParser ?: return
-                    val tail = parser.flush()
-                    if (tail.text.isNotEmpty() || tail.toolCalls.isNotEmpty()) {
-                        val parts = buildList {
-                            tail.toolCalls.forEach { add(it) }
-                            if (tail.text.isNotEmpty()) add(UIMessagePart.Text(tail.text))
+                suspend fun resolveAttestation(allowCached: Boolean): Pair<VeniceE2EE.VerifiedAttestation, Boolean> {
+                    if (allowCached) {
+                        getCachedAttestation(baseUrl, params.model.modelId)?.let { cached ->
+                            return cached to true
                         }
-                        send(
-                            MessageChunk(
-                                id = lastId,
-                                model = lastModel,
-                                choices = listOf(
-                                    UIMessageChoice(
-                                        index = 0,
-                                        delta = UIMessage(role = MessageRole.ASSISTANT, parts = parts),
-                                        message = null,
-                                        finishReason = if (parser.sawToolCall) "tool_calls" else "stop",
-                                    )
-                                ),
-                                usage = null,
-                            )
+                    }
+                    val clientNonce = VeniceE2EE.generateClientNonceHex()
+                    val attestationResponse = httpClient.execute(
+                        PlatformHttpRequest(
+                            method = "GET",
+                            url = "$baseUrl/tee/attestation?model=${params.model.modelId.urlEncode()}&nonce=$clientNonce",
+                            headers = mapOf("Authorization" to "Bearer ${selectedKey.value}"),
+                            proxy = providerSetting.proxy.toPlatformProxy(),
+                        )
+                    )
+                    if (attestationResponse.statusCode !in 200..299) {
+                        val errBody = attestationResponse.body.decodeToString()
+                        keyRoulette.reportHttpStatusFailure(
+                            key = selectedKey,
+                            providerSetting = providerSetting,
+                            statusCode = attestationResponse.statusCode,
+                            errorBody = errBody,
+                        )
+                        throw KeyRequestException(
+                            statusCode = attestationResponse.statusCode,
+                            message = "Venice TEE attestation failed (${attestationResponse.statusCode}): $errBody",
                         )
                     }
+                    val attestationJson = json.parseToJsonElement(attestationResponse.body.decodeToString()).jsonObjectOrNull
+                        ?: error("Invalid Venice TEE attestation JSON")
+                    val verified = VeniceE2EE.verifyAttestation(
+                        attestation = attestationJson,
+                        expectedModelId = params.model.modelId,
+                        expectedNonceHex = clientNonce,
+                    )
+                    putCachedAttestation(baseUrl, params.model.modelId, verified)
+                    PlatformLog.i(
+                        TAG,
+                        "Venice E2EE attestation verified for ${params.model.modelId} (tee=${verified.teeProvider ?: "unknown"})"
+                    )
+                    return verified to false
                 }
 
-                httpClient.streamEvents(request).collect { event ->
-                    when (event) {
-                        is PlatformServerEvent.Open -> Unit
-                        PlatformServerEvent.Closed -> {
-                            flushToolParser()
-                            if (hasEmittedChunk) {
-                                keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
+                suspend fun runEncryptedAttempt(verified: VeniceE2EE.VerifiedAttestation): Boolean {
+                    // Always generate a fresh ephemeral keypair per request for forward secrecy
+                    val clientKeyPair = Secp256k1.generateKeyPair()
+                    keyHolder.current = clientKeyPair
+                    var hasEmittedChunk = false
+                    try {
+                        // Always fold any historical ToolCall/ToolResult parts to avoid plaintext tool_calls
+                        val useEncryptedTools = params.model.abilities.contains(ModelAbility.TOOL) && params.tools.isNotEmpty()
+                        val preparedMessages = E2EEToolCalling.foldMessagesWithTools(
+                            messages = messages,
+                            tools = if (useEncryptedTools) params.tools else emptyList(),
+                        )
+                        val e2eeParams = params.copy(
+                            tools = emptyList(), // Never leak tool schemas in plaintext outside the enclave
+                            builtInTools = emptySet(), // E2EE disables server-side web search/scraping
+                            sessionId = null, // Do not emit plaintext prompt_cache_key on E2EE requests
+                        )
+                        val rawRequestBody = chatCompletionsAPI.buildRequestPayload(
+                            messages = preparedMessages,
+                            params = e2eeParams,
+                            providerSetting = providerSetting,
+                            stream = true,
+                        )
+
+                        // Enforce strict E2EE venice_parameters regardless of user customBody overrides
+                        val existingVeniceParams = rawRequestBody["venice_parameters"]?.jsonObjectOrNull
+                        val sanitizedVeniceParams = buildJsonObject {
+                            existingVeniceParams?.forEach { (k, v) ->
+                                if (k !in E2EE_FORBIDDEN_VENICE_PARAM_KEYS) {
+                                    put(k, v)
+                                }
                             }
-                            close()
+                            put("enable_e2ee", true)
+                            put("include_venice_system_prompt", false)
+                            if (params.model.abilities.contains(ModelAbility.REASONING) &&
+                                ReasoningLevel.fromBudgetTokens(params.thinkingBudget) == ReasoningLevel.OFF
+                            ) {
+                                put("disable_thinking", true)
+                            }
                         }
 
-                        is PlatformServerEvent.Failure -> {
-                            val statusCode = event.statusCode ?: 0
-                            val cause = event.toProviderError()
-                            if (statusCode != 0) {
-                                keyRoulette.reportHttpStatusFailure(
-                                    key = selectedKey,
-                                    providerSetting = providerSetting,
-                                    statusCode = statusCode,
-                                    errorBody = event.body ?: event.message,
-                                )
-                                close(
-                                    KeyRequestException(
-                                        statusCode = statusCode,
-                                        message = cause.message ?: "Venice E2EE stream failed #$statusCode",
-                                        cause = cause,
+                        // Encrypt every message in the messages array using pre-parsed enclave pubkey
+                        val rawMessages = rawRequestBody["messages"]?.jsonArrayOrNull ?: JsonArray(emptyList())
+                        val encryptedMessages = VeniceE2EE.encryptMessagesArray(rawMessages, verified.parsedModelPublicKey)
+                        val encryptedBody = JsonObject(
+                            rawRequestBody.toMutableMap().apply {
+                                put("messages", encryptedMessages)
+                                put("venice_parameters", sanitizedVeniceParams)
+                                remove("tools")
+                                remove("tool_choice")
+                                remove("parallel_tool_calls")
+                                remove("cache_control")
+                                remove("prompt_cache_key")
+                            }
+                        )
+
+                        val e2eeHeaders = VeniceE2EE.buildE2EEHeaders(
+                            clientPublicKeyHex = clientKeyPair.publicKeyHex,
+                            modelPublicKeyHex = verified.modelPublicKeyHex,
+                        )
+                        val sanitizedCustomHeaders = params.customHeaders.toSanitizedE2EEHeaderMap()
+                        val request = PlatformHttpRequest(
+                            method = "POST",
+                            url = "$baseUrl${providerSetting.chatCompletionsPath}",
+                            headers = sanitizedCustomHeaders +
+                                e2eeHeaders +
+                                mapOf(
+                                    "Authorization" to "Bearer ${selectedKey.value}",
+                                    "Content-Type" to "application/json",
+                                ),
+                            body = json.encodeToString(encryptedBody).encodeToByteArray(),
+                            mediaType = "application/json",
+                            proxy = providerSetting.proxy.toPlatformProxy(),
+                        )
+
+                        val toolParser = if (useEncryptedTools) E2EEToolCalling.StreamParser(params.tools) else null
+                        var lastId = ""
+                        var lastModel = params.model.modelId
+                        var sawDone = false
+                        var sawFinishReason = false
+                        var streamFailure: Throwable? = null
+
+                        suspend fun flushToolParser() {
+                            val parser = toolParser ?: return
+                            val tail = parser.flush()
+                            if (tail.text.isNotEmpty() || tail.toolCalls.isNotEmpty()) {
+                                val parts = buildList {
+                                    tail.toolCalls.forEach { add(it) }
+                                    if (tail.text.isNotEmpty()) add(UIMessagePart.Text(tail.text))
+                                }
+                                hasEmittedChunk = true
+                                send(
+                                    MessageChunk(
+                                        id = lastId,
+                                        model = lastModel,
+                                        choices = listOf(
+                                            UIMessageChoice(
+                                                index = 0,
+                                                delta = UIMessage(role = MessageRole.ASSISTANT, parts = parts),
+                                                message = null,
+                                                finishReason = if (parser.sawToolCall) "tool_calls" else "stop",
+                                            )
+                                        ),
+                                        usage = null,
                                     )
                                 )
-                            } else {
-                                close(cause)
                             }
                         }
 
-                        is PlatformServerEvent.Event -> {
-                            if (event.event == "error") {
-                                close(providerHttpError(null, event.data))
-                                return@collect
+                        httpClient.streamEvents(request).collect { event ->
+                            when (event) {
+                                is PlatformServerEvent.Open -> Unit
+                                PlatformServerEvent.Closed -> {
+                                    if (streamFailure != null) return@collect
+                                    if (!sawDone) {
+                                        if (!sawFinishReason) {
+                                            throw IllegalStateException("Venice E2EE stream closed unexpectedly without completion marker")
+                                        }
+                                        flushToolParser()
+                                        if (hasEmittedChunk) {
+                                            keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
+                                        }
+                                    }
+                                }
+
+                                is PlatformServerEvent.Failure -> {
+                                    val statusCode = event.statusCode ?: 0
+                                    val cause = event.toProviderError()
+                                    if (statusCode != 0) {
+                                        if (statusCode in E2EE_FAILOVER_STATUS_CODES) {
+                                            keyRoulette.reportHttpStatusFailure(
+                                                key = selectedKey,
+                                                providerSetting = providerSetting,
+                                                statusCode = statusCode,
+                                                errorBody = event.body ?: event.message,
+                                            )
+                                        }
+                                        streamFailure = KeyRequestException(
+                                            statusCode = statusCode,
+                                            message = cause.message ?: "Venice E2EE stream failed #$statusCode",
+                                            cause = cause,
+                                        )
+                                    } else {
+                                        streamFailure = cause
+                                    }
+                                    throw streamFailure!!
+                                }
+
+                                is PlatformServerEvent.Event -> {
+                                    if (event.event == "error") {
+                                        val err = providerHttpError(null, event.data)
+                                        streamFailure = err
+                                        throw err
+                                    }
+                                    if (event.data == "[DONE]") {
+                                        sawDone = true
+                                        flushToolParser()
+                                        keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
+                                        return@collect
+                                    }
+                                    val chunks = parseAndDecryptE2EEStreamData(
+                                        data = event.data,
+                                        clientPrivateKey = clientKeyPair.privateKey,
+                                        toolParser = toolParser,
+                                    )
+                                    for (chunk in chunks) {
+                                        if (chunk.id.isNotBlank()) lastId = chunk.id
+                                        if (chunk.model.isNotBlank()) lastModel = chunk.model
+                                        if (chunk.choices.any { c ->
+                                                val fr = c.finishReason
+                                                !fr.isNullOrBlank() && fr != "unknown"
+                                            }
+                                        ) {
+                                            sawFinishReason = true
+                                        }
+                                        hasEmittedChunk = true
+                                        send(chunk)
+                                    }
+                                }
                             }
-                            if (event.data == "[DONE]") {
-                                flushToolParser()
-                                keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
-                                close()
-                                return@collect
-                            }
-                            val chunks = parseAndDecryptE2EEStreamData(
-                                data = event.data,
-                                clientPrivateKey = clientKeyPair.privateKey,
-                                toolParser = toolParser,
-                            )
-                            for (chunk in chunks) {
-                                if (chunk.id.isNotBlank()) lastId = chunk.id
-                                if (chunk.model.isNotBlank()) lastModel = chunk.model
-                                hasEmittedChunk = true
-                                send(chunk)
-                            }
+                        }
+                        streamFailure?.let { throw it }
+                        return hasEmittedChunk
+                    } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        throw E2EEAttemptException(cause = t, emittedAnyChunk = hasEmittedChunk)
+                    } finally {
+                        clientKeyPair.zeroize()
+                        if (keyHolder.current === clientKeyPair) {
+                            keyHolder.current = null
                         }
                     }
                 }
+
+                val (verified, fromCache) = resolveAttestation(allowCached = true)
+                try {
+                    runEncryptedAttempt(verified)
+                } catch (e: E2EEAttemptException) {
+                    val cause = e.cause
+                    val statusCode = (cause as? KeyRequestException)?.statusCode
+                    val retryableWithFreshAttestation = fromCache &&
+                        !e.emittedAnyChunk &&
+                        (statusCode == null || statusCode !in KEY_FAILURE_NO_ATTEST_RETRY_CODES)
+                    if (!retryableWithFreshAttestation) {
+                        throw cause
+                    }
+                    PlatformLog.w(
+                        TAG,
+                        "Cached Venice E2EE attestation attempt failed before first chunk (${cause.message}); refreshing attestation once"
+                    )
+                    evictCachedAttestation(baseUrl, params.model.modelId)
+                    val (freshVerified, _) = resolveAttestation(allowCached = false)
+                    try {
+                        runEncryptedAttempt(freshVerified)
+                    } catch (retryErr: E2EEAttemptException) {
+                        throw retryErr.cause
+                    }
+                }
+                close()
             } catch (t: Throwable) {
                 close(t)
             } finally {
-                clientKeyPair.zeroize()
+                keyHolder.current?.zeroize()
+                keyHolder.current = null
             }
         }
         awaitClose {
             job.cancel()
-            clientKeyPair.zeroize()
+            keyHolder.current?.zeroize()
+            keyHolder.current = null
         }
     }
+
+    private class ActiveKeyHolder {
+        @Volatile
+        var current: Secp256k1.KeyPair? = null
+    }
+
+    private class E2EEAttemptException(
+        override val cause: Throwable,
+        val emittedAnyChunk: Boolean,
+    ) : Exception(cause)
 
     private fun parseAndDecryptE2EEStreamData(
         data: String,
@@ -543,15 +725,24 @@ class VeniceProvider(
                         val deltaObj = choiceObj["delta"]?.jsonObjectOrNull
                             ?: choiceObj["message"]?.jsonObjectOrNull
                             ?: return@buildList
+                        val rawToolCalls = deltaObj["tool_calls"]
+                        if (rawToolCalls != null && rawToolCalls !is JsonNull) {
+                            val hasToolCalls = rawToolCalls.jsonArrayOrNull?.isNotEmpty() ?: true
+                            if (hasToolCalls) {
+                                error("Venice E2EE stream returned unencrypted tool_calls")
+                            }
+                        }
+
                         val roleStr = deltaObj["role"]?.jsonPrimitiveOrNull?.contentOrNull?.uppercase() ?: "ASSISTANT"
                         val role = runCatching { MessageRole.valueOf(roleStr) }.getOrDefault(MessageRole.ASSISTANT)
                         var finishReason = choiceObj["finish_reason"]?.jsonPrimitiveOrNull?.contentOrNull
 
                         val rawContent = deltaObj["content"]?.jsonPrimitiveOrNull?.contentOrNull.orEmpty()
-                        val decryptedContent = if (rawContent.isNotEmpty() && VeniceE2EE.isHexEncrypted(rawContent)) {
-                            VeniceE2EE.decryptChunk(rawContent, clientPrivateKey)
-                        } else {
-                            rawContent
+                        val decryptedContent = when {
+                            rawContent.isEmpty() -> ""
+                            VeniceE2EE.isHexEncrypted(rawContent) -> VeniceE2EE.decryptChunk(rawContent, clientPrivateKey)
+                            rawContent.isBlank() -> rawContent
+                            else -> error("Venice E2EE stream returned unencrypted content; refusing plaintext downgrade")
                         }
 
                         val rawReasoning = deltaObj["reasoning_content"]?.jsonPrimitiveOrNull?.contentOrNull
@@ -560,7 +751,8 @@ class VeniceProvider(
                         val decryptedReasoning = when {
                             rawReasoning.isNullOrEmpty() -> null
                             VeniceE2EE.isHexEncrypted(rawReasoning) -> VeniceE2EE.decryptChunk(rawReasoning, clientPrivateKey)
-                            else -> rawReasoning
+                            rawReasoning.isBlank() -> null
+                            else -> error("Venice E2EE stream returned unencrypted reasoning; refusing plaintext downgrade")
                         }
 
                         val parts = buildList {
@@ -632,6 +824,19 @@ class VeniceProvider(
     }
 
     companion object {
+        private val E2EE_FORBIDDEN_VENICE_PARAM_KEYS = setOf(
+            "enable_web_search",
+            "enable_web_scraping",
+            "enable_web_citations",
+            "include_search_results_in_stream",
+            "return_search_results_as_documents",
+            "character_slug",
+            "enable_e2ee",
+            "include_venice_system_prompt",
+        )
+        private val KEY_FAILURE_NO_ATTEST_RETRY_CODES = setOf(401, 402, 403, 429)
+        private val E2EE_FAILOVER_STATUS_CODES = setOf(401, 402, 403, 429) + (500..599)
+
         internal fun parseVeniceModels(body: String): List<Model> {
             val root = json.parseToJsonElement(body).jsonObjectOrNull ?: return emptyList()
             val data = root["data"]?.jsonArrayOrNull ?: return emptyList()
@@ -682,7 +887,9 @@ class VeniceProvider(
                 val inputModalities = when (modelType) {
                     ModelType.CHAT -> buildList {
                         add(Modality.TEXT)
-                        if (supportsVision) add(Modality.IMAGE)
+                        if (supportsVision && privacyTier != ModelPrivacyTier.E2EE) {
+                            add(Modality.IMAGE)
+                        }
                     }
                     ModelType.IMAGE -> listOf(Modality.TEXT)
                     ModelType.EMBEDDING -> listOf(Modality.TEXT)
@@ -859,6 +1066,15 @@ class VeniceProvider(
 
 private fun List<CustomHeader>.toHeaderMap(): Map<String, String> =
     filter { it.name.isNotBlank() }.associate { it.name to it.value }
+
+private fun List<CustomHeader>.toSanitizedE2EEHeaderMap(): Map<String, String> =
+    filter { header ->
+        val trimmed = header.name.trim()
+        trimmed.isNotBlank() &&
+            !trimmed.equals("authorization", ignoreCase = true) &&
+            !trimmed.equals("content-type", ignoreCase = true) &&
+            !trimmed.lowercase().startsWith("x-venice-tee-")
+    }.associate { it.name to it.value }
 
 private fun ProviderProxy.toPlatformProxy(): PlatformHttpProxy? = when (this) {
     ProviderProxy.None -> null

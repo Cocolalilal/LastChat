@@ -27,18 +27,27 @@ internal actual object VeniceCryptoPlatform {
         val blockSize = 64
         val normalizedKey = if (key.size > blockSize) sha256(key) else key
         val kPad = ByteArray(blockSize)
-        normalizedKey.copyInto(kPad)
         val innerPad = ByteArray(blockSize + data.size)
         val outerPad = ByteArray(blockSize + 32)
-        for (i in 0 until blockSize) {
-            val kb = kPad[i].toInt()
-            innerPad[i] = (kb xor 0x36).toByte()
-            outerPad[i] = (kb xor 0x5c).toByte()
+        var innerHash: ByteArray? = null
+        return try {
+            normalizedKey.copyInto(kPad)
+            for (i in 0 until blockSize) {
+                val kb = kPad[i].toInt()
+                innerPad[i] = (kb xor 0x36).toByte()
+                outerPad[i] = (kb xor 0x5c).toByte()
+            }
+            data.copyInto(innerPad, destinationOffset = blockSize)
+            innerHash = sha256(innerPad)
+            innerHash.copyInto(outerPad, destinationOffset = blockSize)
+            sha256(outerPad)
+        } finally {
+            if (normalizedKey !== key) normalizedKey.fill(0)
+            kPad.fill(0)
+            innerPad.fill(0)
+            outerPad.fill(0)
+            innerHash?.fill(0)
         }
-        data.copyInto(innerPad, destinationOffset = blockSize)
-        val innerHash = sha256(innerPad)
-        innerHash.copyInto(outerPad, destinationOffset = blockSize)
-        return sha256(outerPad)
     }
 
     actual fun aesGcmEncrypt(key: ByteArray, nonce: ByteArray, plaintext: ByteArray): ByteArray {
@@ -162,10 +171,26 @@ private object PureAes256Gcm {
         val j0 = ByteArray(16)
         nonce.copyInto(j0)
         j0[15] = 1
-        val ciphertext = gctr(rk, inc32(j0), plaintext)
-        val s = ghash(h, ciphertext)
-        val tag = gctr(rk, j0, s)
-        return ciphertext + tag
+        val icb = inc32(j0)
+        val s = ByteArray(16)
+        return try {
+            val ciphertext = gctr(rk, icb, plaintext)
+            val computedS = ghash(h, ciphertext)
+            computedS.copyInto(s)
+            computedS.fill(0)
+            val tag = gctr(rk, j0, s)
+            try {
+                ciphertext + tag
+            } finally {
+                tag.fill(0)
+            }
+        } finally {
+            rk.fill(0)
+            h.fill(0)
+            j0.fill(0)
+            icb.fill(0)
+            s.fill(0)
+        }
     }
 
     fun decrypt(key: ByteArray, nonce: ByteArray, ciphertextWithTag: ByteArray): ByteArray {
@@ -175,16 +200,29 @@ private object PureAes256Gcm {
         val j0 = ByteArray(16)
         nonce.copyInto(j0)
         j0[15] = 1
+        val icb = inc32(j0)
         val ctLen = ciphertextWithTag.size - 16
         val ciphertext = ciphertextWithTag.copyOfRange(0, ctLen)
         val providedTag = ciphertextWithTag.copyOfRange(ctLen, ciphertextWithTag.size)
-        val expectedTag = gctr(rk, j0, ghash(h, ciphertext))
-        var diff = 0
-        for (i in 0 until 16) {
-            diff = diff or ((providedTag[i].toInt() xor expectedTag[i].toInt()) and 0xFF)
+        val s = ghash(h, ciphertext)
+        val expectedTag = gctr(rk, j0, s)
+        return try {
+            var diff = 0
+            for (i in 0 until 16) {
+                diff = diff or ((providedTag[i].toInt() xor expectedTag[i].toInt()) and 0xFF)
+            }
+            if (diff != 0) error("AES-256-GCM authentication tag mismatch")
+            gctr(rk, icb, ciphertext)
+        } finally {
+            rk.fill(0)
+            h.fill(0)
+            j0.fill(0)
+            icb.fill(0)
+            s.fill(0)
+            ciphertext.fill(0)
+            providedTag.fill(0)
+            expectedTag.fill(0)
         }
-        if (diff != 0) error("AES-256-GCM authentication tag mismatch")
-        return gctr(rk, inc32(j0), ciphertext)
     }
 
     private fun expandKey256(key: ByteArray): IntArray {

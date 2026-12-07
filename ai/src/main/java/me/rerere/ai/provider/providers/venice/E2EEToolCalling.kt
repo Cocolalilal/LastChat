@@ -49,8 +49,7 @@ internal object E2EEToolCalling {
      * entire multi-turn tool conversation stays encrypted end-to-end inside Venice's TEE.
      */
     fun foldMessagesWithTools(messages: List<UIMessage>, tools: List<Tool>): List<UIMessage> {
-        if (tools.isEmpty()) return messages
-        val toolPrompt = buildToolSystemPrompt(tools)
+        val toolPrompt = if (tools.isNotEmpty()) buildToolSystemPrompt(tools) else ""
         val result = mutableListOf<UIMessage>()
         var injectedSystemPrompt = false
 
@@ -58,7 +57,7 @@ internal object E2EEToolCalling {
             when (msg.role) {
                 MessageRole.SYSTEM -> {
                     val existing = msg.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
-                    val merged = if (!injectedSystemPrompt) {
+                    val merged = if (toolPrompt.isNotEmpty() && !injectedSystemPrompt) {
                         injectedSystemPrompt = true
                         if (existing.isBlank()) toolPrompt else "$existing\n\n$toolPrompt"
                     } else {
@@ -68,28 +67,32 @@ internal object E2EEToolCalling {
                 }
 
                 MessageRole.ASSISTANT -> {
-                    val textParts = msg.parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }
                     val toolCalls = msg.parts.filterIsInstance<UIMessagePart.ToolCall>()
-                    val combined = buildString {
-                        if (textParts.isNotEmpty()) append(textParts)
-                        toolCalls.forEach { call ->
-                            if (isNotEmpty()) append('\n')
-                            val parsedArgs = runCatching { json.parseToJsonElement(call.arguments) }
-                                .getOrElse { JsonPrimitive(call.arguments) }
-                            val payload = buildJsonObject {
-                                put("name", call.toolName)
-                                put("arguments", parsedArgs)
+                    if (toolCalls.isEmpty()) {
+                        result += msg
+                    } else {
+                        val textParts = msg.parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }
+                        val combined = buildString {
+                            if (textParts.isNotEmpty()) append(textParts)
+                            toolCalls.forEach { call ->
+                                if (isNotEmpty()) append('\n')
+                                val parsedArgs = runCatching { json.parseToJsonElement(call.arguments) }
+                                    .getOrElse { JsonPrimitive(call.arguments) }
+                                val payload = buildJsonObject {
+                                    put("name", call.toolName)
+                                    put("arguments", parsedArgs)
+                                }
+                                append("<tool_call>")
+                                append(json.encodeToString(payload))
+                                append("</tool_call>")
                             }
-                            append("<tool_call>")
-                            append(json.encodeToString(payload))
-                            append("</tool_call>")
                         }
+                        val keptParts = buildList {
+                            msg.parts.filterIsInstance<UIMessagePart.Reasoning>().forEach { add(it) }
+                            add(UIMessagePart.Text(combined))
+                        }
+                        result += msg.copy(parts = keptParts)
                     }
-                    val keptParts = buildList {
-                        msg.parts.filterIsInstance<UIMessagePart.Reasoning>().forEach { add(it) }
-                        add(UIMessagePart.Text(combined))
-                    }
-                    result += msg.copy(parts = keptParts)
                 }
 
                 MessageRole.TOOL -> {
@@ -111,7 +114,7 @@ internal object E2EEToolCalling {
             }
         }
 
-        if (!injectedSystemPrompt) {
+        if (toolPrompt.isNotEmpty() && !injectedSystemPrompt) {
             result.add(0, UIMessage(role = MessageRole.SYSTEM, parts = listOf(UIMessagePart.Text(toolPrompt))))
         }
         return result
@@ -172,6 +175,20 @@ internal object E2EEToolCalling {
 
                 val afterOpen = content.substring(openTag.length)
                 val closeMatch = findFirstTag(afterOpen, closeTags)
+                val nextOpenMatch = findFirstTag(afterOpen, openTags)
+                if (nextOpenMatch != null && (closeMatch == null || nextOpenMatch.first < closeMatch.first)) {
+                    val blockBody = afterOpen.substring(0, nextOpenMatch.first)
+                    val consumedLen = openTag.length + nextOpenMatch.first
+                    val parsed = parseToolBlock(blockBody, allowedNames)
+                    if (parsed.isNotEmpty()) {
+                        sawToolCall = true
+                        outCalls += parsed
+                    } else {
+                        outText.append(content, 0, consumedLen)
+                    }
+                    buffer.delete(0, consumedLen)
+                    continue
+                }
                 if (closeMatch == null) {
                     if (!flushAll) break
                     // Unclosed tag at end of stream — try parsing remaining payload, else emit raw

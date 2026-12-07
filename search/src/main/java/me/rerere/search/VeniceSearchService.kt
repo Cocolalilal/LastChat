@@ -48,6 +48,8 @@ object VeniceSearchService : SearchService<SearchServiceOptions.VeniceOptions> {
         serviceOptions: SearchServiceOptions.VeniceOptions,
     ): Result<SearchResult> = withContext(searchIoDispatcher) {
         runCatching {
+            val apiKey = serviceOptions.apiKey.trim().takeIf { it.isNotBlank() }
+                ?: error("Venice API key is required")
             val query = params["query"]?.jsonPrimitiveOrNull?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: error("query is required")
             val provider = serviceOptions.searchProvider.trim().lowercase()
@@ -65,7 +67,7 @@ object VeniceSearchService : SearchService<SearchServiceOptions.VeniceOptions> {
                     method = "POST",
                     url = "https://api.venice.ai/api/v1/augment/search",
                     headers = mapOf(
-                        "Authorization" to "Bearer ${serviceOptions.apiKey}",
+                        "Authorization" to "Bearer $apiKey",
                         "Accept" to "application/json",
                         "Content-Type" to "application/json",
                     ),
@@ -95,8 +97,13 @@ object VeniceSearchService : SearchService<SearchServiceOptions.VeniceOptions> {
         serviceOptions: SearchServiceOptions.VeniceOptions,
     ): Result<ScrapedResult> = withContext(searchIoDispatcher) {
         runCatching {
-            val url = params["url"]?.jsonPrimitiveOrNull?.contentOrNull?.takeIf { it.isNotBlank() }
+            val apiKey = serviceOptions.apiKey.trim().takeIf { it.isNotBlank() }
+                ?: error("Venice API key is required")
+            val url = params["url"]?.jsonPrimitiveOrNull?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
                 ?: error("url is required")
+            require(url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+                "url must use http:// or https://"
+            }
 
             val requestBody = buildJsonObject {
                 put("url", url)
@@ -107,7 +114,7 @@ object VeniceSearchService : SearchService<SearchServiceOptions.VeniceOptions> {
                     method = "POST",
                     url = "https://api.venice.ai/api/v1/augment/scrape",
                     headers = mapOf(
-                        "Authorization" to "Bearer ${serviceOptions.apiKey}",
+                        "Authorization" to "Bearer $apiKey",
                         "Accept" to "application/json",
                         "Content-Type" to "application/json",
                     ),

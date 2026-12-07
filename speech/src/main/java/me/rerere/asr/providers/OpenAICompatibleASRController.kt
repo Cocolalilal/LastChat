@@ -31,6 +31,7 @@ import me.rerere.asr.ASRStatus
 import me.rerere.asr.ConservativeSpeechEndpointDetector
 import me.rerere.asr.appendAmplitude
 import me.rerere.asr.calculateRmsAmplitude
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -263,7 +264,9 @@ class OpenAICompatibleASRController(
 
     private suspend fun transcribeMultipart(wavBytes: ByteArray): String {
         val sttOptions = model.sttOptions
-        val isVenice = provider.baseUrl.contains("venice.ai", ignoreCase = true)
+        val isVenice = provider.baseUrl.toHttpUrlOrNull()?.host?.lowercase()?.let {
+            it == "api.venice.ai" || it.endsWith(".venice.ai")
+        } == true
         val rawResponseFormat = sttOptions?.responseFormat ?: "json"
         val responseFormat = if (isVenice && rawResponseFormat !in setOf("json", "text")) "json" else rawResponseFormat
         val language = sttOptions?.language.orEmpty()

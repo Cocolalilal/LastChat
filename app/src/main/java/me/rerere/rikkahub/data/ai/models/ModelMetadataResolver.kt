@@ -111,11 +111,17 @@ class ModelMetadataResolver(
         }
         if (options.preserveDisplayName) return resolvedModels
 
+        val isVeniceProvider = providerHint is ProviderSetting.OpenAI &&
+            me.rerere.ai.provider.providers.venice.VeniceEndpoint.matches(providerHint.baseUrl)
         val displayNames = ModelDisplayNameGenerator.generateBatch(
             resolvedModels.map { model -> model.modelId to model.canonicalModelId },
         )
         return resolvedModels.mapIndexed { index, model ->
-            model.copy(displayName = displayNames[index])
+            val hasVeniceApiDisplayName = isVeniceProvider &&
+                (model.privacyTier != null || model.contextLimitSource != null) &&
+                model.displayName.isNotBlank() &&
+                model.displayName != model.modelId
+            if (hasVeniceApiDisplayName) model else model.copy(displayName = displayNames[index])
         }
     }
 

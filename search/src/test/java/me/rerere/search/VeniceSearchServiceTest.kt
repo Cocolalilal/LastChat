@@ -57,4 +57,21 @@ class VeniceSearchServiceTest {
         assertEquals(1, scrapeResult.urls.size)
         assertEquals("# Privacy\nZero data retention.", scrapeResult.urls[0].content)
     }
+
+    @Test
+    fun searchAndScrapeRejectBlankApiKeyAndUnsafeUrls() = runBlocking {
+        val blankKeyRes = VeniceSearchService.search(
+            params = buildJsonObject { put("query", "test") },
+            commonOptions = SearchCommonOptions(),
+            serviceOptions = SearchServiceOptions.VeniceOptions(apiKey = "   "),
+        )
+        assertTrue(blankKeyRes.isFailure)
+
+        val unsafeScrapeRes = VeniceSearchService.scrape(
+            params = buildJsonObject { put("url", "file:///etc/passwd") },
+            commonOptions = SearchCommonOptions(),
+            serviceOptions = SearchServiceOptions.VeniceOptions(apiKey = "vk-test"),
+        )
+        assertTrue(unsafeScrapeRes.isFailure)
+    }
 }
