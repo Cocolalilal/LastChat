@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.ui.components.chat
 
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -10,9 +14,13 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.getEffectiveDisplaySetting
 import me.rerere.rikkahub.ui.components.ui.distinctFaviconUrls
 import me.rerere.rikkahub.ui.components.ui.faviconHostSignature
+import me.rerere.rikkahub.ui.components.ui.isAdditiveFaviconUpdate
+import me.rerere.rikkahub.ui.components.ui.searchFaviconLoadReveal
 import me.rerere.rikkahub.ui.components.ui.searchFaviconRippleEnter
 import me.rerere.rikkahub.ui.components.ui.searchFaviconRippleExit
+import me.rerere.rikkahub.ui.theme.AppShapes
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -390,5 +398,55 @@ class ActivitySearchFaviconTest {
 
         assertEquals(false, globalOff.getEffectiveDisplaySetting(assistantDefault).showSearchSiteIcons)
         assertEquals(true, globalOff.getEffectiveDisplaySetting(assistantForceOn).showSearchSiteIcons)
+    }
+
+    @Test
+    fun activityPillFaviconGeometry_isOpticallyConcentricWithCapsuleEndcap() {
+        // Capsule radius is exact half of 36dp pill height (18dp)
+        assertEquals(36.dp, PILL_HEIGHT)
+        assertEquals(18.dp, PILL_CAPSULE_RADIUS)
+
+        // Concentric rule: outerRadius - visibleInset == visibleCircleRadius
+        val visibleRadius = PILL_FAVICON_VISIBLE_SIZE / 2
+        assertEquals(
+            AppShapes.concentric(PILL_CAPSULE_RADIUS, PILL_FAVICON_VISIBLE_INSET),
+            visibleRadius,
+        )
+
+        // Outer inset + cutout ring equals visible inset on top, bottom, and start
+        assertEquals(PILL_FAVICON_VISIBLE_INSET, PILL_FAVICON_OUTER_INSET + PILL_FAVICON_RING_WIDTH)
+
+        // Search pill uses concentric favicon start inset when site icons are enabled, and icon inset in classic mode
+        val searchLive = ActivityState.ToolUse(toolName = "search_web", displayName = "Searching web")
+        val searchPadding = compactPillContentPadding(searchLive, showSearchSiteIcons = true)
+        assertEquals(PILL_FAVICON_OUTER_INSET, searchPadding.calculateStartPadding(LayoutDirection.Ltr))
+        assertEquals(ACTIVITY_HEADER_HORIZONTAL, searchPadding.calculateEndPadding(LayoutDirection.Ltr))
+
+        val classicPadding = compactPillContentPadding(searchLive, showSearchSiteIcons = false)
+        assertEquals(PILL_ICON_INSET, classicPadding.calculateStartPadding(LayoutDirection.Ltr))
+        assertEquals(ACTIVITY_HEADER_HORIZONTAL, classicPadding.calculateEndPadding(LayoutDirection.Ltr))
+    }
+
+    @Test
+    fun loadRevealCurveAndAdditiveUpdateDetection_behaveSmoothly() {
+        val start = searchFaviconLoadReveal(0f)
+        assertEquals(0f, start.alpha, 0.0001f)
+        assertTrue(start.translationXFraction < 0f)
+        assertTrue(start.translationYFraction > 0f)
+        assertTrue(start.scale < 1f)
+
+        val mid = searchFaviconLoadReveal(0.5f)
+        assertTrue(mid.alpha > 0.5f)
+        assertTrue(mid.scale in start.scale..1f)
+
+        val end = searchFaviconLoadReveal(1f)
+        assertEquals(1f, end.alpha, 0.0001f)
+        assertEquals(0f, end.translationXFraction, 0.0001f)
+        assertEquals(0f, end.translationYFraction, 0.0001f)
+        assertEquals(1f, end.scale, 0.0001f)
+
+        assertTrue(isAdditiveFaviconUpdate(listOf("pcgamer.com"), listOf("pcgamer.com", "theverge.com")))
+        assertFalse(isAdditiveFaviconUpdate(emptyList(), listOf("pcgamer.com")))
+        assertFalse(isAdditiveFaviconUpdate(listOf("pcgamer.com"), listOf("anandtech.com")))
     }
 }

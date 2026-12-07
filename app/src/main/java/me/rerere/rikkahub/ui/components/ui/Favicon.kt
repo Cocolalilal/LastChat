@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.components.ui
 
+import android.content.Context
+import android.util.LruCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
@@ -7,6 +9,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,34 +26,51 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import coil3.request.crossfade
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import me.rerere.common.http.urlPartsOrNull
 import me.rerere.rikkahub.ui.context.LocalChatAnimationsEnabled
 import me.rerere.rikkahub.ui.motion.LocalMotionPolicy
 
 internal const val MAX_SEARCH_FAVICON_COUNT = 3
 internal const val SEARCH_FAVICON_RIPPLE_DURATION_MS = 440
+internal const val SEARCH_FAVICON_EXIT_DURATION_MS = 210
+internal const val SEARCH_FAVICON_SINGLE_REVEAL_DURATION_MS = 260
+internal const val SEARCH_FAVICON_BATCH_STAGGER_MS = 65
 
 internal fun normalizedFaviconHost(url: String): String? {
     return url.urlPartsOrNull()
@@ -82,6 +102,14 @@ internal fun faviconHostSignature(
     limit: Int = MAX_SEARCH_FAVICON_COUNT,
 ): List<String> {
     return distinctFaviconUrls(urls, limit).mapNotNull(::normalizedFaviconHost)
+}
+
+internal fun isAdditiveFaviconUpdate(
+    displayedHosts: List<String>,
+    targetHosts: List<String>,
+): Boolean {
+    if (displayedHosts.isEmpty() || targetHosts.isEmpty()) return false
+    return displayedHosts.all { it in targetHosts }
 }
 
 internal data class FaviconRippleFrame(
@@ -161,10 +189,67 @@ internal fun searchFaviconRippleEnter(
     )
 }
 
-private enum class FaviconLoadStage {
-    Primary,
-    Fallback,
-    Failed,
+/**
+ * Entrance transform for an individual website favicon as it finishes loading and joins the stack.
+ * Smoothly fades in, scales up, and glides out from behind its predecessor.
+ */
+internal fun searchFaviconLoadReveal(progress: Float): FaviconRippleFrame {
+    val p = progress.coerceIn(0f, 1f)
+    val motion = rippleEaseOutCubic(p)
+    val alpha = rippleSmoothstep(0f, 0.72f, p)
+    return FaviconRippleFrame(
+        alpha = alpha,
+        translationXFraction = -(1f - motion) * 0.42f,
+        translationYFraction = (1f - motion) * 0.24f,
+        scale = 0.72f + 0.28f * motion,
+    )
+}
+
+internal interface SearchFaviconLoader {
+    fun peekCached(host: String): Painter?
+    suspend fun load(context: Context, host: String, sizePx: Int): Painter?
+}
+
+internal object CoilSearchFaviconLoader : SearchFaviconLoader {
+    private val bitmapCache = LruCache<String, ImageBitmap>(128)
+
+    override fun peekCached(host: String): Painter? {
+        return bitmapCache.get(host)?.let(::BitmapPainter)
+    }
+
+    override suspend fun load(context: Context, host: String, sizePx: Int): Painter? {
+        bitmapCache.get(host)?.let { return BitmapPainter(it) }
+        val targetPx = sizePx.coerceAtLeast(64)
+        val imageLoader = SingletonImageLoader.get(context)
+        val candidates = listOf(
+            "https://favicone.com/$host",
+            "https://www.google.com/s2/favicons?domain=$host&sz=64",
+        )
+        for (candidateUrl in candidates) {
+            val loaded = runCatching {
+                val request = ImageRequest.Builder(context)
+                    .data(candidateUrl)
+                    .size(targetPx, targetPx)
+                    .allowHardware(false)
+                    .build()
+                val result = imageLoader.execute(request)
+                if (result is SuccessResult && result.image.width > 1 && result.image.height > 1) {
+                    result.image.toBitmap(targetPx, targetPx).asImageBitmap()
+                } else {
+                    null
+                }
+            }.getOrNull()
+            if (loaded != null) {
+                bitmapCache.put(host, loaded)
+                return BitmapPainter(loaded)
+            }
+        }
+        return null
+    }
+}
+
+internal val LocalSearchFaviconLoader = staticCompositionLocalOf<SearchFaviconLoader> {
+    CoilSearchFaviconLoader
 }
 
 @Composable
@@ -242,32 +327,13 @@ fun FaviconRow(
 }
 
 @Composable
-private fun CircularWebsiteFavicon(
-    url: String,
+private fun CircularFaviconCircle(
+    painter: Painter,
     outerSize: Dp,
     ringColor: Color,
     ringWidth: Dp,
-    fallbackTint: Color,
     modifier: Modifier = Modifier,
 ) {
-    val host = remember(url) { url.urlPartsOrNull()?.host }
-    var stage by remember(host) { mutableStateOf(FaviconLoadStage.Primary) }
-    var imageLoaded by remember(host) { mutableStateOf(false) }
-
-    val requestUrl = remember(host, stage) {
-        when (stage) {
-            FaviconLoadStage.Primary -> host?.let { "https://favicone.com/$it" }
-            FaviconLoadStage.Fallback -> host?.let { "https://www.google.com/s2/favicons?domain=$it&sz=64" }
-            FaviconLoadStage.Failed -> null
-        }
-    }
-    val innerBackground = if (imageLoaded) {
-        Color.White
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHighest
-    }
-    val innerSize = (outerSize - ringWidth * 2).coerceAtLeast(8.dp)
-
     Box(
         modifier = modifier
             .size(outerSize)
@@ -280,87 +346,86 @@ private fun CircularWebsiteFavicon(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
-                .background(innerBackground),
+                .background(Color.White),
             contentAlignment = Alignment.Center,
         ) {
-            if (!imageLoaded) {
-                Icon(
-                    imageVector = Icons.Rounded.Public,
-                    contentDescription = null,
-                    modifier = Modifier.size((innerSize * 0.68f).coerceAtLeast(10.dp)),
-                    tint = fallbackTint,
-                )
-            }
-            if (requestUrl != null) {
-                val context = LocalContext.current
-                val request = remember(context, requestUrl) {
-                    ImageRequest.Builder(context)
-                        .data(requestUrl)
-                        .crossfade(120)
-                        .build()
-                }
-                AsyncImage(
-                    model = request,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    onSuccess = {
-                        imageLoaded = true
-                    },
-                    onError = {
-                        imageLoaded = false
-                        stage = when (stage) {
-                            FaviconLoadStage.Primary -> FaviconLoadStage.Fallback
-                            FaviconLoadStage.Fallback, FaviconLoadStage.Failed -> FaviconLoadStage.Failed
-                        }
-                    },
-                )
-            }
+            Image(
+                painter = painter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }
 
-/**
- * Overlapping circular website favicons tucked slightly under each other (leftmost on top)
- * with a crisp background-colored ring separating each circle.
- */
-@Composable
-internal fun StackedFavicons(
-    urls: List<String>,
-    ringColor: Color,
-    modifier: Modifier = Modifier,
-    iconSize: Dp = 20.dp,
-    ringWidth: Dp = 1.5.dp,
-    overlap: Dp = 6.dp,
-    fallbackTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    testTagPrefix: String? = "search_favicon",
-    itemModifier: (index: Int, count: Int) -> Modifier = { _, _ -> Modifier },
-) {
-    val displayUrls = remember(urls) { distinctFaviconUrls(urls) }
-    if (displayUrls.isEmpty()) return
+private data class SearchFaviconSlot(
+    val host: String,
+    val painter: Painter,
+    val animateIn: Boolean,
+    val enterDelayMs: Int,
+)
 
-    Layout(
-        modifier = modifier.then(
-            if (testTagPrefix != null) Modifier.testTag("${testTagPrefix}_stack") else Modifier
-        ),
-        content = {
-            displayUrls.forEachIndexed { index, url ->
-                CircularWebsiteFavicon(
-                    url = url,
-                    outerSize = iconSize,
-                    ringColor = ringColor,
-                    ringWidth = ringWidth,
-                    fallbackTint = fallbackTint,
-                    modifier = Modifier
-                        .zIndex((displayUrls.size - index).toFloat())
-                        .then(
-                            if (testTagPrefix != null) Modifier.testTag("${testTagPrefix}_item_$index")
-                            else Modifier
-                        )
-                        .then(itemModifier(index, displayUrls.size)),
-                )
+private sealed interface OutgoingFaviconGroup {
+    data object Fallback : OutgoingFaviconGroup
+    data class Icons(val painters: List<Painter>) : OutgoingFaviconGroup
+}
+
+@Composable
+private fun RevealingCircularFavicon(
+    painter: Painter,
+    outerSize: Dp,
+    ringColor: Color,
+    ringWidth: Dp,
+    animateIn: Boolean,
+    enterDelayMs: Int,
+    modifier: Modifier = Modifier,
+) {
+    val reveal = remember { Animatable(if (animateIn) 0f else 1f) }
+    LaunchedEffect(animateIn) {
+        if (!animateIn) {
+            reveal.snapTo(1f)
+            return@LaunchedEffect
+        }
+        if (reveal.value < 1f) {
+            if (enterDelayMs > 0) {
+                delay(enterDelayMs.toLong())
             }
+            reveal.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = SEARCH_FAVICON_SINGLE_REVEAL_DURATION_MS,
+                    easing = LinearEasing,
+                ),
+            )
+        }
+    }
+    val frame = searchFaviconLoadReveal(reveal.value)
+    CircularFaviconCircle(
+        painter = painter,
+        outerSize = outerSize,
+        ringColor = ringColor,
+        ringWidth = ringWidth,
+        modifier = modifier.graphicsLayer {
+            alpha = frame.alpha
+            translationX = frame.translationXFraction * size.width
+            translationY = frame.translationYFraction * size.height
+            scaleX = frame.scale
+            scaleY = frame.scale
         },
+    )
+}
+
+@Composable
+private fun OverlappingFaviconLayout(
+    iconSize: Dp,
+    overlap: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(
+        modifier = modifier,
+        content = content,
     ) { measurables, constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val placeables = measurables.map { it.measure(loose) }
@@ -378,9 +443,47 @@ internal fun StackedFavicons(
 }
 
 /**
+ * Overlapping circular website favicons tucked slightly under each other (leftmost on top)
+ * with a crisp background-colored ring separating each circle. Icons appear progressively
+ * as they finish loading and fall back to [fallbackIcon] until the first favicon loads.
+ */
+@Composable
+internal fun StackedFavicons(
+    urls: List<String>,
+    ringColor: Color,
+    modifier: Modifier = Modifier,
+    iconSize: Dp = 20.dp,
+    ringWidth: Dp = 1.5.dp,
+    overlap: Dp = 6.dp,
+    fallbackIcon: ImageVector = Icons.Rounded.Public,
+    fallbackIconSize: Dp = 18.dp,
+    fallbackTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    minBadgeWidth: Dp = fallbackIconSize,
+    testTagPrefix: String? = "search_favicon",
+    fallbackContent: (@Composable () -> Unit)? = null,
+) {
+    AnimatedSearchFaviconBadge(
+        urls = urls,
+        ringColor = ringColor,
+        modifier = modifier,
+        fallbackIcon = fallbackIcon,
+        fallbackIconSize = fallbackIconSize,
+        fallbackTint = fallbackTint,
+        iconSize = iconSize,
+        ringWidth = ringWidth,
+        overlap = overlap,
+        minBadgeWidth = minBadgeWidth,
+        animate = false,
+        testTagPrefix = testTagPrefix,
+        fallbackContent = fallbackContent,
+    )
+}
+
+/**
  * Search activity leading badge that displays up to 3 overlapping circular website favicons
- * (falling back to [fallbackIcon] when no URLs are available) and animates smoothly with a
- * staggered ripple fade/slide/scale transition whenever the visited websites change.
+ * (falling back to [fallbackIcon] until favicons finish loading or when no URLs are available).
+ * Each favicon smoothly fades and slides out from beneath its predecessor as it finishes loading,
+ * and step-to-step website changes transition with a smooth staggered ripple.
  */
 @Composable
 internal fun AnimatedSearchFaviconBadge(
@@ -393,56 +496,251 @@ internal fun AnimatedSearchFaviconBadge(
     iconSize: Dp = 20.dp,
     ringWidth: Dp = 1.5.dp,
     overlap: Dp = 6.dp,
+    minBadgeWidth: Dp = fallbackIconSize,
     animate: Boolean = true,
+    testTagPrefix: String? = "search_favicon",
+    fallbackContent: (@Composable () -> Unit)? = null,
 ) {
-    val displayUrls = remember(urls) { distinctFaviconUrls(urls) }
-    val targetHosts = remember(displayUrls) { faviconHostSignature(displayUrls) }
+    val candidateHosts = remember(urls) { faviconHostSignature(urls) }
+    val loader = LocalSearchFaviconLoader.current
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val loadSizePx = remember(iconSize, density) {
+        with(density) { iconSize.roundToPx() }.coerceAtLeast(64)
+    }
     val chatAnimationsEnabled = LocalChatAnimationsEnabled.current
     val reduceMotion = LocalMotionPolicy.current.reduceMotion
-    val effectiveAnimate = animate && chatAnimationsEnabled && !reduceMotion
+    val allowMotion = chatAnimationsEnabled && !reduceMotion
+    val effectiveStepAnimate = animate && allowMotion
 
-    var currentUrls by remember { mutableStateOf(displayUrls) }
-    var currentHosts by remember { mutableStateOf(targetHosts) }
-    var outgoingUrls by remember { mutableStateOf<List<String>?>(null) }
-    val transitionProgress = remember { Animatable(1f) }
+    val initialLoaded = remember {
+        candidateHosts.mapNotNull { host ->
+            loader.peekCached(host)?.let { painter ->
+                SearchFaviconSlot(
+                    host = host,
+                    painter = painter,
+                    animateIn = false,
+                    enterDelayMs = 0,
+                )
+            }
+        }
+    }
 
-    LaunchedEffect(targetHosts, effectiveAnimate) {
-        if (targetHosts == currentHosts) {
-            currentUrls = displayUrls
+    var displayedGroupId by remember { mutableIntStateOf(0) }
+    var displayedSlots by remember { mutableStateOf(initialLoaded) }
+    var outgoingGroup by remember { mutableStateOf<OutgoingFaviconGroup?>(null) }
+    var outgoingGeneration by remember { mutableIntStateOf(0) }
+    val exitProgress = remember { Animatable(1f) }
+    val fallbackEnterProgress = remember { Animatable(1f) }
+
+    LaunchedEffect(outgoingGeneration) {
+        if (outgoingGroup == null) {
+            exitProgress.snapTo(1f)
             return@LaunchedEffect
         }
-        if (!effectiveAnimate) {
-            outgoingUrls = null
-            currentUrls = displayUrls
-            currentHosts = targetHosts
-            transitionProgress.snapTo(1f)
-            return@LaunchedEffect
-        }
-        outgoingUrls = currentUrls
-        currentUrls = displayUrls
-        currentHosts = targetHosts
-        transitionProgress.snapTo(0f)
-        transitionProgress.animateTo(
+        exitProgress.snapTo(0f)
+        exitProgress.animateTo(
             targetValue = 1f,
             animationSpec = tween(
-                durationMillis = SEARCH_FAVICON_RIPPLE_DURATION_MS,
+                durationMillis = SEARCH_FAVICON_EXIT_DURATION_MS,
                 easing = LinearEasing,
             ),
         )
-        outgoingUrls = null
+        outgoingGroup = null
     }
 
-    val targetWidth = remember(displayUrls.size, iconSize, overlap, fallbackIconSize) {
-        if (displayUrls.isEmpty()) {
-            fallbackIconSize
+    LaunchedEffect(candidateHosts, loader, loadSizePx) {
+        if (candidateHosts.isEmpty()) {
+            if (displayedSlots.isNotEmpty()) {
+                val leaving = displayedSlots.map { it.painter }
+                displayedSlots = emptyList()
+                if (effectiveStepAnimate) {
+                    outgoingGroup = OutgoingFaviconGroup.Icons(leaving)
+                    outgoingGeneration += 1
+                    fallbackEnterProgress.snapTo(0f)
+                    fallbackEnterProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = SEARCH_FAVICON_SINGLE_REVEAL_DURATION_MS,
+                            easing = LinearEasing,
+                        ),
+                    )
+                } else {
+                    outgoingGroup = null
+                    fallbackEnterProgress.snapTo(1f)
+                }
+            }
+            return@LaunchedEffect
+        }
+
+        val isSameOrAdditive = isAdditiveFaviconUpdate(
+            displayedHosts = displayedSlots.map { it.host },
+            targetHosts = candidateHosts,
+        )
+
+        if (isSameOrAdditive) {
+            val existingHosts = displayedSlots.map { it.host }.toSet()
+            val missingHosts = candidateHosts.filterNot { it in existingHosts }
+            if (missingHosts.isEmpty()) return@LaunchedEffect
+
+            val cachedAdditions = missingHosts.mapNotNull { host ->
+                loader.peekCached(host)?.let { host to it }
+            }
+            if (cachedAdditions.isNotEmpty()) {
+                val remainingCapacity = (MAX_SEARCH_FAVICON_COUNT - displayedSlots.size).coerceAtLeast(0)
+                val toAdd = cachedAdditions.take(remainingCapacity).mapIndexed { idx, (host, painter) ->
+                    SearchFaviconSlot(
+                        host = host,
+                        painter = painter,
+                        animateIn = allowMotion,
+                        enterDelayMs = if (allowMotion) idx * SEARCH_FAVICON_BATCH_STAGGER_MS else 0,
+                    )
+                }
+                if (toAdd.isNotEmpty()) {
+                    displayedSlots = displayedSlots + toAdd
+                }
+            }
+
+            val uncachedHosts = missingHosts.filter { host -> cachedAdditions.none { it.first == host } }
+            if (uncachedHosts.isEmpty()) return@LaunchedEffect
+
+            coroutineScope {
+                uncachedHosts.forEach { host ->
+                    launch {
+                        val painter = loader.load(context, host, loadSizePx) ?: return@launch
+                        if (displayedSlots.size < MAX_SEARCH_FAVICON_COUNT &&
+                            displayedSlots.none { it.host == host }
+                        ) {
+                            displayedSlots = displayedSlots + SearchFaviconSlot(
+                                host = host,
+                                painter = painter,
+                                animateIn = allowMotion,
+                                enterDelayMs = 0,
+                            )
+                        }
+                    }
+                }
+            }
+            return@LaunchedEffect
+        }
+
+        val cachedNow = candidateHosts.mapNotNull { host ->
+            loader.peekCached(host)?.let { host to it }
+        }
+        val uncachedHosts = candidateHosts.filter { host -> cachedNow.none { it.first == host } }
+
+        fun commitFirstBatch(batch: List<Pair<String, Painter>>, triggeredAsynchronously: Boolean) {
+            val previousSlots = displayedSlots
+            val shouldAnimateSwap = if (previousSlots.isEmpty()) {
+                if (triggeredAsynchronously) allowMotion else effectiveStepAnimate
+            } else {
+                effectiveStepAnimate
+            }
+            val baseDelay = if (!shouldAnimateSwap) {
+                0
+            } else if (previousSlots.isEmpty()) {
+                40
+            } else {
+                55
+            }
+            displayedGroupId += 1
+            displayedSlots = batch.take(MAX_SEARCH_FAVICON_COUNT).mapIndexed { idx, (host, painter) ->
+                SearchFaviconSlot(
+                    host = host,
+                    painter = painter,
+                    animateIn = shouldAnimateSwap,
+                    enterDelayMs = if (shouldAnimateSwap) baseDelay + idx * SEARCH_FAVICON_BATCH_STAGGER_MS else 0,
+                )
+            }
+            if (shouldAnimateSwap) {
+                outgoingGroup = if (previousSlots.isEmpty()) {
+                    OutgoingFaviconGroup.Fallback
+                } else {
+                    OutgoingFaviconGroup.Icons(previousSlots.map { it.painter })
+                }
+                outgoingGeneration += 1
+            } else {
+                outgoingGroup = null
+            }
+        }
+
+        if (cachedNow.isNotEmpty()) {
+            commitFirstBatch(cachedNow, triggeredAsynchronously = false)
+            if (uncachedHosts.isEmpty()) return@LaunchedEffect
+            coroutineScope {
+                uncachedHosts.forEach { host ->
+                    launch {
+                        val painter = loader.load(context, host, loadSizePx) ?: return@launch
+                        if (displayedSlots.size < MAX_SEARCH_FAVICON_COUNT &&
+                            displayedSlots.none { it.host == host }
+                        ) {
+                            displayedSlots = displayedSlots + SearchFaviconSlot(
+                                host = host,
+                                painter = painter,
+                                animateIn = allowMotion,
+                                enterDelayMs = 0,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            var switchedToNewStep = false
+            coroutineScope {
+                uncachedHosts.forEach { host ->
+                    launch {
+                        val painter = loader.load(context, host, loadSizePx) ?: return@launch
+                        if (!switchedToNewStep) {
+                            switchedToNewStep = true
+                            commitFirstBatch(listOf(host to painter), triggeredAsynchronously = true)
+                        } else if (displayedSlots.size < MAX_SEARCH_FAVICON_COUNT &&
+                            displayedSlots.none { it.host == host }
+                        ) {
+                            displayedSlots = displayedSlots + SearchFaviconSlot(
+                                host = host,
+                                painter = painter,
+                                animateIn = allowMotion,
+                                enterDelayMs = 0,
+                            )
+                        }
+                    }
+                }
+            }
+            if (!switchedToNewStep && displayedSlots.isNotEmpty()) {
+                val leaving = displayedSlots.map { it.painter }
+                displayedSlots = emptyList()
+                if (effectiveStepAnimate) {
+                    outgoingGroup = OutgoingFaviconGroup.Icons(leaving)
+                    outgoingGeneration += 1
+                    fallbackEnterProgress.snapTo(0f)
+                    fallbackEnterProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = SEARCH_FAVICON_SINGLE_REVEAL_DURATION_MS,
+                            easing = LinearEasing,
+                        ),
+                    )
+                } else {
+                    outgoingGroup = null
+                    fallbackEnterProgress.snapTo(1f)
+                }
+            }
+        }
+    }
+
+    val fallbackSlotWidth = maxOf(minBadgeWidth, fallbackIconSize)
+    val targetWidth = remember(displayedSlots.size, iconSize, overlap, fallbackSlotWidth) {
+        if (displayedSlots.isEmpty()) {
+            fallbackSlotWidth
         } else {
             val step = (iconSize - overlap).coerceAtLeast(1.dp)
-            iconSize + step * (displayUrls.size - 1)
+            val stackWidth = iconSize + step * (displayedSlots.size - 1)
+            maxOf(minBadgeWidth, stackWidth)
         }
     }
     val animatedWidth by animateDpAsState(
         targetValue = targetWidth,
-        animationSpec = if (effectiveAnimate) {
+        animationSpec = if (allowMotion) {
             spring(
                 dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = 340f,
@@ -453,8 +751,7 @@ internal fun AnimatedSearchFaviconBadge(
         label = "search_favicon_badge_width",
     )
     val containerHeight = maxOf(iconSize, fallbackIconSize)
-    val progress = transitionProgress.value
-    val isTransitioning = outgoingUrls != null && progress < 1f
+    val exitP = exitProgress.value
 
     Box(
         modifier = modifier
@@ -462,60 +759,85 @@ internal fun AnimatedSearchFaviconBadge(
             .height(containerHeight),
         contentAlignment = Alignment.CenterStart,
     ) {
-        val leaving = outgoingUrls
-        if (leaving != null && progress < 0.48f) {
-            if (leaving.isEmpty()) {
-                val frame = searchFaviconRippleExit(progress, index = 0, count = 1)
-                if (frame.alpha > 0.001f) {
-                    Icon(
-                        imageVector = fallbackIcon,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(fallbackIconSize)
-                            .graphicsLayer {
-                                alpha = frame.alpha
-                                translationX = frame.translationXFraction * size.width
-                                translationY = frame.translationYFraction * size.height
-                                scaleX = frame.scale
-                                scaleY = frame.scale
-                            },
-                        tint = fallbackTint,
-                    )
-                }
-            } else {
-                StackedFavicons(
-                    urls = leaving,
-                    ringColor = ringColor,
-                    iconSize = iconSize,
-                    ringWidth = ringWidth,
-                    overlap = overlap,
-                    fallbackTint = fallbackTint,
-                    testTagPrefix = null,
-                    itemModifier = { index, count ->
-                        val frame = searchFaviconRippleExit(progress, index = index, count = count)
-                        Modifier.graphicsLayer {
-                            alpha = frame.alpha
-                            translationX = frame.translationXFraction * size.width
-                            translationY = frame.translationYFraction * size.height
-                            scaleX = frame.scale
-                            scaleY = frame.scale
+        val leaving = outgoingGroup
+        if (leaving != null && exitP < 0.999f) {
+            val rippleExitProgress = exitP * 0.48f
+            when (leaving) {
+                OutgoingFaviconGroup.Fallback -> {
+                    val frame = searchFaviconRippleExit(rippleExitProgress, index = 0, count = 1)
+                    if (frame.alpha > 0.001f) {
+                        Box(
+                            modifier = Modifier
+                                .width(fallbackSlotWidth)
+                                .height(containerHeight)
+                                .graphicsLayer {
+                                    alpha = frame.alpha
+                                    translationX = frame.translationXFraction * size.width
+                                    translationY = frame.translationYFraction * size.height
+                                    scaleX = frame.scale
+                                    scaleY = frame.scale
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (fallbackContent != null) {
+                                fallbackContent()
+                            } else {
+                                Icon(
+                                    imageVector = fallbackIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(fallbackIconSize),
+                                    tint = fallbackTint,
+                                )
+                            }
                         }
-                    },
-                )
+                    }
+                }
+                is OutgoingFaviconGroup.Icons -> {
+                    OverlappingFaviconLayout(
+                        iconSize = iconSize,
+                        overlap = overlap,
+                    ) {
+                        leaving.painters.forEachIndexed { index, painter ->
+                            val frame = searchFaviconRippleExit(
+                                progress = rippleExitProgress,
+                                index = index,
+                                count = leaving.painters.size,
+                            )
+                            CircularFaviconCircle(
+                                painter = painter,
+                                outerSize = iconSize,
+                                ringColor = ringColor,
+                                ringWidth = ringWidth,
+                                modifier = Modifier
+                                    .zIndex((leaving.painters.size - index).toFloat())
+                                    .graphicsLayer {
+                                        alpha = frame.alpha
+                                        translationX = frame.translationXFraction * size.width
+                                        translationY = frame.translationYFraction * size.height
+                                        scaleX = frame.scale
+                                        scaleY = frame.scale
+                                    },
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        if (currentUrls.isEmpty()) {
-            val frame = if (isTransitioning) {
-                searchFaviconRippleEnter(progress, index = 0, count = 1)
+        if (displayedSlots.isEmpty()) {
+            val frame = if (fallbackEnterProgress.value < 1f) {
+                searchFaviconLoadReveal(fallbackEnterProgress.value)
             } else {
                 null
             }
-            Icon(
-                imageVector = fallbackIcon,
-                contentDescription = null,
+            Box(
                 modifier = Modifier
-                    .size(fallbackIconSize)
+                    .width(fallbackSlotWidth)
+                    .height(containerHeight)
+                    .then(
+                        if (testTagPrefix != null) Modifier.testTag("${testTagPrefix}_fallback")
+                        else Modifier
+                    )
                     .then(
                         if (frame != null) {
                             Modifier.graphicsLayer {
@@ -529,32 +851,54 @@ internal fun AnimatedSearchFaviconBadge(
                             Modifier
                         }
                     ),
-                tint = fallbackTint,
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                if (fallbackContent != null) {
+                    fallbackContent()
+                } else {
+                    Icon(
+                        imageVector = fallbackIcon,
+                        contentDescription = null,
+                        modifier = Modifier.size(fallbackIconSize),
+                        tint = fallbackTint,
+                    )
+                }
+            }
         } else {
-            StackedFavicons(
-                urls = currentUrls,
-                ringColor = ringColor,
+            val groupId = displayedGroupId
+            OverlappingFaviconLayout(
                 iconSize = iconSize,
-                ringWidth = ringWidth,
                 overlap = overlap,
-                fallbackTint = fallbackTint,
-                itemModifier = { index, count ->
-                    if (isTransitioning) {
-                        val frame = searchFaviconRippleEnter(progress, index = index, count = count)
-                        Modifier.graphicsLayer {
-                            alpha = frame.alpha
-                            translationX = frame.translationXFraction * size.width
-                            translationY = frame.translationYFraction * size.height
-                            scaleX = frame.scale
-                            scaleY = frame.scale
-                        }
-                    } else {
-                        Modifier
-                    }
+                modifier = if (testTagPrefix != null) {
+                    Modifier.testTag("${testTagPrefix}_stack")
+                } else {
+                    Modifier
                 },
-            )
+            ) {
+                displayedSlots.forEachIndexed { index, slot ->
+                    key(groupId, slot.host) {
+                        RevealingCircularFavicon(
+                            painter = slot.painter,
+                            outerSize = iconSize,
+                            ringColor = ringColor,
+                            ringWidth = ringWidth,
+                            animateIn = slot.animateIn,
+                            enterDelayMs = slot.enterDelayMs,
+                            modifier = Modifier
+                                .zIndex((displayedSlots.size - index).toFloat())
+                                .then(
+                                    if (testTagPrefix != null) {
+                                        Modifier.testTag("${testTagPrefix}_item_$index")
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                        )
+                    }
+                }
+            }
         }
     }
 }
+
 

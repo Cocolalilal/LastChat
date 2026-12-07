@@ -26,6 +26,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -327,15 +328,68 @@ fun buildActivityItemsFromMultiple(state: ActivityState.CompletedMultiple): List
     return items
 }
 
-// Compact pills stay capsule-like (36dp tall). The tuck matches the bubble joint.
-private val LARGE_RADIUS = 20.dp
+// Compact pills stay optically round capsules (36dp tall -> exact 18dp semicircle endcaps).
+// The tuck matches the bubble joint.
+internal val PILL_HEIGHT = 36.dp
+internal val PILL_CAPSULE_RADIUS = PILL_HEIGHT / 2
+private val LARGE_RADIUS = PILL_CAPSULE_RADIUS
 private val SMALL_RADIUS = AppShapes.MessageBubbleJoint
-private val PILL_HEIGHT = 36.dp
-// Compact row padding. The open header uses the timeline's 12dp inset, so the
-// single-entry morph can slide the same icon and label between those two tops.
-private val ACTIVITY_HEADER_HORIZONTAL = 14.dp
-private val COMPACT_HEADER_VERTICAL = 8.dp
+// Compact row padding. Text trailing edge keeps 14dp breathing room; leading icons and
+// circular website favicons sit concentrically inside the 18dp capsule endcap so visible
+// padding matches on top, bottom, and start (and end for icon-only pills).
+internal val ACTIVITY_HEADER_HORIZONTAL = 14.dp
+internal val PILL_ICON_SIZE = 18.dp
+internal val PILL_ICON_INSET = (PILL_HEIGHT - PILL_ICON_SIZE) / 2
+internal val PILL_FAVICON_RING_WIDTH = 2.dp
+internal val PILL_FAVICON_VISIBLE_INSET = 8.dp
+internal val PILL_FAVICON_VISIBLE_SIZE = PILL_HEIGHT - PILL_FAVICON_VISIBLE_INSET * 2
+internal val PILL_FAVICON_OUTER_SIZE = PILL_FAVICON_VISIBLE_SIZE + PILL_FAVICON_RING_WIDTH * 2
+internal val PILL_FAVICON_OVERLAP = 8.dp
+internal val PILL_FAVICON_OUTER_INSET = (PILL_HEIGHT - PILL_FAVICON_OUTER_SIZE) / 2
 private val HEADER_CONTENT_GAP = 8.dp
+internal val PILL_FAVICON_CONTENT_GAP = (HEADER_CONTENT_GAP - PILL_FAVICON_RING_WIDTH).coerceAtLeast(4.dp)
+
+internal fun usesSearchFaviconPillSlot(
+    state: ActivityState,
+    showSearchSiteIcons: Boolean,
+): Boolean {
+    if (!showSearchSiteIcons) return false
+    return when (state) {
+        is ActivityState.ToolUse -> categorizeToolName(state.toolName) == ActivityType.SEARCH
+        is ActivityState.CompletedSingle -> state.type == ActivityType.SEARCH && state.searchUrls.isNotEmpty()
+        else -> false
+    }
+}
+
+internal fun compactPillContentPadding(
+    state: ActivityState,
+    showSearchSiteIcons: Boolean,
+): PaddingValues {
+    return when {
+        usesSearchFaviconPillSlot(state, showSearchSiteIcons) -> PaddingValues(
+            start = PILL_FAVICON_OUTER_INSET,
+            end = ACTIVITY_HEADER_HORIZONTAL,
+        )
+        state is ActivityState.Waiting || state is ActivityState.Replying -> PaddingValues(
+            horizontal = ACTIVITY_HEADER_HORIZONTAL,
+        )
+        else -> PaddingValues(
+            start = PILL_ICON_INSET,
+            end = ACTIVITY_HEADER_HORIZONTAL,
+        )
+    }
+}
+
+internal fun compactPillContentSpacing(
+    state: ActivityState,
+    showSearchSiteIcons: Boolean,
+): Dp {
+    return if (usesSearchFaviconPillSlot(state, showSearchSiteIcons)) {
+        PILL_FAVICON_CONTENT_GAP
+    } else {
+        HEADER_CONTENT_GAP
+    }
+}
 // One critically damped clock. Size, corners, color, and the crossfade all read it,
 // so a tap mid-flight reverses from the live value instead of restarting a second spring.
 // 320 is a small step up from 240: still no bounce, just a little quicker.
@@ -969,14 +1023,19 @@ private fun AnimatedSinglePill(
                                 }
                             }
                         } else {
+                            val pillContentPadding = compactPillContentPadding(
+                                state = targetState,
+                                showSearchSiteIcons = showSearchSiteIcons,
+                            )
+                            val pillContentSpacing = compactPillContentSpacing(
+                                state = targetState,
+                                showSearchSiteIcons = showSearchSiteIcons,
+                            )
                             Row(
                                 modifier = Modifier
                                     .height(PILL_HEIGHT)
-                                    .padding(
-                                        horizontal = ACTIVITY_HEADER_HORIZONTAL,
-                                        vertical = COMPACT_HEADER_VERTICAL,
-                                    ),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    .padding(pillContentPadding),
+                                horizontalArrangement = Arrangement.spacedBy(pillContentSpacing),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 when (targetState) {
@@ -1085,6 +1144,7 @@ private data class PillHeaderModel(
     val trailing: String?,
     val shimmer: Boolean,
     val faviconUrls: List<String> = emptyList(),
+    val usesSearchFaviconBadge: Boolean = false,
 )
 
 /**
@@ -1144,13 +1204,15 @@ private fun pillHeaderPair(
             } else {
                 ""
             }
+            val urls = if (showSearchSiteIcons) entry.searchFaviconUrls() else emptyList()
             PillHeaderModel(
                 icon = getTimelineIcon(entry),
                 iconTint = getTimelineIconTint(entry, getTimelineAccentColor(entry)),
                 title = getTimelineLabel(entry) + durationLabel,
                 trailing = null,
                 shimmer = false,
-                faviconUrls = if (showSearchSiteIcons) entry.searchFaviconUrls() else emptyList(),
+                faviconUrls = urls,
+                usesSearchFaviconBadge = urls.isNotEmpty(),
             )
         }
     }
@@ -1181,6 +1243,7 @@ private fun compactPillHeader(
             trailing = null,
             shimmer = true,
             faviconUrls = if (showSearchSiteIcons) state.searchUrls else emptyList(),
+            usesSearchFaviconBadge = usesSearchFaviconPillSlot(state, showSearchSiteIcons),
         )
         is ActivityState.Ocr -> PillHeaderModel(
             icon = Icons.Rounded.Image,
@@ -1205,6 +1268,7 @@ private fun compactPillHeader(
                 trailing = null,
                 shimmer = false,
                 faviconUrls = effectiveUrls,
+                usesSearchFaviconBadge = usesSearchFaviconPillSlot(state, showSearchSiteIcons),
             )
         }
         else -> null
@@ -1248,7 +1312,13 @@ private fun SingleEntryMorphHeader(
     modifier: Modifier = Modifier,
 ) {
     val t = progress.coerceIn(0f, 1f)
-    val top = dpLerp(COMPACT_HEADER_VERTICAL, TimelineLiveInsetVertical, t)
+    val closedStart = if (closed.usesSearchFaviconBadge) PILL_FAVICON_OUTER_INSET else PILL_ICON_INSET
+    val closedTop = if (closed.usesSearchFaviconBadge) PILL_FAVICON_OUTER_INSET else PILL_ICON_INSET
+    val closedGap = if (closed.usesSearchFaviconBadge) PILL_FAVICON_CONTENT_GAP else HEADER_CONTENT_GAP
+    val startPad = dpLerp(closedStart, TimelineLiveInsetHorizontal, t)
+    val endPad = dpLerp(ACTIVITY_HEADER_HORIZONTAL, TimelineLiveInsetHorizontal, t)
+    val top = dpLerp(closedTop, TimelineLiveInsetVertical, t)
+    val gap = dpLerp(closedGap, HEADER_CONTENT_GAP, t)
     val labelStyle = MaterialTheme.typography.labelMedium
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val shimmer = closed.shimmer || open.shimmer
@@ -1258,11 +1328,11 @@ private fun SingleEntryMorphHeader(
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
                 .offset(y = top)
-                .padding(horizontal = ACTIVITY_HEADER_HORIZONTAL),
+                .padding(start = startPad, end = endPad),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MorphHeaderIcon(closed = closed, open = open, progress = t, ringColor = ringColor)
-            Spacer(Modifier.width(HEADER_CONTENT_GAP))
+            Spacer(Modifier.width(gap))
             VerticalCrossfadeText(
                 closed = closed.title,
                 open = open.title,
@@ -1286,15 +1356,25 @@ private fun MorphHeaderIcon(
 ) {
     val closedHosts = remember(closed.faviconUrls) { faviconHostSignature(closed.faviconUrls) }
     val openHosts = remember(open.faviconUrls) { faviconHostSignature(open.faviconUrls) }
+    val morphFaviconSize = dpLerp(PILL_FAVICON_OUTER_SIZE, 20.dp, progress)
+    val morphFaviconOverlap = dpLerp(PILL_FAVICON_OVERLAP, 6.dp, progress)
+    val morphMinWidth = dpLerp(
+        if (closed.usesSearchFaviconBadge) PILL_FAVICON_OUTER_SIZE else PILL_ICON_SIZE,
+        PILL_ICON_SIZE,
+        progress,
+    )
     if (closedHosts.isNotEmpty() || openHosts.isNotEmpty()) {
         if (closedHosts == openHosts && closedHosts.isNotEmpty()) {
             StackedFavicons(
                 urls = open.faviconUrls,
                 ringColor = ringColor,
-                iconSize = 20.dp,
-                ringWidth = 1.5.dp,
-                overlap = 6.dp,
+                iconSize = morphFaviconSize,
+                ringWidth = PILL_FAVICON_RING_WIDTH,
+                overlap = morphFaviconOverlap,
+                fallbackIcon = open.icon,
+                fallbackIconSize = PILL_ICON_SIZE,
                 fallbackTint = graphicsLerp(closed.iconTint, open.iconTint, progress),
+                minBadgeWidth = morphMinWidth,
                 testTagPrefix = null,
             )
             return
@@ -1308,10 +1388,13 @@ private fun MorphHeaderIcon(
                 StackedFavicons(
                     urls = closed.faviconUrls,
                     ringColor = ringColor,
-                    iconSize = 20.dp,
-                    ringWidth = 1.5.dp,
-                    overlap = 6.dp,
+                    iconSize = morphFaviconSize,
+                    ringWidth = PILL_FAVICON_RING_WIDTH,
+                    overlap = morphFaviconOverlap,
+                    fallbackIcon = closed.icon,
+                    fallbackIconSize = PILL_ICON_SIZE,
                     fallbackTint = closed.iconTint,
+                    minBadgeWidth = morphMinWidth,
                     testTagPrefix = null,
                     modifier = Modifier.graphicsLayer {
                         alpha = fade.outgoingAlpha
@@ -1335,10 +1418,13 @@ private fun MorphHeaderIcon(
                 StackedFavicons(
                     urls = open.faviconUrls,
                     ringColor = ringColor,
-                    iconSize = 20.dp,
-                    ringWidth = 1.5.dp,
-                    overlap = 6.dp,
+                    iconSize = morphFaviconSize,
+                    ringWidth = PILL_FAVICON_RING_WIDTH,
+                    overlap = morphFaviconOverlap,
+                    fallbackIcon = open.icon,
+                    fallbackIconSize = PILL_ICON_SIZE,
                     fallbackTint = open.iconTint,
+                    minBadgeWidth = morphMinWidth,
                     testTagPrefix = null,
                     modifier = Modifier.graphicsLayer {
                         alpha = fade.incomingAlpha
@@ -1906,11 +1992,12 @@ private fun RowScope.ToolUseContent(
             urls = searchUrls,
             ringColor = ringColor,
             fallbackIcon = type.getIcon(),
-            fallbackIconSize = 18.dp,
+            fallbackIconSize = PILL_ICON_SIZE,
             fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
-            iconSize = 20.dp,
-            ringWidth = 1.5.dp,
-            overlap = 6.dp,
+            iconSize = PILL_FAVICON_OUTER_SIZE,
+            ringWidth = PILL_FAVICON_RING_WIDTH,
+            overlap = PILL_FAVICON_OVERLAP,
+            minBadgeWidth = PILL_FAVICON_OUTER_SIZE,
             animate = animateFavicons,
         )
         val cleanLabel = displayName.replace("\n", " ").replace("\r", " ")
@@ -1938,7 +2025,7 @@ private fun RowScope.ToolUseContent(
         Icon(
             imageVector = type.getIcon(),
             contentDescription = null,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(PILL_ICON_SIZE),
             tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
@@ -1966,16 +2053,19 @@ private fun RowScope.ExpandedActivityContent(
         StackedFavicons(
             urls = item.searchUrls,
             ringColor = ringColor,
-            iconSize = 20.dp,
-            ringWidth = 1.5.dp,
-            overlap = 6.dp,
+            iconSize = PILL_FAVICON_OUTER_SIZE,
+            ringWidth = PILL_FAVICON_RING_WIDTH,
+            overlap = PILL_FAVICON_OVERLAP,
+            fallbackIcon = item.type.getIcon(),
+            fallbackIconSize = PILL_ICON_SIZE,
             fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
+            minBadgeWidth = PILL_FAVICON_OUTER_SIZE,
         )
     } else {
         Icon(
             imageVector = item.type.getIcon(),
             contentDescription = null,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(PILL_ICON_SIZE),
             tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
@@ -2097,7 +2187,12 @@ private fun SinglePill(
     isLoading: Boolean = false,
     cornerSegment: Float = 1f,
     shade: Float = 0f,
-    content: @Composable () -> Unit
+    contentPadding: PaddingValues = PaddingValues(
+        start = PILL_ICON_INSET,
+        end = ACTIVITY_HEADER_HORIZONTAL,
+    ),
+    horizontalSpacing: Dp = HEADER_CONTENT_GAP,
+    content: @Composable RowScope.() -> Unit
 ) {
     val pillColor = MaterialTheme.colorScheme.surfaceContainerHigh
     val pillShape = getCornerRadii(position, connectsToBubbleBelow, cornerSegment)
@@ -2120,8 +2215,10 @@ private fun SinglePill(
     ) {
         Box {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .height(PILL_HEIGHT)
+                    .padding(contentPadding),
+                horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 content()
@@ -2169,7 +2266,7 @@ private fun ReasoningPill(
         Icon(
             imageVector = Icons.Rounded.Lightbulb,
             contentDescription = null,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(PILL_ICON_SIZE),
             tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
@@ -2206,31 +2303,39 @@ private fun ToolUsePill(
     searchUrls: List<String> = emptyList(),
 ) {
     val type = categorizeToolName(toolName)
+    val usesFaviconSlot = type == ActivityType.SEARCH
     
     SinglePill(
         onClick = onClick,
         position = position,
         connectsToBubbleBelow = connectsToBubbleBelow,
         testTag = type.toTestTag(),
-        isLoading = isLive
+        isLoading = isLive,
+        contentPadding = if (usesFaviconSlot) {
+            PaddingValues(start = PILL_FAVICON_OUTER_INSET, end = ACTIVITY_HEADER_HORIZONTAL)
+        } else {
+            PaddingValues(start = PILL_ICON_INSET, end = ACTIVITY_HEADER_HORIZONTAL)
+        },
+        horizontalSpacing = if (usesFaviconSlot) PILL_FAVICON_CONTENT_GAP else HEADER_CONTENT_GAP,
     ) {
-        if (type == ActivityType.SEARCH) {
+        if (usesFaviconSlot) {
             AnimatedSearchFaviconBadge(
                 urls = searchUrls,
                 ringColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 fallbackIcon = type.getIcon(),
-                fallbackIconSize = 18.dp,
+                fallbackIconSize = PILL_ICON_SIZE,
                 fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                iconSize = 20.dp,
-                ringWidth = 1.5.dp,
-                overlap = 6.dp,
+                iconSize = PILL_FAVICON_OUTER_SIZE,
+                ringWidth = PILL_FAVICON_RING_WIDTH,
+                overlap = PILL_FAVICON_OVERLAP,
+                minBadgeWidth = PILL_FAVICON_OUTER_SIZE,
                 animate = isLive,
             )
         } else {
             Icon(
                 imageVector = type.getIcon(),
                 contentDescription = null,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(PILL_ICON_SIZE),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -2257,26 +2362,36 @@ private fun ExpandedActivityPill(
     position: PillPosition,
     connectsToBubbleBelow: Boolean
 ) {
+    val usesFaviconSlot = item.type == ActivityType.SEARCH && item.searchUrls.isNotEmpty()
     SinglePill(
         onClick = onClick,
         position = position,
         connectsToBubbleBelow = connectsToBubbleBelow,
-        testTag = item.type.toTestTag()
+        testTag = item.type.toTestTag(),
+        contentPadding = if (usesFaviconSlot) {
+            PaddingValues(start = PILL_FAVICON_OUTER_INSET, end = ACTIVITY_HEADER_HORIZONTAL)
+        } else {
+            PaddingValues(start = PILL_ICON_INSET, end = ACTIVITY_HEADER_HORIZONTAL)
+        },
+        horizontalSpacing = if (usesFaviconSlot) PILL_FAVICON_CONTENT_GAP else HEADER_CONTENT_GAP,
     ) {
-        if (item.type == ActivityType.SEARCH && item.searchUrls.isNotEmpty()) {
+        if (usesFaviconSlot) {
             StackedFavicons(
                 urls = item.searchUrls,
                 ringColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                iconSize = 20.dp,
-                ringWidth = 1.5.dp,
-                overlap = 6.dp,
+                iconSize = PILL_FAVICON_OUTER_SIZE,
+                ringWidth = PILL_FAVICON_RING_WIDTH,
+                overlap = PILL_FAVICON_OVERLAP,
+                fallbackIcon = item.type.getIcon(),
+                fallbackIconSize = PILL_ICON_SIZE,
                 fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                minBadgeWidth = PILL_FAVICON_OUTER_SIZE,
             )
         } else {
             Icon(
                 imageVector = item.type.getIcon(),
                 contentDescription = null,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(PILL_ICON_SIZE),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -2345,6 +2460,21 @@ private fun CompactActivityPill(
     cornerSegment: Float = 1f,
     shade: Float = 0f,
 ) {
+    val usesFaviconSlot = item.type == ActivityType.SEARCH && item.searchUrls.isNotEmpty()
+    // Show duration for reasoning only (no counts for tools)
+    val text = when (item.type) {
+        ActivityType.REASONING -> {
+            item.durationMs?.let { formatDuration(it) }
+        }
+        ActivityType.OCR -> null
+        ActivityType.MEMORY_RECALL -> null
+        else -> null
+    }
+    val contentPadding = when {
+        usesFaviconSlot -> PaddingValues(horizontal = PILL_FAVICON_OUTER_INSET)
+        text != null -> PaddingValues(start = PILL_ICON_INSET, end = ACTIVITY_HEADER_HORIZONTAL)
+        else -> PaddingValues(horizontal = PILL_ICON_INSET)
+    }
     SinglePill(
         onClick = onClick,
         position = position,
@@ -2353,33 +2483,28 @@ private fun CompactActivityPill(
         testTag = item.type.toTestTag(),
         cornerSegment = cornerSegment,
         shade = shade,
+        contentPadding = contentPadding,
+        horizontalSpacing = if (usesFaviconSlot) PILL_FAVICON_CONTENT_GAP else HEADER_CONTENT_GAP,
     ) {
-        if (item.type == ActivityType.SEARCH && item.searchUrls.isNotEmpty()) {
+        if (usesFaviconSlot) {
             StackedFavicons(
                 urls = item.searchUrls,
                 ringColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                iconSize = 20.dp,
-                ringWidth = 1.5.dp,
-                overlap = 6.dp,
+                iconSize = PILL_FAVICON_OUTER_SIZE,
+                ringWidth = PILL_FAVICON_RING_WIDTH,
+                overlap = PILL_FAVICON_OVERLAP,
+                fallbackIcon = item.type.getIcon(),
+                fallbackIconSize = PILL_ICON_SIZE,
                 fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                minBadgeWidth = PILL_FAVICON_OUTER_SIZE,
             )
         } else {
             Icon(
                 imageVector = item.type.getIcon(),
                 contentDescription = null,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(PILL_ICON_SIZE),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        }
-        
-        // Show duration for reasoning only (no counts for tools)
-        val text = when (item.type) {
-            ActivityType.REASONING -> {
-                item.durationMs?.let { formatDuration(it) }
-            }
-            ActivityType.OCR -> null
-            ActivityType.MEMORY_RECALL -> null
-            else -> null
         }
         
         if (text != null) {

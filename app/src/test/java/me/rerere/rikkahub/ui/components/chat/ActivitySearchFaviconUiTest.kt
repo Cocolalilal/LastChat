@@ -1,15 +1,22 @@
 package me.rerere.rikkahub.ui.components.chat
 
 import android.app.Application
+import android.content.Context
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -19,7 +26,11 @@ import me.rerere.rikkahub.data.datastore.QuickSettingsCache
 import me.rerere.rikkahub.data.datastore.SecretKeyManager
 import me.rerere.rikkahub.data.datastore.SecureStore
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.ui.components.ui.LocalSearchFaviconLoader
+import me.rerere.rikkahub.ui.components.ui.SearchFaviconLoader
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -39,6 +50,23 @@ class ActivitySearchFaviconUiTest {
     val compose = createComposeRule()
 
     private lateinit var appScope: AppScope
+
+    private class ImmediateFaviconLoader : SearchFaviconLoader {
+        private val palette = listOf(Color.Red, Color.Blue, Color.Green, Color.Magenta, Color.Cyan)
+        override fun peekCached(host: String): Painter =
+            ColorPainter(palette[(host.hashCode() and Int.MAX_VALUE) % palette.size])
+
+        override suspend fun load(context: Context, host: String, sizePx: Int): Painter =
+            peekCached(host)
+    }
+
+    private class DeferredFaviconLoader(
+        private val deferreds: Map<String, CompletableDeferred<Painter?>>,
+    ) : SearchFaviconLoader {
+        override fun peekCached(host: String): Painter? = null
+        override suspend fun load(context: Context, host: String, sizePx: Int): Painter? =
+            deferreds[host]?.await()
+    }
 
     @Before
     fun setUp() {
@@ -103,6 +131,7 @@ class ActivitySearchFaviconUiTest {
 
     @Test
     fun liveSearchPillTransitionsAcrossStepsAndKeeps36dpHeight() {
+        val loader = ImmediateFaviconLoader()
         var pillState by mutableStateOf<ActivityState>(
             ActivityState.ToolUse(
                 toolName = "search_web",
@@ -113,16 +142,19 @@ class ActivitySearchFaviconUiTest {
 
         compose.setContent {
             MaterialTheme {
-                ActivityPillRow(
-                    state = pillState,
-                    onClick = {},
-                    maxBubbleWidth = 320.dp,
-                )
+                CompositionLocalProvider(LocalSearchFaviconLoader provides loader) {
+                    ActivityPillRow(
+                        state = pillState,
+                        onClick = {},
+                        maxBubbleWidth = 320.dp,
+                    )
+                }
             }
         }
 
         compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
         compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("search_favicon_fallback", useUnmergedTree = true).assertIsDisplayed()
 
         // Step 1 results arrive -> 3 overlapping favicons appear
         pillState = ActivityState.ToolUse(
@@ -155,7 +187,8 @@ class ActivitySearchFaviconUiTest {
     }
 
     @Test
-    fun completedSingleAndMultipleSearchPillsRenderStackedFaviconsAt36dp() {
+    fun completedSingleAndMultipleSearchPillsRenderStackedFaviconsWithConsistentOpticalPadding() {
+        val loader = ImmediateFaviconLoader()
         var pillState by mutableStateOf<ActivityState>(
             ActivityState.CompletedSingle(
                 type = ActivityType.SEARCH,
@@ -168,11 +201,13 @@ class ActivitySearchFaviconUiTest {
 
         compose.setContent {
             MaterialTheme {
-                ActivityPillRow(
-                    state = pillState,
-                    onClick = {},
-                    maxBubbleWidth = 320.dp,
-                )
+                CompositionLocalProvider(LocalSearchFaviconLoader provides loader) {
+                    ActivityPillRow(
+                        state = pillState,
+                        onClick = {},
+                        maxBubbleWidth = 320.dp,
+                    )
+                }
             }
         }
 
@@ -182,6 +217,17 @@ class ActivitySearchFaviconUiTest {
         compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertIsDisplayed()
 
+        // Expanded single search pill: leftmost circle has equal inset on left, top, and bottom
+        val singlePillBounds = compose.onNodeWithTag("activity_pill_search").getUnclippedBoundsInRoot()
+        val singleFirstIconBounds = compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val singleLeft = (singleFirstIconBounds.left - singlePillBounds.left).value
+        val singleTop = (singleFirstIconBounds.top - singlePillBounds.top).value
+        val singleBottom = (singlePillBounds.bottom - singleFirstIconBounds.bottom).value
+        assertEquals(PILL_FAVICON_OUTER_INSET.value, singleLeft, 0.75f)
+        assertEquals(singleLeft, singleTop, 0.75f)
+        assertEquals(singleTop, singleBottom, 0.75f)
+
+        // Compact icon-only search pill: consistent inset on ALL 4 sides (left, top, bottom, right)
         pillState = ActivityState.CompletedMultiple(
             reasoningDurationMs = 1500L,
             activityTypes = listOf(ActivityType.SEARCH),
@@ -194,15 +240,128 @@ class ActivitySearchFaviconUiTest {
         compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertIsDisplayed()
+
+        val compactPillBounds = compose.onNodeWithTag("activity_pill_search").getUnclippedBoundsInRoot()
+        val compactFirstBounds = compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val compactLastBounds = compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val compactLeft = (compactFirstBounds.left - compactPillBounds.left).value
+        val compactRight = (compactPillBounds.right - compactLastBounds.right).value
+        val compactTop = (compactFirstBounds.top - compactPillBounds.top).value
+        val compactBottom = (compactPillBounds.bottom - compactFirstBounds.bottom).value
+        assertEquals(PILL_FAVICON_OUTER_INSET.value, compactLeft, 0.75f)
+        assertEquals(compactLeft, compactRight, 0.75f)
+        assertEquals(compactLeft, compactTop, 0.75f)
+        assertEquals(compactTop, compactBottom, 0.75f)
+    }
+
+    @Test
+    fun searchFaviconsAppearProgressivelyOneByOneAsEachLoads() {
+        val d1 = CompletableDeferred<Painter?>()
+        val d2 = CompletableDeferred<Painter?>()
+        val d3 = CompletableDeferred<Painter?>()
+        val loader = DeferredFaviconLoader(
+            mapOf(
+                "pcgamer.com" to d1,
+                "theverge.com" to d2,
+                "ign.com" to d3,
+            )
+        )
+
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalSearchFaviconLoader provides loader) {
+                    ActivityPillRow(
+                        state = ActivityState.ToolUse(
+                            toolName = "search_web",
+                            displayName = "Searching web",
+                            searchUrls = step1Urls,
+                        ),
+                        onClick = {},
+                        maxBubbleWidth = 320.dp,
+                    )
+                }
+            }
+        }
+
+        // Before any icon finishes loading: fallback globe is shown, no empty placeholder circles
+        compose.onNodeWithTag("search_favicon_fallback", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).assertDoesNotExist()
+
+        // First icon finishes loading (out-of-order: theverge.com)
+        d2.complete(ColorPainter(Color.Blue))
+        compose.waitForIdle()
+        compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertDoesNotExist()
+        val widthAfterOne = compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).getUnclippedBoundsInRoot().let {
+            (it.right - it.left).value
+        }
+
+        // Second icon finishes loading (pcgamer.com)
+        d1.complete(ColorPainter(Color.Red))
+        compose.waitForIdle()
+        compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertDoesNotExist()
+        val widthAfterTwo = compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).getUnclippedBoundsInRoot().let {
+            (it.right - it.left).value
+        }
+        assertTrue(widthAfterTwo > widthAfterOne)
+
+        // Third icon finishes loading (ign.com)
+        d3.complete(ColorPainter(Color.Green))
+        compose.waitForIdle()
+        compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertIsDisplayed()
+        val widthAfterThree = compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).getUnclippedBoundsInRoot().let {
+            (it.right - it.left).value
+        }
+        assertTrue(widthAfterThree > widthAfterTwo)
+    }
+
+    @Test
+    fun searchPillKeepsFallbackGlobeWhenAllFaviconsFailToLoad() {
+        val loader = DeferredFaviconLoader(
+            mapOf(
+                "pcgamer.com" to CompletableDeferred<Painter?>(null),
+                "theverge.com" to CompletableDeferred<Painter?>(null),
+                "ign.com" to CompletableDeferred<Painter?>(null),
+            )
+        )
+
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalSearchFaviconLoader provides loader) {
+                    ActivityPillRow(
+                        state = ActivityState.CompletedSingle(
+                            type = ActivityType.SEARCH,
+                            toolName = "search_web",
+                            displayName = "Searching web",
+                            searchUrls = step1Urls,
+                        ),
+                        onClick = {},
+                        maxBubbleWidth = 320.dp,
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("search_favicon_fallback", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test
     fun timelinePanelSingleAndAccordionSearchTitlesRenderStackedFavicons() {
+        val loader = ImmediateFaviconLoader()
         var entries by mutableStateOf<List<TimelineEntry>>(listOf(searchEntry("single-search")))
 
         compose.setContent {
             MaterialTheme {
-                androidx.compose.runtime.CompositionLocalProvider(
+                CompositionLocalProvider(
+                    LocalSearchFaviconLoader provides loader,
                     me.rerere.rikkahub.ui.context.LocalToaster provides androidx.compose.runtime.remember {
                         me.rerere.rikkahub.ui.components.ui.AppToasterState()
                     }
@@ -237,6 +396,7 @@ class ActivitySearchFaviconUiTest {
 
     @Test
     fun classicModeHidesStackedFaviconsInPillAndTimeline() {
+        val loader = ImmediateFaviconLoader()
         var pillState by mutableStateOf<ActivityState>(
             ActivityState.ToolUse(
                 toolName = "search_web",
@@ -248,7 +408,8 @@ class ActivitySearchFaviconUiTest {
 
         compose.setContent {
             MaterialTheme {
-                androidx.compose.runtime.CompositionLocalProvider(
+                CompositionLocalProvider(
+                    LocalSearchFaviconLoader provides loader,
                     me.rerere.rikkahub.ui.context.LocalToaster provides androidx.compose.runtime.remember {
                         me.rerere.rikkahub.ui.components.ui.AppToasterState()
                     }

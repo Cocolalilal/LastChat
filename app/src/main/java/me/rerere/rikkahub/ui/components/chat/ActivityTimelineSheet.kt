@@ -1088,7 +1088,26 @@ private fun TimelineAccordionEntry(
                         iconSize = 24.dp,
                         ringWidth = 1.5.dp,
                         overlap = 7.dp,
+                        fallbackIcon = getTimelineIcon(entry),
+                        fallbackIconSize = 30.dp,
                         fallbackTint = headerIconTint,
+                        minBadgeWidth = 24.dp,
+                        fallbackContent = {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(headerIconTint.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = getTimelineIcon(entry),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = headerIconTint,
+                                )
+                            }
+                        },
                     )
                 } else {
                     Box(
