@@ -103,6 +103,7 @@ import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.markdownBubbleRunCount
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
+import me.rerere.rikkahub.ui.components.ui.distinctFaviconUrls
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
@@ -382,6 +383,10 @@ internal fun MessageTurnGroup.activityStateSignature(
                     .mix(sampledStringHash(annotation.fileName))
                     .mix(annotation.pageNumbers.size)
 
+                is UIMessageAnnotation.UrlCitation -> hash
+                    .mix(annotation::class.hashCode())
+                    .mix(sampledStringHash(annotation.url))
+
                 else -> hash.mix(annotation::class.hashCode())
             }
         }
@@ -416,10 +421,24 @@ internal fun MessageTurnGroup.activityStateSignature(
                     .mix(sampledStringHash(part.arguments))
                     .mix(part.approvalState.hashCode())
 
-                is UIMessagePart.ToolResult -> hash
-                    .mix(4)
-                    .mix(sampledStringHash(part.toolCallId))
-                    .mix(sampledStringHash(part.toolName))
+                is UIMessagePart.ToolResult -> {
+                    var resultHash = hash
+                        .mix(4)
+                        .mix(sampledStringHash(part.toolCallId))
+                        .mix(sampledStringHash(part.toolName))
+                    if (isWebSearchToolName(part.toolName)) {
+                        val urls = extractSearchUrlsFromJson(
+                            toolName = part.toolName,
+                            argumentsJson = part.arguments,
+                            resultJson = part.content,
+                        )
+                        resultHash = resultHash.mix(urls.size)
+                        urls.forEach { url ->
+                            resultHash = resultHash.mix(sampledStringHash(url))
+                        }
+                    }
+                    resultHash
+                }
 
                 else -> hash.mix(part::class.hashCode())
             }
@@ -930,6 +949,73 @@ private fun getToolDisplayName(toolName: String, arguments: String = ""): String
     }
 }
 
+private fun extractSearchUrlsFromMatch(match: ToolCallMatch): List<String> {
+    val resolvedToolName = resolveActivityToolName(match.call.toolName, match.call.arguments)
+    return extractSearchUrlsFromJson(
+        toolName = resolvedToolName,
+        argumentsJson = match.result?.arguments,
+        resultJson = match.result?.content,
+        argumentsText = match.call.arguments,
+    )
+}
+
+private fun extractTurnSearchUrls(
+    toolCallMatches: List<ToolCallMatch>,
+    annotations: List<UIMessageAnnotation>,
+): List<String> {
+    val candidates = mutableListOf<String>()
+    for (i in toolCallMatches.indices.reversed()) {
+        val match = toolCallMatches[i]
+        val resolvedName = resolveActivityToolName(match.call.toolName, match.call.arguments)
+        if (isWebSearchToolName(resolvedName)) {
+            candidates.addAll(extractSearchUrlsFromMatch(match))
+        }
+    }
+    annotations.filterIsInstance<UIMessageAnnotation.UrlCitation>().forEach { citation ->
+        citation.url.takeIf { it.isNotBlank() }?.let(candidates::add)
+    }
+    return distinctFaviconUrls(candidates)
+}
+
+private fun extractLiveSearchUrls(
+    parts: List<UIMessagePart>,
+    toolCallMatches: List<ToolCallMatch>,
+): List<String> {
+    // 1. Prefer URLs from currently in-progress search/scrape calls (e.g. scrape_web arguments).
+    val activeCandidates = mutableListOf<String>()
+    toolCallMatches.forEach { match ->
+        if (match.result == null) {
+            val resolvedName = resolveActivityToolName(match.call.toolName, match.call.arguments)
+            if (isWebSearchToolName(resolvedName)) {
+                activeCandidates.addAll(extractSearchUrlsFromMatch(match))
+            }
+        }
+    }
+    val activeUrls = distinctFaviconUrls(activeCandidates)
+    if (activeUrls.isNotEmpty()) return activeUrls
+
+    // 2. If this search step immediately follows another search/scrape without an intervening
+    //    reasoning or non-search tool step, hold the latest visited sites until new results arrive.
+    val lastNonSearchBoundary = parts.indexOfLast { part ->
+        when (part) {
+            is UIMessagePart.Reasoning -> true
+            is UIMessagePart.ToolCall -> !isWebSearchToolName(resolveActivityToolName(part.toolName, part.arguments))
+            is UIMessagePart.ToolResult -> !isWebSearchToolName(part.toolName)
+            else -> false
+        }
+    }
+    val trailingParts = if (lastNonSearchBoundary >= 0) parts.drop(lastNonSearchBoundary + 1) else parts
+    val trailingMatches = matchToolCallsToResults(trailingParts)
+    for (i in trailingMatches.indices.reversed()) {
+        val match = trailingMatches[i]
+        if (match.result != null) {
+            val urls = extractSearchUrlsFromMatch(match)
+            if (urls.isNotEmpty()) return urls
+        }
+    }
+    return emptyList()
+}
+
 /**
  * Determine the current activity state from message parts.
  */
@@ -967,6 +1053,11 @@ internal fun deriveActivityState(
         val hasReasoning = totalReasoningMs > 0 || reasoningParts.isNotEmpty()
         val hasTools = toolCategories.isNotEmpty()
         val hasOcr = ocrAnnotations.isNotEmpty()
+        val completedSearchUrls = if (ActivityType.SEARCH in toolCategories) {
+            extractTurnSearchUrls(toolCallMatches, annotations)
+        } else {
+            emptyList()
+        }
         
         // Count distinct activity categories (not individual tools)
         val activityCount = (if (hasReasoning) 1 else 0) + (if (hasOcr) 1 else 0) + toolCategories.size
@@ -988,7 +1079,8 @@ internal fun deriveActivityState(
                     resolveActivityToolName(toolCalls.first().toolName, toolCalls.first().arguments),
                     toolCalls.first().arguments
                 ),
-                count = toolCalls.size  // Pass total count of tool calls
+                count = toolCalls.size,  // Pass total count of tool calls
+                searchUrls = completedSearchUrls,
             )
             else -> ActivityState.CompletedMultiple(
                 reasoningDurationMs = if (hasReasoning) totalReasoningMs else null,
@@ -997,7 +1089,8 @@ internal fun deriveActivityState(
                         add(ActivityType.OCR)
                     }
                     addAll(toolCategories)
-                }
+                },
+                searchUrls = completedSearchUrls,
             )
         }
     }
@@ -1016,10 +1109,16 @@ internal fun deriveActivityState(
     val activeTool = toolCallMatches.lastOrNull { it.result == null }?.call
     if (activeTool != null) {
         val resolvedToolName = resolveActivityToolName(activeTool.toolName, activeTool.arguments)
+        val liveSearchUrls = if (isWebSearchToolName(resolvedToolName)) {
+            extractLiveSearchUrls(parts, toolCallMatches)
+        } else {
+            emptyList()
+        }
         return ActivityState.ToolUse(
             toolName = resolvedToolName,
             displayName = getToolDisplayName(resolvedToolName, activeTool.arguments),
-            startTimeMs = System.currentTimeMillis()
+            startTimeMs = System.currentTimeMillis(),
+            searchUrls = liveSearchUrls,
         )
     }
     
@@ -1027,6 +1126,29 @@ internal fun deriveActivityState(
     if (hasRecentText) {
         // Text is being generated after all tools completed - show "Replying" state
         return ActivityState.Replying
+    }
+
+    // Keep the search pill visible with the newly returned website favicons while the model
+    // digests the search results before emitting reasoning, another search, or its reply.
+    val lastSignificantPart = parts.lastOrNull { part ->
+        part !is UIMessagePart.Text || part.text.isNotBlank()
+    }
+    if (lastSignificantPart is UIMessagePart.ToolResult && isWebSearchToolName(lastSignificantPart.toolName)) {
+        val lastSearchMatch = toolCallMatches.lastOrNull { match ->
+            match.result != null && isWebSearchToolName(resolveActivityToolName(match.call.toolName, match.call.arguments))
+        }
+        if (lastSearchMatch != null) {
+            val urls = extractSearchUrlsFromMatch(lastSearchMatch)
+            if (urls.isNotEmpty()) {
+                val resolvedToolName = resolveActivityToolName(lastSearchMatch.call.toolName, lastSearchMatch.call.arguments)
+                return ActivityState.ToolUse(
+                    toolName = resolvedToolName,
+                    displayName = getToolDisplayName(resolvedToolName, lastSearchMatch.call.arguments),
+                    startTimeMs = System.currentTimeMillis(),
+                    searchUrls = urls,
+                )
+            }
+        }
     }
 
     if (ocrAnnotations.isNotEmpty()) {

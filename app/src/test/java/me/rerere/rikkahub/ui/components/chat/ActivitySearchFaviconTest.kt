@@ -1,0 +1,333 @@
+package me.rerere.rikkahub.ui.components.chat
+
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.MessageNode
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.ui.components.ui.distinctFaviconUrls
+import me.rerere.rikkahub.ui.components.ui.faviconHostSignature
+import me.rerere.rikkahub.ui.components.ui.searchFaviconRippleEnter
+import me.rerere.rikkahub.ui.components.ui.searchFaviconRippleExit
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
+import kotlin.uuid.Uuid
+
+class ActivitySearchFaviconTest {
+
+    private fun searchResultJson(vararg urls: String) = buildJsonObject {
+        put("items", buildJsonArray {
+            urls.forEachIndexed { idx, url ->
+                add(buildJsonObject {
+                    put("title", "Result ${idx + 1}")
+                    put("url", url)
+                    put("text", "Snippet ${idx + 1}")
+                })
+            }
+        })
+    }
+
+    @Test
+    fun distinctFaviconUrls_deduplicatesWwwAndCapsAtThree() {
+        val urls = distinctFaviconUrls(
+            listOf(
+                "not-a-url",
+                "https://www.pcgamer.com/article-1",
+                "https://pcgamer.com/article-2",
+                "https://theverge.com/news/1",
+                "https://www.theverge.com/news/2",
+                "https://arstechnica.com/tech/1",
+                "https://tomshardware.com/reviews/1",
+            )
+        )
+
+        assertEquals(
+            listOf(
+                "https://www.pcgamer.com/article-1",
+                "https://theverge.com/news/1",
+                "https://arstechnica.com/tech/1",
+            ),
+            urls,
+        )
+        assertEquals(
+            listOf("pcgamer.com", "theverge.com", "arstechnica.com"),
+            faviconHostSignature(urls),
+        )
+    }
+
+    @Test
+    fun extractSearchUrlsFromJson_supportsSearchItemsAndScrapeArgs() {
+        val searchEntry = TimelineEntry.ToolCall(
+            id = "search-1",
+            toolName = "search_web",
+            displayName = "Searching web",
+            argumentsText = """{"query":"gpu"}""",
+            resultText = null,
+            argumentsJson = buildJsonObject { put("query", "gpu") },
+            resultJson = searchResultJson(
+                "https://pcgamer.com/a",
+                "https://www.pcgamer.com/b",
+                "https://theverge.com/c",
+                "https://ign.com/d",
+                "https://polygon.com/e",
+            ),
+        )
+        assertEquals(
+            listOf("https://pcgamer.com/a", "https://theverge.com/c", "https://ign.com/d"),
+            searchEntry.searchFaviconUrls(),
+        )
+
+        val scrapeEntry = TimelineEntry.ToolCall(
+            id = "scrape-1",
+            toolName = "scrape_web",
+            displayName = "Reading page",
+            argumentsText = """{"url":"https://developer.android.com/compose"}""",
+            resultText = null,
+            argumentsJson = null,
+            resultJson = null,
+            isLoading = true,
+        )
+        assertEquals(
+            listOf("https://developer.android.com/compose"),
+            scrapeEntry.searchFaviconUrls(),
+        )
+    }
+
+    @Test
+    fun deriveActivityState_transitionsUrlsAcrossMultiStepLiveSearchAndCompletion() {
+        val call1 = UIMessagePart.ToolCall(
+            toolCallId = "s1",
+            toolName = "search_web",
+            arguments = """{"query":"step 1"}""",
+        )
+        val result1 = UIMessagePart.ToolResult(
+            toolCallId = "s1",
+            toolName = "search_web",
+            arguments = buildJsonObject { put("query", "step 1") },
+            content = searchResultJson(
+                "https://pcgamer.com/1",
+                "https://theverge.com/1",
+                "https://ign.com/1",
+                "https://kotaku.com/1",
+            ),
+        )
+        val call2 = UIMessagePart.ToolCall(
+            toolCallId = "s2",
+            toolName = "search_web",
+            arguments = """{"query":"step 2"}""",
+        )
+        val result2 = UIMessagePart.ToolResult(
+            toolCallId = "s2",
+            toolName = "search_web",
+            arguments = buildJsonObject { put("query", "step 2") },
+            content = searchResultJson(
+                "https://anandtech.com/2",
+                "https://techpowerup.com/2",
+                "https://notebookcheck.net/2",
+            ),
+        )
+        val scrapeCall = UIMessagePart.ToolCall(
+            toolCallId = "sc1",
+            toolName = "scrape_web",
+            arguments = """{"url":"https://techpowerup.com/review"}""",
+        )
+
+        // Step 1a: initial search_web in flight -> no URLs yet
+        val state1a = deriveActivityState(parts = listOf(call1), loading = true) as ActivityState.ToolUse
+        assertEquals("search_web", state1a.toolName)
+        assertTrue(state1a.searchUrls.isEmpty())
+
+        // Step 1b: search_web #1 finishes, model digesting results -> keeps Search pill with step 1 URLs
+        val state1b = deriveActivityState(parts = listOf(call1, result1), loading = true) as ActivityState.ToolUse
+        assertEquals(
+            listOf("https://pcgamer.com/1", "https://theverge.com/1", "https://ign.com/1"),
+            state1b.searchUrls,
+        )
+
+        // Step 2a: consecutive search_web #2 starts -> holds step 1 URLs smoothly until step 2 returns
+        val state2a = deriveActivityState(parts = listOf(call1, result1, call2), loading = true) as ActivityState.ToolUse
+        assertEquals(
+            listOf("https://pcgamer.com/1", "https://theverge.com/1", "https://ign.com/1"),
+            state2a.searchUrls,
+        )
+
+        // Step 2b: search_web #2 completes -> transitions to step 2 URLs
+        val state2b = deriveActivityState(parts = listOf(call1, result1, call2, result2), loading = true) as ActivityState.ToolUse
+        assertEquals(
+            listOf("https://anandtech.com/2", "https://techpowerup.com/2", "https://notebookcheck.net/2"),
+            state2b.searchUrls,
+        )
+
+        // Step 3: active scrape_web immediately exposes URL from arguments
+        val state3 = deriveActivityState(
+            parts = listOf(call1, result1, call2, result2, scrapeCall),
+            loading = true,
+        ) as ActivityState.ToolUse
+        assertEquals("scrape_web", state3.toolName)
+        assertEquals(listOf("https://techpowerup.com/review"), state3.searchUrls)
+
+        // Completed single category (SEARCH): latest-first backfill up to 3 distinct hosts
+        val completedSingle = deriveActivityState(
+            parts = listOf(call1, result1, call2, result2),
+            loading = false,
+        ) as ActivityState.CompletedSingle
+        assertEquals(ActivityType.SEARCH, completedSingle.type)
+        assertEquals(
+            listOf("https://anandtech.com/2", "https://techpowerup.com/2", "https://notebookcheck.net/2"),
+            completedSingle.searchUrls,
+        )
+
+        // Completed multiple categories (Reasoning + Search): propagates searchUrls to SEARCH ActivityItem
+        val now = Clock.System.now()
+        val completedMultiple = deriveActivityState(
+            parts = listOf(
+                UIMessagePart.Reasoning(
+                    reasoning = "Thinking",
+                    createdAt = now - 2.seconds,
+                    finishedAt = now,
+                ),
+                call1,
+                result1,
+            ),
+            loading = false,
+        ) as ActivityState.CompletedMultiple
+        assertEquals(
+            listOf("https://pcgamer.com/1", "https://theverge.com/1", "https://ign.com/1"),
+            completedMultiple.searchUrls,
+        )
+        val items = buildActivityItemsFromMultiple(completedMultiple)
+        assertTrue(items.first { it.type == ActivityType.REASONING }.searchUrls.isEmpty())
+        assertEquals(
+            listOf("https://pcgamer.com/1", "https://theverge.com/1", "https://ign.com/1"),
+            items.first { it.type == ActivityType.SEARCH }.searchUrls,
+        )
+    }
+
+    @Test
+    fun deriveActivityState_doesNotCarryStaleSearchUrlsAcrossInterveningReasoning() {
+        val now = Clock.System.now()
+        val state = deriveActivityState(
+            parts = listOf(
+                UIMessagePart.ToolCall("s1", "search_web", """{"query":"old"}"""),
+                UIMessagePart.ToolResult(
+                    toolCallId = "s1",
+                    toolName = "search_web",
+                    arguments = buildJsonObject { put("query", "old") },
+                    content = searchResultJson("https://pcgamer.com/old"),
+                ),
+                UIMessagePart.Reasoning(
+                    reasoning = "Analyzing old results",
+                    createdAt = now - 2.seconds,
+                    finishedAt = now,
+                ),
+                UIMessagePart.ToolCall("s2", "search_web", """{"query":"new"}"""),
+            ),
+            loading = true,
+        ) as ActivityState.ToolUse
+
+        assertTrue(state.searchUrls.isEmpty())
+    }
+
+    @Test
+    fun activityStateSignature_changesWhenSearchToolResultUrlsChange() {
+        val nodeId = Uuid.random()
+        val messageId = Uuid.random()
+        val call = UIMessagePart.ToolCall("s1", "search_web", """{"query":"q"}""")
+        val groupA = MessageTurnGroup(
+            nodes = listOf(
+                MessageNode(
+                    id = nodeId,
+                    messages = listOf(
+                        UIMessage(
+                            id = messageId,
+                            role = MessageRole.ASSISTANT,
+                            parts = listOf(
+                                call,
+                                UIMessagePart.ToolResult(
+                                    toolCallId = "s1",
+                                    toolName = "search_web",
+                                    arguments = buildJsonObject { put("query", "q") },
+                                    content = searchResultJson("https://pcgamer.com/1"),
+                                ),
+                            ),
+                        )
+                    ),
+                )
+            ),
+            role = MessageRole.ASSISTANT,
+        )
+        val groupB = MessageTurnGroup(
+            nodes = listOf(
+                MessageNode(
+                    id = nodeId,
+                    messages = listOf(
+                        UIMessage(
+                            id = messageId,
+                            role = MessageRole.ASSISTANT,
+                            parts = listOf(
+                                call,
+                                UIMessagePart.ToolResult(
+                                    toolCallId = "s1",
+                                    toolName = "search_web",
+                                    arguments = buildJsonObject { put("query", "q") },
+                                    content = searchResultJson("https://theverge.com/1"),
+                                ),
+                            ),
+                        )
+                    ),
+                )
+            ),
+            role = MessageRole.ASSISTANT,
+        )
+
+        assertNotEquals(
+            groupA.activityStateSignature(loading = true),
+            groupB.activityStateSignature(loading = true),
+        )
+    }
+
+    @Test
+    fun rippleEnterAndExitCurves_staggerAndSettleCleanly() {
+        // Start of transition: incoming icons hidden, outgoing icons visible
+        val enterStart0 = searchFaviconRippleEnter(0f, index = 0, count = 3)
+        assertEquals(0f, enterStart0.alpha, 0.0001f)
+        assertTrue(enterStart0.translationXFraction < 0f)
+        assertTrue(enterStart0.translationYFraction > 0f)
+        assertTrue(enterStart0.scale < 1f)
+
+        val exitStart0 = searchFaviconRippleExit(0f, index = 0, count = 3)
+        assertEquals(1f, exitStart0.alpha, 0.0001f)
+        assertEquals(1f, exitStart0.scale, 0.0001f)
+
+        // Mid-transition ripple ordering: icon 0 leads icon 1 which leads icon 2
+        val mid0 = searchFaviconRippleEnter(0.50f, index = 0, count = 3)
+        val mid1 = searchFaviconRippleEnter(0.50f, index = 1, count = 3)
+        val mid2 = searchFaviconRippleEnter(0.50f, index = 2, count = 3)
+        assertTrue(mid0.alpha > mid1.alpha)
+        assertTrue(mid1.alpha > mid2.alpha)
+        assertTrue(mid0.scale > mid1.scale)
+        assertTrue(mid1.scale > mid2.scale)
+
+        // Outgoing icons have completely exited by progress = 0.5f
+        for (i in 0 until 3) {
+            val exitDone = searchFaviconRippleExit(0.50f, index = i, count = 3)
+            assertEquals(0f, exitDone.alpha, 0.0001f)
+            assertTrue(exitDone.translationYFraction < 0f)
+        }
+
+        // End of transition: all incoming icons settled cleanly at rest
+        for (i in 0 until 3) {
+            val settled = searchFaviconRippleEnter(1f, index = i, count = 3)
+            assertEquals(1f, settled.alpha, 0.0001f)
+            assertEquals(0f, settled.translationXFraction, 0.0001f)
+            assertEquals(0f, settled.translationYFraction, 0.0001f)
+            assertEquals(1f, settled.scale, 0.0001f)
+        }
+    }
+}

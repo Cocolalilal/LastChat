@@ -25,11 +25,14 @@ import me.rerere.rikkahub.data.ai.tools.AskUserAnswerPayload
 import me.rerere.rikkahub.data.ai.tools.AskUserQuestionnaire
 import me.rerere.rikkahub.data.ai.tools.normalizeAskUserAnswerPayload
 import me.rerere.rikkahub.data.ai.tools.parseAskUserQuestionnaire
+import me.rerere.rikkahub.data.ai.tools.parseJsonElementWithRecovery
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.ui.components.ui.MAX_SEARCH_FAVICON_COUNT
+import me.rerere.rikkahub.ui.components.ui.distinctFaviconUrls
 import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
 
 sealed interface TimelineEntry {
@@ -223,6 +226,73 @@ internal fun parseAskUserTimelineState(entry: TimelineEntry.ToolCall): AskUserTi
     return AskUserTimelineState(
         questionnaire = questionnaire,
         payload = payload,
+    )
+}
+
+internal fun isWebSearchToolName(toolName: String): Boolean {
+    return toolName == "search_web" || toolName == "scrape_web"
+}
+
+internal fun extractSearchUrlsFromJson(
+    toolName: String,
+    argumentsJson: JsonElement?,
+    resultJson: JsonElement?,
+    argumentsText: String = "",
+    limit: Int = MAX_SEARCH_FAVICON_COUNT,
+): List<String> {
+    if (!isWebSearchToolName(toolName) || limit <= 0) return emptyList()
+    val argsObj = (argumentsJson as? JsonObject)
+        ?: argumentsText.takeIf { it.isNotBlank() }?.let { parseJsonElementWithRecovery(it) as? JsonObject }
+    val resultObj = resultJson as? JsonObject
+    val candidates = mutableListOf<String>()
+
+    fun collectUrlField(obj: JsonObject?) {
+        obj?.get("url")?.jsonPrimitiveOrNull?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+            ?.let(candidates::add)
+        (obj?.get("urls") as? JsonArray)?.forEach { elem ->
+            elem.jsonPrimitiveOrNull?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?.let(candidates::add)
+        }
+    }
+
+    fun collectResultItems(obj: JsonObject?) {
+        (obj?.get("items") as? JsonArray)?.forEach { item ->
+            (item as? JsonObject)?.get("url")?.jsonPrimitiveOrNull?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?.let(candidates::add)
+        }
+    }
+
+    if (toolName == "scrape_web") {
+        collectUrlField(argsObj)
+        collectUrlField(resultObj)
+        collectResultItems(resultObj)
+    } else {
+        collectResultItems(resultObj)
+        if (candidates.isEmpty()) {
+            (resultObj?.get("images") as? JsonArray)?.forEach { item ->
+                val imageObj = item as? JsonObject ?: return@forEach
+                val url = imageObj["source_url"]?.jsonPrimitiveOrNull?.contentOrNull
+                    ?: imageObj["url"]?.jsonPrimitiveOrNull?.contentOrNull
+                url?.takeIf { it.isNotBlank() }?.let(candidates::add)
+            }
+        }
+        collectUrlField(argsObj)
+    }
+
+    return distinctFaviconUrls(candidates, limit = limit)
+}
+
+internal fun TimelineEntry.searchFaviconUrls(limit: Int = MAX_SEARCH_FAVICON_COUNT): List<String> {
+    val toolCall = this as? TimelineEntry.ToolCall ?: return emptyList()
+    return extractSearchUrlsFromJson(
+        toolName = toolCall.toolName,
+        argumentsJson = toolCall.argumentsJson,
+        resultJson = toolCall.resultJson,
+        argumentsText = toolCall.argumentsText,
+        limit = limit,
     )
 }
 

@@ -97,6 +97,9 @@ import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.updatePreviewAutoFollowPaused
+import me.rerere.rikkahub.ui.components.ui.AnimatedSearchFaviconBadge
+import me.rerere.rikkahub.ui.components.ui.StackedFavicons
+import me.rerere.rikkahub.ui.components.ui.faviconHostSignature
 import me.rerere.rikkahub.ui.modifier.fadeEdges
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.ui.theme.AppShapes
@@ -120,7 +123,8 @@ sealed interface ActivityState {
     data class ToolUse(
         val toolName: String,
         val displayName: String,
-        val startTimeMs: Long = System.currentTimeMillis()
+        val startTimeMs: Long = System.currentTimeMillis(),
+        val searchUrls: List<String> = emptyList(),
     ) : ActivityState
     
     /** Local model is being loaded into memory */
@@ -140,13 +144,15 @@ sealed interface ActivityState {
         val durationMs: Long? = null,
         val toolName: String? = null,
         val displayName: String? = null,
-        val count: Int = 1  // Number of times this activity occurred
+        val count: Int = 1,  // Number of times this activity occurred
+        val searchUrls: List<String> = emptyList(),
     ) : ActivityState
     
     /** Multiple activities completed - show compact pills */
     data class CompletedMultiple(
         val reasoningDurationMs: Long? = null,
-        val activityTypes: List<ActivityType> = emptyList()
+        val activityTypes: List<ActivityType> = emptyList(),
+        val searchUrls: List<String> = emptyList(),
     ) : ActivityState
 }
 
@@ -176,7 +182,8 @@ data class ActivityItem(
     val type: ActivityType,
     val durationMs: Long? = null,  // For reasoning
     val count: Int = 1,            // How many times this happened
-    val displayName: String? = null // For tools
+    val displayName: String? = null, // For tools
+    val searchUrls: List<String> = emptyList(),
 )
 
 enum class ActivityType {
@@ -308,7 +315,12 @@ fun buildActivityItemsFromMultiple(state: ActivityState.CompletedMultiple): List
     
     if (state.activityTypes.isNotEmpty()) {
         state.activityTypes.distinct().forEach { type ->
-            items.add(ActivityItem(type = type))
+            items.add(
+                ActivityItem(
+                    type = type,
+                    searchUrls = if (type == ActivityType.SEARCH) state.searchUrls else emptyList(),
+                )
+            )
         }
     }
     
@@ -978,10 +990,16 @@ private fun AnimatedSinglePill(
                                         )
                                     }
                                     is ActivityState.ToolUse -> {
+                                        val liveTool = (state as? ActivityState.ToolUse)
+                                            ?.takeIf { categorizeToolName(it.toolName) == categorizeToolName(targetState.toolName) }
+                                            ?: targetState
                                         ToolUseContent(
-                                            toolName = targetState.toolName,
-                                            displayName = targetState.displayName,
-                                            isLive = true
+                                            toolName = liveTool.toolName,
+                                            displayName = liveTool.displayName,
+                                            searchUrls = liveTool.searchUrls,
+                                            ringColor = pillColor,
+                                            isLive = true,
+                                            animateFavicons = !wasCompletedInitially,
                                         )
                                     }
                                     is ActivityState.Replying -> {
@@ -1020,9 +1038,13 @@ private fun AnimatedSinglePill(
                                             type = targetState.type,
                                             durationMs = targetState.durationMs,
                                             count = targetState.count,
-                                            displayName = targetState.displayName
+                                            displayName = targetState.displayName,
+                                            searchUrls = targetState.searchUrls,
                                         )
-                                        ExpandedActivityContent(item = item)
+                                        ExpandedActivityContent(
+                                            item = item,
+                                            ringColor = pillColor,
+                                        )
                                     }
                                     else -> {}
                                 }
@@ -1037,6 +1059,7 @@ private fun AnimatedSinglePill(
                 progress = morph,
                 closed = ends.first,
                 open = ends.second,
+                ringColor = pillColor,
                 modifier = Modifier.matchParentSize(),
             )
         }
@@ -1052,6 +1075,7 @@ private data class PillHeaderModel(
     val title: String,
     val trailing: String?,
     val shimmer: Boolean,
+    val faviconUrls: List<String> = emptyList(),
 )
 
 /**
@@ -1116,6 +1140,7 @@ private fun pillHeaderPair(
                 title = getTimelineLabel(entry) + durationLabel,
                 trailing = null,
                 shimmer = false,
+                faviconUrls = entry.searchFaviconUrls(),
             )
         }
     }
@@ -1144,6 +1169,7 @@ private fun compactPillHeader(
             title = state.displayName,
             trailing = null,
             shimmer = true,
+            faviconUrls = state.searchUrls,
         )
         is ActivityState.Ocr -> PillHeaderModel(
             icon = Icons.Rounded.Image,
@@ -1158,6 +1184,7 @@ private fun compactPillHeader(
                 durationMs = state.durationMs,
                 count = state.count,
                 displayName = state.displayName,
+                searchUrls = state.searchUrls,
             )
             PillHeaderModel(
                 icon = state.type.getIcon(),
@@ -1165,6 +1192,7 @@ private fun compactPillHeader(
                 title = expandedActivityLabel(item),
                 trailing = null,
                 shimmer = false,
+                faviconUrls = state.searchUrls,
             )
         }
         else -> null
@@ -1204,6 +1232,7 @@ private fun SingleEntryMorphHeader(
     progress: Float,
     closed: PillHeaderModel,
     open: PillHeaderModel,
+    ringColor: Color,
     modifier: Modifier = Modifier,
 ) {
     val t = progress.coerceIn(0f, 1f)
@@ -1220,7 +1249,7 @@ private fun SingleEntryMorphHeader(
                 .padding(horizontal = ACTIVITY_HEADER_HORIZONTAL),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MorphHeaderIcon(closed = closed, open = open, progress = t)
+            MorphHeaderIcon(closed = closed, open = open, progress = t, ringColor = ringColor)
             Spacer(Modifier.width(HEADER_CONTENT_GAP))
             VerticalCrossfadeText(
                 closed = closed.title,
@@ -1241,7 +1270,85 @@ private fun MorphHeaderIcon(
     closed: PillHeaderModel,
     open: PillHeaderModel,
     progress: Float,
+    ringColor: Color,
 ) {
+    val closedHosts = remember(closed.faviconUrls) { faviconHostSignature(closed.faviconUrls) }
+    val openHosts = remember(open.faviconUrls) { faviconHostSignature(open.faviconUrls) }
+    if (closedHosts.isNotEmpty() || openHosts.isNotEmpty()) {
+        if (closedHosts == openHosts && closedHosts.isNotEmpty()) {
+            StackedFavicons(
+                urls = open.faviconUrls,
+                ringColor = ringColor,
+                iconSize = 20.dp,
+                ringWidth = 1.5.dp,
+                overlap = 6.dp,
+                fallbackTint = graphicsLerp(closed.iconTint, open.iconTint, progress),
+                testTagPrefix = null,
+            )
+            return
+        }
+        val fade = headerTextCrossfade(progress)
+        Box(
+            modifier = Modifier.clipToBounds(),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (closedHosts.isNotEmpty()) {
+                StackedFavicons(
+                    urls = closed.faviconUrls,
+                    ringColor = ringColor,
+                    iconSize = 20.dp,
+                    ringWidth = 1.5.dp,
+                    overlap = 6.dp,
+                    fallbackTint = closed.iconTint,
+                    testTagPrefix = null,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = fade.outgoingAlpha
+                        translationY = fade.outgoingShift * size.height
+                    },
+                )
+            } else {
+                Icon(
+                    imageVector = closed.icon,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer {
+                            alpha = fade.outgoingAlpha
+                            translationY = fade.outgoingShift * size.height
+                        },
+                    tint = closed.iconTint,
+                )
+            }
+            if (openHosts.isNotEmpty()) {
+                StackedFavicons(
+                    urls = open.faviconUrls,
+                    ringColor = ringColor,
+                    iconSize = 20.dp,
+                    ringWidth = 1.5.dp,
+                    overlap = 6.dp,
+                    fallbackTint = open.iconTint,
+                    testTagPrefix = null,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = fade.incomingAlpha
+                        translationY = fade.incomingShift * size.height
+                    },
+                )
+            } else {
+                Icon(
+                    imageVector = open.icon,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer {
+                            alpha = fade.incomingAlpha
+                            translationY = fade.incomingShift * size.height
+                        },
+                    tint = open.iconTint,
+                )
+            }
+        }
+        return
+    }
     if (closed.icon == open.icon) {
         Icon(
             imageVector = closed.icon,
@@ -1771,38 +1878,94 @@ private fun RowScope.OcrContent(isLive: Boolean) {
  * Content for tool use pill.
  */
 @Composable
-private fun RowScope.ToolUseContent(toolName: String, displayName: String, isLive: Boolean) {
+private fun RowScope.ToolUseContent(
+    toolName: String,
+    displayName: String,
+    searchUrls: List<String> = emptyList(),
+    ringColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    isLive: Boolean,
+    animateFavicons: Boolean = true,
+) {
     val type = categorizeToolName(toolName)
 
-    Icon(
-        imageVector = type.getIcon(),
-        contentDescription = null,
-        modifier = Modifier.size(18.dp),
-        tint = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-    Text(
-        text = displayName.replace("\n", " ").replace("\r", " "),
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        softWrap = false,
-        overflow = TextOverflow.Ellipsis,
-        modifier = (if (isLive) Modifier.shimmer(true) else Modifier)
-            .weight(1f, fill = false)
-    )
+    if (type == ActivityType.SEARCH) {
+        AnimatedSearchFaviconBadge(
+            urls = searchUrls,
+            ringColor = ringColor,
+            fallbackIcon = type.getIcon(),
+            fallbackIconSize = 18.dp,
+            fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
+            iconSize = 20.dp,
+            ringWidth = 1.5.dp,
+            overlap = 6.dp,
+            animate = animateFavicons,
+        )
+        val cleanLabel = displayName.replace("\n", " ").replace("\r", " ")
+        AnimatedContent(
+            targetState = cleanLabel,
+            transitionSpec = {
+                (fadeIn(tween(180)) togetherWith fadeOut(tween(150)))
+                    .using(SizeTransform(clip = false) { _, _ -> snap() })
+            },
+            contentAlignment = Alignment.CenterStart,
+            label = "search_tool_label",
+            modifier = Modifier.weight(1f, fill = false),
+        ) { label ->
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (isLive) Modifier.shimmer(true) else Modifier,
+            )
+        }
+    } else {
+        Icon(
+            imageVector = type.getIcon(),
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = displayName.replace("\n", " ").replace("\r", " "),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = (if (isLive) Modifier.shimmer(true) else Modifier)
+                .weight(1f, fill = false)
+        )
+    }
 }
 
 /**
  * Content for expanded single activity (after completion).
  */
 @Composable
-private fun RowScope.ExpandedActivityContent(item: ActivityItem) {
-    Icon(
-        imageVector = item.type.getIcon(),
-        contentDescription = null,
-        modifier = Modifier.size(18.dp),
-        tint = MaterialTheme.colorScheme.onSurfaceVariant
-    )
+private fun RowScope.ExpandedActivityContent(
+    item: ActivityItem,
+    ringColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+) {
+    if (item.type == ActivityType.SEARCH && item.searchUrls.isNotEmpty()) {
+        StackedFavicons(
+            urls = item.searchUrls,
+            ringColor = ringColor,
+            iconSize = 20.dp,
+            ringWidth = 1.5.dp,
+            overlap = 6.dp,
+            fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    } else {
+        Icon(
+            imageVector = item.type.getIcon(),
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 
     val text = expandedActivityLabel(item).replace("\n", " ").replace("\r", " ")
 
@@ -2026,7 +2189,8 @@ private fun ToolUsePill(
     onClick: () -> Unit,
     position: PillPosition,
     connectsToBubbleBelow: Boolean,
-    isLive: Boolean = false
+    isLive: Boolean = false,
+    searchUrls: List<String> = emptyList(),
 ) {
     val type = categorizeToolName(toolName)
     
@@ -2037,12 +2201,26 @@ private fun ToolUsePill(
         testTag = type.toTestTag(),
         isLoading = isLive
     ) {
-        Icon(
-            imageVector = type.getIcon(),
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        if (type == ActivityType.SEARCH) {
+            AnimatedSearchFaviconBadge(
+                urls = searchUrls,
+                ringColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                fallbackIcon = type.getIcon(),
+                fallbackIconSize = 18.dp,
+                fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                iconSize = 20.dp,
+                ringWidth = 1.5.dp,
+                overlap = 6.dp,
+                animate = isLive,
+            )
+        } else {
+            Icon(
+                imageVector = type.getIcon(),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         Text(
             text = displayName.replace("\n", " ").replace("\r", " "),
             style = MaterialTheme.typography.labelMedium,
@@ -2072,12 +2250,23 @@ private fun ExpandedActivityPill(
         connectsToBubbleBelow = connectsToBubbleBelow,
         testTag = item.type.toTestTag()
     ) {
-        Icon(
-            imageVector = item.type.getIcon(),
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        if (item.type == ActivityType.SEARCH && item.searchUrls.isNotEmpty()) {
+            StackedFavicons(
+                urls = item.searchUrls,
+                ringColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                iconSize = 20.dp,
+                ringWidth = 1.5.dp,
+                overlap = 6.dp,
+                fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Icon(
+                imageVector = item.type.getIcon(),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         
         val text = when (item.type) {
             ActivityType.REASONING -> {
@@ -2152,12 +2341,23 @@ private fun CompactActivityPill(
         cornerSegment = cornerSegment,
         shade = shade,
     ) {
-        Icon(
-            imageVector = item.type.getIcon(),
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        if (item.type == ActivityType.SEARCH && item.searchUrls.isNotEmpty()) {
+            StackedFavicons(
+                urls = item.searchUrls,
+                ringColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                iconSize = 20.dp,
+                ringWidth = 1.5.dp,
+                overlap = 6.dp,
+                fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Icon(
+                imageVector = item.type.getIcon(),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         
         // Show duration for reasoning only (no counts for tools)
         val text = when (item.type) {

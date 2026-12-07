@@ -120,6 +120,8 @@ import me.rerere.rikkahub.ui.theme.AppShapes
 import me.rerere.rikkahub.ui.theme.LocalOpticalFrame
 import me.rerere.rikkahub.ui.theme.OpticalFrame
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
+import me.rerere.rikkahub.ui.components.ui.AnimatedSearchFaviconBadge
+import me.rerere.rikkahub.ui.components.ui.StackedFavicons
 import me.rerere.rikkahub.ui.components.ui.ToastType
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.modifier.fadeEdges
@@ -674,6 +676,7 @@ internal fun ActivityTimelinePanel(
                             }
                         },
                         canRestore = assistantId != null,
+                        isLive = isLive,
                         followLiveContent = isLive &&
                             autoFollowCurrentEntry &&
                             currentEntryId != null &&
@@ -829,6 +832,7 @@ private fun TimelineEntryItem(
     onRestoreMemory: (String) -> Unit,
     onRevertMemory: (Int, String) -> Unit,
     canRestore: Boolean,
+    isLive: Boolean = false,
     followLiveContent: Boolean,
     animateRowSize: Boolean = true,
     onClickEntry: () -> Unit,
@@ -896,6 +900,8 @@ private fun TimelineEntryItem(
         val durationLabel = if (entry is TimelineEntry.Reasoning) {
             formatTimelineDuration(entry.durationMs)?.let { " · $it" } ?: ""
         } else ""
+        val isWebSearchEntry = entry is TimelineEntry.ToolCall && isWebSearchToolName(entry.toolName)
+        val searchFaviconUrls = remember(entry) { entry.searchFaviconUrls() }
 
         if (isSingleEntry) {
             Row(
@@ -910,12 +916,26 @@ private fun TimelineEntryItem(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = getTimelineIcon(entry),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = getTimelineIconTint(entry, accentColor)
-                )
+                if (isWebSearchEntry && (searchFaviconUrls.isNotEmpty() || isLive)) {
+                    AnimatedSearchFaviconBadge(
+                        urls = searchFaviconUrls,
+                        ringColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        fallbackIcon = getTimelineIcon(entry),
+                        fallbackIconSize = 18.dp,
+                        fallbackTint = getTimelineIconTint(entry, accentColor),
+                        iconSize = 20.dp,
+                        ringWidth = 1.5.dp,
+                        overlap = 6.dp,
+                        animate = isLive,
+                    )
+                } else {
+                    Icon(
+                        imageVector = getTimelineIcon(entry),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = getTimelineIconTint(entry, accentColor)
+                    )
+                }
                 Text(
                     text = getTimelineLabel(entry) + durationLabel,
                     style = MaterialTheme.typography.labelMedium,
@@ -929,6 +949,9 @@ private fun TimelineEntryItem(
                 icon = getTimelineIcon(entry),
                 color = accentColor,
                 iconTint = getTimelineIconTint(entry, accentColor),
+                faviconUrls = searchFaviconUrls,
+                isWebSearch = isWebSearchEntry,
+                animateFavicons = isLive,
                 modifier = Modifier.padding(vertical = 4.dp)
             )
         }
@@ -1018,14 +1041,16 @@ private fun TimelineAccordionEntry(
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 280f),
         label = "timeline_section_chevron",
     )
+    val rowContainerColor = if (expanded) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+    val searchFaviconUrls = remember(entry) { entry.searchFaviconUrls() }
 
     Surface(
         shape = shape,
-        color = if (expanded) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        } else {
-            MaterialTheme.colorScheme.surfaceContainer
-        },
+        color = rowContainerColor,
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
@@ -1043,19 +1068,30 @@ private fun TimelineAccordionEntry(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val headerIconTint = getTimelineIconTint(entry, accentColor)
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(headerIconTint.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = getTimelineIcon(entry),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = headerIconTint,
+                if (searchFaviconUrls.isNotEmpty()) {
+                    StackedFavicons(
+                        urls = searchFaviconUrls,
+                        ringColor = rowContainerColor,
+                        iconSize = 24.dp,
+                        ringWidth = 1.5.dp,
+                        overlap = 7.dp,
+                        fallbackTint = headerIconTint,
                     )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(headerIconTint.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = getTimelineIcon(entry),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = headerIconTint,
+                        )
+                    }
                 }
                 Text(
                     text = getTimelineLabel(entry) + durationLabel,
@@ -1298,6 +1334,9 @@ private fun TimelineDivider(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     color: androidx.compose.ui.graphics.Color,
     iconTint: androidx.compose.ui.graphics.Color = color,
+    faviconUrls: List<String> = emptyList(),
+    isWebSearch: Boolean = false,
+    animateFavicons: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -1315,12 +1354,26 @@ private fun TimelineDivider(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = iconTint
-            )
+            if (faviconUrls.isNotEmpty() || (isWebSearch && animateFavicons)) {
+                AnimatedSearchFaviconBadge(
+                    urls = faviconUrls,
+                    ringColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    fallbackIcon = icon,
+                    fallbackIconSize = 14.dp,
+                    fallbackTint = iconTint,
+                    iconSize = 18.dp,
+                    ringWidth = 1.25.dp,
+                    overlap = 5.dp,
+                    animate = animateFavicons,
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = iconTint
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
