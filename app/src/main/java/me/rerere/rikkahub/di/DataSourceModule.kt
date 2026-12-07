@@ -402,7 +402,22 @@ val dataSourceModule = module {
     }
 
     single<AppImageLoaderFactory> {
-        val okHttpClient = get<OkHttpClient>()
+        val imageOkHttpClient = get<OkHttpClient>().newBuilder()
+            .connectTimeout(12.seconds)
+            .readTimeout(20.seconds)
+            .writeTimeout(20.seconds)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val updated = if (req.header(HttpHeaders.Accept) == null) {
+                    req.newBuilder()
+                        .header(HttpHeaders.Accept, "image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+                        .build()
+                } else {
+                    req
+                }
+                chain.proceed(updated)
+            }
+            .build()
         AppImageLoaderFactory { context ->
             ImageLoader.Builder(context)
                 .crossfade(true)
@@ -419,7 +434,7 @@ val dataSourceModule = module {
                 }
                 .components {
                     add(HttpUrlImageInterceptor())
-                    add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
+                    add(OkHttpNetworkFetcherFactory(callFactory = { imageOkHttpClient }))
                     add(SvgDecoder.Factory(scaleToDensity = true))
                 }
                 .build()

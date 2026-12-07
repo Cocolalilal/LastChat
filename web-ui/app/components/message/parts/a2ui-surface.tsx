@@ -972,10 +972,18 @@ function A2uiNode({
         .filter((x): x is { url: string; badge: string } => Boolean(x && /^https?:|^data:image\//i.test(x.url)));
 
       if (imgs.length === 0) return null;
+      const hideOnErr = (e: React.SyntheticEvent<HTMLImageElement>) => {
+        const el = e.currentTarget;
+        el.style.display = "none";
+        const parent = el.parentElement;
+        if (parent && parent.querySelectorAll("img:not([style*='display: none'])").length === 0) {
+          parent.style.display = "none";
+        }
+      };
       if (imgs.length === 1) {
         return (
           <div className="relative overflow-hidden rounded-[20px]">
-            <img src={imgs[0].url} alt="" className="aspect-[16/10] w-full object-cover object-top" />
+            <img src={imgs[0].url} alt="" onError={hideOnErr} className="aspect-[16/10] w-full object-cover object-top" />
           </div>
         );
       }
@@ -983,7 +991,7 @@ function A2uiNode({
         return (
           <div className="grid grid-cols-2 gap-1 overflow-hidden rounded-[20px]">
             {imgs.map((img, i) => (
-              <img key={i} src={img.url} alt="" className="h-44 w-full object-cover object-top" />
+              <img key={i} src={img.url} alt="" onError={hideOnErr} className="h-44 w-full object-cover object-top" />
             ))}
           </div>
         );
@@ -991,11 +999,11 @@ function A2uiNode({
       const overflow = Math.max(0, imgs.length - 3);
       return (
         <div className="grid h-52 grid-cols-5 gap-1 overflow-hidden rounded-[20px]">
-          <img src={imgs[0].url} alt="" className="col-span-3 h-full w-full object-cover object-top" />
+          <img src={imgs[0].url} alt="" onError={hideOnErr} className="col-span-3 h-full w-full object-cover object-top" />
           <div className="col-span-2 grid grid-rows-2 gap-1">
-            <img src={imgs[1].url} alt="" className="h-full w-full object-cover object-top" />
+            <img src={imgs[1].url} alt="" onError={hideOnErr} className="h-full w-full object-cover object-top" />
             <div className="relative h-full w-full">
-              <img src={imgs[2].url} alt="" className="h-full w-full object-cover object-top" />
+              <img src={imgs[2].url} alt="" onError={hideOnErr} className="h-full w-full object-cover object-top" />
               {overflow > 0 ? (
                 <span className="absolute bottom-2 right-2 rounded-full bg-black/70 px-2.5 py-0.5 text-xs font-semibold text-white">
                   +{overflow}
@@ -1012,12 +1020,20 @@ function A2uiNode({
       const img = resolveText(props.image ?? props.imageUrl, dataModel, basePath, itemIndex);
       const imageBadge = resolveText(props.imageBadge ?? props.source, dataModel, basePath, itemIndex);
       const title = resolveText(props.title, dataModel, basePath, itemIndex);
+      const subtitle = resolveText(props.subtitle, dataModel, basePath, itemIndex);
       const badge = resolveText(props.badge, dataModel, basePath, itemIndex);
-      const description = resolveText(props.description ?? props.subtitle, dataModel, basePath, itemIndex);
-      const bullets = Array.isArray(props.bullets) ? props.bullets.map((b) => String(b)).slice(0, 5) : [];
+      const description = resolveText(props.description, dataModel, basePath, itemIndex);
+      const effectiveDescription = description || (layout === "horizontal" ? subtitle : "");
+      const bulletsTitle = resolveText(props.bulletsTitle ?? props.bullets_title, dataModel, basePath, itemIndex);
+      const bullets = Array.isArray(props.bullets) ? props.bullets.map((b) => String(b)).slice(0, 6) : [];
       const price = resolveText(props.price, dataModel, basePath, itemIndex);
       const priceSubtitle = resolveText(props.priceSubtitle, dataModel, basePath, itemIndex);
       const validImg = /^https?:|^data:image\//i.test(img) ? img : "";
+      const hideWrapperOnErr = (e: React.SyntheticEvent<HTMLImageElement>) => {
+        if (e.currentTarget.parentElement) {
+          e.currentTarget.parentElement.style.display = "none";
+        }
+      };
 
       if (layout === "horizontal") {
         return (
@@ -1027,7 +1043,7 @@ function A2uiNode({
           >
             {validImg ? (
               <div className="flex h-24 w-20 shrink-0 items-center justify-center overflow-hidden rounded-[16px] bg-muted/40 p-1">
-                <img src={validImg} alt={title} className="h-full w-full object-contain" />
+                <img src={validImg} alt={title} onError={hideWrapperOnErr} className="h-full w-full object-contain" />
               </div>
             ) : null}
             <div className="min-w-0 flex-1 space-y-1">
@@ -1037,7 +1053,8 @@ function A2uiNode({
                 </span>
               ) : null}
               {title ? <div className="text-sm font-semibold">{title}</div> : null}
-              {description ? <div className="text-xs leading-relaxed text-muted-foreground">{description}</div> : null}
+              {effectiveDescription ? <div className="text-xs leading-relaxed text-muted-foreground">{effectiveDescription}</div> : null}
+              {bulletsTitle ? <div className="text-xs font-semibold">{bulletsTitle}</div> : null}
               {bullets.length > 0 ? (
                 <ul className="space-y-0.5 text-xs text-muted-foreground">
                   {bullets.map((b, i) => (
@@ -1063,7 +1080,7 @@ function A2uiNode({
         >
           {validImg ? (
             <div className="relative overflow-hidden rounded-[18px]">
-              <img src={validImg} alt={title} className="aspect-[16/10] w-full object-cover" />
+              <img src={validImg} alt={title} onError={hideWrapperOnErr} className="aspect-[16/9] w-full object-cover" />
               {imageBadge ? (
                 <span className="absolute bottom-2.5 left-2.5 rounded-full bg-black/65 px-2.5 py-0.5 text-[11px] font-medium text-white">
                   {imageBadge}
@@ -1071,15 +1088,19 @@ function A2uiNode({
               ) : null}
             </div>
           ) : null}
-          <div className="flex items-center justify-between gap-2">
-            {title ? <div className="text-[15px] font-semibold">{title}</div> : null}
-            {badge ? (
-              <span className={cn("shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold", toneBadgeClass(String(props.badgeTone ?? "")))}>
-                {badge}
-              </span>
-            ) : null}
-          </div>
-          {description ? <div className="text-xs text-muted-foreground">{description}</div> : null}
+          {title ? <div className="text-[15px] font-semibold leading-snug">{title}</div> : null}
+          {badge || subtitle ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {badge ? (
+                <span className={cn("shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold", toneBadgeClass(String(props.badgeTone ?? "")))}>
+                  {badge}
+                </span>
+              ) : null}
+              {subtitle ? <span className="text-xs text-muted-foreground">{subtitle}</span> : null}
+            </div>
+          ) : null}
+          {description ? <div className="text-xs leading-relaxed text-muted-foreground">{description}</div> : null}
+          {bulletsTitle ? <div className="text-xs font-semibold">{bulletsTitle}</div> : null}
           {bullets.length > 0 ? (
             <ul className="space-y-0.5 text-xs text-muted-foreground">
               {bullets.map((b, i) => (

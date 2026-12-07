@@ -1758,6 +1758,13 @@ private fun MarkdownNode(
             var reservedInfo by remember(imageModel) {
                 mutableStateOf(resolveImageDisplayInfo(imageContext, imageModel))
             }
+            val isRemoteImage = imageModel.startsWith("http://", ignoreCase = true) ||
+                imageModel.startsWith("https://", ignoreCase = true)
+            var remoteLoadFailed by remember(imageModel) { mutableStateOf(false) }
+
+            if (isRemoteImage && remoteLoadFailed) {
+                return
+            }
 
             val paragraphSpacing = LocalMarkdownParagraphSpacing.current
             // Block-level images only: an inline image inside a paragraph must not gain gaps.
@@ -1815,6 +1822,11 @@ private fun MarkdownNode(
                             )
                             imageDisplayInfoCache[imageModel] = newInfo
                             reservedInfo = newInfo
+                        }
+                    },
+                    onError = {
+                        if (isRemoteImage) {
+                            remoteLoadFailed = true
                         }
                     },
                 )

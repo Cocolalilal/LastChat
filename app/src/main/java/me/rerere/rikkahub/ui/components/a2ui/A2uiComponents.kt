@@ -81,8 +81,11 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -92,6 +95,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -115,6 +119,7 @@ import me.rerere.rikkahub.data.ai.a2ui.A2uiBindScope
 import me.rerere.rikkahub.data.ai.a2ui.A2uiComponentNode
 import me.rerere.rikkahub.data.ai.a2ui.A2uiDataModel
 import me.rerere.rikkahub.data.ai.a2ui.A2uiSurfaceSource
+import me.rerere.rikkahub.data.ai.a2ui.A2uiSurfaceState
 import me.rerere.rikkahub.data.ai.a2ui.booleanOrNull
 import me.rerere.rikkahub.data.ai.a2ui.doubleOrNull
 import me.rerere.rikkahub.data.ai.a2ui.intOrNull
@@ -245,6 +250,50 @@ private fun A2uiColumn(
     }
 }
 
+/** Indicates a card is being laid out in a narrow 2-up column on a phone screen. */
+private val LocalA2uiCompactColumn = compositionLocalOf { false }
+
+private enum class A2uiImageStatus { Loading, Loaded, Failed }
+
+/**
+ * Returns true when a node carries dense multi-line prose, spec bullets, or nested structured
+ * blocks that become cramped and unreadable if squeezed into a ~160dp half-screen phone column.
+ * Compact cards (e.g. photo + title + short subtitle) return false so they stay cleanly 2-up.
+ */
+private fun isDenseCardNode(
+    nodeId: String,
+    surface: A2uiSurfaceState,
+    dataModel: JsonObject,
+    bindScope: A2uiBindScope,
+    depth: Int = 0,
+): Boolean {
+    if (depth > 4) return false
+    val node = surface.components[nodeId] ?: return false
+    return when (node.type) {
+        "ShowcaseCard" -> {
+            val layout = node.props.stringOrNull("layout")?.lowercase() ?: "vertical"
+            if (layout == "horizontal") return true
+            val bullets = A2uiDataModel.resolveStringList(node.props["bullets"] ?: node.props["specs"], dataModel, bindScope)
+            val bulletsTitle = A2uiDataModel.resolveString(node.props["bulletsTitle"] ?: node.props["bullets_title"], dataModel, bindScope)
+            val description = A2uiDataModel.resolveString(node.props["description"], dataModel, bindScope)
+            bullets.isNotEmpty() || bulletsTitle.isNotBlank() || description.length > 72
+        }
+        "DataTable", "Checklist", "Markdown", "CodeBlock", "Chart", "ComparisonBar", "Timeline", "Accordion" -> true
+        "Card", "Column" -> {
+            if (node.children.size >= 4) return true
+            node.children.any { childId ->
+                val child = surface.components[childId] ?: return@any false
+                when (child.type) {
+                    "Text" -> A2uiDataModel.resolveString(child.props["text"], dataModel, bindScope).length > 85
+                    "List", "DataTable", "Checklist", "Markdown", "ShowcaseCard" -> true
+                    else -> isDenseCardNode(childId, surface, dataModel, bindScope, depth + 1)
+                }
+            }
+        }
+        else -> false
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun A2uiRow(
@@ -275,6 +324,15 @@ private fun A2uiRow(
         "center" -> Alignment.CenterVertically
         else -> if (hasEditorialBlocks) Alignment.Top else Alignment.CenterVertically
     }
+    val isNarrowScreen = LocalConfiguration.current.screenWidthDp < 560
+    val hasDenseCards = remember(node.children, ctx.surface.components, ctx.dataModel, bindScope) {
+        node.children.size >= 2 && node.children.any { isDenseCardNode(it, ctx.surface, ctx.dataModel, bindScope) }
+    }
+    val allEditorialCards = remember(node.children, ctx.surface.components) {
+        node.children.size >= 3 && node.children.all {
+            ctx.surface.components[it]?.type in setOf("ShowcaseCard", "Card", "Image", "PhotoCollage")
+        }
+    }
 
     if (wrap) {
         FlowRow(
@@ -286,25 +344,65 @@ private fun A2uiRow(
                 A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
             }
         }
+    } else if (isNarrowScreen && hasDenseCards) {
+        // Dense comparison cards stack cleanly at full width on phones so prose, titles, and
+        // bullet lists never get squeezed into cramped ~160dp slivers.
+        val scheme = MaterialTheme.colorScheme
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            node.children.forEachIndexed { idx, childId ->
+                A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
+                val isBorderlessItem = ctx.surface.components[childId]?.type == "ShowcaseCard"
+                if (isBorderlessItem && idx < node.children.lastIndex) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = scheme.outlineVariant.copy(alpha = 0.24f),
+                    )
+                }
+            }
+        }
+    } else if (isNarrowScreen && allEditorialCards) {
+        // 3+ compact editorial cards scroll smoothly at a comfortable card width instead of
+        // crushing into 100dp slivers.
+        CompositionLocalProvider(LocalA2uiCompactColumn provides true) {
+            Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+                verticalAlignment = verticalAlignment,
+            ) {
+                node.children.forEach { childId ->
+                    Box(modifier = Modifier.width(176.dp)) {
+                        A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
+                    }
+                }
+            }
+        }
     } else {
         val equalWeightTypes = editorialBlockTypes + "Button"
         val hasWeights = node.children.any { (ctx.surface.components[it]?.weight ?: 0f) > 0f }
-        Row(
-            modifier = modifier.fillMaxWidth(),
-            horizontalArrangement = horizontalArrangement,
-            verticalAlignment = verticalAlignment,
-        ) {
-            node.children.forEach { childId ->
-                val childWeight = ctx.surface.components[childId]?.weight
-                val childMod = when {
-                    childWeight != null && childWeight > 0f -> Modifier.weight(childWeight)
-                    !hasWeights && distribution == null && node.children.size in 2..3 &&
-                        ctx.surface.components[childId]?.type in equalWeightTypes ->
-                        Modifier.weight(1f)
-                    else -> Modifier
-                }
-                Box(modifier = childMod) {
-                    A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
+        val isCompactTwoUp = isNarrowScreen && node.children.size >= 2 && hasEditorialBlocks
+        CompositionLocalProvider(LocalA2uiCompactColumn provides isCompactTwoUp) {
+            Row(
+                modifier = modifier.fillMaxWidth(),
+                horizontalArrangement = horizontalArrangement,
+                verticalAlignment = verticalAlignment,
+            ) {
+                node.children.forEach { childId ->
+                    val childWeight = ctx.surface.components[childId]?.weight
+                    val childMod = when {
+                        childWeight != null && childWeight > 0f -> Modifier.weight(childWeight)
+                        !hasWeights && distribution == null && node.children.size in 2..3 &&
+                            ctx.surface.components[childId]?.type in equalWeightTypes ->
+                            Modifier.weight(1f)
+                        else -> Modifier
+                    }
+                    Box(modifier = childMod) {
+                        A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
+                    }
                 }
             }
         }
@@ -713,9 +811,11 @@ private fun A2uiSmartImage(
     preferFitWhileLoading: Boolean = false,
     allowFitForPortraits: Boolean = true,
     fitPaddingDp: Int = 4,
+    onStatusChange: ((A2uiImageStatus) -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     var resolvedRatio by remember(url) { mutableStateOf<Float?>(null) }
+    var status by remember(url) { mutableStateOf(A2uiImageStatus.Loading) }
     val normalizedOverride = scaleOverride?.trim()?.lowercase()
 
     val useFit = when (normalizedOverride) {
@@ -736,9 +836,15 @@ private fun A2uiSmartImage(
         else -> Alignment.Center
     }
 
+    val containerBg = when {
+        status == A2uiImageStatus.Loading -> scheme.surfaceContainerLow.copy(alpha = 0.6f)
+        useFit -> scheme.surfaceContainer.copy(alpha = 0.65f)
+        else -> Color.Transparent
+    }
+
     Box(
         modifier = modifier.then(
-            if (useFit) Modifier.background(scheme.surfaceContainer.copy(alpha = 0.65f))
+            if (containerBg != Color.Transparent) Modifier.background(containerBg)
             else Modifier
         ),
         contentAlignment = Alignment.Center,
@@ -752,6 +858,14 @@ private fun A2uiSmartImage(
                 if (size.width > 0f && size.height > 0f) {
                     resolvedRatio = size.width / size.height
                 }
+            },
+            onSuccess = {
+                status = A2uiImageStatus.Loaded
+                onStatusChange?.invoke(A2uiImageStatus.Loaded)
+            },
+            onError = {
+                status = A2uiImageStatus.Failed
+                onStatusChange?.invoke(A2uiImageStatus.Failed)
             },
             modifier = Modifier
                 .matchParentSize()
@@ -826,6 +940,9 @@ private fun A2uiImage(
 ) {
     val url = A2uiDataModel.resolveString(node.props["url"] ?: node.props["src"], ctx.dataModel, bindScope)
     if (!isSafeA2uiUrl(url, allowDataImage = true)) return
+    var imageStatus by remember(url) { mutableStateOf(A2uiImageStatus.Loading) }
+    if (imageStatus == A2uiImageStatus.Failed) return
+
     val caption = A2uiDataModel.resolveString(node.props["caption"] ?: node.props["alt"], ctx.dataModel, bindScope)
     val aspect = node.props.doubleOrNull("aspectRatio")?.toFloat()?.coerceIn(0.5f, 3f)
     val imageScale = node.props.stringOrNull("imageScale") ?: node.props.stringOrNull("fit")
@@ -839,12 +956,13 @@ private fun A2uiImage(
             preferFitWhileLoading = false,
             allowFitForPortraits = true,
             fitPaddingDp = 0,
+            onStatusChange = { imageStatus = it },
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (aspect != null) Modifier.aspectRatio(aspect) else Modifier.height(220.dp))
                 .clip(RoundedCornerShape(radius)),
         )
-        if (caption.isNotBlank()) {
+        if (caption.isNotBlank() && imageStatus == A2uiImageStatus.Loaded) {
             Text(
                 text = caption,
                 style = MaterialTheme.typography.labelSmall,
@@ -1621,7 +1739,7 @@ private fun A2uiDateTimeInput(
                     color = scheme.onSurfaceVariant,
                 )
                 Text(
-                    text = currentVal.ifBlank { if (mode == "time") "Tap to choose time" else "Tap to choose date" },
+                    text = currentVal.ifBlank { if (mode == "time") "Select time" else "Select date" },
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = scheme.onSurface,
                 )
@@ -1688,10 +1806,24 @@ private fun A2uiBentoGrid(
     visited: Set<String>,
     modifier: Modifier,
 ) {
-    val columns = (node.props.intOrNull("columns") ?: 2).coerceIn(1, 3)
+    val isNarrowScreen = LocalConfiguration.current.screenWidthDp < 560
+    val requestedColumns = (node.props.intOrNull("columns") ?: 2).coerceIn(1, 3)
+    val hasDenseCards = remember(node.children, ctx.surface.components, ctx.dataModel, bindScope) {
+        node.children.size >= 2 && node.children.any { isDenseCardNode(it, ctx.surface, ctx.dataModel, bindScope) }
+    }
+    val columns = when {
+        isNarrowScreen && hasDenseCards -> 1
+        isNarrowScreen && requestedColumns > 2 -> 2
+        else -> requestedColumns
+    }
     val filledTileTypes = setOf("MetricCard", "Card", "ProgressRing")
     val hasFilledTiles = node.children.any { ctx.surface.components[it]?.type in filledTileTypes }
-    val gap = (node.props.intOrNull("gap") ?: if (hasFilledTiles) 8 else 12).coerceIn(4, 20).dp
+    val defaultGap = when {
+        columns == 1 && hasDenseCards -> 16
+        hasFilledTiles -> 8
+        else -> 12
+    }
+    val gap = (node.props.intOrNull("gap") ?: defaultGap).coerceIn(4, 20).dp
 
     // Group children into rows respecting optional `span` prop (e.g. span = 2 for hero tiles)
     val rows = remember(node.children, ctx.surface.components, columns) {
@@ -1717,35 +1849,56 @@ private fun A2uiBentoGrid(
         out
     }
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(gap),
-    ) {
-        rows.forEach { rowItems ->
-            val equalizeRowHeight = rowItems.any { (cid, _) ->
-                ctx.surface.components[cid]?.type in filledTileTypes
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (equalizeRowHeight) Modifier.height(IntrinsicSize.Max) else Modifier),
-                horizontalArrangement = Arrangement.spacedBy(gap),
-                verticalAlignment = Alignment.Top,
-            ) {
-                rowItems.forEach { (childId, span) ->
-                    Box(
-                        modifier = Modifier
-                            .weight(span.toFloat())
-                            .then(if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier),
-                    ) {
-                        A2uiNodeRenderer(
-                            childId,
-                            ctx,
-                            bindScope,
-                            depth + 1,
-                            visited,
-                            modifier = if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier,
+    val scheme = MaterialTheme.colorScheme
+    val isCompactGrid = isNarrowScreen && columns >= 2
+    CompositionLocalProvider(LocalA2uiCompactColumn provides isCompactGrid) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            rows.forEachIndexed { rowIdx, rowItems ->
+                val equalizeRowHeight = rowItems.size > 1 && rowItems.any { (cid, _) ->
+                    ctx.surface.components[cid]?.type in filledTileTypes
+                }
+                if (rowItems.size == 1) {
+                    val childId = rowItems[0].first
+                    A2uiNodeRenderer(
+                        childId,
+                        ctx,
+                        bindScope,
+                        depth + 1,
+                        visited,
+                    )
+                    if (columns == 1 && ctx.surface.components[childId]?.type == "ShowcaseCard" && rowIdx < rows.lastIndex) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = scheme.outlineVariant.copy(alpha = 0.24f),
                         )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (equalizeRowHeight) Modifier.height(IntrinsicSize.Max) else Modifier),
+                        horizontalArrangement = Arrangement.spacedBy(gap),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        rowItems.forEach { (childId, span) ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(span.toFloat())
+                                    .then(if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier),
+                            ) {
+                                A2uiNodeRenderer(
+                                    childId,
+                                    ctx,
+                                    bindScope,
+                                    depth + 1,
+                                    visited,
+                                    modifier = if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2511,16 +2664,14 @@ private fun A2uiDataTableNode(
                 label.length,
                 resolvedMatrix.maxOfOrNull { row -> row.getOrNull(colIdx)?.length ?: 0 } ?: 0,
             )
-            val minDp = if (colIdx == 0) 96f else 116f
-            val maxDp = if (colIdx == 0) 136f else 172f
-            // Multi-word descriptions wrap across 2–3 lines comfortably within 140–172dp
-            val estimated = if (maxChars > 24) maxDp else (maxChars * 7.6f + 20f)
+            val minDp = if (colIdx == 0) 88f else 112f
+            val maxDp = if (colIdx == 0) 114f else 148f
+            val estimated = if (maxChars > 22) maxDp else (maxChars * 7.4f + 18f)
             estimated.coerceIn(minDp, maxDp).dp
         }
         val gapsWidth = colGap * (raw.size - 1).coerceAtLeast(0)
         val total = raw.fold(0.dp) { acc, w -> acc + w } + gapsWidth + edgePad * 2
-        // If a 2–3 column table is narrower than a phone viewport, expand gently to fill width cleanly
-        val targetMinTotal = 328.dp
+        val targetMinTotal = 312.dp
         if (total < targetMinTotal && raw.isNotEmpty()) {
             val extraPerCol = (targetMinTotal - total) / raw.size
             raw.map { it + extraPerCol }
@@ -2535,120 +2686,104 @@ private fun A2uiDataTableNode(
     val scrollState = rememberScrollState()
 
     Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(scrollState),
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(scrollState),
-            ) {
-                // Clean borderless editorial header row (exact locked column widths!)
-                Row(
+        // Clean borderless editorial header row (exact locked column widths!)
+        Row(
+            modifier = Modifier
+                .width(totalTableWidth)
+                .padding(horizontal = edgePad, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(colGap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            columns.forEachIndexed { colIdx, (key, label, alignRight) ->
+                val isSorted = sortKey == key
+                Text(
+                    text = if (isSorted) "$label ${if (sortAsc) "↑" else "↓"}" else label,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (isSorted) scheme.primary else scheme.onSurface,
+                    textAlign = if (alignRight) TextAlign.End else TextAlign.Start,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .width(totalTableWidth)
-                        .padding(horizontal = edgePad, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(colGap),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    columns.forEachIndexed { colIdx, (key, label, alignRight) ->
-                        val isSorted = sortKey == key
-                        Text(
-                            text = if (isSorted) "$label ${if (sortAsc) "↑" else "↓"}" else label,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (isSorted) scheme.primary else scheme.onSurface,
-                            textAlign = if (alignRight) TextAlign.End else TextAlign.Start,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .width(colWidths[colIdx])
-                                .clickable {
-                                    haptics.perform(HapticPattern.Tick)
-                                    if (sortKey == key) sortAsc = !sortAsc
-                                    else {
-                                        sortKey = key
-                                        sortAsc = true
-                                    }
-                                },
-                        )
-                    }
-                }
-
-                HorizontalDivider(
-                    modifier = Modifier.width(totalTableWidth),
-                    thickness = 1.dp,
-                    color = scheme.outlineVariant.copy(alpha = 0.36f),
-                )
-
-                resolvedMatrix.forEachIndexed { rIdx, rowCells ->
-                    Row(
-                        modifier = Modifier
-                            .width(totalTableWidth)
-                            .padding(horizontal = edgePad, vertical = 11.dp),
-                        horizontalArrangement = Arrangement.spacedBy(colGap),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        columns.forEachIndexed { colIdx, (_, _, alignRight) ->
-                            val cellText = rowCells.getOrNull(colIdx).orEmpty()
-                            val norm = cellText.trim().lowercase()
-                            val isPositivePill = colIdx > 0 && norm in setOf("yes", "✓", "free", "included")
-                            val isNegativeMuted = colIdx > 0 && norm in setOf("no", "✗", "none", "n/a", "—", "-")
-
-                            Box(
-                                modifier = Modifier.width(colWidths[colIdx]),
-                                contentAlignment = if (alignRight) Alignment.CenterEnd else Alignment.CenterStart,
-                            ) {
-                                if (isPositivePill) {
-                                    Surface(
-                                        shape = AppShapes.ButtonPill,
-                                        color = extend.green2,
-                                    ) {
-                                        Text(
-                                            text = cellText.trim(),
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = extend.green9,
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
-                                        )
-                                    }
-                                } else {
-                                    Text(
-                                        text = cellText,
-                                        style = if (colIdx == 0) {
-                                            MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
-                                        } else {
-                                            MaterialTheme.typography.bodyMedium
-                                        },
-                                        color = when {
-                                            isNegativeMuted -> scheme.onSurfaceVariant
-                                            colIdx == 0 -> scheme.onSurface
-                                            else -> scheme.onSurface.copy(alpha = 0.90f)
-                                        },
-                                        textAlign = if (alignRight) TextAlign.End else TextAlign.Start,
-                                    )
-                                }
+                        .width(colWidths[colIdx])
+                        .clickable {
+                            haptics.perform(HapticPattern.Tick)
+                            if (sortKey == key) sortAsc = !sortAsc
+                            else {
+                                sortKey = key
+                                sortAsc = true
                             }
-                        }
-                    }
-
-                    if (rIdx < resolvedMatrix.lastIndex) {
-                        HorizontalDivider(
-                            modifier = Modifier.width(totalTableWidth),
-                            thickness = 0.5.dp,
-                            color = scheme.outlineVariant.copy(alpha = 0.22f),
-                        )
-                    }
-                }
+                        },
+                )
             }
         }
 
-        if (scrollState.maxValue > 0) {
-            Text(
-                text = if (scrollState.canScrollForward) "Swipe horizontally to see more →" else "← Swipe back",
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.padding(start = edgePad, top = 2.dp),
-            )
+        HorizontalDivider(
+            modifier = Modifier.width(totalTableWidth),
+            thickness = 1.dp,
+            color = scheme.outlineVariant.copy(alpha = 0.36f),
+        )
+
+        resolvedMatrix.forEachIndexed { rIdx, rowCells ->
+            Row(
+                modifier = Modifier
+                    .width(totalTableWidth)
+                    .padding(horizontal = edgePad, vertical = 11.dp),
+                horizontalArrangement = Arrangement.spacedBy(colGap),
+                verticalAlignment = Alignment.Top,
+            ) {
+                columns.forEachIndexed { colIdx, (_, _, alignRight) ->
+                    val cellText = rowCells.getOrNull(colIdx).orEmpty()
+                    val norm = cellText.trim().lowercase()
+                    val isPositivePill = colIdx > 0 && norm in setOf("yes", "✓", "free", "included")
+                    val isNegativeMuted = colIdx > 0 && norm in setOf("no", "✗", "none", "n/a", "—", "-")
+
+                    Box(
+                        modifier = Modifier.width(colWidths[colIdx]),
+                        contentAlignment = if (alignRight) Alignment.CenterEnd else Alignment.CenterStart,
+                    ) {
+                        if (isPositivePill) {
+                            Surface(
+                                shape = AppShapes.ButtonPill,
+                                color = extend.green2,
+                            ) {
+                                Text(
+                                    text = cellText.trim(),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = extend.green9,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = cellText,
+                                style = if (colIdx == 0) {
+                                    MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                                } else {
+                                    MaterialTheme.typography.bodyMedium
+                                },
+                                color = when {
+                                    isNegativeMuted -> scheme.onSurfaceVariant
+                                    colIdx == 0 -> scheme.onSurface
+                                    else -> scheme.onSurface.copy(alpha = 0.90f)
+                                },
+                                textAlign = if (alignRight) TextAlign.End else TextAlign.Start,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (rIdx < resolvedMatrix.lastIndex) {
+                HorizontalDivider(
+                    modifier = Modifier.width(totalTableWidth),
+                    thickness = 0.5.dp,
+                    color = scheme.outlineVariant.copy(alpha = 0.22f),
+                )
+            }
         }
     }
 }
@@ -3396,6 +3531,11 @@ private fun A2uiPhotoCollageNode(
     }
     if (photos.isEmpty()) return
 
+    val failedUrls = remember(photos) { mutableStateListOf<String>() }
+    val loadedUrls = remember(photos) { mutableStateMapOf<String, Boolean>() }
+    val visiblePhotos = photos.filterNot { it.first in failedUrls }
+    if (visiblePhotos.isEmpty()) return
+
     val outerRadius = concentricChildRadius(fallback = 20.dp, minRadius = 16.dp)
     val gap = 4.dp
 
@@ -3415,9 +3555,16 @@ private fun A2uiPhotoCollageNode(
                 preferFitWhileLoading = false,
                 allowFitForPortraits = allowFitForPortraits,
                 fitPaddingDp = 0,
+                onStatusChange = { status ->
+                    when (status) {
+                        A2uiImageStatus.Loaded -> loadedUrls[url] = true
+                        A2uiImageStatus.Failed -> if (url !in failedUrls) failedUrls.add(url)
+                        A2uiImageStatus.Loading -> Unit
+                    }
+                },
                 modifier = Modifier.matchParentSize(),
             )
-            if (!badge.isNullOrBlank()) {
+            if (!badge.isNullOrBlank() && loadedUrls[url] == true) {
                 Surface(
                     shape = AppShapes.ButtonPill,
                     color = Color.Black.copy(alpha = 0.62f),
@@ -3435,7 +3582,7 @@ private fun A2uiPhotoCollageNode(
                     )
                 }
             }
-            if (overflowCount > 0) {
+            if (overflowCount > 0 && loadedUrls[url] == true) {
                 Surface(
                     shape = AppShapes.ButtonPill,
                     color = Color.Black.copy(alpha = 0.68f),
@@ -3459,9 +3606,9 @@ private fun A2uiPhotoCollageNode(
             .fillMaxWidth()
             .clip(RoundedCornerShape(outerRadius)),
     ) {
-        when (photos.size) {
+        when (visiblePhotos.size) {
             1 -> {
-                val (url, badge, alt) = photos[0]
+                val (url, badge, alt) = visiblePhotos[0]
                 PhotoTile(
                     url = url,
                     badge = badge,
@@ -3479,7 +3626,7 @@ private fun A2uiPhotoCollageNode(
                         .height(188.dp),
                     horizontalArrangement = Arrangement.spacedBy(gap),
                 ) {
-                    photos.forEach { (url, badge, alt) ->
+                    visiblePhotos.forEach { (url, badge, alt) ->
                         PhotoTile(
                             url = url,
                             badge = badge,
@@ -3492,7 +3639,7 @@ private fun A2uiPhotoCollageNode(
                 }
             }
             else -> {
-                val overflow = (photos.size - 3).coerceAtLeast(0)
+                val overflow = (visiblePhotos.size - 3).coerceAtLeast(0)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3500,9 +3647,9 @@ private fun A2uiPhotoCollageNode(
                     horizontalArrangement = Arrangement.spacedBy(gap),
                 ) {
                     PhotoTile(
-                        url = photos[0].first,
-                        badge = photos[0].second,
-                        alt = photos[0].third,
+                        url = visiblePhotos[0].first,
+                        badge = visiblePhotos[0].second,
+                        alt = visiblePhotos[0].third,
                         tileModifier = Modifier
                             .weight(1.35f)
                             .fillMaxHeight(),
@@ -3514,17 +3661,17 @@ private fun A2uiPhotoCollageNode(
                         verticalArrangement = Arrangement.spacedBy(gap),
                     ) {
                         PhotoTile(
-                            url = photos[1].first,
-                            badge = photos[1].second,
-                            alt = photos[1].third,
+                            url = visiblePhotos[1].first,
+                            badge = visiblePhotos[1].second,
+                            alt = visiblePhotos[1].third,
                             tileModifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f),
                         )
                         PhotoTile(
-                            url = photos[2].first,
-                            badge = photos[2].second,
-                            alt = photos[2].third,
+                            url = visiblePhotos[2].first,
+                            badge = visiblePhotos[2].second,
+                            alt = visiblePhotos[2].third,
                             overflowCount = overflow,
                             tileModifier = Modifier
                                 .fillMaxWidth()
@@ -3539,9 +3686,10 @@ private fun A2uiPhotoCollageNode(
 
 /**
  * Borderless editorial product / media / recommendation card (vertical hero or compact horizontal
- * thumbnail row) with aspect-aware image framing, semantic badge, expandable description,
- * crisp spec bullets, and bold price.
+ * thumbnail row) with aspect-aware image framing, graceful broken-image collapse, full-width
+ * non-crushed titles, semantic badge, expandable description, crisp spec bullets, and bold price.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun A2uiShowcaseCardNode(
     node: A2uiComponentNode,
@@ -3550,9 +3698,15 @@ private fun A2uiShowcaseCardNode(
     modifier: Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val isCompactCol = LocalA2uiCompactColumn.current
     val layout = node.props.stringOrNull("layout")?.lowercase() ?: "vertical"
     val imageUrl = A2uiDataModel.resolveString(node.props["image"] ?: node.props["imageUrl"], ctx.dataModel, bindScope)
     val validImage = imageUrl.takeIf { isSafeA2uiUrl(it, allowDataImage = true) }
+    var imageStatus by remember(validImage) {
+        mutableStateOf(if (validImage != null) A2uiImageStatus.Loading else A2uiImageStatus.Failed)
+    }
+    val showImage = validImage != null && imageStatus != A2uiImageStatus.Failed
+
     val imageScale = node.props.stringOrNull("imageScale") ?: node.props.stringOrNull("fit")
     val imageBadge = A2uiDataModel.resolveString(node.props["imageBadge"] ?: node.props["source"], ctx.dataModel, bindScope)
     val title = A2uiDataModel.resolveString(node.props["title"], ctx.dataModel, bindScope)
@@ -3562,7 +3716,17 @@ private fun A2uiShowcaseCardNode(
     val description = A2uiDataModel.resolveString(node.props["description"], ctx.dataModel, bindScope)
     val effectiveSubtitle = if (description.isNotBlank()) subtitle else ""
     val effectiveDescription = description.ifBlank { if (layout == "horizontal") subtitle else "" }
-    val verticalSubtitle = if (description.isBlank()) subtitle else effectiveSubtitle
+    val baseVerticalSubtitle = if (description.isBlank()) subtitle else effectiveSubtitle
+    val verticalSubtitle = remember(showImage, imageBadge, baseVerticalSubtitle, title) {
+        if (!showImage && imageBadge.isNotBlank() &&
+            !baseVerticalSubtitle.contains(imageBadge, ignoreCase = true) &&
+            !title.contains(imageBadge, ignoreCase = true)
+        ) {
+            if (baseVerticalSubtitle.isBlank()) imageBadge else "$imageBadge · $baseVerticalSubtitle"
+        } else {
+            baseVerticalSubtitle
+        }
+    }
     val bulletsTitle = A2uiDataModel.resolveString(node.props["bulletsTitle"] ?: node.props["bullets_title"], ctx.dataModel, bindScope)
     val bullets = A2uiDataModel.resolveStringList(node.props["bullets"] ?: node.props["specs"], ctx.dataModel, bindScope).take(6)
     val price = A2uiDataModel.resolveString(node.props["price"], ctx.dataModel, bindScope)
@@ -3571,7 +3735,8 @@ private fun A2uiShowcaseCardNode(
         "1:1", "square" -> 1f
         "16:9", "wide" -> 16f / 9f
         "16:10" -> 16f / 10f
-        else -> 4f / 3f
+        "4:3" -> 4f / 3f
+        else -> if (isCompactCol) 4f / 3f else 16f / 9f
     }
     val action = node.props["action"]
 
@@ -3592,7 +3757,7 @@ private fun A2uiShowcaseCardNode(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            if (validImage != null) {
+            if (showImage) {
                 A2uiSmartImage(
                     url = validImage,
                     contentDescription = title.ifBlank { null },
@@ -3600,6 +3765,7 @@ private fun A2uiShowcaseCardNode(
                     preferFitWhileLoading = true,
                     allowFitForPortraits = true,
                     fitPaddingDp = 4,
+                    onStatusChange = { imageStatus = it },
                     modifier = Modifier
                         .width(96.dp)
                         .height(104.dp)
@@ -3706,7 +3872,7 @@ private fun A2uiShowcaseCardNode(
                 .then(clickMod),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (validImage != null) {
+            if (showImage) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3720,9 +3886,10 @@ private fun A2uiShowcaseCardNode(
                         preferFitWhileLoading = false,
                         allowFitForPortraits = true,
                         fitPaddingDp = 0,
+                        onStatusChange = { imageStatus = it },
                         modifier = Modifier.matchParentSize(),
                     )
-                    if (imageBadge.isNotBlank()) {
+                    if (imageBadge.isNotBlank() && imageStatus == A2uiImageStatus.Loaded) {
                         Surface(
                             shape = AppShapes.ButtonPill,
                             color = Color.Black.copy(alpha = 0.64f),
@@ -3734,6 +3901,8 @@ private fun A2uiShowcaseCardNode(
                                 text = imageBadge,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                             )
                         }
@@ -3741,22 +3910,28 @@ private fun A2uiShowcaseCardNode(
                 }
             }
 
-            if (title.isNotBlank() || badge.isNotBlank()) {
-                Row(
+            if (title.isNotBlank()) {
+                Text(
+                    text = title,
+                    style = if (isCompactCol) {
+                        MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                    } else {
+                        MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                    },
+                    color = scheme.onSurface,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                )
+            }
+
+            if (badge.isNotBlank() || verticalSubtitle.isNotBlank()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (title.isNotBlank()) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = scheme.onSurface,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
                     if (badge.isNotBlank()) {
                         Surface(
                             shape = AppShapes.ButtonPill,
@@ -3767,19 +3942,20 @@ private fun A2uiShowcaseCardNode(
                                 text = badge,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = badgeTone.content,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
                             )
                         }
                     }
+                    if (verticalSubtitle.isNotBlank()) {
+                        Text(
+                            text = verticalSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
                 }
-            }
-
-            if (verticalSubtitle.isNotBlank()) {
-                Text(
-                    text = verticalSubtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                )
             }
 
             if (description.isNotBlank()) {
@@ -3787,7 +3963,7 @@ private fun A2uiShowcaseCardNode(
                     text = description,
                     style = MaterialTheme.typography.bodyMedium,
                     color = scheme.onSurface.copy(alpha = 0.88f),
-                    collapsedMaxLines = 5,
+                    collapsedMaxLines = if (isCompactCol) 4 else 6,
                 )
             }
 
