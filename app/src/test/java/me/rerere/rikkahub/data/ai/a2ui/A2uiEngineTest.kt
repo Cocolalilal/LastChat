@@ -365,5 +365,59 @@ class A2uiEngineTest {
         assertTrue(interpolated.contains("[x] 16 GB DDR4 (185)"))
         assertTrue(interpolated.contains("[ ] Monitor Light Bar (160)"))
     }
+
+    @Test
+    fun genericalHasGenerativeUiEnabledByDefaultAndEditorialTreesAreAutoBorderless() {
+        val generical = me.rerere.rikkahub.data.datastore.DEFAULT_ASSISTANTS.first { it.name == "Generical" }
+        assertTrue(generical.enableGenerativeUi)
+
+        // Side-by-side ShowcaseCards in a Row -> auto-borderless
+        val sideBySide = A2uiPayloadParser.parseRawText(
+            """
+            {
+              "root": {
+                "type": "Row",
+                "children": [
+                  { "type": "ShowcaseCard", "title": "Petit Planet", "subtitle": "HoYoverse" },
+                  { "type": "ShowcaseCard", "title": "Animal Crossing", "subtitle": "Nintendo" }
+                ]
+              }
+            }
+            """.trimIndent()
+        )
+        assertNotNull(sideBySide)
+        assertTrue(me.rerere.rikkahub.ui.components.a2ui.isEditorialBorderlessTree(sideBySide!!))
+
+        // Standalone DataTable -> auto-borderless
+        val table = A2uiPayloadParser.parseRawText(
+            """
+            {
+              "root": {
+                "type": "DataTable",
+                "columns": [{"key": "a", "label": "A"}],
+                "rows": [{"a": "1"}]
+              }
+            }
+            """.trimIndent()
+        )
+        assertNotNull(table)
+        assertTrue(me.rerere.rikkahub.ui.components.a2ui.isEditorialBorderlessTree(table!!))
+
+        // Dashboard with MetricCards -> stays hairline card (not borderless)
+        val dashboard = A2uiPayloadParser.parseRawText(
+            """
+            {
+              "root": {
+                "type": "BentoGrid",
+                "children": [
+                  { "type": "MetricCard", "label": "CPU", "value": "34%" }
+                ]
+              }
+            }
+            """.trimIndent()
+        )
+        assertNotNull(dashboard)
+        assertFalse(me.rerere.rikkahub.ui.components.a2ui.isEditorialBorderlessTree(dashboard!!))
+    }
 }
 

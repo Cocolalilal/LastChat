@@ -32,9 +32,56 @@ const AUTO_BORDERLESS_ROOTS = new Set([
   "ShowcaseCard",
   "Carousel",
   "Image",
+  "DataTable",
   "WebCanvas",
   "McpApp",
 ]);
+
+const EDITORIAL_PASSIVE_TYPES = new Set([
+  "PhotoCollage",
+  "ShowcaseCard",
+  "Carousel",
+  "Image",
+  "DataTable",
+  "Divider",
+  "Text",
+  "Markdown",
+  "Badge",
+  "Row",
+  "Column",
+  "BentoGrid",
+  "List",
+]);
+
+const EDITORIAL_VISUAL_ANCHORS = new Set([
+  "PhotoCollage",
+  "ShowcaseCard",
+  "Carousel",
+  "Image",
+  "DataTable",
+]);
+
+function isEditorialBorderlessTree(surface: A2uiSurfaceState, rootId: string): boolean {
+  const root = surface.components[rootId];
+  if (!root) return false;
+  if (AUTO_BORDERLESS_ROOTS.has(root.type)) return true;
+  if (!["Row", "Column", "BentoGrid", "List"].includes(root.type)) return false;
+  let hasVisual = false;
+  const queue = [rootId];
+  const seen = new Set<string>();
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const node = surface.components[id];
+    if (!node) continue;
+    if (!EDITORIAL_PASSIVE_TYPES.has(node.type)) return false;
+    if (EDITORIAL_VISUAL_ANCHORS.has(node.type)) hasVisual = true;
+    for (const c of node.children ?? []) queue.push(c);
+    if (node.template?.componentId) queue.push(node.template.componentId);
+  }
+  return hasVisual;
+}
 
 const RESERVED_KEYS = new Set([
   "id",
@@ -515,7 +562,7 @@ export function A2uiSurfaceCard({
   const chromeMode = (surface.chrome ?? "").trim().toLowerCase();
   const isBorderless =
     chromeMode === "borderless" ||
-    ((!chromeMode || chromeMode === "auto") && AUTO_BORDERLESS_ROOTS.has(rootType ?? ""));
+    ((!chromeMode || chromeMode === "auto") && isEditorialBorderlessTree(surface, rootId));
   const isMcp = surface.source?.type === "mcp_a2ui" || surface.source?.type === "mcp_app";
   const badgeText = surface.badge || (isMcp ? "MCP" : null);
   const showHeader = !isWebRoot && Boolean(surface.title || surface.subtitle || badgeText);
@@ -1297,21 +1344,43 @@ function A2uiNode({
       const cols = Array.isArray(props.columns) ? (props.columns as Array<Record<string, unknown>>) : [];
       const rows = Array.isArray(props.rows) ? (props.rows as Array<Record<string, unknown>>) : [];
       return (
-        <div className="overflow-x-auto rounded-[16px] border border-border/35 bg-transparent">
-          <table className="w-full border-collapse text-xs">
-            <thead className="bg-muted/50">
-              <tr>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[320px] border-collapse text-sm">
+            <thead>
+              <tr className="border-b border-border/40">
                 {cols.map((c, i) => (
-                  <th key={i} className="px-3 py-2 text-left font-semibold">{String(c.label ?? c.key ?? "")}</th>
+                  <th key={i} className="px-2 py-2.5 text-left text-xs font-semibold text-foreground">
+                    {String(c.label ?? c.key ?? "")}
+                  </th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {rows.map((r, ri) => (
-                <tr key={ri} className="border-t border-border/30">
-                  {cols.map((c, ci) => (
-                    <td key={ci} className="px-3 py-2">{resolveText(r[String(c.key ?? "")], dataModel, basePath, itemIndex)}</td>
-                  ))}
+                <tr key={ri} className="border-b border-border/20 last:border-b-0">
+                  {cols.map((c, ci) => {
+                    const txt = resolveText(r[String(c.key ?? "")], dataModel, basePath, itemIndex);
+                    const norm = txt.trim().toLowerCase();
+                    const isYes = ci > 0 && (norm === "yes" || norm === "✓" || norm === "free" || norm === "included");
+                    const isNo = ci > 0 && (norm === "no" || norm === "✗" || norm === "none" || norm === "n/a");
+                    return (
+                      <td
+                        key={ci}
+                        className={cn(
+                          "px-2 py-2.5 align-top text-xs",
+                          ci === 0 ? "font-medium text-foreground" : isNo ? "text-muted-foreground" : "text-foreground/90",
+                        )}
+                      >
+                        {isYes ? (
+                          <span className="inline-block rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-400">
+                            {txt.trim()}
+                          </span>
+                        ) : (
+                          txt
+                        )}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))}
             </tbody>

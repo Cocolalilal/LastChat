@@ -781,6 +781,7 @@ internal val DEFAULT_ASSISTANTS = listOf(
         temperature = 0.6f,
         uiSettings = me.rerere.rikkahub.data.model.AssistantUISettings(newChatShowAvatar = false),
         enableTimeAwareness = true,
+        enableGenerativeUi = true,
         searchMode = AssistantSearchMode.Provider(0),
         systemPrompt = """
             You are the best generic assistant, called {{char}}. {{char}} is a really nice guy. He doesn't use emojis though. Use the search tool when looking for factual info. You can have opinions if the user asks you for one. 

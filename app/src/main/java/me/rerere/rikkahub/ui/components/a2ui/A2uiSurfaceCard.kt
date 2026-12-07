@@ -111,9 +111,56 @@ private val AutoBorderlessRootTypes = setOf(
     "ShowcaseCard",
     "Carousel",
     "Image",
+    "DataTable",
     "WebCanvas",
     "McpApp",
 )
+
+private val EditorialPassiveTypes = setOf(
+    "PhotoCollage",
+    "ShowcaseCard",
+    "Carousel",
+    "Image",
+    "DataTable",
+    "Divider",
+    "Text",
+    "Markdown",
+    "Badge",
+    "Row",
+    "Column",
+    "BentoGrid",
+    "List",
+)
+
+private val EditorialVisualAnchorTypes = setOf(
+    "PhotoCollage",
+    "ShowcaseCard",
+    "Carousel",
+    "Image",
+    "DataTable",
+)
+
+internal fun isEditorialBorderlessTree(surface: A2uiSurfaceState): Boolean {
+    val rootId = surface.effectiveRootId()
+    val root = surface.components[rootId] ?: return false
+    if (root.type in AutoBorderlessRootTypes) return true
+    if (root.type !in setOf("Row", "Column", "BentoGrid", "List")) return false
+    if (surface.components.isEmpty()) return false
+    var hasVisualAnchor = false
+    val queue = ArrayDeque<String>()
+    val seen = hashSetOf<String>()
+    queue.add(rootId)
+    while (queue.isNotEmpty()) {
+        val id = queue.removeFirst()
+        if (!seen.add(id)) continue
+        val node = surface.components[id] ?: continue
+        if (node.type !in EditorialPassiveTypes) return false
+        if (node.type in EditorialVisualAnchorTypes) hasVisualAnchor = true
+        node.children.forEach { queue.add(it) }
+        node.template?.componentId?.let { queue.add(it) }
+    }
+    return hasVisualAnchor
+}
 
 /**
  * Editorial, canvas-integrated LastChat A2UI surface rendered seamlessly inline inside assistant turns
@@ -423,7 +470,7 @@ fun A2uiSurfaceCard(
     val isWebRoot = rootType == "WebCanvas" || rootType == "McpApp"
     val chromeMode = surface.chrome?.trim()?.lowercase()
     val isBorderless = chromeMode == "borderless" ||
-        ((chromeMode == null || chromeMode == "auto") && rootType in AutoBorderlessRootTypes)
+        ((chromeMode == null || chromeMode == "auto") && isEditorialBorderlessTree(surface))
     val isMcpSource = surface.source is A2uiSurfaceSource.McpA2ui || surface.source is A2uiSurfaceSource.McpApp
 
     val showEditorialHeader = !isWebRoot && (
