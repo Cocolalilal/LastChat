@@ -35,4 +35,30 @@ class CurrentCatalogTest {
             },
         )
     }
+
+    @Test fun bundledCatalogIncludesVeniceAiPresetAndServices() {
+        val file = sequenceOf(File("../catalog/lastchat_catalog.json"), File("catalog/lastchat_catalog.json")).first { it.exists() }
+        val snapshot = ModelCatalogParser.parse(file.readText())
+        val venice = snapshot.providers.firstOrNull { it.baseUrl == "https://api.venice.ai/api/v1" }
+        assertNotNull("Venice AI provider preset should exist", venice)
+        assertEquals("Venice AI", venice!!.name)
+        assertTrue("Venice balance option should be enabled", venice.balanceOption.enabled)
+        assertEquals("/api_keys/rate_limits", venice.balanceOption.apiPath)
+        assertTrue(snapshot.searchProviders.any { it.id == "venice" })
+        assertTrue(snapshot.ttsProviders.any { it.id == "venice" && it.baseUrl == "https://api.venice.ai/api/v1" })
+        assertTrue(snapshot.sttProviders.any { it.id == "venice" })
+
+        val resolver = ModelMetadataResolver { snapshot }
+        val veniceSetting = ProviderSetting.OpenAI(
+            name = "Venice AI",
+            baseUrl = "https://api.venice.ai/api/v1",
+        )
+        val e2eeResolved = resolver.applyToModel(
+            Model(modelId = "e2ee-glm-5-3-flash"),
+            providerHint = veniceSetting,
+        )
+        assertEquals(ModelPrivacyTier.E2EE, e2eeResolved.privacyTier)
+        assertEquals(ModelType.IMAGE, resolver.applyToModel(Model(modelId = "venice-sd35"), veniceSetting).type)
+        assertEquals(ModelType.STT, resolver.applyToModel(Model(modelId = "nvidia/parakeet-tdt-0.6b-v3"), veniceSetting).type)
+    }
 }

@@ -148,6 +148,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.models.ModelMetadataResolver
 import me.rerere.rikkahub.ui.components.ai.ModelAbilityTag
 import me.rerere.rikkahub.ui.components.ai.ModelModalityTag
+import me.rerere.rikkahub.ui.components.ai.ModelPrivacyTag
 import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.components.ai.ModelTypeTag
 import me.rerere.rikkahub.ui.components.ai.ProviderBalanceText
@@ -218,6 +219,10 @@ internal fun modelsReferToSameApiModel(savedModel: Model, apiModel: Model): Bool
     }
 
     if (savedModel.qualifiers() != apiModel.qualifiers()) {
+        return false
+    }
+
+    if (savedModel.privacyTier != null && apiModel.privacyTier != null && savedModel.privacyTier != apiModel.privacyTier) {
         return false
     }
 
@@ -1710,6 +1715,7 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                                         ModelTypeTag(model = model)
                                         ModelModalityTag(model = model)
                                         ModelAbilityTag(model = model)
+                                        ModelPrivacyTag(model = model)
                                     }
                                 }
                                 ModelSelectionCircle(selected = isSelected)
@@ -1900,7 +1906,8 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                 } else {
                     filterKeywords.all { keyword ->
                         it.modelId.contains(keyword, ignoreCase = true) ||
-                            it.displayName.contains(keyword, ignoreCase = true)
+                            it.displayName.contains(keyword, ignoreCase = true) ||
+                            it.privacyTier?.name?.contains(keyword, ignoreCase = true) == true
                     }
                 }
             }
@@ -2035,6 +2042,9 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                                             model = modelMeta,
                                         )
                                         ModelAbilityTag(
+                                            model = modelMeta,
+                                        )
+                                        ModelPrivacyTag(
                                             model = modelMeta,
                                         )
                                     }
@@ -3008,6 +3018,7 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                     ModelTypeTag(model = model)
                     ModelModalityTag(model = model)
                     ModelAbilityTag(model = model)
+                    ModelPrivacyTag(model = model)
                 }
             }
             dragHandle()

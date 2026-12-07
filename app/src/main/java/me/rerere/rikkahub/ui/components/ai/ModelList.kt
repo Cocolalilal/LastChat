@@ -80,10 +80,14 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Title
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.ViewModule
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Mic
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -91,6 +95,7 @@ import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.ModelPrivacyTier
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.ui.activity.PrepareAssistantDialog
@@ -360,7 +365,12 @@ internal fun ColumnScope.ModelList(
                     }
                     isTypeMatch &&
                         effectiveModelFilter(model) &&
-                        model.displayName.contains(searchKeywords, true)
+                        (
+                            searchKeywords.isBlank() ||
+                                model.displayName.contains(searchKeywords, true) ||
+                                model.modelId.contains(searchKeywords, true) ||
+                                model.privacyTier?.name?.contains(searchKeywords, true) == true
+                        )
                 }
                 
                 // Add provider header and its model entries only if it contains visible models
@@ -992,6 +1002,7 @@ private fun ModelItem(
                 ) {
                     ModelModalityTag(model = model)
                     ModelAbilityTag(model = model)
+                    ModelPrivacyTag(model = model)
                 }
             },
             tail = tail,
@@ -1062,6 +1073,8 @@ private fun ModelItem(
                             ModelModalityTag(model = model)
 
                             ModelAbilityTag(model = model)
+
+                            ModelPrivacyTag(model = model)
                         }
                     }
                     tail()
@@ -1167,6 +1180,32 @@ fun ModelAbilityTag(model: Model) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun ModelPrivacyTag(model: Model) {
+    val tier = model.privacyTier ?: return
+    val (tagType, icon, labelRes) = when (tier) {
+        ModelPrivacyTier.E2EE -> Triple(TagType.SUCCESS, Icons.Rounded.EnhancedEncryption, R.string.model_privacy_e2ee)
+        ModelPrivacyTier.TEE -> Triple(TagType.INFO, Icons.Rounded.VerifiedUser, R.string.model_privacy_tee)
+        ModelPrivacyTier.PRIVATE -> Triple(TagType.DEFAULT, Icons.Rounded.Lock, R.string.model_privacy_private)
+        ModelPrivacyTier.ANONYMIZED -> Triple(TagType.WARNING, Icons.Rounded.VisibilityOff, R.string.model_privacy_anonymized)
+    }
+    Tag(type = tagType) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier
+                    .size(LocalTextStyle.current.lineHeight.toDp())
+                    .padding(1.dp),
+            )
+            Text(text = stringResource(labelRes))
         }
     }
 }

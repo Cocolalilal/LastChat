@@ -5,6 +5,8 @@ import me.rerere.ai.provider.providers.ComfyUIProvider
 import me.rerere.ai.provider.providers.GoogleProvider
 import me.rerere.ai.provider.providers.opencode.OpenCodeProvider
 import me.rerere.ai.provider.providers.opencode.OpenCodeEndpoint
+import me.rerere.ai.provider.providers.venice.VeniceEndpoint
+import me.rerere.ai.provider.providers.venice.VeniceProvider
 import me.rerere.ai.provider.providers.OpenAIProvider
 import me.rerere.common.platform.PlatformHttpClient
 import me.rerere.common.platform.PlatformJwtSigner
@@ -25,6 +27,7 @@ class ProviderManager(
         // 注册默认Provider
         registerProvider("openai", OpenAIProvider(platformHttpClient, platformMediaEncoder))
         registerProvider("opencode", OpenCodeProvider(platformHttpClient, platformMediaEncoder, platformJwtSigner))
+        registerProvider("venice", VeniceProvider(platformHttpClient, platformMediaEncoder))
         registerProvider("google", GoogleProvider(platformHttpClient, platformMediaEncoder, platformJwtSigner))
         registerProvider("claude", ClaudeProvider(platformHttpClient, platformMediaEncoder))
         registerProvider("comfyui", ComfyUIProvider(platformHttpClient))
@@ -62,6 +65,7 @@ class ProviderManager(
             is ProviderSetting.OpenAI -> getProvider(when {
                 setting.subscriptionAccount != null -> "subscription"
                 OpenCodeEndpoint.from(setting.baseUrl) != null -> "opencode"
+                VeniceEndpoint.matches(setting.baseUrl) -> "venice"
                 else -> "openai"
             })
             is ProviderSetting.Google -> getProvider("google")

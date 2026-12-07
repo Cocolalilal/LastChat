@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "updated_at": "2026-11-26",
+  "updated_at": "2026-12-07",
   "search_providers": [
     {
       "id": "keyless",
@@ -169,6 +169,17 @@
       "description": "Bocha AI search API.",
       "icon": "icons/bocha.svg",
       "preset": true
+    },
+    {
+      "id": "venice",
+      "name": "Venice",
+      "aliases": [
+        "venice ai",
+        "venice search"
+      ],
+      "description": "Private web search and page scraping via Venice AI.",
+      "icon": "icons/venice.svg",
+      "preset": true
     }
   ],
   "tts_providers": [
@@ -319,6 +330,23 @@
       "preset": true,
       "signup_url": "https://play.ht/",
       "api_key_url": "https://play.ht/studio/api-access"
+    },
+    {
+      "id": "venice",
+      "name": "Venice AI",
+      "aliases": [
+        "venice",
+        "venice tts"
+      ],
+      "description": "Venice AI text-to-speech (Kokoro, ElevenLabs, xAI, Orpheus).",
+      "type": "openai",
+      "base_url": "https://api.venice.ai/api/v1",
+      "default_model": "tts-kokoro",
+      "default_voice": "af_sky",
+      "icon": "icons/venice.svg",
+      "preset": true,
+      "signup_url": "https://venice.ai/",
+      "api_key_url": "https://venice.ai/settings/api"
     }
   ],
   "providers": [
@@ -445,6 +473,43 @@
         "title": "llama-3.1-8b-instant",
         "summarizer": "llama-3.1-8b-instant"
       }
+    },
+    {
+      "id": "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201",
+      "name": "Venice AI",
+      "description": "Private, uncensored AI inference with zero data retention, TEE, and end-to-end encrypted models.",
+      "type": "openai",
+      "base_url": "https://api.venice.ai/api/v1",
+      "chat_completions_path": "/chat/completions",
+      "use_response_api": false,
+      "balance_option": {
+        "enabled": true,
+        "apiPath": "/api_keys/rate_limits",
+        "resultPath": "data.balances.USD"
+      },
+      "icon": "icons/venice.svg",
+      "preset": true,
+      "signup_url": "https://venice.ai/",
+      "api_key_url": "https://venice.ai/settings/api",
+      "setup_recommended": true,
+      "setup_order": 15,
+      "setup_description": "Private, uncensored, TEE & E2EE models\n(DIEM, USD credits, and web search)",
+      "setup_models": [
+        "e2ee-glm-5-3-flash",
+        "e2ee-qwen3-6-35b-a3b",
+        "z-ai-glm-5-3",
+        "venice-uncensored-1-2"
+      ],
+      "setup_defaults": {
+        "chat": "e2ee-glm-5-3-flash",
+        "title": "e2ee-glm-5-3-flash",
+        "summarizer": "e2ee-glm-5-3-flash",
+        "ocr": "e2ee-glm-5-3-flash"
+      },
+      "setup_search_service": "venice",
+      "stream_options_mode": "auto",
+      "image_response_modalities_mode": "disabled",
+      "reasoning_content_replay_mode": "auto"
     },
     {
       "id": "448c27de-c5e0-4434-8efa-932d0613dd9b",
@@ -7090,6 +7155,68 @@
           }
         }
       ]
+    },
+    {
+      "id": "venice",
+      "aliases": [
+        "venice"
+      ],
+      "match_patterns": [
+        "(^|[/._-])venice",
+        "(^|[/._-])lustify",
+        "(^|[/._-])chroma(?=$|[:/._-])"
+      ],
+      "icon": "icons/venice.svg",
+      "type": "CHAT",
+      "input_modalities": [
+        "TEXT"
+      ],
+      "output_modalities": [
+        "TEXT"
+      ],
+      "abilities": [
+        "TOOL"
+      ],
+      "provider_slug": "venice",
+      "versions": [
+        {
+          "id": "venice-image",
+          "match_patterns": [
+            "venice-sd",
+            "lustify",
+            "(^|[/._-])chroma(?=$|[:/._-])"
+          ],
+          "type": "IMAGE",
+          "image_generation_method": "diffusion",
+          "input_modalities": [
+            "TEXT"
+          ],
+          "output_modalities": [
+            "IMAGE"
+          ],
+          "abilities": []
+        }
+      ]
+    },
+    {
+      "id": "parakeet",
+      "aliases": [
+        "parakeet"
+      ],
+      "match_patterns": [
+        "parakeet"
+      ],
+      "icon": "icons/nvidia.svg",
+      "type": "STT",
+      "input_modalities": [
+        "AUDIO"
+      ],
+      "output_modalities": [
+        "TEXT"
+      ],
+      "abilities": [],
+      "provider_slug": "nvidia",
+      "versions": []
     }
   ],
   "models": [],
@@ -10872,6 +10999,125 @@
       ],
       "context_window": 500000,
       "max_images_in_context": 20
+    },
+    {
+      "id": "e2ee-glm-5-3-flash",
+      "canonical_model_id": "e2ee-glm-5-3-flash",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "e2ee-glm-5-3-p",
+      "canonical_model_id": "e2ee-glm-5-3-p",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "e2ee-qwen3-6-35b-a3b",
+      "canonical_model_id": "e2ee-qwen3-6-35b-a3b",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "e2ee-qwen3-8-27b",
+      "canonical_model_id": "e2ee-qwen3-8-27b",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "e2ee-deepseek-v4-1-flash-1017",
+      "canonical_model_id": "e2ee-deepseek-v4-1-flash-1017",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "e2ee-kimi-k3-1-pro-p",
+      "canonical_model_id": "e2ee-kimi-k3-1-pro-p",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "venice-uncensored-1-2",
+      "canonical_model_id": "venice-uncensored-1-2",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "z-ai-glm-5-3",
+      "canonical_model_id": "glm-5.3",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "z-ai-glm-5-3-flash",
+      "canonical_model_id": "glm-5.3-flash",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "deepseek-v4-1-flash-uncensored",
+      "canonical_model_id": "deepseek-v4.1-flash-uncensored",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "qwen3-6-35b-a3b",
+      "canonical_model_id": "qwen-3.6-35b-a3b",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "venice-sd35",
+      "canonical_model_id": "venice-sd35",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "lustify-v8",
+      "canonical_model_id": "lustify-v8",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "chroma",
+      "canonical_model_id": "chroma",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "text-embedding-bge-m3",
+      "canonical_model_id": "bge-m3",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "nvidia/parakeet-tdt-0.6b-v3",
+      "canonical_model_id": "parakeet-tdt-0.6b-v3",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
+    },
+    {
+      "id": "openai/whisper-large-v3",
+      "canonical_model_id": "whisper-large-v3",
+      "provider_ids": [
+        "e7a4f3b2-9c81-4d5e-a623-8f19c4d7e201"
+      ]
     }
   ],
   "stt_providers": [
@@ -10954,6 +11200,11 @@
       "id": "step",
       "name": "Step",
       "icon": "icons/step.svg"
+    },
+    {
+      "id": "venice",
+      "name": "Venice AI",
+      "icon": "icons/venice.svg"
     }
   ]
 }

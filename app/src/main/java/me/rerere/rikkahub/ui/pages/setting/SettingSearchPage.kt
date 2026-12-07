@@ -163,6 +163,12 @@ val SEARCH_SERVICE_PRESETS = listOf(
         hasScraping = true
     ),
     SearchServicePreset(
+        name = "Venice",
+        descriptionRes = R.string.setting_search_preset_venice_desc,
+        createOptions = { SearchServiceOptions.VeniceOptions() },
+        hasScraping = true
+    ),
+    SearchServicePreset(
         name = "Tavily",
         descriptionRes = R.string.setting_search_preset_tavily_desc,
         createOptions = { SearchServiceOptions.TavilyOptions() },
@@ -302,6 +308,7 @@ private fun SearchServiceDescription(service: SearchServiceOptions) {
         is SearchServiceOptions.PerplexityOptions -> apiKeyButton("https://www.perplexity.ai/settings/api")
         is SearchServiceOptions.TavilyOptions -> apiKeyButton("https://app.tavily.com/home")
         is SearchServiceOptions.ZhipuOptions -> apiKeyButton("https://bigmodel.cn/usercenter/proj-mgmt/apikeys")
+        is SearchServiceOptions.VeniceOptions -> apiKeyButton("https://venice.ai/settings/api")
     }
 }
 
@@ -666,6 +673,11 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                                     currentService = it
                                 }
                             }
+                            is SearchServiceOptions.VeniceOptions -> {
+                                VeniceSearchOptions(currentService as SearchServiceOptions.VeniceOptions) {
+                                    currentService = it
+                                }
+                            }
                         }
                         
                         if (currentService !is SearchServiceOptions.KeylessOptions) {
@@ -966,6 +978,7 @@ private fun SearchServiceEditorSheet(
                         is SearchServiceOptions.JinaOptions -> JinaOptions(currentService as SearchServiceOptions.JinaOptions) { currentService = it }
                         is SearchServiceOptions.BochaOptions -> BochaOptions(currentService as SearchServiceOptions.BochaOptions) { currentService = it }
                         is SearchServiceOptions.NanoGPTOptions -> NanoGPTOptions(currentService as SearchServiceOptions.NanoGPTOptions) { currentService = it }
+                        is SearchServiceOptions.VeniceOptions -> VeniceSearchOptions(currentService as SearchServiceOptions.VeniceOptions) { currentService = it }
                     }
 
                     if (currentService !is SearchServiceOptions.KeylessOptions) {
@@ -2034,3 +2047,51 @@ private fun NanoGPTOptions(
         }
     )
 }
+
+@Composable
+private fun VeniceSearchOptions(
+    options: SearchServiceOptions.VeniceOptions,
+    onUpdateOptions: (SearchServiceOptions.VeniceOptions) -> Unit,
+) {
+    FormItem(
+        label = {
+            Text(stringResource(R.string.search_field_api_key))
+        }
+    ) {
+        OutlinedTextField(
+            value = options.apiKey,
+            onValueChange = {
+                onUpdateOptions(options.copy(apiKey = it))
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
+        )
+    }
+
+    FormItem(
+        label = {
+            Text(stringResource(R.string.search_field_venice_provider))
+        },
+        description = {
+            Text(stringResource(R.string.search_field_venice_provider_desc))
+        }
+    ) {
+        val backends = listOf("brave", "exa", "google")
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            backends.forEachIndexed { index, backend ->
+                SegmentedButton(
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = backends.size),
+                    onClick = {
+                        onUpdateOptions(options.copy(searchProvider = backend))
+                    },
+                    selected = options.searchProvider.equals(backend, ignoreCase = true)
+                ) {
+                    Text(backend.replaceFirstChar { it.uppercase() })
+                }
+            }
+        }
+    }
+}
+

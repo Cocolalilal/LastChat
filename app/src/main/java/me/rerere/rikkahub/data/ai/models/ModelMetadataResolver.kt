@@ -34,16 +34,25 @@ class ModelMetadataResolver(
             ?: catalogEntry?.canonicalModelId
             ?: ModelIdNormalizer.canonicalize(model.modelId)
 
-        val displayName = if (options.preserveDisplayName) {
+        val isVeniceProvider = providerHint is ProviderSetting.OpenAI &&
+            me.rerere.ai.provider.providers.venice.VeniceEndpoint.matches(providerHint.baseUrl)
+        val hasVeniceApiMetadata = isVeniceProvider && (model.privacyTier != null || model.contextLimitSource != null)
+
+        val displayName = if (options.preserveDisplayName || (hasVeniceApiMetadata && model.displayName.isNotBlank() && model.displayName != model.modelId)) {
             model.displayName
         } else {
             ModelDisplayNameGenerator.generate(model.modelId, canonicalModelId)
         }
 
-        val resolvedType = resolveType(model, catalogEntry, options)
-        val inputModalities = resolveInputModalities(model, catalogEntry, resolvedType, options)
-        val outputModalities = resolveOutputModalities(model, catalogEntry, resolvedType, options)
-        val abilities = resolveAbilities(model, catalogEntry, options)
+        val resolvedType = if (hasVeniceApiMetadata) model.type else resolveType(model, catalogEntry, options)
+        val inputModalities = if (hasVeniceApiMetadata) model.inputModalities else resolveInputModalities(model, catalogEntry, resolvedType, options)
+        val outputModalities = if (hasVeniceApiMetadata) model.outputModalities else resolveOutputModalities(model, catalogEntry, resolvedType, options)
+        val abilities = if (hasVeniceApiMetadata) model.abilities else resolveAbilities(model, catalogEntry, options)
+        val resolvedPrivacyTier = model.privacyTier ?: if (model.modelId.startsWith("e2ee-", ignoreCase = true)) {
+            me.rerere.ai.provider.ModelPrivacyTier.E2EE
+        } else {
+            null
+        }
 
         return model.copy(
             displayName = displayName,
@@ -66,12 +75,15 @@ class ModelMetadataResolver(
             },
             reasoningConfig = if (options.preserveExistingConfiguration) {
                 model.reasoningConfig
+            } else if (hasVeniceApiMetadata) {
+                model.reasoningConfig ?: catalogEntry?.reasoningConfig
             } else {
                 catalogEntry?.reasoningConfig ?: model.reasoningConfig
             },
             providerSlug = catalogEntry?.providerSlug?.toIconProviderSlug(),
             contextWindowTokens = model.contextWindowTokens ?: catalogEntry?.contextWindowTokens,
             maxImagesInContext = model.maxImagesInContext ?: catalogEntry?.maxImagesInContext,
+            privacyTier = resolvedPrivacyTier,
         )
     }
 

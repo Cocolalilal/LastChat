@@ -48,6 +48,8 @@ data class Model(
     // subagent, suggestions, translate, OCR). Non-chat models are always selected from their
     // feature-specific settings, so this flag is intentionally ignored for them.
     val backend: Boolean = false,
+    /** Provider-reported security/privacy tier (e.g., Venice E2EE, TEE, Private, Anonymized). */
+    val privacyTier: ModelPrivacyTier? = null,
 )
 
 /** Best raw provider/runtime-backed capacity available for context management and display. */

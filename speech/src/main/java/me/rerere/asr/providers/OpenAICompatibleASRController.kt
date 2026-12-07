@@ -263,7 +263,9 @@ class OpenAICompatibleASRController(
 
     private suspend fun transcribeMultipart(wavBytes: ByteArray): String {
         val sttOptions = model.sttOptions
-        val responseFormat = sttOptions?.responseFormat ?: "json"
+        val isVenice = provider.baseUrl.contains("venice.ai", ignoreCase = true)
+        val rawResponseFormat = sttOptions?.responseFormat ?: "json"
+        val responseFormat = if (isVenice && rawResponseFormat !in setOf("json", "text")) "json" else rawResponseFormat
         val language = sttOptions?.language.orEmpty()
         val prompt = sttOptions?.prompt.orEmpty()
         val temperature = sttOptions?.temperature ?: 0f
@@ -277,10 +279,12 @@ class OpenAICompatibleASRController(
         if (language.isNotBlank()) {
             multipartBuilder.addFormDataPart("language", language)
         }
-        if (prompt.isNotBlank()) {
-            multipartBuilder.addFormDataPart("prompt", prompt)
+        if (!isVenice) {
+            if (prompt.isNotBlank()) {
+                multipartBuilder.addFormDataPart("prompt", prompt)
+            }
+            multipartBuilder.addFormDataPart("temperature", temperature.toString())
         }
-        multipartBuilder.addFormDataPart("temperature", temperature.toString())
 
         val request = Request.Builder()
             .url("${provider.baseUrl.trimEnd('/')}/audio/transcriptions")

@@ -142,6 +142,10 @@ class ChatCompletionsAPI(
                 ?.content
                 ?: "unknown"
             val usage = parseTokenUsage(bodyJson["usage"] as? JsonObject)
+            val veniceCitations = parseVeniceCitations(bodyJson)
+            val parsedMessage = parseMessage(message).let { msg ->
+                if (veniceCitations.isEmpty()) msg else msg.copy(annotations = (msg.annotations + veniceCitations).distinct())
+            }
 
             MessageChunk(
                 id = id,
@@ -150,7 +154,7 @@ class ChatCompletionsAPI(
                     UIMessageChoice(
                         index = 0,
                         delta = null,
-                        message = parseMessage(message),
+                        message = parsedMessage,
                         finishReason = finishReason
                     )
                 ),
@@ -271,6 +275,7 @@ class ChatCompletionsAPI(
                 val model = jsonObject["model"]?.jsonPrimitive?.contentOrNull ?: ""
 
                 val choices = jsonObject["choices"]?.jsonArray ?: JsonArray(emptyList())
+                val veniceCitations = parseVeniceCitations(jsonObject)
                 val choiceList = buildList {
                     if (choices.isNotEmpty()) {
                         val choice = choices[0].jsonObject
@@ -278,12 +283,29 @@ class ChatCompletionsAPI(
                             ?: throw Exception("delta/message is null")
                         val finishReason = choice["finish_reason"]?.jsonPrimitive?.contentOrNull
                             ?: "unknown"
+                        val parsedDelta = parseMessage(message).let { msg ->
+                            if (veniceCitations.isEmpty()) msg
+                            else msg.copy(annotations = (msg.annotations + veniceCitations).distinct())
+                        }
                         add(
                             UIMessageChoice(
                                 index = 0,
-                                delta = parseMessage(message),
+                                delta = parsedDelta,
                                 message = null,
                                 finishReason = finishReason,
+                            )
+                        )
+                    } else if (veniceCitations.isNotEmpty()) {
+                        add(
+                            UIMessageChoice(
+                                index = 0,
+                                delta = UIMessage(
+                                    role = MessageRole.ASSISTANT,
+                                    parts = emptyList(),
+                                    annotations = veniceCitations,
+                                ),
+                                message = null,
+                                finishReason = null,
                             )
                         )
                     }
@@ -303,6 +325,13 @@ class ChatCompletionsAPI(
 
 
 
+    internal fun buildRequestPayload(
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        providerSetting: ProviderSetting.OpenAI,
+        stream: Boolean = false,
+    ): JsonObject = buildChatCompletionRequest(messages, params, providerSetting, stream)
+
     private fun buildChatCompletionRequest(
         messages: List<UIMessage>,
         params: TextGenerationParams,
@@ -310,6 +339,7 @@ class ChatCompletionsAPI(
         stream: Boolean = false,
     ): JsonObject {
         val host = providerSetting.baseUrl.urlHostOrNull().orEmpty()
+        val isVenice = me.rerere.ai.provider.providers.venice.VeniceEndpoint.matches(providerSetting.baseUrl)
         return buildJsonObject {
             put("model", params.model.modelId)
             if (host == "openrouter.ai" && !params.sessionId.isNullOrBlank()) {
@@ -318,7 +348,8 @@ class ChatCompletionsAPI(
             if (providerSetting.shouldIncludePromptCacheKey(host) && !params.sessionId.isNullOrBlank()) {
                 put("prompt_cache_key", params.sessionId)
             }
-            val processedMessages = if (params.model.abilities.contains(ModelAbility.REASONING) && 
+            val processedMessages = if (!isVenice &&
+                params.model.abilities.contains(ModelAbility.REASONING) &&
                 ReasoningLevel.fromBudgetTokens(params.thinkingBudget) == ReasoningLevel.OFF) {
                 // If reasoning is OFF but it's a reasoning model, inject an empty think tag as an assistant prefill
                 // This tricks models like Qwen 3.5 into believing they have already completed their reasoning phase
@@ -453,6 +484,21 @@ class ChatCompletionsAPI(
                         put("thinking", buildJsonObject {
                             put("type", if (!level.isEnabled) "disabled" else "enabled")
                         })
+                    }
+
+                    "api.venice.ai" -> {
+                        // https://docs.venice.ai/guides/features/reasoning-models
+                        if (level == ReasoningLevel.OFF) {
+                            put("reasoning", buildJsonObject {
+                                put("enabled", false)
+                            })
+                        } else if (level != ReasoningLevel.AUTO) {
+                            val effort = level.effort
+                            put("reasoning_effort", effort)
+                            put("reasoning", buildJsonObject {
+                                put("effort", effort)
+                            })
+                        }
                     }
 
                     else -> {
@@ -755,6 +801,7 @@ class ChatCompletionsAPI(
             normalizedHost == "api.mistral.ai" ||
             normalizedHost == "api.deepseek.com" ||
             normalizedHost == "open.bigmodel.cn" ||
+            normalizedHost == "api.venice.ai" ||
             normalizedHost == "opencode.ai" ||
             normalizedHost.endsWith(".opencode.ai")
     }
@@ -899,6 +946,18 @@ class ChatCompletionsAPI(
 
                 else -> error("unknown annotation type: $type")
             }
+        }
+    }
+
+    private fun parseVeniceCitations(root: JsonObject): List<UIMessageAnnotation> {
+        val veniceParams = root["venice_parameters"]?.jsonObjectOrNull ?: return emptyList()
+        val citations = veniceParams["web_search_citations"]?.jsonArrayOrNull ?: return emptyList()
+        return citations.mapNotNull { element ->
+            val obj = element.jsonObjectOrNull ?: return@mapNotNull null
+            val url = (obj["url"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            val title = (obj["title"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            UIMessageAnnotation.UrlCitation(title = title, url = url)
         }
     }
 

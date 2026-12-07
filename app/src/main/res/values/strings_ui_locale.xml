@@ -351,6 +351,14 @@
     <string name="setting_search_preset_zhipu_desc">Zhipu AI web search</string>
     <string name="setting_search_preset_metaso_desc">Metaso Chinese search engine</string>
     <string name="setting_search_preset_bocha_desc">Bocha search with summary</string>
+    <string name="setting_search_preset_venice_desc">Private web search and page scraping via Venice AI</string>
+    <string name="search_field_venice_provider">Search Backend</string>
+    <string name="search_field_venice_provider_desc">Brave and Exa use zero data retention; Google queries are anonymized by Venice</string>
+    <string name="model_privacy_e2ee">E2EE</string>
+    <string name="model_privacy_tee">TEE</string>
+    <string name="model_privacy_private">Private</string>
+    <string name="model_privacy_anonymized">Anonymized</string>
+    <string name="setting_provider_page_privacy_tier">Privacy &amp; Security</string>
     <string name="search_field_api_key">API Key</string>
     <string name="search_field_depth">Depth</string>
     <string name="search_field_api_url">API URL</string>
