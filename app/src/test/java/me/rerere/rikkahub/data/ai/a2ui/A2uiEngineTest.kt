@@ -403,8 +403,8 @@ class A2uiEngineTest {
         assertNotNull(table)
         assertTrue(me.rerere.rikkahub.ui.components.a2ui.isEditorialBorderlessTree(table!!))
 
-        // Dashboard with MetricCards -> stays hairline card (not borderless)
-        val dashboard = A2uiPayloadParser.parseRawText(
+        // Self-framed MetricCard BentoGrid -> auto-borderless (no box-inside-box)
+        val metricGrid = A2uiPayloadParser.parseRawText(
             """
             {
               "root": {
@@ -416,8 +416,25 @@ class A2uiEngineTest {
             }
             """.trimIndent()
         )
-        assertNotNull(dashboard)
-        assertFalse(me.rerere.rikkahub.ui.components.a2ui.isEditorialBorderlessTree(dashboard!!))
+        assertNotNull(metricGrid)
+        assertTrue(me.rerere.rikkahub.ui.components.a2ui.isEditorialBorderlessTree(metricGrid!!))
+
+        // Interactive widget with form controls -> stays hairline card (not borderless)
+        val interactiveWidget = A2uiPayloadParser.parseRawText(
+            """
+            {
+              "root": {
+                "type": "Column",
+                "children": [
+                  { "type": "MetricCard", "label": "Monthly", "value": "$1,200" },
+                  { "type": "Slider", "label": "Rate", "min": 1, "max": 10, "bind": "/rate" }
+                ]
+              }
+            }
+            """.trimIndent()
+        )
+        assertNotNull(interactiveWidget)
+        assertFalse(me.rerere.rikkahub.ui.components.a2ui.isEditorialBorderlessTree(interactiveWidget!!))
     }
 }
 

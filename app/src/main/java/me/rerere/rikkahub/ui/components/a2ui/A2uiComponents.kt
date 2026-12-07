@@ -328,11 +328,17 @@ private fun A2uiRow(
     val hasDenseCards = remember(node.children, ctx.surface.components, ctx.dataModel, bindScope) {
         node.children.size >= 2 && node.children.any { isDenseCardNode(it, ctx.surface, ctx.dataModel, bindScope) }
     }
+    val allMetricTiles = remember(node.children, ctx.surface.components) {
+        node.children.size >= 3 && node.children.all {
+            ctx.surface.components[it]?.type in setOf("MetricCard", "ProgressRing")
+        }
+    }
     val allEditorialCards = remember(node.children, ctx.surface.components) {
         node.children.size >= 3 && node.children.all {
             ctx.surface.components[it]?.type in setOf("ShowcaseCard", "Card", "Image", "PhotoCollage")
         }
     }
+    val filledTileTypes = setOf("MetricCard", "ProgressRing", "Card")
 
     if (wrap) {
         FlowRow(
@@ -363,6 +369,49 @@ private fun A2uiRow(
                 }
             }
         }
+    } else if (isNarrowScreen && allMetricTiles) {
+        // 3+ metric tiles reflow into a clean 2-column equalized bento grid on phones
+        // (e.g. 2 equal-height tiles on row 1 + 1 full-width summary tile on row 2) instead
+        // of squeezing 3 metric cards into skinny ~90dp slivers.
+        val tileGap = 8.dp
+        val tileRows = remember(node.children) { node.children.chunked(2) }
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(tileGap),
+        ) {
+            tileRows.forEach { rowChildren ->
+                if (rowChildren.size == 1) {
+                    A2uiNodeRenderer(rowChildren[0], ctx, bindScope, depth + 1, visited)
+                } else {
+                    CompositionLocalProvider(LocalA2uiCompactColumn provides true) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max),
+                            horizontalArrangement = Arrangement.spacedBy(tileGap),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            rowChildren.forEach { childId ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                ) {
+                                    A2uiNodeRenderer(
+                                        childId,
+                                        ctx,
+                                        bindScope,
+                                        depth + 1,
+                                        visited,
+                                        modifier = Modifier.fillMaxHeight(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     } else if (isNarrowScreen && allEditorialCards) {
         // 3+ compact editorial cards scroll smoothly at a comfortable card width instead of
         // crushing into 100dp slivers.
@@ -385,9 +434,14 @@ private fun A2uiRow(
         val equalWeightTypes = editorialBlockTypes + "Button"
         val hasWeights = node.children.any { (ctx.surface.components[it]?.weight ?: 0f) > 0f }
         val isCompactTwoUp = isNarrowScreen && node.children.size >= 2 && hasEditorialBlocks
+        val equalizeRowHeight = node.children.size > 1 && node.children.all {
+            ctx.surface.components[it]?.type in filledTileTypes
+        }
         CompositionLocalProvider(LocalA2uiCompactColumn provides isCompactTwoUp) {
             Row(
-                modifier = modifier.fillMaxWidth(),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .then(if (equalizeRowHeight) Modifier.height(IntrinsicSize.Max) else Modifier),
                 horizontalArrangement = horizontalArrangement,
                 verticalAlignment = verticalAlignment,
             ) {
@@ -399,9 +453,16 @@ private fun A2uiRow(
                             ctx.surface.components[childId]?.type in equalWeightTypes ->
                             Modifier.weight(1f)
                         else -> Modifier
-                    }
+                    }.then(if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier)
                     Box(modifier = childMod) {
-                        A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
+                        A2uiNodeRenderer(
+                            childId,
+                            ctx,
+                            bindScope,
+                            depth + 1,
+                            visited,
+                            modifier = if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier,
+                        )
                     }
                 }
             }
@@ -2012,15 +2073,11 @@ private fun A2uiMetricCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            if (!iconName.isNullOrBlank() || label.isNotBlank()) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    modifier = Modifier.weight(1f),
                 ) {
                     if (!iconName.isNullOrBlank()) {
                         Box(
@@ -2045,30 +2102,42 @@ private fun A2uiMetricCard(
                             color = scheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                if (delta.isNotBlank()) {
-                    Surface(
-                        shape = AppShapes.ButtonPill,
-                        color = deltaColors.container,
-                    ) {
-                        Text(
-                            text = delta,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = deltaColors.content,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 A2uiAutoFitMetricValue(
                     text = value,
                     color = if (tone != null) toneColors.accent else scheme.onSurface,
                 )
+                if (delta.isNotBlank()) {
+                    if (delta.length <= 16) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = deltaColors.container,
+                        ) {
+                            Text(
+                                text = delta,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = deltaColors.content,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = delta,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = if (deltaTone == "neutral") scheme.onSurfaceVariant else deltaColors.accent,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 if (subtitle.isNotBlank()) {
                     Text(
                         text = subtitle,
@@ -2382,7 +2451,7 @@ private fun A2uiBadgeNode(
     val iconName = node.props.stringOrNull("icon")
 
     Surface(
-        shape = AppShapes.ButtonPill,
+        shape = RoundedCornerShape(12.dp),
         color = toneColors.container,
         border = BorderStroke(1.dp, toneColors.border),
         modifier = modifier,

@@ -122,6 +122,8 @@ private val EditorialPassiveTypes = setOf(
     "Carousel",
     "Image",
     "DataTable",
+    "MetricCard",
+    "ProgressRing",
     "Divider",
     "Text",
     "Markdown",
@@ -138,6 +140,8 @@ private val EditorialVisualAnchorTypes = setOf(
     "Carousel",
     "Image",
     "DataTable",
+    "MetricCard",
+    "ProgressRing",
 )
 
 internal fun isEditorialBorderlessTree(surface: A2uiSurfaceState): Boolean {

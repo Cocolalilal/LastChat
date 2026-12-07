@@ -917,16 +917,20 @@ function A2uiNode({
 
       return (
         <div className="flex h-full flex-col justify-between gap-2 rounded-[16px] border border-border/25 bg-muted/35 p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="line-clamp-2 text-xs font-medium text-muted-foreground">{label}</span>
-            {delta ? (
-              <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-semibold text-primary">
-                {delta}
-              </span>
-            ) : null}
-          </div>
+          {label ? (
+            <div className="line-clamp-2 text-xs font-medium text-muted-foreground">{label}</div>
+          ) : null}
           <div>
             <div className={cn("break-words font-bold tracking-tight", valueSizeClass, toneValueClass(tone))}>{value}</div>
+            {delta ? (
+              delta.length <= 18 ? (
+                <span className="mt-1 inline-block rounded-[10px] bg-primary/15 px-2 py-0.5 text-[11px] font-semibold text-primary">
+                  {delta}
+                </span>
+              ) : (
+                <div className="mt-1 text-xs font-medium text-muted-foreground">{delta}</div>
+              )
+            ) : null}
             {subtitle ? <div className="mt-0.5 text-xs text-muted-foreground">{subtitle}</div> : null}
           </div>
           {sliderObj ? (
