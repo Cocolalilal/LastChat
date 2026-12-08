@@ -1634,10 +1634,19 @@ private fun AssistantMessageTurn(
     
     // Check if there's interesting activity (reasoning or tools)
     val hasInterestingActivity = activityState !is ActivityState.Hidden
+    // Keep the pill composed during a turn that has or had activity (or is actively loading)
+    // so Hidden <-> Waiting/Replying transitions animate smoothly instead of hard-cutting.
+    // Completed history turns that start Hidden still skip composing ActivityPillRow.
+    val hadActivityInTurn = remember(group.firstNode.id) {
+        mutableStateOf(hasInterestingActivity || loading)
+    }
+    if (hasInterestingActivity || loading) {
+        hadActivityInTurn.value = true
+    }
     // Only the newest assistant turn shows its avatar (chat list sets this); older
     // turns ease it away and give the space back.
     val avatarVisible = me.rerere.rikkahub.ui.components.avatar.animated.LocalAvatarAnimate.current
-    val assistantPill: (@Composable () -> Unit)? = if (!hasInterestingActivity) null else {
+    val assistantPill: (@Composable () -> Unit)? = if (!hasInterestingActivity && !hadActivityInTurn.value) null else {
         {
             ActivityPillRow(
                 state = activityState,
@@ -1649,8 +1658,11 @@ private fun AssistantMessageTurn(
                 modifier = Modifier
                     .widthIn(max = maxWidth)
                     .then(
-                        if (isLastTurn) Modifier.avatarTarget(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.Target.ActivityPill)
-                        else Modifier
+                        if (isLastTurn && hasInterestingActivity) {
+                            Modifier.avatarTarget(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.Target.ActivityPill)
+                        } else {
+                            Modifier
+                        }
                     ),
                 reasoningPreviewEnabled = effectiveDisplay.reasoningPreviewEnabled,
                 showSearchSiteIcons = effectiveDisplay.showSearchSiteIcons,

@@ -449,4 +449,67 @@ class ActivitySearchFaviconTest {
         assertFalse(isAdditiveFaviconUpdate(emptyList(), listOf("pcgamer.com")))
         assertFalse(isAdditiveFaviconUpdate(listOf("pcgamer.com"), listOf("anandtech.com")))
     }
+
+    @Test
+    fun dynamicIslandPresenceFrame_rampsSmoothlyAndClampsLayoutOnOvershoot() {
+        val hidden = dynamicIslandPresenceFrame(0f)
+        assertEquals(0f, hidden.alpha, 0.0001f)
+        assertEquals(0f, hidden.widthFraction, 0.0001f)
+        assertEquals(0f, hidden.heightFraction, 0.0001f)
+        assertTrue(hidden.scaleX < 1f)
+        assertTrue(hidden.scaleY < 1f)
+
+        val mid = dynamicIslandPresenceFrame(0.5f)
+        assertTrue(mid.alpha > 0.7f)
+        assertEquals(0.5f, mid.widthFraction, 0.0001f)
+        assertTrue(mid.heightFraction > mid.widthFraction)
+
+        val settled = dynamicIslandPresenceFrame(1f)
+        assertEquals(1f, settled.alpha, 0.0001f)
+        assertEquals(1f, settled.scaleX, 0.0001f)
+        assertEquals(1f, settled.scaleY, 0.0001f)
+        assertEquals(1f, settled.widthFraction, 0.0001f)
+        assertEquals(1f, settled.heightFraction, 0.0001f)
+
+        // Elastic overshoot slightly scales past 1f while layout bounds stay clamped to 1f
+        val overshoot = dynamicIslandPresenceFrame(1.04f)
+        assertTrue(overshoot.scaleX > 1f)
+        assertTrue(overshoot.scaleY > 1f)
+        assertEquals(1f, overshoot.widthFraction, 0.0001f)
+        assertEquals(1f, overshoot.heightFraction, 0.0001f)
+    }
+
+    @Test
+    fun dynamicIslandLeadingKey_preservesContinuityAcrossLiveAndCompletedStates() {
+        assertEquals("waiting_dots", dynamicIslandLeadingKey(ActivityState.Waiting, showSearchSiteIcons = true))
+        assertEquals("none", dynamicIslandLeadingKey(ActivityState.Replying, showSearchSiteIcons = true))
+
+        val liveSearch = ActivityState.ToolUse(toolName = "search_web", displayName = "Searching web")
+        val doneSearch = ActivityState.CompletedSingle(
+            type = ActivityType.SEARCH,
+            searchUrls = listOf("https://pcgamer.com/1"),
+        )
+        assertEquals(
+            dynamicIslandLeadingKey(liveSearch, showSearchSiteIcons = true),
+            dynamicIslandLeadingKey(doneSearch, showSearchSiteIcons = true),
+        )
+        assertEquals(
+            dynamicIslandLeadingKey(liveSearch, showSearchSiteIcons = false),
+            dynamicIslandLeadingKey(doneSearch, showSearchSiteIcons = false),
+        )
+
+        val liveReasoning = ActivityState.Reasoning(title = "Thinking")
+        val doneReasoning = ActivityState.CompletedSingle(type = ActivityType.REASONING, durationMs = 2400L)
+        assertEquals(
+            dynamicIslandLeadingKey(liveReasoning, showSearchSiteIcons = true),
+            dynamicIslandLeadingKey(doneReasoning, showSearchSiteIcons = true),
+        )
+
+        val liveWorkspace = ActivityState.ToolUse(toolName = "workspace_read_file", displayName = "Reading")
+        val doneWorkspace = ActivityState.CompletedSingle(type = ActivityType.WORKSPACE)
+        assertEquals(
+            dynamicIslandLeadingKey(liveWorkspace, showSearchSiteIcons = true),
+            dynamicIslandLeadingKey(doneWorkspace, showSearchSiteIcons = true),
+        )
+    }
 }

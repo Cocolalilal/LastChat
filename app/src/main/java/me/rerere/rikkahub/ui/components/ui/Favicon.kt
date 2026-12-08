@@ -742,8 +742,8 @@ internal fun AnimatedSearchFaviconBadge(
         targetValue = targetWidth,
         animationSpec = if (allowMotion) {
             spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = 340f,
+                dampingRatio = 0.78f,
+                stiffness = 380f,
             )
         } else {
             snap()

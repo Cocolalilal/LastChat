@@ -452,4 +452,75 @@ class ActivitySearchFaviconUiTest {
         compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
         compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).assertDoesNotExist()
     }
+
+    @Test
+    fun dynamicIslandLifecycleTransitionsSmoothlyAcrossAllStatesAndTucksOnHidden() {
+        val loader = ImmediateFaviconLoader()
+        var pillState by mutableStateOf<ActivityState>(ActivityState.Hidden)
+
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalSearchFaviconLoader provides loader) {
+                    ActivityPillRow(
+                        state = pillState,
+                        onClick = {},
+                        maxBubbleWidth = 320.dp,
+                    )
+                }
+            }
+        }
+
+        // Hidden initially -> no pill rendered
+        compose.onNodeWithTag("activity_pill_reasoning").assertDoesNotExist()
+        compose.onNodeWithTag("activity_pill_search").assertDoesNotExist()
+
+        // Hidden -> Waiting -> Reasoning (with live title update)
+        pillState = ActivityState.Waiting
+        compose.waitForIdle()
+
+        pillState = ActivityState.Reasoning(title = "Thinking")
+        compose.waitForIdle()
+        compose.onNodeWithTag("activity_pill_reasoning").assertHeightIsEqualTo(36.dp)
+
+        pillState = ActivityState.Reasoning(title = "Analyzing benchmark comparisons")
+        compose.waitForIdle()
+        compose.onNodeWithTag("activity_pill_reasoning").assertHeightIsEqualTo(36.dp)
+
+        // Reasoning -> ToolUse(search_web) -> CompletedSingle(SEARCH)
+        pillState = ActivityState.ToolUse(
+            toolName = "search_web",
+            displayName = "Searching web",
+            searchUrls = step1Urls,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).assertIsDisplayed()
+
+        pillState = ActivityState.CompletedSingle(
+            type = ActivityType.SEARCH,
+            toolName = "search_web",
+            displayName = "Searching web",
+            searchUrls = step1Urls,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).assertIsDisplayed()
+
+        // Split into CompletedMultiple (Reasoning + Search)
+        pillState = ActivityState.CompletedMultiple(
+            reasoningDurationMs = 2400L,
+            activityTypes = listOf(ActivityType.SEARCH),
+            searchUrls = step2Urls,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithTag("activity_pill_reasoning").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tuck away to Hidden cleanly
+        pillState = ActivityState.Hidden
+        compose.waitForIdle()
+        compose.onNodeWithTag("activity_pill_reasoning").assertDoesNotExist()
+        compose.onNodeWithTag("activity_pill_search").assertDoesNotExist()
+    }
 }

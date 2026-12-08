@@ -10,14 +10,19 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -72,6 +77,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as graphicsLerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -103,6 +109,7 @@ import me.rerere.rikkahub.ui.components.ui.StackedFavicons
 import me.rerere.rikkahub.ui.components.ui.faviconHostSignature
 import me.rerere.rikkahub.ui.modifier.fadeEdges
 import me.rerere.rikkahub.ui.modifier.shimmer
+import me.rerere.rikkahub.ui.motion.LocalMotionPolicy
 import me.rerere.rikkahub.ui.theme.AppShapes
 import me.rerere.rikkahub.ui.theme.LocalOpticalFrame
 import me.rerere.rikkahub.ui.theme.OpticalFrame
@@ -155,25 +162,6 @@ sealed interface ActivityState {
         val activityTypes: List<ActivityType> = emptyList(),
         val searchUrls: List<String> = emptyList(),
     ) : ActivityState
-}
-
-/**
- * Convert ActivityState to a key for AnimatedContent.
- * Same key = no transition animation.
- * 
- * For ToolUse, we group by tool category (e.g., all web searches share the same key)
- * so consecutive searches don't trigger transitions.
- */
-private fun stateToKey(state: ActivityState): Any = when (state) {
-    is ActivityState.Waiting -> "waiting"
-    is ActivityState.Ocr -> "ocr"
-    is ActivityState.Reasoning -> "reasoning"
-    is ActivityState.ToolUse -> "tool_${categorizeToolName(state.toolName)}"
-    is ActivityState.LoadingModel -> "loading_model"
-    is ActivityState.Replying -> "replying"
-    is ActivityState.Hidden -> "hidden"
-    is ActivityState.CompletedSingle -> "completed_single_${state.type}"
-    is ActivityState.CompletedMultiple -> "completed_multi"
 }
 
 /**
@@ -390,6 +378,87 @@ internal fun compactPillContentSpacing(
         HEADER_CONTENT_GAP
     }
 }
+
+// Dynamic Island elastic spring palette: lively, smooth, zero hard cuts.
+private val DYNAMIC_ISLAND_ENTER_SPEC = spring<Float>(
+    dampingRatio = 0.72f,
+    stiffness = 380f,
+)
+private val DYNAMIC_ISLAND_EXIT_SPEC = spring<Float>(
+    dampingRatio = 0.94f,
+    stiffness = 440f,
+)
+private val DYNAMIC_ISLAND_SIZE_SPEC = spring<IntSize>(
+    dampingRatio = 0.78f,
+    stiffness = 380f,
+)
+private val DYNAMIC_ISLAND_DP_SPEC = spring<Dp>(
+    dampingRatio = 0.78f,
+    stiffness = 380f,
+)
+private val DYNAMIC_ISLAND_PRESS_SPEC = spring<Float>(
+    dampingRatio = 0.55f,
+    stiffness = 480f,
+)
+
+internal data class DynamicIslandPresenceFrame(
+    val alpha: Float,
+    val scaleX: Float,
+    val scaleY: Float,
+    val widthFraction: Float,
+    val heightFraction: Float,
+)
+
+/**
+ * Presence transform for the activity pill emerging from / tucking back into its left origin.
+ * Allows a soft spring overshoot on scale while keeping layout bounds clamped in 0..1.
+ */
+internal fun dynamicIslandPresenceFrame(progress: Float): DynamicIslandPresenceFrame {
+    val clamped = progress.coerceIn(0f, 1.08f)
+    val layoutProgress = clamped.coerceIn(0f, 1f)
+    return DynamicIslandPresenceFrame(
+        alpha = activitySmoothstep(0f, 0.55f, layoutProgress),
+        scaleX = 0.76f + 0.24f * clamped,
+        scaleY = 0.82f + 0.18f * clamped,
+        widthFraction = layoutProgress,
+        heightFraction = activitySmoothstep(0f, 0.65f, layoutProgress),
+    )
+}
+
+/**
+ * Semantic key for the leading visual slot in the single-pill capsule.
+ * Matching live and completed states (e.g. ToolUse(search) -> CompletedSingle(SEARCH),
+ * Reasoning -> CompletedSingle(REASONING)) share the same key so icons/favicons stay
+ * rock-solid in place while only the label and pill width glide smoothly.
+ */
+internal fun dynamicIslandLeadingKey(
+    state: ActivityState,
+    showSearchSiteIcons: Boolean,
+): String = when (state) {
+    is ActivityState.Waiting -> "waiting_dots"
+    is ActivityState.Ocr -> "icon_${ActivityType.OCR}"
+    is ActivityState.Reasoning -> "icon_${ActivityType.REASONING}"
+    is ActivityState.LoadingModel -> "icon_${ActivityType.LOADING_MODEL}"
+    is ActivityState.ToolUse -> {
+        val type = categorizeToolName(state.toolName)
+        if (showSearchSiteIcons && type == ActivityType.SEARCH) {
+            "search_favicons"
+        } else {
+            "icon_$type"
+        }
+    }
+    is ActivityState.CompletedSingle -> {
+        if (showSearchSiteIcons && state.type == ActivityType.SEARCH && state.searchUrls.isNotEmpty()) {
+            "search_favicons"
+        } else {
+            "icon_${state.type}"
+        }
+    }
+    is ActivityState.Replying,
+    is ActivityState.Hidden,
+    is ActivityState.CompletedMultiple -> "none"
+}
+
 // One critically damped clock. Size, corners, color, and the crossfade all read it,
 // so a tap mid-flight reverses from the live value instead of restarting a second spring.
 // 320 is a small step up from 240: still no bounce, just a little quicker.
@@ -558,97 +627,103 @@ internal fun ActivityPillRow(
     onTimelineDismiss: () -> Unit = { onClick(null) },
     key: Any? = null,
 ) {
+    val chatAnimationsEnabled = me.rerere.rikkahub.ui.context.LocalChatAnimationsEnabled.current
+    val reduceMotion = LocalMotionPolicy.current.reduceMotion
+    val allowMotion = chatAnimationsEnabled && !reduceMotion
+
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.95f else 1f,
-        animationSpec = spring(dampingRatio = 0.4f, stiffness = 400f),
-        label = "pill_scale"
+        targetValue = if (isPressed && allowMotion) 0.955f else 1f,
+        animationSpec = if (allowMotion) DYNAMIC_ISLAND_PRESS_SPEC else snap(),
+        label = "pill_scale",
     )
-    
-    // Build activity items for multi-pill state
-    val activityItems = remember(state) {
-        if (state is ActivityState.CompletedMultiple) buildActivityItemsFromMultiple(state) else emptyList()
+
+    val wasCompletedInitially = remember(key) {
+        state is ActivityState.CompletedMultiple || state is ActivityState.CompletedSingle
+    }
+    val visible = state !is ActivityState.Hidden
+    var lastVisibleState by remember(key) {
+        mutableStateOf(state.takeUnless { it is ActivityState.Hidden })
+    }
+    if (state !is ActivityState.Hidden) {
+        lastVisibleState = state
     }
 
-    val wasCompletedInitially = remember(key) { state is ActivityState.CompletedMultiple || state is ActivityState.CompletedSingle }
-    
+    val presence = remember(key) {
+        val initial = when {
+            !visible -> 0f
+            wasCompletedInitially || !allowMotion -> 1f
+            else -> 0f
+        }
+        Animatable(initial)
+    }
+
+    LaunchedEffect(visible, allowMotion) {
+        if (!allowMotion) {
+            presence.snapTo(if (visible) 1f else 0f)
+        } else if (visible) {
+            presence.animateTo(1f, DYNAMIC_ISLAND_ENTER_SPEC)
+        } else {
+            presence.animateTo(0f, DYNAMIC_ISLAND_EXIT_SPEC)
+        }
+    }
+
+    val renderState = if (visible) state else lastVisibleState
+    if (renderState == null || (!visible && presence.value <= 0.001f)) {
+        return
+    }
+
+    val presenceFrame = dynamicIslandPresenceFrame(presence.value)
+
     // Material's 48dp tap target was centering the 36dp pill under the avatar.
     // The drawn pill is already 36dp, same as the avatar, so don't add that inset.
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
-    // Animated visibility for the entire pill row
-    if (wasCompletedInitially) {
-        if (state !is ActivityState.Hidden) {
-            Row(
-                modifier = modifier
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    },
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AnimatedSinglePill(
-                    state = state,
-                    onClick = onClick,
-                    connectsToBubbleBelow = connectsToBubbleBelow,
-                    reasoningPreviewEnabled = reasoningPreviewEnabled,
-                    showSearchSiteIcons = showSearchSiteIcons,
-                    maxBubbleWidth = maxBubbleWidth,
-                    timelineOpen = timelineOpen,
-                    timelineEntries = timelineEntries,
-                    initialTimelineOpenRequest = initialTimelineOpenRequest,
-                    assistantId = assistantId,
-                    timelineScrollHandoffMode = timelineScrollHandoffMode,
-                    timelineLive = timelineLive,
-                    onTimelineDismiss = onTimelineDismiss,
-                    wasCompletedInitially = wasCompletedInitially,
-                    key = key
-                )
-            }
-        }
-    } else {
-        AnimatedVisibility(
-            visible = state !is ActivityState.Hidden,
-            enter = fadeIn(animationSpec = tween(200)) + scaleIn(initialScale = 0.9f),
-            exit = fadeOut(animationSpec = tween(150)) + scaleOut(targetScale = 0.9f)
+        Box(
+            modifier = modifier.layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                val w = (placeable.width * presenceFrame.widthFraction)
+                    .roundToInt()
+                    .coerceIn(0, placeable.width)
+                val h = (placeable.height * presenceFrame.heightFraction)
+                    .roundToInt()
+                    .coerceIn(0, placeable.height)
+                layout(w, h) {
+                    placeable.placeWithLayer(0, (h - placeable.height) / 2) {
+                        alpha = presenceFrame.alpha
+                        scaleX = presenceFrame.scaleX * scale
+                        scaleY = presenceFrame.scaleY * scale
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
+                }
+            },
         ) {
-            Row(
-                modifier = modifier
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    },
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AnimatedSinglePill(
-                    state = state,
-                    onClick = onClick,
-                    connectsToBubbleBelow = connectsToBubbleBelow,
-                    reasoningPreviewEnabled = reasoningPreviewEnabled,
-                    showSearchSiteIcons = showSearchSiteIcons,
-                    maxBubbleWidth = maxBubbleWidth,
-                    timelineOpen = timelineOpen,
-                    timelineEntries = timelineEntries,
-                    initialTimelineOpenRequest = initialTimelineOpenRequest,
-                    assistantId = assistantId,
-                    timelineScrollHandoffMode = timelineScrollHandoffMode,
-                    timelineLive = timelineLive,
-                    onTimelineDismiss = onTimelineDismiss,
-                    wasCompletedInitially = wasCompletedInitially,
-                    key = key
-                )
-            }
+            AnimatedSinglePill(
+                state = renderState,
+                onClick = onClick,
+                connectsToBubbleBelow = connectsToBubbleBelow,
+                reasoningPreviewEnabled = reasoningPreviewEnabled,
+                showSearchSiteIcons = showSearchSiteIcons,
+                maxBubbleWidth = maxBubbleWidth,
+                timelineOpen = timelineOpen,
+                timelineEntries = timelineEntries,
+                initialTimelineOpenRequest = initialTimelineOpenRequest,
+                assistantId = assistantId,
+                timelineScrollHandoffMode = timelineScrollHandoffMode,
+                timelineLive = timelineLive,
+                onTimelineDismiss = onTimelineDismiss,
+                wasCompletedInitially = wasCompletedInitially,
+                interactionSource = interactionSource,
+                key = key,
+            )
         }
-    }
     }
 }
 
 /**
- * Animated single pill that smoothly morphs between states.
- * Uses AnimatedContent for crossfade and smooth size transitions.
+ * Animated single pill that smoothly morphs between states like iOS Dynamic Island:
+ * elastic slot-based width/icon/label transitions when compact, smooth split into
+ * sibling capsules on multi-step completion, and continuous surface morph on expand.
  */
 @Composable
 private fun AnimatedSinglePill(
@@ -666,7 +741,8 @@ private fun AnimatedSinglePill(
     timelineLive: Boolean,
     onTimelineDismiss: () -> Unit,
     wasCompletedInitially: Boolean,
-    key: Any? = null
+    interactionSource: MutableInteractionSource,
+    key: Any? = null,
 ) {
     val isExpandedReasoning = reasoningPreviewEnabled && state is ActivityState.Reasoning && !timelineOpen
     val requestedContentState = if (timelineOpen && timelineEntries.isNotEmpty()) {
@@ -719,6 +795,9 @@ private fun AnimatedSinglePill(
     }
 
     val chatAnimationsEnabled = me.rerere.rikkahub.ui.context.LocalChatAnimationsEnabled.current
+    val reduceMotion = LocalMotionPolicy.current.reduceMotion
+    val allowMotion = chatAnimationsEnabled && !reduceMotion
+
     val progress = remember { Animatable(if (surfaceExpanded) 1f else 0f) }
     val multiPillCount = if (state is ActivityState.CompletedMultiple) {
         buildActivityItemsFromMultiple(state).size
@@ -728,13 +807,13 @@ private fun AnimatedSinglePill(
     val isMultiPill = multiPillCount > 1
     // History opens already settled. A live turn starts tucked so the siblings can
     // fly out once, the same way a minimize ends.
-    val siblingReveal = remember(key) { Animatable(if (wasCompletedInitially) 1f else 0f) }
+    val siblingReveal = remember(key) { Animatable(if (wasCompletedInitially || !allowMotion) 1f else 0f) }
     // Minimize of a multi-step card keeps the timeline in one piece while it shrinks
     // to the leftmost pill. Expand from rest leaves this false so the ripple stays.
     var tuckMinimize by remember(key) { mutableStateOf(false) }
-    LaunchedEffect(surfaceExpanded, chatAnimationsEnabled, isMultiPill, wasCompletedInitially) {
+    LaunchedEffect(surfaceExpanded, allowMotion, isMultiPill, wasCompletedInitially) {
         val open = surfaceExpanded
-        if (!chatAnimationsEnabled) {
+        if (!allowMotion) {
             progress.snapTo(if (open) 1f else 0f)
             if (isMultiPill) siblingReveal.snapTo(1f)
             tuckMinimize = false
@@ -764,6 +843,8 @@ private fun AnimatedSinglePill(
         }
         if (!wasCompletedInitially && progress.value <= 0.02f && siblingReveal.value < 0.999f) {
             tuckMinimize = false
+            // Brief handoff so the anchor pill settles cleanly before siblings split out.
+            delay(45)
             siblingReveal.animateTo(1f, PILL_SIBLING_SPEC)
             return@LaunchedEffect
         }
@@ -792,9 +873,11 @@ private fun AnimatedSinglePill(
     val morphRunning = progress.isRunning
     val fullyCollapsed = !surfaceExpanded && !morphRunning && morph == 0f
 
+    val multiStepReveal =
+        (visibleExpanded as? SinglePillContentState.ExpandedTimeline)?.entries?.size?.let { it > 1 } == true
+
     // Every expanded activity surface matches the multi-step ActivityTimelinePanel:
-    // InputField (24dp). Reasoning-only used to stay at the compact 20dp pill radius,
-    // which left a different corner when that card was expanded.
+    // InputField (24dp). Compact pills use exact 18dp capsule radius.
     val expandedRadius = AppShapes.MessageBubbleRadius
     val collapsedBottom = if (connectsToBubbleBelow) SMALL_RADIUS else LARGE_RADIUS
     val topStartRadius = dpLerp(LARGE_RADIUS, expandedRadius, morph)
@@ -802,22 +885,28 @@ private fun AnimatedSinglePill(
     val bottomStartRadius = dpLerp(collapsedBottom, expandedRadius, morph)
     val bottomEndRadius = bottomStartRadius
 
-    val expandedIsTimeline = visibleExpanded is SinglePillContentState.ExpandedTimeline
+    val surfaceContainerHigh = MaterialTheme.colorScheme.surfaceContainerHigh
+    val surfaceContainerLow = MaterialTheme.colorScheme.surfaceContainerLow
     val collapsedColor = if (state is ActivityState.CompletedMultiple) {
         Color.Transparent
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+        surfaceContainerHigh
     }
-    // Multi-step timeline: the inner ActivityTimelinePanel paints surfaceContainerLow
-    // itself, so the outer pill stays transparent and cannot peek past those corners.
-    // Reasoning-only expanded states have no inner panel, so they use that same
-    // surfaceContainerLow here instead of the compact pill's surfaceContainerHigh.
-    val expandedColor = if (expandedIsTimeline) {
+    // Multi-step timeline paints its own opaque surfaceContainerLow from frame 1 while
+    // collapsed pills are transparent; single-entry panels fade in over this Surface, so
+    // keeping surfaceContainerLow here avoids a mid-morph translucency dip.
+    val expandedColor = if (multiStepReveal) {
         Color.Transparent
     } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+        surfaceContainerLow
     }
     val pillColor = graphicsLerp(collapsedColor, expandedColor, morph)
+    val collapsedPillShape = RoundedCornerShape(
+        topStart = LARGE_RADIUS,
+        topEnd = LARGE_RADIUS,
+        bottomStart = collapsedBottom,
+        bottomEnd = collapsedBottom,
+    )
     val pillShape = RoundedCornerShape(
         topStart = topStartRadius,
         topEnd = topEndRadius,
@@ -838,7 +927,7 @@ private fun AnimatedSinglePill(
             .then(
                 // Streaming growth only after the open/close spring has finished,
                 // so it cannot fight the morph or leave a stale width behind.
-                if (chatAnimationsEnabled && surfaceExpanded && !morphRunning) {
+                if (allowMotion && surfaceExpanded && !morphRunning) {
                     Modifier.animateContentSize(
                         animationSpec = PILL_MORPH_SPEC,
                         alignment = Alignment.TopStart
@@ -854,6 +943,7 @@ private fun AnimatedSinglePill(
         shape = pillShape,
         color = pillColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
+        interactionSource = interactionSource,
         onClick = {
             val clickType = when (state) {
                 is ActivityState.Ocr -> ActivityType.OCR
@@ -865,8 +955,6 @@ private fun AnimatedSinglePill(
             onClick(clickType)
         }
     ) {
-        val multiStepReveal =
-            (visibleExpanded as? SinglePillContentState.ExpandedTimeline)?.entries?.size?.let { it > 1 } == true
         val expandedReasoning = visibleExpanded as? SinglePillContentState.ExpandedReasoning
         val activeReasoningState = expandedReasoning?.state?.let { targetState ->
             val parentState = state as? ActivityState.Reasoning
@@ -941,186 +1029,129 @@ private fun AnimatedSinglePill(
                 // The waiting dots are shorter than the 36dp pill. Top-start left them high.
                 contentAlignment = Alignment.CenterStart,
             ) {
-                    val compactState = if (!surfaceExpanded && !isExpandedReasoning) state else (requestedContentState as? SinglePillContentState.Compact)?.state ?: state
-                    
-                    AnimatedContent(
-                        targetState = compactState,
-                        transitionSpec = {
-                            if (wasCompletedInitially) {
-                                EnterTransition.None togetherWith ExitTransition.None
-                            } else {
-                                (fadeIn(animationSpec = tween(200)) +
-                                    scaleIn(initialScale = 0.92f, animationSpec = tween(200)))
-                                    .togetherWith(
-                                        fadeOut(animationSpec = tween(150)) +
-                                            scaleOut(targetScale = 0.92f, animationSpec = tween(150))
-                                    )
-                            }
-                        },
-                        label = "pill_content",
-                        contentKey = { stateToKey(it) }
-                    ) { targetState ->
-                        if (targetState is ActivityState.CompletedMultiple) {
-                            val items = buildActivityItemsFromMultiple(targetState).let { built ->
-                                if (showSearchSiteIcons) built else built.map { it.copy(searchUrls = emptyList()) }
-                            }
-                            val siblingCount = (items.size - 1).coerceAtLeast(0)
-                            val reveal = if (siblingCount > 0) siblingReveal.value else 1f
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                items.forEachIndexed { index, item ->
-                                    val position = when {
-                                        items.size == 1 -> PillPosition.SINGLE
-                                        index == 0 -> PillPosition.FIRST
-                                        index == items.lastIndex -> PillPosition.LAST
-                                        else -> PillPosition.MIDDLE
-                                    }
-                                    val rawFly = if (index == 0 || siblingCount == 0) {
-                                        1f
-                                    } else {
-                                        multiStepSiblingFly(reveal, index - 1, siblingCount)
-                                    }
-                                    // 0 = a complete pill. The anchor flattens as the first
-                                    // neighbor comes out; each sibling settles into its own slot.
-                                    // Radii stop at the settled shape so the soft overshoot
-                                    // does not fold the corners back.
-                                    val segment = if (siblingCount == 0) {
-                                        1f
-                                    } else if (index == 0) {
-                                        multiStepSiblingFly(reveal, 0, siblingCount).coerceIn(0f, 1f)
-                                    } else {
-                                        rawFly.coerceIn(0f, 1f)
-                                    }
-                                    if (items.size == 1) {
-                                        ExpandedActivityPill(
-                                            item = item,
-                                            onClick = { onClick(item.type) },
-                                            position = position,
-                                            connectsToBubbleBelow = connectsToBubbleBelow
-                                        )
-                                    } else {
-                                        CompactActivityPill(
-                                            item = item,
-                                            onClick = { onClick(item.type) },
-                                            position = position,
-                                            connectsToBubbleBelow = connectsToBubbleBelow,
-                                            cornerSegment = segment,
-                                            shade = if (index == 0) 0f else multiStepSiblingShade(rawFly),
-                                            modifier = Modifier
-                                                .zIndex((items.size - index).toFloat())
-                                                .then(
-                                                    if (index == 0) {
-                                                        Modifier
-                                                    } else {
-                                                        Modifier
-                                                            .padding(start = 2.dp * rawFly.coerceIn(0f, 1f))
-                                                            .siblingFlySlot(rawFly)
-                                                    }
-                                                )
-                                        )
-                                    }
-                                }
-                            }
+                val compactState = if (!surfaceExpanded && !isExpandedReasoning) {
+                    state
+                } else {
+                    (requestedContentState as? SinglePillContentState.Compact)?.state ?: state
+                }
+                val isCompactMulti = compactState is ActivityState.CompletedMultiple
+
+                AnimatedContent(
+                    targetState = compactState,
+                    transitionSpec = {
+                        if (wasCompletedInitially || !allowMotion) {
+                            (EnterTransition.None togetherWith ExitTransition.None)
+                                .using(SizeTransform(clip = false) { _, _ -> snap() })
                         } else {
-                            val pillContentPadding = compactPillContentPadding(
-                                state = targetState,
-                                showSearchSiteIcons = showSearchSiteIcons,
-                            )
-                            val pillContentSpacing = compactPillContentSpacing(
-                                state = targetState,
-                                showSearchSiteIcons = showSearchSiteIcons,
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .height(PILL_HEIGHT)
-                                    .padding(pillContentPadding),
-                                horizontalArrangement = Arrangement.spacedBy(pillContentSpacing),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                when (targetState) {
-                                    is ActivityState.Waiting -> {
-                                        TypingIndicator(
-                                            dotSize = 7.dp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            (fadeIn(animationSpec = tween(180, delayMillis = 25)) +
+                                scaleIn(
+                                    initialScale = 0.94f,
+                                    transformOrigin = TransformOrigin(0f, 0.5f),
+                                    animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
+                                ))
+                                .togetherWith(
+                                    fadeOut(animationSpec = tween(130)) +
+                                        scaleOut(
+                                            targetScale = 0.94f,
+                                            transformOrigin = TransformOrigin(0f, 0.5f),
+                                            animationSpec = tween(130),
                                         )
-                                    }
-                                    is ActivityState.Ocr -> {
-                                        OcrContent(isLive = true)
-                                    }
-                                    is ActivityState.Reasoning -> {
-                                        val liveState = (state as? ActivityState.Reasoning) ?: targetState
-                                        ReasoningContent(
-                                            startTimeMs = liveState.startTimeMs,
-                                            title = liveState.title,
-                                            isLive = true
-                                        )
-                                    }
-                                    is ActivityState.ToolUse -> {
-                                        val liveTool = (state as? ActivityState.ToolUse)
-                                            ?.takeIf { categorizeToolName(it.toolName) == categorizeToolName(targetState.toolName) }
-                                            ?: targetState
-                                        ToolUseContent(
-                                            toolName = liveTool.toolName,
-                                            displayName = liveTool.displayName,
-                                            searchUrls = if (showSearchSiteIcons) liveTool.searchUrls else emptyList(),
-                                            ringColor = pillColor,
-                                            isLive = true,
-                                            showSearchSiteIcons = showSearchSiteIcons,
-                                            animateFavicons = !wasCompletedInitially,
-                                        )
-                                    }
-                                    is ActivityState.Replying -> {
-                                        Text(
-                                            text = stringResource(R.string.activity_pill_replying),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.shimmer(isLoading = true)
-                                        )
-                                    }
-                                    is ActivityState.LoadingModel -> {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Memory,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = (targetState.modelName?.let { "Loading $it..." } ?: "Loading model...")
-                                                .replace("\n", " ").replace("\r", " "),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier
-                                                .weight(1f, fill = false)
-                                                .shimmer(isLoading = true)
-                                        )
-                                    }
-                                    is ActivityState.CompletedSingle -> {
-                                        val item = ActivityItem(
-                                            type = targetState.type,
-                                            durationMs = targetState.durationMs,
-                                            count = targetState.count,
-                                            displayName = targetState.displayName,
-                                            searchUrls = if (showSearchSiteIcons) targetState.searchUrls else emptyList(),
-                                        )
-                                        ExpandedActivityContent(
-                                            item = item,
-                                            ringColor = pillColor,
-                                        )
-                                    }
-                                    else -> {}
+                                )
+                                .using(SizeTransform(clip = false) { _, _ -> DYNAMIC_ISLAND_SIZE_SPEC })
+                        }
+                    },
+                    contentAlignment = Alignment.CenterStart,
+                    label = "pill_mode_handoff",
+                    contentKey = { it is ActivityState.CompletedMultiple },
+                ) { modeState ->
+                    if (modeState is ActivityState.CompletedMultiple) {
+                        val liveMulti = (compactState as? ActivityState.CompletedMultiple) ?: modeState
+                        val items = buildActivityItemsFromMultiple(liveMulti).let { built ->
+                            if (showSearchSiteIcons) built else built.map { it.copy(searchUrls = emptyList()) }
+                        }
+                        val siblingCount = (items.size - 1).coerceAtLeast(0)
+                        val reveal = if (siblingCount > 0) siblingReveal.value else 1f
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            items.forEachIndexed { index, item ->
+                                val position = when {
+                                    items.size == 1 -> PillPosition.SINGLE
+                                    index == 0 -> PillPosition.FIRST
+                                    index == items.lastIndex -> PillPosition.LAST
+                                    else -> PillPosition.MIDDLE
+                                }
+                                val rawFly = if (index == 0 || siblingCount == 0) {
+                                    1f
+                                } else {
+                                    multiStepSiblingFly(reveal, index - 1, siblingCount)
+                                }
+                                // 0 = a complete pill. The anchor flattens as the first
+                                // neighbor comes out; each sibling settles into its own slot.
+                                // Radii stop at the settled shape so the soft overshoot
+                                // does not fold the corners back.
+                                val segment = if (siblingCount == 0) {
+                                    1f
+                                } else if (index == 0) {
+                                    multiStepSiblingFly(reveal, 0, siblingCount).coerceIn(0f, 1f)
+                                } else {
+                                    rawFly.coerceIn(0f, 1f)
+                                }
+                                if (items.size == 1) {
+                                    ExpandedActivityPill(
+                                        item = item,
+                                        onClick = { onClick(item.type) },
+                                        position = position,
+                                        connectsToBubbleBelow = connectsToBubbleBelow
+                                    )
+                                } else {
+                                    CompactActivityPill(
+                                        item = item,
+                                        onClick = { onClick(item.type) },
+                                        position = position,
+                                        connectsToBubbleBelow = connectsToBubbleBelow,
+                                        cornerSegment = segment,
+                                        shade = if (index == 0) 0f else multiStepSiblingShade(rawFly),
+                                        modifier = Modifier
+                                            .zIndex((items.size - index).toFloat())
+                                            .then(
+                                                if (index == 0) {
+                                                    Modifier
+                                                } else {
+                                                    Modifier
+                                                        .padding(start = 2.dp * rawFly.coerceIn(0f, 1f))
+                                                        .siblingFlySlot(rawFly)
+                                                }
+                                            )
+                                    )
                                 }
                             }
                         }
+                    } else {
+                        val liveSingle = if (!isCompactMulti) compactState else modeState
+                        // When handing off to CompletedMultiple, outer Surface turns transparent so
+                        // individual segments can paint their own pills; keep this outgoing single
+                        // pill wrapped in its capsule background so it never floats naked while exiting.
+                        val outgoingCapsuleModifier = if (isCompactMulti) {
+                            Modifier
+                                .clip(collapsedPillShape)
+                                .background(surfaceContainerHigh)
+                        } else {
+                            Modifier
+                        }
+                        val effectiveRingColor = if (isCompactMulti) surfaceContainerHigh else pillColor
+                        DynamicIslandSinglePillContent(
+                            state = liveSingle,
+                            showSearchSiteIcons = showSearchSiteIcons,
+                            ringColor = effectiveRingColor,
+                            animateFavicons = !wasCompletedInitially,
+                            allowMotion = allowMotion,
+                            modifier = outgoingCapsuleModifier,
+                        )
                     }
-                    }
+                }
             }
+        }
         val ends = headerPair
         if (ends != null && morph > 0f && morph < 1f) {
             SingleEntryMorphHeader(
@@ -1132,6 +1163,305 @@ private fun AnimatedSinglePill(
             )
         }
         }
+    }
+}
+
+private data class DynamicIslandLeadingSlot(
+    val key: String,
+    val icon: ImageVector?,
+    val searchUrls: List<String>,
+)
+
+private data class DynamicIslandLabelSlot(
+    val text: String,
+    val shimmer: Boolean,
+)
+
+/**
+ * Unified Dynamic Island single-pill row.
+ * Coordinates animated start inset, shared leading visual (preserving icons/favicons across
+ * live -> completed handoffs), vertical-gliding ticker label, and smooth reasoning timer slot
+ * so every width and state transition glides elastically with zero hard cuts.
+ */
+@Composable
+private fun DynamicIslandSinglePillContent(
+    state: ActivityState,
+    showSearchSiteIcons: Boolean,
+    ringColor: Color,
+    animateFavicons: Boolean,
+    allowMotion: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val leadingKey = dynamicIslandLeadingKey(state, showSearchSiteIcons)
+    val leadingIcon: ImageVector? = when (state) {
+        is ActivityState.Ocr -> Icons.Rounded.Image
+        is ActivityState.Reasoning -> Icons.Rounded.Lightbulb
+        is ActivityState.LoadingModel -> Icons.Rounded.Memory
+        is ActivityState.ToolUse -> categorizeToolName(state.toolName).getIcon()
+        is ActivityState.CompletedSingle -> state.type.getIcon()
+        else -> null
+    }
+    val currentSearchUrls = when {
+        !showSearchSiteIcons -> emptyList()
+        state is ActivityState.ToolUse && categorizeToolName(state.toolName) == ActivityType.SEARCH -> state.searchUrls
+        state is ActivityState.CompletedSingle && state.type == ActivityType.SEARCH -> state.searchUrls
+        else -> emptyList()
+    }
+    val currentLeading = DynamicIslandLeadingSlot(
+        key = leadingKey,
+        icon = leadingIcon,
+        searchUrls = currentSearchUrls,
+    )
+
+    val labelText: String? = when (state) {
+        is ActivityState.Waiting -> null
+        is ActivityState.Ocr -> stringResource(R.string.activity_pill_ocr_live)
+        is ActivityState.Reasoning -> {
+            state.title?.takeIf { it.isNotBlank() }
+                ?.replace("\n", " ")
+                ?.replace("\r", " ")
+                ?: stringResource(R.string.activity_timeline_reasoning)
+        }
+        is ActivityState.ToolUse -> state.displayName.replace("\n", " ").replace("\r", " ")
+        is ActivityState.Replying -> stringResource(R.string.activity_pill_replying)
+        is ActivityState.LoadingModel -> {
+            (state.modelName?.let { "Loading $it..." } ?: "Loading model...")
+                .replace("\n", " ")
+                .replace("\r", " ")
+        }
+        is ActivityState.CompletedSingle -> {
+            val item = ActivityItem(
+                type = state.type,
+                durationMs = state.durationMs,
+                count = state.count,
+                displayName = state.displayName,
+                searchUrls = currentSearchUrls,
+            )
+            expandedActivityLabel(item).replace("\n", " ").replace("\r", " ")
+        }
+        else -> null
+    }
+    val labelShimmer = when (state) {
+        is ActivityState.Ocr,
+        is ActivityState.Reasoning,
+        is ActivityState.ToolUse,
+        is ActivityState.Replying,
+        is ActivityState.LoadingModel -> true
+        else -> false
+    }
+    val currentLabel = labelText?.let { DynamicIslandLabelSlot(text = it, shimmer = labelShimmer) }
+
+    val targetStartPadding = when {
+        usesSearchFaviconPillSlot(state, showSearchSiteIcons) -> PILL_FAVICON_OUTER_INSET
+        state is ActivityState.Waiting || state is ActivityState.Replying -> ACTIVITY_HEADER_HORIZONTAL
+        else -> PILL_ICON_INSET
+    }
+    val animatedStartPadding by animateDpAsState(
+        targetValue = targetStartPadding,
+        animationSpec = if (allowMotion) DYNAMIC_ISLAND_DP_SPEC else snap(),
+        label = "pill_start_padding",
+    )
+
+    val hasLeading = leadingKey != "none"
+    val hasLabel = currentLabel != null
+    val targetGap = when {
+        !hasLeading || !hasLabel -> 0.dp
+        leadingKey == "search_favicons" -> PILL_FAVICON_CONTENT_GAP
+        else -> HEADER_CONTENT_GAP
+    }
+    val animatedGap by animateDpAsState(
+        targetValue = targetGap,
+        animationSpec = if (allowMotion) DYNAMIC_ISLAND_DP_SPEC else snap(),
+        label = "pill_content_gap",
+    )
+
+    var lastReasoningStartMs by remember { mutableLongStateOf(0L) }
+    if (state is ActivityState.Reasoning) {
+        lastReasoningStartMs = state.startTimeMs
+    }
+    val showReasoningTimer = state is ActivityState.Reasoning
+
+    Row(
+        modifier = modifier
+            .height(PILL_HEIGHT)
+            .padding(start = animatedStartPadding, end = ACTIVITY_HEADER_HORIZONTAL),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AnimatedContent(
+            targetState = currentLeading,
+            transitionSpec = {
+                if (!allowMotion) {
+                    (EnterTransition.None togetherWith ExitTransition.None)
+                        .using(SizeTransform(clip = false) { _, _ -> snap() })
+                } else {
+                    (fadeIn(tween(200, delayMillis = 35)) +
+                        scaleIn(
+                            initialScale = 0.72f,
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+                        ) +
+                        slideInVertically(
+                            animationSpec = spring(dampingRatio = 0.76f, stiffness = 400f),
+                        ) { it / 3 })
+                        .togetherWith(
+                            fadeOut(tween(120)) +
+                                scaleOut(targetScale = 0.72f, animationSpec = tween(140)) +
+                                slideOutVertically(animationSpec = tween(140)) { -it / 3 }
+                        )
+                        .using(SizeTransform(clip = false) { _, _ -> DYNAMIC_ISLAND_SIZE_SPEC })
+                }
+            },
+            contentAlignment = Alignment.CenterStart,
+            label = "pill_leading_slot",
+            contentKey = { it.key },
+        ) { targetLeading ->
+            when (targetLeading.key) {
+                "none" -> Spacer(Modifier.size(0.dp))
+                "waiting_dots" -> TypingIndicator(
+                    dotSize = 7.dp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                "search_favicons" -> {
+                    val liveUrls = if (targetLeading.key == currentLeading.key) {
+                        currentLeading.searchUrls
+                    } else {
+                        targetLeading.searchUrls
+                    }
+                    AnimatedSearchFaviconBadge(
+                        urls = liveUrls,
+                        ringColor = ringColor,
+                        fallbackIcon = Icons.Rounded.Public,
+                        fallbackIconSize = PILL_ICON_SIZE,
+                        fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        iconSize = PILL_FAVICON_OUTER_SIZE,
+                        ringWidth = PILL_FAVICON_RING_WIDTH,
+                        overlap = PILL_FAVICON_OVERLAP,
+                        minBadgeWidth = PILL_FAVICON_OUTER_SIZE,
+                        animate = animateFavicons,
+                    )
+                }
+                else -> {
+                    val icon = targetLeading.icon ?: Icons.Rounded.Build
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(PILL_ICON_SIZE),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        if (animatedGap > 0.dp) {
+            Spacer(Modifier.width(animatedGap))
+        }
+
+        AnimatedContent(
+            targetState = currentLabel,
+            transitionSpec = {
+                if (!allowMotion) {
+                    (EnterTransition.None togetherWith ExitTransition.None)
+                        .using(SizeTransform(clip = false) { _, _ -> snap() })
+                } else {
+                    (fadeIn(tween(200, delayMillis = 30)) +
+                        slideInVertically(
+                            animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+                        ) { it / 2 } +
+                        scaleIn(initialScale = 0.94f, animationSpec = tween(200, delayMillis = 30)))
+                        .togetherWith(
+                            fadeOut(tween(120)) +
+                                slideOutVertically(animationSpec = tween(140)) { -it / 2 } +
+                                scaleOut(targetScale = 0.94f, animationSpec = tween(140))
+                        )
+                        .using(SizeTransform(clip = false) { _, _ -> DYNAMIC_ISLAND_SIZE_SPEC })
+                }
+            },
+            contentAlignment = Alignment.CenterStart,
+            label = "pill_label_slot",
+            contentKey = { it?.text.orEmpty() },
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clipToBounds(),
+        ) { targetLabel ->
+            if (targetLabel == null) {
+                Spacer(Modifier.size(0.dp))
+            } else {
+                val activeShimmer = if (targetLabel.text == currentLabel?.text) {
+                    currentLabel.shimmer
+                } else {
+                    targetLabel.shimmer
+                }
+                Text(
+                    text = targetLabel.text,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (activeShimmer) Modifier.shimmer(true) else Modifier,
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showReasoningTimer,
+            enter = if (allowMotion) {
+                fadeIn(tween(180, delayMillis = 40)) +
+                    expandHorizontally(
+                        animationSpec = DYNAMIC_ISLAND_SIZE_SPEC,
+                        expandFrom = Alignment.Start,
+                    )
+            } else {
+                EnterTransition.None
+            },
+            exit = if (allowMotion) {
+                fadeOut(tween(120)) +
+                    shrinkHorizontally(
+                        animationSpec = DYNAMIC_ISLAND_SIZE_SPEC,
+                        shrinkTowards = Alignment.Start,
+                    )
+            } else {
+                ExitTransition.None
+            },
+            label = "pill_reasoning_timer",
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(HEADER_CONTENT_GAP))
+                ReasoningElapsedLabel(
+                    startTimeMs = lastReasoningStartMs,
+                    isLive = showReasoningTimer,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReasoningElapsedLabel(
+    startTimeMs: Long,
+    isLive: Boolean,
+) {
+    var elapsedMs by remember(startTimeMs) {
+        mutableLongStateOf((System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L))
+    }
+
+    LaunchedEffect(startTimeMs, isLive) {
+        if (!isLive) return@LaunchedEffect
+        while (isActive) {
+            elapsedMs = (System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L)
+            delay(50)
+        }
+    }
+
+    val formattedDuration = formatDuration(elapsedMs)
+    if (formattedDuration.isNotBlank()) {
+        Text(
+            text = formattedDuration,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            modifier = if (isLive) Modifier.shimmer(true) else Modifier,
+        )
     }
 }
 
@@ -1893,197 +2223,6 @@ private fun ReasoningPreviewCard(
 }
 
 /**
- * Content for reasoning pill (live timer).
- */
-@Composable
-private fun RowScope.ReasoningContent(startTimeMs: Long, title: String? = null, isLive: Boolean) {
-    var elapsedMs by remember { mutableLongStateOf(0L) }
-
-    if (isLive) {
-        LaunchedEffect(startTimeMs) {
-            while (isActive) {
-                elapsedMs = System.currentTimeMillis() - startTimeMs
-                delay(50)
-            }
-        }
-    }
-
-    Icon(
-        imageVector = Icons.Rounded.Lightbulb,
-        contentDescription = null,
-        modifier = Modifier.size(18.dp),
-        tint = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-    // Crossfade in place so the label baseline never slides.
-    val displayTitle = title?.takeIf { it.isNotBlank() }
-        ?.replace("\n", " ")
-        ?.replace("\r", " ")
-        ?: stringResource(R.string.activity_timeline_reasoning)
-    AnimatedContent(
-        targetState = displayTitle,
-        transitionSpec = {
-            (fadeIn(tween(180)) togetherWith fadeOut(tween(180)))
-                .using(SizeTransform(clip = false) { _, _ -> snap() })
-        },
-        contentAlignment = Alignment.CenterStart,
-        label = "reasoning_title",
-        modifier = Modifier.weight(1f, fill = false)
-    ) { text ->
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = if (isLive) Modifier.shimmer(true) else Modifier
-        )
-    }
-    val formattedDuration = formatDuration(elapsedMs)
-    if (formattedDuration.isNotBlank()) {
-        Text(
-            text = formattedDuration,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            softWrap = false,
-            modifier = if (isLive) Modifier.shimmer(true) else Modifier
-        )
-    }
-}
-
-@Composable
-private fun RowScope.OcrContent(isLive: Boolean) {
-    Icon(
-        imageVector = Icons.Rounded.Image,
-        contentDescription = null,
-        modifier = Modifier.size(18.dp),
-        tint = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-    Text(
-        text = stringResource(R.string.activity_pill_ocr_live),
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        softWrap = false,
-        overflow = TextOverflow.Ellipsis,
-        modifier = (if (isLive) Modifier.shimmer(true) else Modifier)
-            .weight(1f, fill = false)
-    )
-}
-
-/**
- * Content for tool use pill.
- */
-@Composable
-private fun RowScope.ToolUseContent(
-    toolName: String,
-    displayName: String,
-    searchUrls: List<String> = emptyList(),
-    ringColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    isLive: Boolean,
-    showSearchSiteIcons: Boolean = true,
-    animateFavicons: Boolean = true,
-) {
-    val type = categorizeToolName(toolName)
-
-    if (showSearchSiteIcons && type == ActivityType.SEARCH) {
-        AnimatedSearchFaviconBadge(
-            urls = searchUrls,
-            ringColor = ringColor,
-            fallbackIcon = type.getIcon(),
-            fallbackIconSize = PILL_ICON_SIZE,
-            fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
-            iconSize = PILL_FAVICON_OUTER_SIZE,
-            ringWidth = PILL_FAVICON_RING_WIDTH,
-            overlap = PILL_FAVICON_OVERLAP,
-            minBadgeWidth = PILL_FAVICON_OUTER_SIZE,
-            animate = animateFavicons,
-        )
-        val cleanLabel = displayName.replace("\n", " ").replace("\r", " ")
-        AnimatedContent(
-            targetState = cleanLabel,
-            transitionSpec = {
-                (fadeIn(tween(180)) togetherWith fadeOut(tween(150)))
-                    .using(SizeTransform(clip = false) { _, _ -> snap() })
-            },
-            contentAlignment = Alignment.CenterStart,
-            label = "search_tool_label",
-            modifier = Modifier.weight(1f, fill = false),
-        ) { label ->
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = if (isLive) Modifier.shimmer(true) else Modifier,
-            )
-        }
-    } else {
-        Icon(
-            imageVector = type.getIcon(),
-            contentDescription = null,
-            modifier = Modifier.size(PILL_ICON_SIZE),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = displayName.replace("\n", " ").replace("\r", " "),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = (if (isLive) Modifier.shimmer(true) else Modifier)
-                .weight(1f, fill = false)
-        )
-    }
-}
-
-/**
- * Content for expanded single activity (after completion).
- */
-@Composable
-private fun RowScope.ExpandedActivityContent(
-    item: ActivityItem,
-    ringColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
-) {
-    if (item.type == ActivityType.SEARCH && item.searchUrls.isNotEmpty()) {
-        StackedFavicons(
-            urls = item.searchUrls,
-            ringColor = ringColor,
-            iconSize = PILL_FAVICON_OUTER_SIZE,
-            ringWidth = PILL_FAVICON_RING_WIDTH,
-            overlap = PILL_FAVICON_OVERLAP,
-            fallbackIcon = item.type.getIcon(),
-            fallbackIconSize = PILL_ICON_SIZE,
-            fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
-            minBadgeWidth = PILL_FAVICON_OUTER_SIZE,
-        )
-    } else {
-        Icon(
-            imageVector = item.type.getIcon(),
-            contentDescription = null,
-            modifier = Modifier.size(PILL_ICON_SIZE),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-
-    val text = expandedActivityLabel(item).replace("\n", " ").replace("\r", " ")
-
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        softWrap = false,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.weight(1f, fill = false)
-    )
-}
-
-/**
  * Get corner radii based on pill position and whether it connects to bubble below.
  */
 private data class PillRadii(
@@ -2198,19 +2337,34 @@ private fun SinglePill(
     val pillShape = getCornerRadii(position, connectsToBubbleBelow, cornerSegment)
 
     val chatAnimationsEnabled = me.rerere.rikkahub.ui.context.LocalChatAnimationsEnabled.current
+    val reduceMotion = LocalMotionPolicy.current.reduceMotion
+    val allowMotion = chatAnimationsEnabled && !reduceMotion
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && allowMotion) 0.955f else 1f,
+        animationSpec = if (allowMotion) DYNAMIC_ISLAND_PRESS_SPEC else snap(),
+        label = "single_pill_press_scale",
+    )
 
     Surface(
         modifier = modifier
             .height(PILL_HEIGHT)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .then(
-                if (chatAnimationsEnabled) {
-                    Modifier.animateContentSize(animationSpec = PILL_MORPH_SPEC)
+                if (allowMotion) {
+                    Modifier.animateContentSize(animationSpec = DYNAMIC_ISLAND_SIZE_SPEC)
                 } else Modifier
             ),
         shape = pillShape,
         color = pillColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
+        interactionSource = interactionSource,
         onClick = onClick
     ) {
         Box {
