@@ -663,4 +663,126 @@ class ActivitySearchFaviconUiTest {
         compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertDoesNotExist()
     }
+
+    @Test
+    fun midStackShrinkMixedCacheCoalescingAndRapidPillLifecycleRenderCleanly() {
+        val uncachedB = CompletableDeferred<Painter?>()
+        val uncachedC = CompletableDeferred<Painter?>()
+        val loader = object : SearchFaviconLoader {
+            private val cached = mutableMapOf<String, Painter>(
+                "pcgamer.com" to ColorPainter(Color.Red),
+                "theverge.com" to ColorPainter(Color.Blue),
+                "ign.com" to ColorPainter(Color.Green),
+                "anandtech.com" to ColorPainter(Color.Cyan),
+                "techpowerup.com" to ColorPainter(Color.Magenta),
+            )
+            override fun peekCached(host: String): Painter? = cached[host]
+            override suspend fun load(context: Context, host: String, sizePx: Int): Painter? =
+                cached[host] ?: when (host) {
+                    "notebookcheck.net" -> uncachedB.await()
+                    "arstechnica.com" -> uncachedC.await()
+                    else -> null
+                }
+        }
+
+        var pillState by mutableStateOf<ActivityState>(ActivityState.Waiting)
+
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalSearchFaviconLoader provides loader) {
+                    ActivityPillRow(
+                        state = pillState,
+                        onClick = {},
+                        maxBubbleWidth = 320.dp,
+                    )
+                }
+            }
+        }
+
+        // Waiting -> Reasoning -> Search(3 cached) -> mid-stack shrink [A, B, C] -> [B] -> new [D] -> empty []
+        compose.waitForIdle()
+
+        pillState = ActivityState.Reasoning(title = "Planning search queries")
+        compose.waitForIdle()
+        compose.onNodeWithTag("activity_pill_reasoning").assertIsDisplayed().assertHeightIsEqualTo(36.dp)
+
+        pillState = ActivityState.ToolUse(
+            toolName = "search_web",
+            displayName = "Searching web",
+            searchUrls = step1Urls, // [pcgamer.com, theverge.com, ign.com]
+        )
+        compose.waitForIdle()
+        compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertIsDisplayed()
+
+        // Mid-stack shrink [A, B, C] -> [B]: kept host slides smoothly to slot 0 while A and C exit
+        pillState = ActivityState.ToolUse(
+            toolName = "scrape_web",
+            displayName = "Reading page",
+            searchUrls = listOf("https://theverge.com/article-2"),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertDoesNotExist()
+
+        // Mixed-cache 3-icon batch (1 cached anandtech + 2 uncached notebookcheck, arstechnica) coalesces cleanly
+        pillState = ActivityState.ToolUse(
+            toolName = "search_web",
+            displayName = "Searching benchmarks",
+            searchUrls = listOf(
+                "https://anandtech.com/1",
+                "https://notebookcheck.net/2",
+                "https://arstechnica.com/3",
+            ),
+        )
+        compose.waitForIdle()
+        uncachedB.complete(ColorPainter(Color.Yellow))
+        uncachedC.complete(ColorPainter(Color.Gray))
+        compose.waitForIdle()
+        compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertIsDisplayed()
+
+        // Brand-new single host shrink [3] -> [techpowerup]
+        pillState = ActivityState.ToolUse(
+            toolName = "scrape_web",
+            displayName = "Reading review",
+            searchUrls = listOf("https://techpowerup.com/bench-2"),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertDoesNotExist()
+
+        // Shrink to fallback globe [] -> Waiting dots -> Replying -> CompletedMultiple
+        pillState = ActivityState.ToolUse(
+            toolName = "search_web",
+            displayName = "Searching web",
+            searchUrls = emptyList(),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithTag("search_favicon_fallback", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).assertDoesNotExist()
+
+        pillState = ActivityState.Waiting
+        compose.waitForIdle()
+
+        pillState = ActivityState.Replying
+        compose.waitForIdle()
+
+        pillState = ActivityState.CompletedMultiple(
+            reasoningDurationMs = 1800L,
+            activityTypes = listOf(ActivityType.SEARCH),
+            searchUrls = step1Urls,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithTag("activity_pill_reasoning").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertIsDisplayed()
+    }
 }

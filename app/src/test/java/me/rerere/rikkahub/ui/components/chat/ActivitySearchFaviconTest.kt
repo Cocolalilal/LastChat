@@ -16,6 +16,8 @@ import me.rerere.rikkahub.ui.components.ui.distinctFaviconUrls
 import me.rerere.rikkahub.ui.components.ui.faviconHostSignature
 import me.rerere.rikkahub.ui.components.ui.isAdditiveFaviconUpdate
 import me.rerere.rikkahub.ui.components.ui.isPrefixShrinkFaviconUpdate
+import me.rerere.rikkahub.ui.components.ui.normalizedFaviconHost
+import me.rerere.rikkahub.ui.components.ui.searchFaviconDiscExit
 import me.rerere.rikkahub.ui.components.ui.searchFaviconLoadReveal
 import me.rerere.rikkahub.ui.components.ui.searchFaviconRippleEnter
 import me.rerere.rikkahub.ui.components.ui.searchFaviconRippleExit
@@ -23,6 +25,7 @@ import me.rerere.rikkahub.ui.theme.AppShapes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.time.Clock
@@ -586,5 +589,76 @@ class ActivitySearchFaviconTest {
         assertFalse(isPrefixShrinkFaviconUpdate(listOf("a.com", "b.com", "c.com"), listOf("b.com")))
         assertFalse(isPrefixShrinkFaviconUpdate(listOf("a.com"), listOf("a.com", "b.com")))
         assertFalse(isPrefixShrinkFaviconUpdate(listOf("a.com", "b.com"), emptyList()))
+    }
+
+    @Test
+    fun normalizedFaviconHost_rejectsIncompleteAndSingleLabelHosts() {
+        assertNull(normalizedFaviconHost("https://the"))
+        assertNull(normalizedFaviconHost("https://pcgamer.c"))
+        assertNull(normalizedFaviconHost("https://localhost"))
+        assertNull(normalizedFaviconHost("https://pcgamer."))
+        assertNull(normalizedFaviconHost("https://.pcgamer.com"))
+        assertEquals("theverge.com", normalizedFaviconHost("https://www.theverge.com/2026/article"))
+    }
+
+    @Test
+    fun extractSearchUrlsFromJson_holdsIncompleteStreamingScrapeHostUntilHostEnds() {
+        // Unclosed streaming JSON truncated inside hostname -> held back
+        val truncatedHost = extractSearchUrlsFromJson(
+            toolName = "scrape_web",
+            argumentsJson = null,
+            resultJson = null,
+            argumentsText = """{"url":"https://www.theverge.co""",
+        )
+        assertTrue(truncatedHost.isEmpty())
+
+        // Complete JSON with incomplete 1-char TLD or single-label host -> rejected
+        val partialTld = extractSearchUrlsFromJson(
+            toolName = "scrape_web",
+            argumentsJson = null,
+            resultJson = null,
+            argumentsText = """{"url":"https://pcgamer.c"}""",
+        )
+        assertTrue(partialTld.isEmpty())
+
+        // Complete JSON with closed URL -> accepted cleanly
+        val slashAfterHost = extractSearchUrlsFromJson(
+            toolName = "scrape_web",
+            argumentsJson = null,
+            resultJson = null,
+            argumentsText = """{"url":"https://www.theverge.com/"}""",
+        )
+        assertEquals(listOf("https://www.theverge.com/"), slashAfterHost)
+
+        val closedString = extractSearchUrlsFromJson(
+            toolName = "scrape_web",
+            argumentsJson = null,
+            resultJson = null,
+            argumentsText = """{"url":"https://www.theverge.com"}""",
+        )
+        assertEquals(listOf("https://www.theverge.com"), closedString)
+    }
+
+    @Test
+    fun searchFaviconDiscExit_transitionsContinuouslyInBothStyles() {
+        listOf(true, false).forEach { tuckBehind ->
+            val atRest = searchFaviconDiscExit(presence = 1f, tuckBehind = tuckBehind)
+            assertEquals(1f, atRest.alpha, 0.0001f)
+            assertEquals(0f, atRest.translationXFraction, 0.0001f)
+            assertEquals(0f, atRest.translationYFraction, 0.0001f)
+            assertEquals(1f, atRest.scale, 0.0001f)
+
+            val mid = searchFaviconDiscExit(presence = 0.5f, tuckBehind = tuckBehind)
+            assertTrue(mid.alpha in 0.05f..0.95f)
+            assertTrue(mid.translationXFraction < 0f)
+            assertTrue(mid.scale < 1f)
+
+            val gone = searchFaviconDiscExit(presence = 0f, tuckBehind = tuckBehind)
+            assertEquals(0f, gone.alpha, 0.0001f)
+            assertTrue(gone.scale < mid.scale)
+        }
+        val midTuck = searchFaviconDiscExit(presence = 0.5f, tuckBehind = true)
+        val midLift = searchFaviconDiscExit(presence = 0.5f, tuckBehind = false)
+        assertTrue(midTuck.translationXFraction < midLift.translationXFraction)
     }
 }

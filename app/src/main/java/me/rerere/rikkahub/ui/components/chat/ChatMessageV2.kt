@@ -1637,7 +1637,7 @@ private fun AssistantMessageTurn(
     // Keep the pill composed during a turn that has or had activity (or is actively loading)
     // so Hidden <-> Waiting/Replying transitions animate smoothly instead of hard-cutting.
     // Completed history turns that start Hidden still skip composing ActivityPillRow.
-    val hadActivityInTurn = remember(group.firstNode.id) {
+    val hadActivityInTurn = remember {
         mutableStateOf(hasInterestingActivity || loading)
     }
     if (hasInterestingActivity || loading) {

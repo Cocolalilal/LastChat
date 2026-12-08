@@ -78,13 +78,11 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as graphicsLerp
@@ -93,6 +91,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -556,11 +555,16 @@ private fun rememberStabilizedActivityState(
     var lastCommitFrameMs by remember { mutableLongStateOf(-1L) }
     val latestTargetState by rememberUpdatedState(targetState)
 
-    val displayedPhaseKey = activityStateTransitionKey(displayedState, showSearchSiteIcons)
     val targetPhaseKey = activityStateTransitionKey(targetState, showSearchSiteIcons)
 
-    if (displayedPhaseKey == targetPhaseKey && displayedState != targetState) {
-        displayedState = targetState
+    LaunchedEffect(targetState, showSearchSiteIcons) {
+        val current = displayedState
+        if (activityStateTransitionKey(current, showSearchSiteIcons) ==
+            activityStateTransitionKey(targetState, showSearchSiteIcons) &&
+            current != targetState
+        ) {
+            displayedState = targetState
+        }
     }
 
     LaunchedEffect(targetPhaseKey, showSearchSiteIcons) {
@@ -570,6 +574,14 @@ private fun rememberStabilizedActivityState(
         }
         val current = displayedState
         val target = latestTargetState
+        val currentKey = activityStateTransitionKey(current, showSearchSiteIcons)
+        val nextKey = activityStateTransitionKey(target, showSearchSiteIcons)
+        if (currentKey == nextKey) {
+            if (current != target) {
+                displayedState = target
+            }
+            return@LaunchedEffect
+        }
         val waitMs = pillTransitionDelayMs(
             displayed = current,
             incoming = target,
@@ -579,8 +591,12 @@ private fun rememberStabilizedActivityState(
         if (waitMs > 0L) {
             delay(waitMs)
         }
-        displayedState = latestTargetState
-        lastCommitFrameMs = withFrameNanos { it / 1_000_000L }
+        val committedTarget = latestTargetState
+        val committedKey = activityStateTransitionKey(committedTarget, showSearchSiteIcons)
+        displayedState = committedTarget
+        if (committedKey != currentKey) {
+            lastCommitFrameMs = withFrameNanos { it / 1_000_000L }
+        }
     }
 
     return displayedState
@@ -1427,15 +1443,22 @@ private fun DynamicIslandSinglePillContent(
         targetState = currentLabel?.text.orEmpty(),
         label = "pill_label_transition",
     )
-    val labelMaskProgress by animateFloatAsState(
-        targetValue = if (allowMotion && labelTransition.isRunning) 1f else 0f,
-        animationSpec = if (labelTransition.isRunning) {
+    val measuredTextWidths = remember { HashMap<String, Int>() }
+    val labelAnimating = allowMotion && labelTransition.isRunning
+    val labelFeatherProgress by animateFloatAsState(
+        targetValue = if (labelAnimating) 1f else 0f,
+        animationSpec = if (labelAnimating) {
             snap()
         } else {
-            tween(durationMillis = 140, easing = FastOutSlowInEasing)
+            tween(durationMillis = 120, easing = FastOutSlowInEasing)
         },
-        label = "pill_label_edge_mask",
+        label = "pill_label_feather",
     )
+    LaunchedEffect(labelTransition.currentState, labelTransition.targetState) {
+        if (labelTransition.currentState == labelTransition.targetState) {
+            measuredTextWidths.keys.retainAll(setOf(labelTransition.currentState))
+        }
+    }
 
     Row(
         modifier = modifier
@@ -1453,15 +1476,19 @@ private fun DynamicIslandSinglePillContent(
                     (fadeIn(tween(190, delayMillis = 35)) +
                         scaleIn(
                             initialScale = 0.68f,
+                            transformOrigin = TransformOrigin(0f, 0.5f),
                             animationSpec = PILL_ICON_BOUNCE_SPEC,
                         ) +
                         slideInVertically(
                             animationSpec = PILL_ICON_SLIDE_SPEC,
                         ) { it / 4 })
                         .togetherWith(
-                            fadeOut(tween(110)) +
-                                scaleOut(targetScale = 0.68f, animationSpec = tween(130)) +
-                                slideOutVertically(animationSpec = tween(130)) { -it / 4 }
+                            fadeOut(tween(85)) +
+                                scaleOut(
+                                    targetScale = 0.72f,
+                                    transformOrigin = TransformOrigin(0f, 0.5f),
+                                    animationSpec = tween(100),
+                                )
                         )
                         .apply { targetContentZIndex = 1f }
                         .using(SizeTransform(clip = false) { _, _ -> DYNAMIC_ISLAND_SIZE_SPEC })
@@ -1529,18 +1556,34 @@ private fun DynamicIslandSinglePillContent(
                                 scaleOut(targetScale = 0.95f, animationSpec = tween(130))
                         )
                         .apply { targetContentZIndex = 1f }
-                        .using(SizeTransform(clip = false) { _, _ -> DYNAMIC_ISLAND_SIZE_SPEC })
+                        .using(SizeTransform(clip = true) { _, _ -> DYNAMIC_ISLAND_SIZE_SPEC })
                 }
             },
             contentAlignment = Alignment.CenterStart,
             modifier = Modifier
                 .weight(1f, fill = false)
-                .fadeEndEdge(progress = labelMaskProgress, fadeWidth = 14.dp),
+                .height(PILL_HEIGHT)
+                .softTrailingFeather(
+                    featherColor = ringColor,
+                    progress = labelFeatherProgress,
+                    widestTextWidthPx = {
+                        maxOf(
+                            measuredTextWidths[labelTransition.currentState] ?: 0,
+                            measuredTextWidths[labelTransition.targetState] ?: 0,
+                        )
+                    },
+                    fadeWidth = 14.dp,
+                ),
         ) { targetText ->
             if (targetText.isEmpty()) {
                 Spacer(Modifier.size(0.dp))
             } else {
-                val activeShimmer = targetText == currentLabel?.text && currentLabel.shimmer
+                val rememberedShimmer = remember(targetText) { currentLabel?.shimmer ?: false }
+                val activeShimmer = if (targetText == currentLabel?.text) {
+                    currentLabel.shimmer
+                } else {
+                    rememberedShimmer
+                }
                 Text(
                     text = targetText,
                     style = MaterialTheme.typography.labelMedium,
@@ -1548,7 +1591,11 @@ private fun DynamicIslandSinglePillContent(
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = if (activeShimmer) Modifier.shimmer(true) else Modifier,
+                    modifier = Modifier
+                        .onSizeChanged { textSize ->
+                            measuredTextWidths[targetText] = textSize.width
+                        }
+                        .then(if (activeShimmer) Modifier.shimmer(true) else Modifier),
                 )
             }
         }
@@ -1584,6 +1631,7 @@ private fun DynamicIslandSinglePillContent(
                 ReasoningElapsedLabel(
                     startTimeMs = lastReasoningStartMs,
                     isLive = showReasoningTimer,
+                    shimmer = true,
                 )
             }
         }
@@ -1591,85 +1639,44 @@ private fun DynamicIslandSinglePillContent(
 }
 
 /**
- * Softly feathers the trailing edge of horizontally resizing text so incoming or outgoing
- * labels dissolve smoothly into the pill boundary instead of hitting a hard clip edge,
- * while leaving vertical glyph travel completely unclipped.
+ * Safely feathers the trailing edge of overflowing text into [featherColor] using normal
+ * `BlendMode.SrcOver` drawing strictly within bounds—no offscreen layers or `BlendMode.Clear`,
+ * so resizing down to zero width can never punch a black hole through the pill background.
  */
-private fun Modifier.fadeEndEdge(
+private fun Modifier.softTrailingFeather(
+    featherColor: Color,
     progress: Float,
+    widestTextWidthPx: () -> Int,
     fadeWidth: Dp = 14.dp,
 ): Modifier {
-    val clamped = progress.coerceIn(0f, 1f)
-    if (clamped <= 0.001f) return this
-    return graphicsLayer {
-        compositingStrategy = CompositingStrategy.Offscreen
-    }.drawWithCache {
+    val clampedProgress = progress.coerceIn(0f, 1f)
+    if (clampedProgress <= 0.001f || featherColor.alpha <= 0.001f) return this
+    return drawWithContent {
+        drawContent()
         val w = size.width
         val h = size.height
-        val fadePx = fadeWidth.toPx().coerceAtMost(w * 0.45f)
-        val verticalBleed = maxOf(h, 48f)
+        if (w <= 1f || h <= 1f) return@drawWithContent
+        val fadePx = fadeWidth.toPx().coerceAtMost(w * 0.65f)
+        if (fadePx <= 0.5f) return@drawWithContent
+        val widestPx = widestTextWidthPx().toFloat()
+        val overflowFactor = ((widestPx - w) / fadePx).coerceIn(0f, 1f)
+        val maskAlpha = (clampedProgress * overflowFactor).coerceIn(0f, 1f)
+        if (maskAlpha <= 0.001f) return@drawWithContent
+
+        val edgeColor = featherColor.copy(alpha = featherColor.alpha * maskAlpha)
+        val transparentEdge = featherColor.copy(alpha = 0f)
         val isRtl = layoutDirection == LayoutDirection.Rtl
-        val brush = if (w > 1f && fadePx > 0.5f) {
-            val edgeAlpha = 1f - clamped
-            val midAlpha = 1f - clamped * 0.55f
-            val f = (fadePx / w).coerceIn(0.01f, 0.45f)
-            if (isRtl) {
-                Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0f to Color.Black.copy(alpha = edgeAlpha),
-                        (f * 0.45f) to Color.Black.copy(alpha = midAlpha),
-                        f to Color.Black,
-                        1f to Color.Black,
-                    ),
-                    startX = 0f,
-                    endX = w,
-                )
-            } else {
-                Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0f to Color.Black,
-                        (1f - f) to Color.Black,
-                        (1f - f * 0.45f) to Color.Black.copy(alpha = midAlpha),
-                        1f to Color.Black.copy(alpha = edgeAlpha),
-                    ),
-                    startX = 0f,
-                    endX = w,
-                )
-            }
-        } else {
-            null
-        }
-        onDrawWithContent {
-            drawContent()
-            val top = -verticalBleed
-            val totalH = h + verticalBleed * 2f
-            if (brush != null) {
-                drawRect(
-                    brush = brush,
-                    topLeft = Offset(0f, top),
-                    size = Size(w, totalH),
-                    blendMode = BlendMode.DstIn,
-                )
-            }
-            if (clamped >= 0.99f || w > 1f) {
-                val clearSpan = 4096f
-                if (isRtl) {
-                    drawRect(
-                        color = Color.Transparent,
-                        topLeft = Offset(-clearSpan, top),
-                        size = Size(clearSpan, totalH),
-                        blendMode = BlendMode.Clear,
-                    )
-                } else {
-                    drawRect(
-                        color = Color.Transparent,
-                        topLeft = Offset(w, top),
-                        size = Size(clearSpan, totalH),
-                        blendMode = BlendMode.Clear,
-                    )
-                }
-            }
-        }
+        val startX = if (isRtl) 0f else (w - fadePx)
+        val brush = Brush.horizontalGradient(
+            colors = if (isRtl) listOf(edgeColor, transparentEdge) else listOf(transparentEdge, edgeColor),
+            startX = startX,
+            endX = startX + fadePx,
+        )
+        drawRect(
+            brush = brush,
+            topLeft = Offset(startX, 0f),
+            size = Size(fadePx, h),
+        )
     }
 }
 
@@ -1677,6 +1684,7 @@ private fun Modifier.fadeEndEdge(
 private fun ReasoningElapsedLabel(
     startTimeMs: Long,
     isLive: Boolean,
+    shimmer: Boolean = isLive,
 ) {
     var elapsedMs by remember(startTimeMs) {
         mutableLongStateOf((System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L))
@@ -1698,7 +1706,7 @@ private fun ReasoningElapsedLabel(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             softWrap = false,
-            modifier = if (isLive) Modifier.shimmer(true) else Modifier,
+            modifier = if (shimmer) Modifier.shimmer(true) else Modifier,
         )
     }
 }
@@ -2635,12 +2643,7 @@ private fun SinglePill(
                 scaleX = pressScale
                 scaleY = pressScale
             }
-            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-            .then(
-                if (allowMotion) {
-                    Modifier.animateContentSize(animationSpec = DYNAMIC_ISLAND_SIZE_SPEC)
-                } else Modifier
-            ),
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
         shape = pillShape,
         color = pillColor,
         contentColor = MaterialTheme.colorScheme.onSurface,

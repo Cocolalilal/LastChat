@@ -233,6 +233,31 @@ internal fun isWebSearchToolName(toolName: String): Boolean {
     return toolName == "search_web" || toolName == "scrape_web"
 }
 
+private fun isStreamingUrlHostComplete(url: String, rawArgumentsText: String): Boolean {
+    val schemeEnd = url.indexOf("://")
+    val afterHostStart = if (schemeEnd >= 0) schemeEnd + 3 else 0
+    if (afterHostStart < url.length) {
+        val tail = url.substring(afterHostStart)
+        if (tail.contains('/') || tail.contains('?') || tail.contains('#')) {
+            return true
+        }
+    }
+    val urlIdx = rawArgumentsText.indexOf(url)
+    if (urlIdx < 0) return true
+    val nextIdx = urlIdx + url.length
+    if (nextIdx >= rawArgumentsText.length) return false
+    val nextChar = rawArgumentsText[nextIdx]
+    return nextChar == '"' ||
+        nextChar == '\'' ||
+        nextChar == '/' ||
+        nextChar == '?' ||
+        nextChar == '#' ||
+        nextChar == ',' ||
+        nextChar == '}' ||
+        nextChar == ']' ||
+        nextChar.isWhitespace()
+}
+
 internal fun extractSearchUrlsFromJson(
     toolName: String,
     argumentsJson: JsonElement?,
@@ -241,18 +266,19 @@ internal fun extractSearchUrlsFromJson(
     limit: Int = MAX_SEARCH_FAVICON_COUNT,
 ): List<String> {
     if (!isWebSearchToolName(toolName) || limit <= 0) return emptyList()
+    val isStreamingRawArgs = argumentsJson == null && resultJson == null && argumentsText.isNotBlank()
     val argsObj = (argumentsJson as? JsonObject)
         ?: argumentsText.takeIf { it.isNotBlank() }?.let { parseJsonElementWithRecovery(it) as? JsonObject }
     val resultObj = resultJson as? JsonObject
     val candidates = mutableListOf<String>()
 
-    fun collectUrlField(obj: JsonObject?) {
+    fun collectUrlField(obj: JsonObject?, checkStreamingHost: Boolean = false) {
         obj?.get("url")?.jsonPrimitiveOrNull?.contentOrNull
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.isNotBlank() && (!checkStreamingHost || isStreamingUrlHostComplete(it, argumentsText)) }
             ?.let(candidates::add)
         (obj?.get("urls") as? JsonArray)?.forEach { elem ->
             elem.jsonPrimitiveOrNull?.contentOrNull
-                ?.takeIf { it.isNotBlank() }
+                ?.takeIf { it.isNotBlank() && (!checkStreamingHost || isStreamingUrlHostComplete(it, argumentsText)) }
                 ?.let(candidates::add)
         }
     }
@@ -266,7 +292,7 @@ internal fun extractSearchUrlsFromJson(
     }
 
     if (toolName == "scrape_web") {
-        collectUrlField(argsObj)
+        collectUrlField(argsObj, checkStreamingHost = isStreamingRawArgs)
         collectUrlField(resultObj)
         collectResultItems(resultObj)
     } else {
@@ -279,7 +305,7 @@ internal fun extractSearchUrlsFromJson(
                 url?.takeIf { it.isNotBlank() }?.let(candidates::add)
             }
         }
-        collectUrlField(argsObj)
+        collectUrlField(argsObj, checkStreamingHost = isStreamingRawArgs)
     }
 
     return distinctFaviconUrls(candidates, limit = limit)

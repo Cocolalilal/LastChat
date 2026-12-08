@@ -5,7 +5,7 @@ import android.os.SystemClock
 import android.util.LruCache
 import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,7 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.SingletonImageLoader
@@ -61,6 +63,7 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -73,27 +76,38 @@ internal const val MAX_SEARCH_FAVICON_COUNT = 3
 internal const val SEARCH_FAVICON_RIPPLE_DURATION_MS = 440
 internal const val SEARCH_FAVICON_EXIT_DURATION_MS = 220
 internal const val SEARCH_FAVICON_SINGLE_REVEAL_DURATION_MS = 260
+internal const val SEARCH_FAVICON_DISC_EXIT_MS = 180
 internal const val SEARCH_FAVICON_BATCH_STAGGER_MS = 55
-internal const val SEARCH_FAVICON_SWAP_COALESCE_MS = 140L
+internal const val SEARCH_FAVICON_SWAP_COALESCE_MS = 180L
 private const val FAVICON_FAILURE_CACHE_TTL_MS = 60_000L
 
 // Lively subtle bounce strictly for the small circular favicon discs and fallback globe.
 private val FAVICON_ICON_SPRING = spring<Float>(
     dampingRatio = 0.66f,
-    stiffness = 380f,
+    stiffness = 360f,
+)
+// Critically damped slot glide when a kept website slides between stack positions.
+private val FAVICON_SLOT_SPRING = spring<Float>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 320f,
 )
 // Critically damped badge width: the pill container never bounces when icon counts change.
 private val FAVICON_WIDTH_SPRING = spring<Dp>(
     dampingRatio = Spring.DampingRatioNoBouncy,
-    stiffness = 300f,
+    stiffness = 240f,
 )
 
 internal fun normalizedFaviconHost(url: String): String? {
-    return url.urlPartsOrNull()
+    val host = url.urlPartsOrNull()
         ?.host
         ?.lowercase()
         ?.removePrefix("www.")
         ?.takeIf { it.isNotBlank() }
+        ?: return null
+    if (host.startsWith('.') || host.endsWith('.') || !host.contains('.')) return null
+    val tld = host.substringAfterLast('.')
+    if (tld.length < 2 || !tld.all(Char::isLetterOrDigit)) return null
+    return host
 }
 
 internal fun distinctFaviconUrls(
@@ -193,6 +207,33 @@ internal fun searchFaviconRippleExit(
             translationXFraction = -0.14f * smooth,
             translationYFraction = -0.32f * smooth,
             scale = 1f - 0.22f * smooth,
+        )
+    }
+}
+
+/**
+ * Per-disc 3D exit transform driven from [presence] (1f at rest -> 0f hidden).
+ * When [tuckBehind] is true, trailing discs glide leftward behind their left neighbor inside
+ * the shrinking badge boundary instead of colliding with adjacent text.
+ */
+internal fun searchFaviconDiscExit(
+    presence: Float,
+    tuckBehind: Boolean,
+): FaviconRippleFrame {
+    val e = 1f - presence.coerceIn(0f, 1f)
+    return if (tuckBehind) {
+        FaviconRippleFrame(
+            alpha = 1f - rippleSmoothstep(0.05f, 0.90f, e),
+            translationXFraction = -0.64f * e,
+            translationYFraction = -0.10f * e,
+            scale = 1f - 0.28f * e,
+        )
+    } else {
+        FaviconRippleFrame(
+            alpha = 1f - rippleSmoothstep(0f, 0.88f, e),
+            translationXFraction = -0.14f * e,
+            translationYFraction = -0.28f * e,
+            scale = 1f - 0.24f * e,
         )
     }
 }
@@ -416,94 +457,124 @@ private fun CircularFaviconCircle(
     }
 }
 
-private data class SearchFaviconSlot(
-    val host: String,
-    val painter: Painter,
-    val animateIn: Boolean,
-    val enterDelayMs: Int,
-)
-
-private sealed interface OutgoingFaviconGroup {
-    data object Fallback : OutgoingFaviconGroup
-    data class Icons(
-        val painters: List<Painter>,
-        val startIndex: Int = 0,
-        val reverseOrder: Boolean = false,
-    ) : OutgoingFaviconGroup
+private enum class DiscExitStyle {
+    LiftRecede,
+    TuckBehind,
 }
 
+private data class BadgeDisc(
+    val id: Long,
+    val host: String,
+    val painter: Painter,
+    val slotIndex: Int,
+    val initialSlotIndex: Int,
+    val animateEnter: Boolean,
+    val enterDelayMs: Int,
+    val isExiting: Boolean = false,
+    val exitDelayMs: Int = 0,
+    val exitStyle: DiscExitStyle = DiscExitStyle.LiftRecede,
+)
+
 @Composable
-private fun RevealingCircularFavicon(
-    painter: Painter,
-    slotIndex: Int,
+private fun AnimatedBadgeDiscItem(
+    disc: BadgeDisc,
     outerSize: Dp,
+    stepPx: Int,
     ringColor: Color,
     ringWidth: Dp,
-    animateIn: Boolean,
-    enterDelayMs: Int,
-    modifier: Modifier = Modifier,
+    allowMotion: Boolean,
+    testTagPrefix: String?,
+    onExitFinished: (Long) -> Unit,
 ) {
-    val reveal = remember { Animatable(if (animateIn) 0f else 1f) }
-    LaunchedEffect(animateIn) {
-        if (!animateIn) {
-            reveal.snapTo(1f)
+    val presence = remember { Animatable(if (disc.animateEnter) 0f else 1f) }
+    val slotPosition = remember { Animatable(disc.initialSlotIndex.toFloat()) }
+
+    LaunchedEffect(disc.slotIndex, allowMotion) {
+        if (!allowMotion) {
+            slotPosition.snapTo(disc.slotIndex.toFloat())
             return@LaunchedEffect
         }
-        if (reveal.value < 1f) {
-            if (enterDelayMs > 0) {
-                delay(enterDelayMs.toLong())
-            }
-            reveal.animateTo(
-                targetValue = 1f,
-                animationSpec = FAVICON_ICON_SPRING,
-            )
+        val target = disc.slotIndex.toFloat()
+        if (!disc.isExiting && slotPosition.targetValue != target) {
+            slotPosition.animateTo(targetValue = target, animationSpec = FAVICON_SLOT_SPRING)
         }
     }
-    val frame = searchFaviconLoadReveal(reveal.value, index = slotIndex)
+
+    LaunchedEffect(disc.isExiting, disc.animateEnter, allowMotion) {
+        if (disc.isExiting) {
+            if (!allowMotion) {
+                presence.snapTo(0f)
+                onExitFinished(disc.id)
+                return@LaunchedEffect
+            }
+            if (disc.exitDelayMs > 0) {
+                delay(disc.exitDelayMs.toLong())
+            }
+            presence.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = SEARCH_FAVICON_DISC_EXIT_MS,
+                    easing = FastOutSlowInEasing,
+                ),
+            )
+            onExitFinished(disc.id)
+        } else {
+            if (!disc.animateEnter || !allowMotion) {
+                presence.snapTo(1f)
+                return@LaunchedEffect
+            }
+            if (presence.value < 1f) {
+                if (disc.enterDelayMs > 0) {
+                    delay(disc.enterDelayMs.toLong())
+                }
+                presence.animateTo(
+                    targetValue = 1f,
+                    animationSpec = FAVICON_ICON_SPRING,
+                )
+            }
+        }
+    }
+
+    val frame = if (disc.isExiting) {
+        searchFaviconDiscExit(
+            presence = presence.value,
+            tuckBehind = disc.exitStyle == DiscExitStyle.TuckBehind,
+        )
+    } else {
+        searchFaviconLoadReveal(
+            progress = presence.value,
+            index = disc.slotIndex,
+        )
+    }
+    val discZ = if (disc.isExiting) {
+        (MAX_SEARCH_FAVICON_COUNT - disc.slotIndex).toFloat()
+    } else {
+        20f + (MAX_SEARCH_FAVICON_COUNT - disc.slotIndex).toFloat()
+    }
+
     CircularFaviconCircle(
-        painter = painter,
+        painter = disc.painter,
         outerSize = outerSize,
         ringColor = ringColor,
         ringWidth = ringWidth,
-        modifier = modifier.graphicsLayer {
-            alpha = frame.alpha
-            translationX = frame.translationXFraction * size.width
-            translationY = frame.translationYFraction * size.height
-            scaleX = frame.scale
-            scaleY = frame.scale
-        },
+        modifier = Modifier
+            .zIndex(discZ)
+            .offset { IntOffset(x = (slotPosition.value * stepPx).roundToInt(), y = 0) }
+            .then(
+                if (!disc.isExiting && testTagPrefix != null) {
+                    Modifier.testTag("${testTagPrefix}_item_${disc.slotIndex}")
+                } else {
+                    Modifier
+                }
+            )
+            .graphicsLayer {
+                alpha = frame.alpha
+                translationX = frame.translationXFraction * size.width
+                translationY = frame.translationYFraction * size.height
+                scaleX = frame.scale
+                scaleY = frame.scale
+            },
     )
-}
-
-@Composable
-private fun OverlappingFaviconLayout(
-    iconSize: Dp,
-    overlap: Dp,
-    modifier: Modifier = Modifier,
-    startIndex: Int = 0,
-    content: @Composable () -> Unit,
-) {
-    Layout(
-        modifier = modifier,
-        content = content,
-    ) { measurables, constraints ->
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val placeables = measurables.map { it.measure(loose) }
-        val sizePx = iconSize.roundToPx()
-        val stepPx = (iconSize - overlap).coerceAtLeast(1.dp).roundToPx()
-        val totalWidth = if (placeables.isEmpty()) {
-            0
-        } else {
-            sizePx + (startIndex + placeables.size - 1) * stepPx
-        }
-        val totalHeight = if (placeables.isEmpty()) 0 else sizePx
-
-        layout(totalWidth, totalHeight) {
-            placeables.forEachIndexed { index, placeable ->
-                placeable.placeRelative(x = (startIndex + index) * stepPx, y = 0)
-            }
-        }
-    }
 }
 
 /**
@@ -546,9 +617,10 @@ internal fun StackedFavicons(
 /**
  * Search activity leading badge that displays up to 3 overlapping circular website favicons
  * (falling back to [fallbackIcon] until favicons finish loading or when no URLs are available).
- * Uses layered 3D motion: incoming discs peel diagonally out in front with a subtle spring pop,
- * outgoing stacks recede behind (folding right-to-left when shrinking), and the badge width
- * glides smoothly on a critically damped spring so the pill shape never bounces.
+ * Every disc owns its own continuous presence and slot position inside a single Z-ordered space:
+ * incoming discs peel diagonally out in front with a subtle spring pop, kept hosts glide cleanly
+ * to their new slot, shrinking discs tuck leftward back behind their neighbors, and the badge
+ * width glides on a critically damped spring so the pill container never bounces.
  */
 @Composable
 internal fun AnimatedSearchFaviconBadge(
@@ -578,302 +650,291 @@ internal fun AnimatedSearchFaviconBadge(
     val allowMotion = chatAnimationsEnabled && !reduceMotion
     val effectiveStepAnimate = animate && allowMotion
 
-    val initialLoaded = remember {
+    val initialDiscs = remember {
+        var idx = 0
         candidateHosts.mapNotNull { host ->
             loader.peekCached(host)?.let { painter ->
-                SearchFaviconSlot(
+                val currentIdx = idx++
+                BadgeDisc(
+                    id = currentIdx.toLong() + 1L,
                     host = host,
                     painter = painter,
-                    animateIn = false,
-                    enterDelayMs = 0,
+                    slotIndex = currentIdx,
+                    initialSlotIndex = currentIdx,
+                    animateEnter = effectiveStepAnimate,
+                    enterDelayMs = if (effectiveStepAnimate) currentIdx * SEARCH_FAVICON_BATCH_STAGGER_MS else 0,
                 )
             }
         }
     }
 
-    var displayedGroupId by remember { mutableIntStateOf(0) }
-    var displayedSlots by remember { mutableStateOf(initialLoaded) }
-    var outgoingGroup by remember { mutableStateOf<OutgoingFaviconGroup?>(null) }
-    var outgoingGeneration by remember { mutableIntStateOf(0) }
-    val exitProgress = remember { Animatable(1f) }
-    val fallbackEnterProgress = remember { Animatable(1f) }
+    var nextDiscId by remember { mutableLongStateOf(initialDiscs.size.toLong() + 1L) }
+    var discs by remember { mutableStateOf(initialDiscs) }
+    var lastRevealStartMs by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(outgoingGeneration) {
-        if (outgoingGroup == null) {
-            exitProgress.snapTo(1f)
+    val hasActiveDiscs = discs.any { !it.isExiting }
+    val fallbackPresence = remember { Animatable(if (initialDiscs.isEmpty()) 1f else 0f) }
+
+    LaunchedEffect(hasActiveDiscs, allowMotion) {
+        if (!allowMotion) {
+            fallbackPresence.snapTo(if (hasActiveDiscs) 0f else 1f)
             return@LaunchedEffect
         }
-        exitProgress.snapTo(0f)
-        exitProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(
-                durationMillis = SEARCH_FAVICON_EXIT_DURATION_MS,
-                easing = LinearEasing,
-            ),
-        )
-        outgoingGroup = null
+        if (hasActiveDiscs) {
+            fallbackPresence.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+            )
+        } else {
+            if (discs.any { it.isExiting }) {
+                delay(50)
+            }
+            fallbackPresence.animateTo(
+                targetValue = 1f,
+                animationSpec = FAVICON_ICON_SPRING,
+            )
+        }
     }
 
     LaunchedEffect(candidateHosts, loader, loadSizePx) {
-        suspend fun transitionToFallback() {
-            if (displayedSlots.isEmpty()) return
-            val leaving = displayedSlots.map { it.painter }
-            displayedSlots = emptyList()
-            if (effectiveStepAnimate) {
-                outgoingGroup = OutgoingFaviconGroup.Icons(
-                    painters = leaving,
-                    startIndex = 0,
-                    reverseOrder = leaving.size > 1,
-                )
-                outgoingGeneration += 1
-                fallbackEnterProgress.snapTo(0f)
-                delay(60)
-                fallbackEnterProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = FAVICON_ICON_SPRING,
-                )
-            } else {
-                outgoingGroup = null
-                fallbackEnterProgress.snapTo(1f)
+        fun nextMonotonicEnterDelayMs(requestedBaseMs: Int): Int {
+            val nowMs = SystemClock.uptimeMillis()
+            val candidateStart = maxOf(
+                nowMs + requestedBaseMs,
+                lastRevealStartMs + SEARCH_FAVICON_BATCH_STAGGER_MS,
+            )
+            lastRevealStartMs = candidateStart
+            return (candidateStart - nowMs).toInt().coerceIn(0, SEARCH_FAVICON_BATCH_STAGGER_MS * MAX_SEARCH_FAVICON_COUNT)
+        }
+
+        fun applyTargetBatch(resolvedBatch: List<Pair<String, Painter>>, shouldAnimate: Boolean) {
+            val alreadyExiting = discs.filter { it.isExiting }
+            val currentActive = discs.filterNot { it.isExiting }
+            val incoming = resolvedBatch.take(MAX_SEARCH_FAVICON_COUNT)
+
+            if (incoming.isEmpty()) {
+                if (currentActive.isEmpty()) {
+                    if (!shouldAnimate) discs = emptyList()
+                    return
+                }
+                if (!shouldAnimate) {
+                    discs = emptyList()
+                    return
+                }
+                val tuckBehind = currentActive.size > 1
+                val newlyExiting = currentActive.mapIndexed { idx, disc ->
+                    disc.copy(
+                        isExiting = true,
+                        exitStyle = if (tuckBehind) DiscExitStyle.TuckBehind else DiscExitStyle.LiftRecede,
+                        exitDelayMs = (currentActive.lastIndex - idx) * 35,
+                    )
+                }
+                discs = alreadyExiting + newlyExiting
+                return
             }
+
+            val incomingHosts = incoming.map { it.first }.toSet()
+            val keptByHost = currentActive.filter { it.host in incomingHosts }.associateBy { it.host }
+            val removed = currentActive.filter { it.host !in incomingHosts }
+            if (removed.isEmpty() && currentActive.map { it.host } == incoming.map { it.first }) {
+                return
+            }
+
+            val tuckExiting = incoming.size < currentActive.size || keptByHost.isNotEmpty()
+            val newlyExiting = if (!shouldAnimate) {
+                emptyList()
+            } else {
+                removed.mapIndexed { idx, disc ->
+                    disc.copy(
+                        isExiting = true,
+                        exitStyle = if (tuckExiting) DiscExitStyle.TuckBehind else DiscExitStyle.LiftRecede,
+                        exitDelayMs = if (tuckExiting) (removed.lastIndex - idx) * 35 else idx * 30,
+                    )
+                }
+            }
+
+            val baseDelay = when {
+                !shouldAnimate -> 0
+                removed.isNotEmpty() && keptByHost.isEmpty() -> 40
+                currentActive.isEmpty() -> 30
+                else -> 0
+            }
+            var newOrder = 0
+            val nowMs = SystemClock.uptimeMillis()
+            val nextActive = incoming.mapIndexed { idx, (host, painter) ->
+                val kept = keptByHost[host]
+                if (kept != null) {
+                    kept.copy(
+                        painter = painter,
+                        slotIndex = idx,
+                        isExiting = false,
+                    )
+                } else {
+                    val delayMs = if (shouldAnimate) {
+                        baseDelay + newOrder * SEARCH_FAVICON_BATCH_STAGGER_MS
+                    } else {
+                        0
+                    }
+                    if (shouldAnimate) {
+                        lastRevealStartMs = maxOf(lastRevealStartMs, nowMs + delayMs)
+                    }
+                    newOrder += 1
+                    BadgeDisc(
+                        id = nextDiscId++,
+                        host = host,
+                        painter = painter,
+                        slotIndex = idx,
+                        initialSlotIndex = idx,
+                        animateEnter = shouldAnimate,
+                        enterDelayMs = delayMs,
+                    )
+                }
+            }
+
+            discs = (if (shouldAnimate) alreadyExiting + newlyExiting else emptyList()) + nextActive
+        }
+
+        fun appendSingleDisc(host: String, painter: Painter) {
+            val currentActive = discs.filterNot { it.isExiting }
+            if (currentActive.size >= MAX_SEARCH_FAVICON_COUNT ||
+                currentActive.any { it.host == host }
+            ) {
+                return
+            }
+            val slotIndex = currentActive.size
+            val delayMs = if (allowMotion) nextMonotonicEnterDelayMs(0) else 0
+            val added = BadgeDisc(
+                id = nextDiscId++,
+                host = host,
+                painter = painter,
+                slotIndex = slotIndex,
+                initialSlotIndex = slotIndex,
+                animateEnter = allowMotion,
+                enterDelayMs = delayMs,
+            )
+            discs = discs + added
         }
 
         if (candidateHosts.isEmpty()) {
-            transitionToFallback()
+            applyTargetBatch(emptyList(), shouldAnimate = effectiveStepAnimate)
             return@LaunchedEffect
         }
 
-        val displayedHosts = displayedSlots.map { it.host }
-        val isSameOrAdditive = isAdditiveFaviconUpdate(
-            displayedHosts = displayedHosts,
-            targetHosts = candidateHosts,
-        )
-
-        if (isSameOrAdditive) {
-            val existingHosts = displayedHosts.toSet()
-            val missingHosts = candidateHosts.filterNot { it in existingHosts }
-            if (missingHosts.isEmpty()) return@LaunchedEffect
-
-            val cachedAdditions = missingHosts.mapNotNull { host ->
-                loader.peekCached(host)?.let { host to it }
+        val cachedMap = linkedMapOf<String, Painter>()
+        val uncachedHosts = mutableListOf<String>()
+        candidateHosts.forEach { host ->
+            val cached = loader.peekCached(host)
+            if (cached != null) {
+                cachedMap[host] = cached
+            } else {
+                uncachedHosts.add(host)
             }
-            if (cachedAdditions.isNotEmpty()) {
-                val remainingCapacity = (MAX_SEARCH_FAVICON_COUNT - displayedSlots.size).coerceAtLeast(0)
-                val toAdd = cachedAdditions.take(remainingCapacity).mapIndexed { idx, (host, painter) ->
-                    SearchFaviconSlot(
-                        host = host,
-                        painter = painter,
-                        animateIn = allowMotion,
-                        enterDelayMs = if (allowMotion) idx * SEARCH_FAVICON_BATCH_STAGGER_MS else 0,
-                    )
-                }
-                if (toAdd.isNotEmpty()) {
-                    displayedSlots = displayedSlots + toAdd
-                }
+        }
+
+        if (uncachedHosts.isEmpty()) {
+            val ordered = candidateHosts.mapNotNull { h -> cachedMap[h]?.let { h to it } }
+            applyTargetBatch(ordered, shouldAnimate = effectiveStepAnimate)
+            return@LaunchedEffect
+        }
+
+        val currentActiveHosts = discs.filterNot { it.isExiting }.map { it.host }
+        if (isAdditiveFaviconUpdate(displayedHosts = currentActiveHosts, targetHosts = candidateHosts)) {
+            val orderedCached = candidateHosts.mapNotNull { h -> cachedMap[h]?.let { h to it } }
+            if (orderedCached.size > currentActiveHosts.size) {
+                applyTargetBatch(orderedCached, shouldAnimate = allowMotion)
             }
-
-            val uncachedHosts = missingHosts.filter { host -> cachedAdditions.none { it.first == host } }
-            if (uncachedHosts.isEmpty()) return@LaunchedEffect
-
+            val stillMissing = candidateHosts.filter { h -> h !in cachedMap && h !in currentActiveHosts }
+            if (stillMissing.isEmpty()) return@LaunchedEffect
             coroutineScope {
-                uncachedHosts.forEach { host ->
+                stillMissing.forEach { host ->
                     launch {
                         val painter = loader.load(context, host, loadSizePx) ?: return@launch
-                        if (displayedSlots.size < MAX_SEARCH_FAVICON_COUNT &&
-                            displayedSlots.none { it.host == host }
-                        ) {
-                            displayedSlots = displayedSlots + SearchFaviconSlot(
-                                host = host,
-                                painter = painter,
-                                animateIn = allowMotion,
-                                enterDelayMs = 0,
-                            )
-                        }
+                        appendSingleDisc(host, painter)
                     }
                 }
             }
             return@LaunchedEffect
         }
 
-        // Prefix shrink (e.g. [A, B, C] -> [A] when scraping the top result): keep foreground
-        // discs anchored in front while only the removed trailing discs tuck smoothly behind.
-        if (isPrefixShrinkFaviconUpdate(displayedHosts = displayedHosts, targetHosts = candidateHosts)) {
-            val keptCount = candidateHosts.size
-            val removed = displayedSlots.drop(keptCount)
-            displayedSlots = displayedSlots.take(keptCount)
-            if (effectiveStepAnimate && removed.isNotEmpty()) {
-                outgoingGroup = OutgoingFaviconGroup.Icons(
-                    painters = removed.map { it.painter },
-                    startIndex = keptCount,
-                    reverseOrder = true,
-                )
-                outgoingGeneration += 1
-            } else {
-                outgoingGroup = null
-            }
-            return@LaunchedEffect
+        // When replacing an existing stack (hadNoActiveOnEntry == false), coalesce mixed/uncached
+        // bursts briefly so width doesn't whiplash 3 -> 1 -> 2 -> 3. When emerging from 0 icons
+        // (hadNoActiveOnEntry == true), reveal the first loaded icon immediately and add siblings
+        // progressively as each finishes loading.
+        val hadNoActiveOnEntry = discs.none { !it.isExiting }
+        val resolvedByHost = linkedMapOf<String, Painter>()
+        resolvedByHost.putAll(cachedMap)
+        var committedFirstBatch = false
+        var remainingLoads = uncachedHosts.size
+        var coalesceJob: Job? = null
+
+        fun flushStaged() {
+            if (committedFirstBatch || resolvedByHost.isEmpty()) return
+            committedFirstBatch = true
+            coalesceJob?.cancel()
+            coalesceJob = null
+            val ordered = candidateHosts.mapNotNull { h -> resolvedByHost[h]?.let { h to it } }
+            val hadNoActive = discs.none { !it.isExiting }
+            applyTargetBatch(
+                resolvedBatch = ordered,
+                shouldAnimate = if (hadNoActive) allowMotion else effectiveStepAnimate,
+            )
         }
 
-        val cachedNow = candidateHosts.mapNotNull { host ->
-            loader.peekCached(host)?.let { host to it }
-        }
-        val uncachedHosts = candidateHosts.filter { host -> cachedNow.none { it.first == host } }
-
-        fun commitFirstBatch(batch: List<Pair<String, Painter>>, triggeredAsynchronously: Boolean) {
-            val previousSlots = displayedSlots
-            val incoming = batch.take(MAX_SEARCH_FAVICON_COUNT)
-            val shouldAnimateSwap = if (previousSlots.isEmpty()) {
-                if (triggeredAsynchronously) allowMotion else effectiveStepAnimate
-            } else {
-                effectiveStepAnimate
-            }
-            val baseDelay = if (!shouldAnimateSwap) {
-                0
-            } else if (previousSlots.isEmpty()) {
-                40
-            } else {
-                55
-            }
-            displayedGroupId += 1
-            displayedSlots = incoming.mapIndexed { idx, (host, painter) ->
-                SearchFaviconSlot(
-                    host = host,
-                    painter = painter,
-                    animateIn = shouldAnimateSwap,
-                    enterDelayMs = if (shouldAnimateSwap) baseDelay + idx * SEARCH_FAVICON_BATCH_STAGGER_MS else 0,
-                )
-            }
-            if (shouldAnimateSwap) {
-                outgoingGroup = if (previousSlots.isEmpty()) {
-                    OutgoingFaviconGroup.Fallback
+        coroutineScope {
+            if (resolvedByHost.isNotEmpty()) {
+                if (!allowMotion || hadNoActiveOnEntry) {
+                    flushStaged()
                 } else {
-                    OutgoingFaviconGroup.Icons(
-                        painters = previousSlots.map { it.painter },
-                        startIndex = 0,
-                        reverseOrder = previousSlots.size > incoming.size,
-                    )
+                    coalesceJob = launch {
+                        delay(SEARCH_FAVICON_SWAP_COALESCE_MS)
+                        flushStaged()
+                    }
                 }
-                outgoingGeneration += 1
-            } else {
-                outgoingGroup = null
+            }
+            uncachedHosts.forEach { host ->
+                launch {
+                    val painter = loader.load(context, host, loadSizePx)
+                    remainingLoads -= 1
+                    if (painter != null) {
+                        resolvedByHost[host] = painter
+                        if (!committedFirstBatch) {
+                            if (!allowMotion ||
+                                hadNoActiveOnEntry ||
+                                remainingLoads <= 0 ||
+                                resolvedByHost.size >= MAX_SEARCH_FAVICON_COUNT
+                            ) {
+                                flushStaged()
+                            } else if (coalesceJob == null) {
+                                coalesceJob = launch {
+                                    delay(SEARCH_FAVICON_SWAP_COALESCE_MS)
+                                    flushStaged()
+                                }
+                            }
+                        } else {
+                            appendSingleDisc(host, painter)
+                        }
+                    } else if (!committedFirstBatch && remainingLoads <= 0 && resolvedByHost.isNotEmpty()) {
+                        flushStaged()
+                    }
+                }
             }
         }
-
-        if (cachedNow.isNotEmpty()) {
-            commitFirstBatch(cachedNow, triggeredAsynchronously = false)
-            if (uncachedHosts.isEmpty()) return@LaunchedEffect
-            coroutineScope {
-                uncachedHosts.forEach { host ->
-                    launch {
-                        val painter = loader.load(context, host, loadSizePx) ?: return@launch
-                        if (displayedSlots.size < MAX_SEARCH_FAVICON_COUNT &&
-                            displayedSlots.none { it.host == host }
-                        ) {
-                            displayedSlots = displayedSlots + SearchFaviconSlot(
-                                host = host,
-                                painter = painter,
-                                animateIn = allowMotion,
-                                enterDelayMs = 0,
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            val replacingExistingStack = displayedSlots.isNotEmpty()
-            var switchedToNewStep = false
-            val stagedBatch = mutableListOf<Pair<String, Painter>>()
-            var remainingLoads = uncachedHosts.size
-            var coalesceJob: Job? = null
-
-            fun flushStagedIfNeeded() {
-                if (!switchedToNewStep && stagedBatch.isNotEmpty()) {
-                    switchedToNewStep = true
-                    coalesceJob?.cancel()
-                    coalesceJob = null
-                    commitFirstBatch(stagedBatch.toList(), triggeredAsynchronously = true)
-                }
-            }
-
-            coroutineScope {
-                uncachedHosts.forEach { host ->
-                    launch {
-                        val painter = loader.load(context, host, loadSizePx)
-                        remainingLoads -= 1
-                        if (painter != null) {
-                            if (!switchedToNewStep) {
-                                if (!replacingExistingStack || !allowMotion) {
-                                    // Coming from fallback globe (0 icons): reveal 1st icon immediately
-                                    // so icons appear organically one-by-one as they load.
-                                    switchedToNewStep = true
-                                    commitFirstBatch(listOf(host to painter), triggeredAsynchronously = true)
-                                } else {
-                                    // Replacing an existing stack: coalesce siblings arriving in the
-                                    // same short network burst so width doesn't whiplash 3 -> 1 -> 2 -> 3.
-                                    stagedBatch.add(host to painter)
-                                    if (remainingLoads <= 0 || stagedBatch.size >= MAX_SEARCH_FAVICON_COUNT) {
-                                        flushStagedIfNeeded()
-                                    } else if (coalesceJob == null) {
-                                        coalesceJob = launch {
-                                            delay(SEARCH_FAVICON_SWAP_COALESCE_MS)
-                                            flushStagedIfNeeded()
-                                        }
-                                    }
-                                }
-                            } else if (displayedSlots.size < MAX_SEARCH_FAVICON_COUNT &&
-                                displayedSlots.none { it.host == host }
-                            ) {
-                                displayedSlots = displayedSlots + SearchFaviconSlot(
-                                    host = host,
-                                    painter = painter,
-                                    animateIn = allowMotion,
-                                    enterDelayMs = 0,
-                                )
-                            }
-                        } else if (!switchedToNewStep && remainingLoads <= 0 && stagedBatch.isNotEmpty()) {
-                            flushStagedIfNeeded()
-                        }
-                    }
-                }
-            }
-            flushStagedIfNeeded()
-            if (!switchedToNewStep) {
-                transitionToFallback()
-            }
+        flushStaged()
+        if (!committedFirstBatch) {
+            applyTargetBatch(emptyList(), shouldAnimate = effectiveStepAnimate)
         }
     }
 
     val fallbackSlotWidth = maxOf(minBadgeWidth, fallbackIconSize)
     val stepWidth = (iconSize - overlap).coerceAtLeast(1.dp)
+    val stepPx = remember(stepWidth, density) { with(density) { stepWidth.roundToPx() } }
     fun widthForIconCount(count: Int): Dp {
         if (count <= 0) return fallbackSlotWidth
         return maxOf(minBadgeWidth, iconSize + stepWidth * (count - 1))
     }
 
-    val exitP = exitProgress.value
-    val leaving = outgoingGroup
-    val rippleExitProgress = exitP * 0.48f
-    val incomingWidth = widthForIconCount(displayedSlots.size)
-    // Track the rightmost outgoing disc still visibly present so the critically damped badge width
-    // follows tucking cards (3 -> 2 -> 1 -> globe) seamlessly without colliding with adjacent text.
-    val outgoingHoldWidth = if (leaving is OutgoingFaviconGroup.Icons && exitP < 0.999f) {
-        var rightmostVisibleSlot = -1
-        leaving.painters.indices.forEach { idx ->
-            val frame = searchFaviconRippleExit(
-                progress = rippleExitProgress,
-                index = idx,
-                count = leaving.painters.size,
-                reverseOrder = leaving.reverseOrder,
-            )
-            if (frame.alpha > 0.08f) {
-                rightmostVisibleSlot = maxOf(rightmostVisibleSlot, leaving.startIndex + idx)
-            }
-        }
-        if (rightmostVisibleSlot >= 0) widthForIconCount(rightmostVisibleSlot + 1) else 0.dp
-    } else {
-        0.dp
-    }
-    val targetWidth = maxOf(incomingWidth, outgoingHoldWidth)
+    val activeCount = discs.count { !it.isExiting }
+    val targetWidth = widthForIconCount(activeCount)
 
     val animatedWidth by animateDpAsState(
         targetValue = targetWidth,
@@ -888,98 +949,43 @@ internal fun AnimatedSearchFaviconBadge(
             .height(containerHeight),
         contentAlignment = Alignment.CenterStart,
     ) {
-        // Back Z-plane (zIndex 0f): outgoing icons or globe recede behind the foreground layer.
-        if (leaving != null && exitP < 0.999f) {
-            when (leaving) {
-                OutgoingFaviconGroup.Fallback -> {
-                    val frame = searchFaviconRippleExit(rippleExitProgress, index = 0, count = 1)
-                    if (frame.alpha > 0.001f) {
-                        Box(
-                            modifier = Modifier
-                                .zIndex(0f)
-                                .width(fallbackSlotWidth)
-                                .height(containerHeight)
-                                .graphicsLayer {
-                                    alpha = frame.alpha
-                                    translationX = frame.translationXFraction * size.width
-                                    translationY = frame.translationYFraction * size.height
-                                    scaleX = frame.scale
-                                    scaleY = frame.scale
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (fallbackContent != null) {
-                                fallbackContent()
-                            } else {
-                                Icon(
-                                    imageVector = fallbackIcon,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(fallbackIconSize),
-                                    tint = fallbackTint,
-                                )
-                            }
-                        }
-                    }
-                }
-                is OutgoingFaviconGroup.Icons -> {
-                    OverlappingFaviconLayout(
-                        iconSize = iconSize,
-                        overlap = overlap,
-                        startIndex = leaving.startIndex,
-                        modifier = Modifier.zIndex(0f),
-                    ) {
-                        leaving.painters.forEachIndexed { index, painter ->
-                            val frame = searchFaviconRippleExit(
-                                progress = rippleExitProgress,
-                                index = index,
-                                count = leaving.painters.size,
-                                reverseOrder = leaving.reverseOrder,
-                            )
-                            CircularFaviconCircle(
-                                painter = painter,
-                                outerSize = iconSize,
-                                ringColor = ringColor,
-                                ringWidth = ringWidth,
-                                modifier = Modifier
-                                    .zIndex((leaving.painters.size - index).toFloat())
-                                    .graphicsLayer {
-                                        alpha = frame.alpha
-                                        translationX = frame.translationXFraction * size.width
-                                        translationY = frame.translationYFraction * size.height
-                                        scaleX = frame.scale
-                                        scaleY = frame.scale
-                                    },
-                            )
-                        }
-                    }
-                }
-            }
+        if (hasActiveDiscs && testTagPrefix != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("${testTagPrefix}_stack"),
+            )
         }
 
-        // Front Z-plane (zIndex 1f): incoming icons or fallback globe emerge cleanly in front.
-        if (displayedSlots.isEmpty()) {
-            val frame = if (fallbackEnterProgress.value < 1f) {
-                searchFaviconLoadReveal(fallbackEnterProgress.value, index = 0)
+        val fallbackP = fallbackPresence.value
+        if (!hasActiveDiscs || fallbackP > 0.001f) {
+            val fallbackFrame = if (hasActiveDiscs) {
+                searchFaviconDiscExit(presence = fallbackP, tuckBehind = false)
+            } else if (fallbackP < 1f) {
+                searchFaviconLoadReveal(progress = fallbackP, index = 0)
             } else {
                 null
             }
             Box(
                 modifier = Modifier
-                    .zIndex(1f)
+                    .zIndex(if (hasActiveDiscs) 0f else 10f)
                     .width(fallbackSlotWidth)
                     .height(containerHeight)
                     .then(
-                        if (testTagPrefix != null) Modifier.testTag("${testTagPrefix}_fallback")
-                        else Modifier
+                        if (!hasActiveDiscs && testTagPrefix != null) {
+                            Modifier.testTag("${testTagPrefix}_fallback")
+                        } else {
+                            Modifier
+                        }
                     )
                     .then(
-                        if (frame != null) {
+                        if (fallbackFrame != null) {
                             Modifier.graphicsLayer {
-                                alpha = frame.alpha
-                                translationX = frame.translationXFraction * size.width
-                                translationY = frame.translationYFraction * size.height
-                                scaleX = frame.scale
-                                scaleY = frame.scale
+                                alpha = fallbackFrame.alpha
+                                translationX = fallbackFrame.translationXFraction * size.width
+                                translationY = fallbackFrame.translationYFraction * size.height
+                                scaleX = fallbackFrame.scale
+                                scaleY = fallbackFrame.scale
                             }
                         } else {
                             Modifier
@@ -998,43 +1004,22 @@ internal fun AnimatedSearchFaviconBadge(
                     )
                 }
             }
-        } else {
-            val groupId = displayedGroupId
-            OverlappingFaviconLayout(
-                iconSize = iconSize,
-                overlap = overlap,
-                modifier = Modifier
-                    .zIndex(1f)
-                    .then(
-                        if (testTagPrefix != null) {
-                            Modifier.testTag("${testTagPrefix}_stack")
-                        } else {
-                            Modifier
-                        }
-                    ),
-            ) {
-                displayedSlots.forEachIndexed { index, slot ->
-                    key(groupId, slot.host) {
-                        RevealingCircularFavicon(
-                            painter = slot.painter,
-                            slotIndex = index,
-                            outerSize = iconSize,
-                            ringColor = ringColor,
-                            ringWidth = ringWidth,
-                            animateIn = slot.animateIn,
-                            enterDelayMs = slot.enterDelayMs,
-                            modifier = Modifier
-                                .zIndex((displayedSlots.size - index).toFloat())
-                                .then(
-                                    if (testTagPrefix != null) {
-                                        Modifier.testTag("${testTagPrefix}_item_$index")
-                                    } else {
-                                        Modifier
-                                    }
-                                ),
-                        )
-                    }
-                }
+        }
+
+        discs.forEach { disc ->
+            key(disc.id) {
+                AnimatedBadgeDiscItem(
+                    disc = disc,
+                    outerSize = iconSize,
+                    stepPx = stepPx,
+                    ringColor = ringColor,
+                    ringWidth = ringWidth,
+                    allowMotion = allowMotion,
+                    testTagPrefix = testTagPrefix,
+                    onExitFinished = { finishedId ->
+                        discs = discs.filterNot { it.id == finishedId && it.isExiting }
+                    },
+                )
             }
         }
     }
