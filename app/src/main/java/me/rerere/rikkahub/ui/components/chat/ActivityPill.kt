@@ -15,6 +15,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -77,8 +78,13 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as graphicsLerp
@@ -93,7 +99,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp as dpLerp
 import androidx.compose.ui.zIndex
@@ -381,26 +389,35 @@ internal fun compactPillContentSpacing(
     }
 }
 
-// Dynamic Island elastic spring palette: lively, smooth, zero hard cuts.
+// Pill container & layout springs: critically damped (zero bounce) so resizing is liquid-smooth.
 private val DYNAMIC_ISLAND_ENTER_SPEC = spring<Float>(
-    dampingRatio = 0.72f,
-    stiffness = 380f,
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 340f,
 )
 private val DYNAMIC_ISLAND_EXIT_SPEC = spring<Float>(
-    dampingRatio = 0.94f,
-    stiffness = 440f,
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 400f,
 )
 private val DYNAMIC_ISLAND_SIZE_SPEC = spring<IntSize>(
-    dampingRatio = 0.78f,
-    stiffness = 380f,
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 320f,
 )
 private val DYNAMIC_ISLAND_DP_SPEC = spring<Dp>(
-    dampingRatio = 0.78f,
-    stiffness = 380f,
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 320f,
+)
+// Subtle tactile bounce strictly for the small leading icons inside the pill.
+private val PILL_ICON_BOUNCE_SPEC = spring<Float>(
+    dampingRatio = 0.68f,
+    stiffness = 420f,
+)
+private val PILL_ICON_SLIDE_SPEC = spring<IntOffset>(
+    dampingRatio = 0.72f,
+    stiffness = 400f,
 )
 private val DYNAMIC_ISLAND_PRESS_SPEC = spring<Float>(
-    dampingRatio = 0.55f,
-    stiffness = 480f,
+    dampingRatio = 0.60f,
+    stiffness = 460f,
 )
 
 internal data class DynamicIslandPresenceFrame(
@@ -1169,7 +1186,10 @@ private fun AnimatedSinglePill(
                                 scaleIn(
                                     initialScale = 0.94f,
                                     transformOrigin = TransformOrigin(0f, 0.5f),
-                                    animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = 360f,
+                                    ),
                                 ))
                                 .togetherWith(
                                     fadeOut(animationSpec = tween(130)) +
@@ -1403,6 +1423,20 @@ private fun DynamicIslandSinglePillContent(
     }
     val showReasoningTimer = state is ActivityState.Reasoning
 
+    val labelTransition = updateTransition(
+        targetState = currentLabel?.text.orEmpty(),
+        label = "pill_label_transition",
+    )
+    val labelMaskProgress by animateFloatAsState(
+        targetValue = if (allowMotion && labelTransition.isRunning) 1f else 0f,
+        animationSpec = if (labelTransition.isRunning) {
+            snap()
+        } else {
+            tween(durationMillis = 140, easing = FastOutSlowInEasing)
+        },
+        label = "pill_label_edge_mask",
+    )
+
     Row(
         modifier = modifier
             .height(PILL_HEIGHT)
@@ -1416,19 +1450,20 @@ private fun DynamicIslandSinglePillContent(
                     (EnterTransition.None togetherWith ExitTransition.None)
                         .using(SizeTransform(clip = false) { _, _ -> snap() })
                 } else {
-                    (fadeIn(tween(200, delayMillis = 35)) +
+                    (fadeIn(tween(190, delayMillis = 35)) +
                         scaleIn(
-                            initialScale = 0.72f,
-                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+                            initialScale = 0.68f,
+                            animationSpec = PILL_ICON_BOUNCE_SPEC,
                         ) +
                         slideInVertically(
-                            animationSpec = spring(dampingRatio = 0.76f, stiffness = 400f),
-                        ) { it / 3 })
+                            animationSpec = PILL_ICON_SLIDE_SPEC,
+                        ) { it / 4 })
                         .togetherWith(
-                            fadeOut(tween(120)) +
-                                scaleOut(targetScale = 0.72f, animationSpec = tween(140)) +
-                                slideOutVertically(animationSpec = tween(140)) { -it / 3 }
+                            fadeOut(tween(110)) +
+                                scaleOut(targetScale = 0.68f, animationSpec = tween(130)) +
+                                slideOutVertically(animationSpec = tween(130)) { -it / 4 }
                         )
+                        .apply { targetContentZIndex = 1f }
                         .using(SizeTransform(clip = false) { _, _ -> DYNAMIC_ISLAND_SIZE_SPEC })
                 }
             },
@@ -1477,41 +1512,37 @@ private fun DynamicIslandSinglePillContent(
             Spacer(Modifier.width(animatedGap))
         }
 
-        AnimatedContent(
-            targetState = currentLabel,
+        labelTransition.AnimatedContent(
             transitionSpec = {
                 if (!allowMotion) {
                     (EnterTransition.None togetherWith ExitTransition.None)
                         .using(SizeTransform(clip = false) { _, _ -> snap() })
                 } else {
-                    (fadeIn(tween(200, delayMillis = 30)) +
+                    (fadeIn(tween(190, delayMillis = 45)) +
                         slideInVertically(
-                            animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
-                        ) { it / 2 } +
-                        scaleIn(initialScale = 0.94f, animationSpec = tween(200, delayMillis = 30)))
+                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        ) { it / 3 } +
+                        scaleIn(initialScale = 0.95f, animationSpec = tween(200, delayMillis = 45)))
                         .togetherWith(
-                            fadeOut(tween(120)) +
-                                slideOutVertically(animationSpec = tween(140)) { -it / 2 } +
-                                scaleOut(targetScale = 0.94f, animationSpec = tween(140))
+                            fadeOut(tween(85)) +
+                                slideOutVertically(animationSpec = tween(130)) { -it / 3 } +
+                                scaleOut(targetScale = 0.95f, animationSpec = tween(130))
                         )
+                        .apply { targetContentZIndex = 1f }
                         .using(SizeTransform(clip = false) { _, _ -> DYNAMIC_ISLAND_SIZE_SPEC })
                 }
             },
             contentAlignment = Alignment.CenterStart,
-            label = "pill_label_slot",
-            contentKey = { it?.text.orEmpty() },
-            modifier = Modifier.weight(1f, fill = false),
-        ) { targetLabel ->
-            if (targetLabel == null) {
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .fadeEndEdge(progress = labelMaskProgress, fadeWidth = 14.dp),
+        ) { targetText ->
+            if (targetText.isEmpty()) {
                 Spacer(Modifier.size(0.dp))
             } else {
-                val activeShimmer = if (targetLabel.text == currentLabel?.text) {
-                    currentLabel.shimmer
-                } else {
-                    targetLabel.shimmer
-                }
+                val activeShimmer = targetText == currentLabel?.text && currentLabel.shimmer
                 Text(
-                    text = targetLabel.text,
+                    text = targetText,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1525,19 +1556,23 @@ private fun DynamicIslandSinglePillContent(
         AnimatedVisibility(
             visible = showReasoningTimer,
             enter = if (allowMotion) {
-                fadeIn(tween(180, delayMillis = 40)) +
+                fadeIn(tween(180, delayMillis = 55)) +
+                    scaleIn(initialScale = 0.92f, animationSpec = tween(180, delayMillis = 55)) +
                     expandHorizontally(
                         animationSpec = DYNAMIC_ISLAND_SIZE_SPEC,
                         expandFrom = Alignment.Start,
+                        clip = false,
                     )
             } else {
                 EnterTransition.None
             },
             exit = if (allowMotion) {
-                fadeOut(tween(120)) +
+                fadeOut(tween(80)) +
+                    scaleOut(targetScale = 0.90f, animationSpec = tween(100)) +
                     shrinkHorizontally(
                         animationSpec = DYNAMIC_ISLAND_SIZE_SPEC,
                         shrinkTowards = Alignment.Start,
+                        clip = false,
                     )
             } else {
                 ExitTransition.None
@@ -1550,6 +1585,89 @@ private fun DynamicIslandSinglePillContent(
                     startTimeMs = lastReasoningStartMs,
                     isLive = showReasoningTimer,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Softly feathers the trailing edge of horizontally resizing text so incoming or outgoing
+ * labels dissolve smoothly into the pill boundary instead of hitting a hard clip edge,
+ * while leaving vertical glyph travel completely unclipped.
+ */
+private fun Modifier.fadeEndEdge(
+    progress: Float,
+    fadeWidth: Dp = 14.dp,
+): Modifier {
+    val clamped = progress.coerceIn(0f, 1f)
+    if (clamped <= 0.001f) return this
+    return graphicsLayer {
+        compositingStrategy = CompositingStrategy.Offscreen
+    }.drawWithCache {
+        val w = size.width
+        val h = size.height
+        val fadePx = fadeWidth.toPx().coerceAtMost(w * 0.45f)
+        val verticalBleed = maxOf(h, 48f)
+        val isRtl = layoutDirection == LayoutDirection.Rtl
+        val brush = if (w > 1f && fadePx > 0.5f) {
+            val edgeAlpha = 1f - clamped
+            val midAlpha = 1f - clamped * 0.55f
+            val f = (fadePx / w).coerceIn(0.01f, 0.45f)
+            if (isRtl) {
+                Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0f to Color.Black.copy(alpha = edgeAlpha),
+                        (f * 0.45f) to Color.Black.copy(alpha = midAlpha),
+                        f to Color.Black,
+                        1f to Color.Black,
+                    ),
+                    startX = 0f,
+                    endX = w,
+                )
+            } else {
+                Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0f to Color.Black,
+                        (1f - f) to Color.Black,
+                        (1f - f * 0.45f) to Color.Black.copy(alpha = midAlpha),
+                        1f to Color.Black.copy(alpha = edgeAlpha),
+                    ),
+                    startX = 0f,
+                    endX = w,
+                )
+            }
+        } else {
+            null
+        }
+        onDrawWithContent {
+            drawContent()
+            val top = -verticalBleed
+            val totalH = h + verticalBleed * 2f
+            if (brush != null) {
+                drawRect(
+                    brush = brush,
+                    topLeft = Offset(0f, top),
+                    size = Size(w, totalH),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
+            if (clamped >= 0.99f || w > 1f) {
+                val clearSpan = 4096f
+                if (isRtl) {
+                    drawRect(
+                        color = Color.Transparent,
+                        topLeft = Offset(-clearSpan, top),
+                        size = Size(clearSpan, totalH),
+                        blendMode = BlendMode.Clear,
+                    )
+                } else {
+                    drawRect(
+                        color = Color.Transparent,
+                        topLeft = Offset(w, top),
+                        size = Size(clearSpan, totalH),
+                        blendMode = BlendMode.Clear,
+                    )
+                }
             }
         }
     }
@@ -1830,8 +1948,9 @@ private fun MorphHeaderIcon(
             return
         }
         val fade = headerTextCrossfade(progress)
+        val outgoingScale = 1f - 0.16f * progress
+        val incomingScale = 0.84f + 0.16f * progress
         Box(
-            modifier = Modifier.clipToBounds(),
             contentAlignment = Alignment.CenterStart,
         ) {
             if (closedHosts.isNotEmpty()) {
@@ -1846,20 +1965,27 @@ private fun MorphHeaderIcon(
                     fallbackTint = closed.iconTint,
                     minBadgeWidth = morphMinWidth,
                     testTagPrefix = null,
-                    modifier = Modifier.graphicsLayer {
-                        alpha = fade.outgoingAlpha
-                        translationY = fade.outgoingShift * size.height
-                    },
+                    modifier = Modifier
+                        .zIndex(0f)
+                        .graphicsLayer {
+                            alpha = fade.outgoingAlpha
+                            translationY = fade.outgoingShift * size.height * 0.35f
+                            scaleX = outgoingScale
+                            scaleY = outgoingScale
+                        },
                 )
             } else {
                 Icon(
                     imageVector = closed.icon,
                     contentDescription = null,
                     modifier = Modifier
+                        .zIndex(0f)
                         .size(18.dp)
                         .graphicsLayer {
                             alpha = fade.outgoingAlpha
-                            translationY = fade.outgoingShift * size.height
+                            translationY = fade.outgoingShift * size.height * 0.35f
+                            scaleX = outgoingScale
+                            scaleY = outgoingScale
                         },
                     tint = closed.iconTint,
                 )
@@ -1876,20 +2002,27 @@ private fun MorphHeaderIcon(
                     fallbackTint = open.iconTint,
                     minBadgeWidth = morphMinWidth,
                     testTagPrefix = null,
-                    modifier = Modifier.graphicsLayer {
-                        alpha = fade.incomingAlpha
-                        translationY = fade.incomingShift * size.height
-                    },
+                    modifier = Modifier
+                        .zIndex(1f)
+                        .graphicsLayer {
+                            alpha = fade.incomingAlpha
+                            translationY = fade.incomingShift * size.height * 0.35f
+                            scaleX = incomingScale
+                            scaleY = incomingScale
+                        },
                 )
             } else {
                 Icon(
                     imageVector = open.icon,
                     contentDescription = null,
                     modifier = Modifier
+                        .zIndex(1f)
                         .size(18.dp)
                         .graphicsLayer {
                             alpha = fade.incomingAlpha
-                            translationY = fade.incomingShift * size.height
+                            translationY = fade.incomingShift * size.height * 0.35f
+                            scaleX = incomingScale
+                            scaleY = incomingScale
                         },
                     tint = open.iconTint,
                 )
@@ -1906,19 +2039,22 @@ private fun MorphHeaderIcon(
         )
     } else {
         val fade = headerTextCrossfade(progress)
+        val outgoingScale = 1f - 0.16f * progress
+        val incomingScale = 0.84f + 0.16f * progress
         Box(
-            modifier = Modifier
-                .size(18.dp)
-                .clipToBounds()
+            modifier = Modifier.size(18.dp)
         ) {
             Icon(
                 imageVector = closed.icon,
                 contentDescription = null,
                 modifier = Modifier
+                    .zIndex(0f)
                     .size(18.dp)
                     .graphicsLayer {
                         alpha = fade.outgoingAlpha
-                        translationY = fade.outgoingShift * size.height
+                        translationY = fade.outgoingShift * size.height * 0.35f
+                        scaleX = outgoingScale
+                        scaleY = outgoingScale
                     },
                 tint = closed.iconTint,
             )
@@ -1926,10 +2062,13 @@ private fun MorphHeaderIcon(
                 imageVector = open.icon,
                 contentDescription = null,
                 modifier = Modifier
+                    .zIndex(1f)
                     .size(18.dp)
                     .graphicsLayer {
                         alpha = fade.incomingAlpha
-                        translationY = fade.incomingShift * size.height
+                        translationY = fade.incomingShift * size.height * 0.35f
+                        scaleX = incomingScale
+                        scaleY = incomingScale
                     },
                 tint = open.iconTint,
             )
@@ -1955,9 +2094,18 @@ private fun MorphHeaderTrailing(
     if (presence <= 0f) return
     val style = MaterialTheme.typography.labelSmall
     val color = MaterialTheme.colorScheme.onSurfaceVariant
+    val softAlpha = if (closedText != null && openText != null) {
+        1f
+    } else {
+        activitySmoothstep(0.25f, 0.95f, presence)
+    }
+    val softScale = if (closedText != null && openText != null) {
+        1f
+    } else {
+        0.92f + 0.08f * presence
+    }
     Box(
         modifier = Modifier
-            .clipToBounds()
             .layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints)
                 val gap = HEADER_CONTENT_GAP.roundToPx()
@@ -1968,7 +2116,9 @@ private fun MorphHeaderTrailing(
                 }
             }
             .graphicsLayer {
-                alpha = if (closedText != null && openText != null) 1f else presence
+                alpha = softAlpha
+                scaleX = softScale
+                scaleY = softScale
             }
     ) {
         if (closedText != null && openText != null) {
@@ -2017,6 +2167,9 @@ private fun VerticalCrossfadeText(
         return
     }
     val fade = headerTextCrossfade(progress)
+    val t = progress.coerceIn(0f, 1f)
+    val outgoingScale = 1f - 0.05f * t
+    val incomingScale = 0.95f + 0.05f * t
     val lineDp = with(LocalDensity.current) {
         val line = style.lineHeight
         if (line.type == androidx.compose.ui.unit.TextUnitType.Sp) line.toDp() else 18.dp
@@ -2024,7 +2177,6 @@ private fun VerticalCrossfadeText(
     Box(
         modifier
             .height(lineDp)
-            .clipToBounds()
             .shimmer(shimmer)
     ) {
         Text(
@@ -2034,10 +2186,14 @@ private fun VerticalCrossfadeText(
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.graphicsLayer {
-                alpha = fade.outgoingAlpha
-                translationY = fade.outgoingShift * size.height
-            },
+            modifier = Modifier
+                .zIndex(0f)
+                .graphicsLayer {
+                    alpha = fade.outgoingAlpha
+                    translationY = fade.outgoingShift * size.height * 0.40f
+                    scaleX = outgoingScale
+                    scaleY = outgoingScale
+                },
         )
         Text(
             text = open,
@@ -2046,10 +2202,14 @@ private fun VerticalCrossfadeText(
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.graphicsLayer {
-                alpha = fade.incomingAlpha
-                translationY = fade.incomingShift * size.height
-            },
+            modifier = Modifier
+                .zIndex(1f)
+                .graphicsLayer {
+                    alpha = fade.incomingAlpha
+                    translationY = fade.incomingShift * size.height * 0.40f
+                    scaleX = incomingScale
+                    scaleY = incomingScale
+                },
         )
     }
 }

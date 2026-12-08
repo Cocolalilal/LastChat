@@ -649,5 +649,18 @@ class ActivitySearchFaviconUiTest {
         compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertIsDisplayed()
+
+        // Step 5 prefix-shrinks 3 -> 1 (scraping top result): foreground disc stays anchored while
+        // trailing discs tuck behind it and pill width narrows smoothly without bouncing
+        pillState = ActivityState.ToolUse(
+            toolName = "scrape_web",
+            displayName = "Reading page",
+            searchUrls = listOf(step1Urls.first()),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertDoesNotExist()
     }
 }

@@ -15,6 +15,7 @@ import me.rerere.rikkahub.data.datastore.getEffectiveDisplaySetting
 import me.rerere.rikkahub.ui.components.ui.distinctFaviconUrls
 import me.rerere.rikkahub.ui.components.ui.faviconHostSignature
 import me.rerere.rikkahub.ui.components.ui.isAdditiveFaviconUpdate
+import me.rerere.rikkahub.ui.components.ui.isPrefixShrinkFaviconUpdate
 import me.rerere.rikkahub.ui.components.ui.searchFaviconLoadReveal
 import me.rerere.rikkahub.ui.components.ui.searchFaviconRippleEnter
 import me.rerere.rikkahub.ui.components.ui.searchFaviconRippleExit
@@ -542,23 +543,48 @@ class ActivitySearchFaviconTest {
     }
 
     @Test
-    fun directionalFaviconLoadReveal_glidesTrailingIconsPurelyHorizontally() {
+    fun layered3DFaviconRevealAndShrinkTuck_preserveDiagonalWaveAndOvershootClamping() {
+        // Every disc (0, 1, 2) emerges along a unified 3D diagonal arc from tucked behind its predecessor,
+        // with trailing discs tucked further left so they peel cleanly out from behind their left neighbor.
         val leadStart = searchFaviconLoadReveal(0f, index = 0)
+        val trailStart = searchFaviconLoadReveal(0f, index = 1)
+        assertEquals(0f, leadStart.alpha, 0.0001f)
+        assertEquals(0f, trailStart.alpha, 0.0001f)
+        assertTrue(leadStart.translationXFraction < 0f)
         assertTrue(leadStart.translationYFraction > 0f)
-        assertTrue(leadStart.scale < 1f)
+        assertTrue(trailStart.translationXFraction < leadStart.translationXFraction)
+        assertTrue(trailStart.translationYFraction > 0f)
+        assertTrue(trailStart.scale < 1f)
 
-        // Trailing icons (index 1, 2) emerge strictly horizontally from behind their left neighbor
-        for (idx in 1..2) {
-            val start = searchFaviconLoadReveal(0f, index = idx)
-            val mid = searchFaviconLoadReveal(0.5f, index = idx)
-            val end = searchFaviconLoadReveal(1f, index = idx)
-            assertEquals(0f, start.translationYFraction, 0.0001f)
-            assertEquals(0f, mid.translationYFraction, 0.0001f)
-            assertEquals(0f, end.translationYFraction, 0.0001f)
-            assertTrue(start.translationXFraction < -0.5f)
-            assertEquals(0f, end.translationXFraction, 0.0001f)
-            assertEquals(1f, end.alpha, 0.0001f)
-            assertEquals(1f, end.scale, 0.0001f)
+        // Subtle icon spring overshoot slightly pops scale > 1f while keeping alpha strictly clamped at 1f
+        for (idx in 0..2) {
+            val overshoot = searchFaviconLoadReveal(1.06f, index = idx)
+            assertEquals(1f, overshoot.alpha, 0.0001f)
+            assertTrue(overshoot.scale > 1f)
+            assertTrue(overshoot.scale < 1.05f)
         }
+
+        // Reverse-order shrink tuck: rightmost disc (index 2) tucks leftward behind disc 1 first
+        val mid0 = searchFaviconRippleExit(0.20f, index = 0, count = 3, reverseOrder = true)
+        val mid1 = searchFaviconRippleExit(0.20f, index = 1, count = 3, reverseOrder = true)
+        val mid2 = searchFaviconRippleExit(0.20f, index = 2, count = 3, reverseOrder = true)
+        assertTrue(mid2.alpha < mid1.alpha)
+        assertTrue(mid1.alpha < mid0.alpha)
+        assertTrue(mid2.translationXFraction < mid1.translationXFraction)
+        assertTrue(mid2.scale < mid0.scale)
+
+        // All reverse-tucking discs finish cleanly by progress = 0.50f
+        for (idx in 0..2) {
+            val done = searchFaviconRippleExit(0.50f, index = idx, count = 3, reverseOrder = true)
+            assertEquals(0f, done.alpha, 0.0001f)
+            assertTrue(done.translationXFraction < -0.3f)
+        }
+
+        // Prefix-shrink detection keeps foreground discs anchored when scraping a leading search result
+        assertTrue(isPrefixShrinkFaviconUpdate(listOf("a.com", "b.com", "c.com"), listOf("a.com")))
+        assertTrue(isPrefixShrinkFaviconUpdate(listOf("a.com", "b.com", "c.com"), listOf("a.com", "b.com")))
+        assertFalse(isPrefixShrinkFaviconUpdate(listOf("a.com", "b.com", "c.com"), listOf("b.com")))
+        assertFalse(isPrefixShrinkFaviconUpdate(listOf("a.com"), listOf("a.com", "b.com")))
+        assertFalse(isPrefixShrinkFaviconUpdate(listOf("a.com", "b.com"), emptyList()))
     }
 }

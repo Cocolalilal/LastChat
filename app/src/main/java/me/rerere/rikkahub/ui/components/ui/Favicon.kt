@@ -71,11 +71,22 @@ import me.rerere.rikkahub.ui.motion.LocalMotionPolicy
 
 internal const val MAX_SEARCH_FAVICON_COUNT = 3
 internal const val SEARCH_FAVICON_RIPPLE_DURATION_MS = 440
-internal const val SEARCH_FAVICON_EXIT_DURATION_MS = 200
+internal const val SEARCH_FAVICON_EXIT_DURATION_MS = 220
 internal const val SEARCH_FAVICON_SINGLE_REVEAL_DURATION_MS = 260
 internal const val SEARCH_FAVICON_BATCH_STAGGER_MS = 55
 internal const val SEARCH_FAVICON_SWAP_COALESCE_MS = 140L
 private const val FAVICON_FAILURE_CACHE_TTL_MS = 60_000L
+
+// Lively subtle bounce strictly for the small circular favicon discs and fallback globe.
+private val FAVICON_ICON_SPRING = spring<Float>(
+    dampingRatio = 0.66f,
+    stiffness = 380f,
+)
+// Critically damped badge width: the pill container never bounces when icon counts change.
+private val FAVICON_WIDTH_SPRING = spring<Dp>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 300f,
+)
 
 internal fun normalizedFaviconHost(url: String): String? {
     return url.urlPartsOrNull()
@@ -117,6 +128,19 @@ internal fun isAdditiveFaviconUpdate(
     return displayedHosts.all { it in targetHosts }
 }
 
+/**
+ * True when [targetHosts] is a non-empty strict prefix of [displayedHosts] (e.g. [A, B, C] -> [A]).
+ * Lets the kept foreground discs stay anchored in front while only the removed trailing discs
+ * tuck smoothly back behind them.
+ */
+internal fun isPrefixShrinkFaviconUpdate(
+    displayedHosts: List<String>,
+    targetHosts: List<String>,
+): Boolean {
+    if (targetHosts.isEmpty() || targetHosts.size >= displayedHosts.size) return false
+    return targetHosts.indices.all { idx -> displayedHosts[idx] == targetHosts[idx] }
+}
+
 internal data class FaviconRippleFrame(
     val alpha: Float,
     val translationXFraction: Float,
@@ -136,28 +160,41 @@ private fun rippleEaseOutCubic(t: Float): Float {
 }
 
 /**
- * Outgoing ripple transform for icon [index] of [count] across a normalized 0..1 clock.
- * Runs over the early portion of the transition so incoming icons can overlap smoothly.
+ * Outgoing 3D ripple transform for icon [index] of [count] across a normalized 0..1 clock.
+ * Runs over the early portion of the transition so incoming layers can rise in front.
+ * When [reverseOrder] is true (shrinking e.g. 3 -> 1 or 3 -> 0), rightmost discs tuck leftward
+ * back behind their left neighbors first so the stack folds cleanly like layered cards.
  */
 internal fun searchFaviconRippleExit(
     progress: Float,
     index: Int,
     count: Int,
+    reverseOrder: Boolean = false,
 ): FaviconRippleFrame {
     val p = progress.coerceIn(0f, 1f)
     if (count <= 0 || index < 0 || index >= count) {
         return FaviconRippleFrame(alpha = 0f, translationXFraction = 0f, translationYFraction = -0.35f, scale = 0.8f)
     }
-    val stagger = index * 0.06f
+    val orderIndex = if (reverseOrder) (count - 1 - index) else index
+    val stagger = orderIndex * 0.06f
     val window = 0.28f
     val raw = ((p - stagger) / window).coerceIn(0f, 1f)
     val smooth = rippleSmoothstep(0f, 1f, raw)
-    return FaviconRippleFrame(
-        alpha = 1f - smooth,
-        translationXFraction = -0.14f * smooth,
-        translationYFraction = -0.32f * smooth,
-        scale = 1f - 0.20f * smooth,
-    )
+    return if (reverseOrder) {
+        FaviconRippleFrame(
+            alpha = 1f - smooth,
+            translationXFraction = -0.38f * smooth,
+            translationYFraction = -0.16f * smooth,
+            scale = 1f - 0.26f * smooth,
+        )
+    } else {
+        FaviconRippleFrame(
+            alpha = 1f - smooth,
+            translationXFraction = -0.14f * smooth,
+            translationYFraction = -0.32f * smooth,
+            scale = 1f - 0.22f * smooth,
+        )
+    }
 }
 
 /**
@@ -195,33 +232,26 @@ internal fun searchFaviconRippleEnter(
 }
 
 /**
- * Entrance transform for an individual website favicon as it finishes loading and joins the stack.
- * Slot 0 lifts gently into the lead circle position; trailing icons (index > 0) glide purely
- * horizontally out from tucked directly behind their left neighbor so there is zero vertical wobble.
+ * 3D layered entrance transform for an individual website favicon as it joins the stack.
+ * Driven by [FAVICON_ICON_SPRING] so each disc peels diagonally out from behind its predecessor
+ * with a gentle tactile pop while alpha stays strictly clamped in 0..1.
  */
 internal fun searchFaviconLoadReveal(
     progress: Float,
     index: Int = 0,
 ): FaviconRippleFrame {
-    val p = progress.coerceIn(0f, 1f)
-    val motion = rippleEaseOutCubic(p)
-    return if (index <= 0) {
-        val alpha = rippleSmoothstep(0f, 0.72f, p)
-        FaviconRippleFrame(
-            alpha = alpha,
-            translationXFraction = -(1f - motion) * 0.18f,
-            translationYFraction = (1f - motion) * 0.22f,
-            scale = 0.76f + 0.24f * motion,
-        )
-    } else {
-        val alpha = rippleSmoothstep(0f, 0.65f, p)
-        FaviconRippleFrame(
-            alpha = alpha,
-            translationXFraction = -(1f - motion) * 0.62f,
-            translationYFraction = 0f,
-            scale = 0.84f + 0.16f * motion,
-        )
-    }
+    val clamped = progress.coerceIn(0f, 1.12f)
+    val unit = clamped.coerceIn(0f, 1f)
+    val alpha = rippleSmoothstep(0f, 0.62f, unit)
+    val xMag = if (index <= 0) 0.30f else 0.46f
+    val yMag = if (index <= 0) 0.28f else 0.24f
+    val startScale = if (index <= 0) 0.72f else 0.74f
+    return FaviconRippleFrame(
+        alpha = alpha,
+        translationXFraction = -(1f - clamped) * xMag,
+        translationYFraction = (1f - clamped) * yMag,
+        scale = startScale + (1f - startScale) * clamped,
+    )
 }
 
 internal interface SearchFaviconLoader {
@@ -395,7 +425,11 @@ private data class SearchFaviconSlot(
 
 private sealed interface OutgoingFaviconGroup {
     data object Fallback : OutgoingFaviconGroup
-    data class Icons(val painters: List<Painter>) : OutgoingFaviconGroup
+    data class Icons(
+        val painters: List<Painter>,
+        val startIndex: Int = 0,
+        val reverseOrder: Boolean = false,
+    ) : OutgoingFaviconGroup
 }
 
 @Composable
@@ -421,10 +455,7 @@ private fun RevealingCircularFavicon(
             }
             reveal.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = SEARCH_FAVICON_SINGLE_REVEAL_DURATION_MS,
-                    easing = LinearEasing,
-                ),
+                animationSpec = FAVICON_ICON_SPRING,
             )
         }
     }
@@ -449,6 +480,7 @@ private fun OverlappingFaviconLayout(
     iconSize: Dp,
     overlap: Dp,
     modifier: Modifier = Modifier,
+    startIndex: Int = 0,
     content: @Composable () -> Unit,
 ) {
     Layout(
@@ -459,12 +491,16 @@ private fun OverlappingFaviconLayout(
         val placeables = measurables.map { it.measure(loose) }
         val sizePx = iconSize.roundToPx()
         val stepPx = (iconSize - overlap).coerceAtLeast(1.dp).roundToPx()
-        val totalWidth = if (placeables.isEmpty()) 0 else sizePx + (placeables.size - 1) * stepPx
+        val totalWidth = if (placeables.isEmpty()) {
+            0
+        } else {
+            sizePx + (startIndex + placeables.size - 1) * stepPx
+        }
         val totalHeight = if (placeables.isEmpty()) 0 else sizePx
 
         layout(totalWidth, totalHeight) {
             placeables.forEachIndexed { index, placeable ->
-                placeable.placeRelative(x = index * stepPx, y = 0)
+                placeable.placeRelative(x = (startIndex + index) * stepPx, y = 0)
             }
         }
     }
@@ -510,9 +546,9 @@ internal fun StackedFavicons(
 /**
  * Search activity leading badge that displays up to 3 overlapping circular website favicons
  * (falling back to [fallbackIcon] until favicons finish loading or when no URLs are available).
- * Each favicon smoothly fades and glides horizontally out from beneath its predecessor as it
- * finishes loading, and step-to-step website changes coalesce bursts and hold outgoing width
- * briefly so text labels never whiplash or collide with exiting icons.
+ * Uses layered 3D motion: incoming discs peel diagonally out in front with a subtle spring pop,
+ * outgoing stacks recede behind (folding right-to-left when shrinking), and the badge width
+ * glides smoothly on a critically damped spring so the pill shape never bounces.
  */
 @Composable
 internal fun AnimatedSearchFaviconBadge(
@@ -584,16 +620,17 @@ internal fun AnimatedSearchFaviconBadge(
             val leaving = displayedSlots.map { it.painter }
             displayedSlots = emptyList()
             if (effectiveStepAnimate) {
-                outgoingGroup = OutgoingFaviconGroup.Icons(leaving)
+                outgoingGroup = OutgoingFaviconGroup.Icons(
+                    painters = leaving,
+                    startIndex = 0,
+                    reverseOrder = leaving.size > 1,
+                )
                 outgoingGeneration += 1
                 fallbackEnterProgress.snapTo(0f)
-                delay(55)
+                delay(60)
                 fallbackEnterProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(
-                        durationMillis = SEARCH_FAVICON_SINGLE_REVEAL_DURATION_MS,
-                        easing = LinearEasing,
-                    ),
+                    animationSpec = FAVICON_ICON_SPRING,
                 )
             } else {
                 outgoingGroup = null
@@ -606,13 +643,14 @@ internal fun AnimatedSearchFaviconBadge(
             return@LaunchedEffect
         }
 
+        val displayedHosts = displayedSlots.map { it.host }
         val isSameOrAdditive = isAdditiveFaviconUpdate(
-            displayedHosts = displayedSlots.map { it.host },
+            displayedHosts = displayedHosts,
             targetHosts = candidateHosts,
         )
 
         if (isSameOrAdditive) {
-            val existingHosts = displayedSlots.map { it.host }.toSet()
+            val existingHosts = displayedHosts.toSet()
             val missingHosts = candidateHosts.filterNot { it in existingHosts }
             if (missingHosts.isEmpty()) return@LaunchedEffect
 
@@ -657,6 +695,25 @@ internal fun AnimatedSearchFaviconBadge(
             return@LaunchedEffect
         }
 
+        // Prefix shrink (e.g. [A, B, C] -> [A] when scraping the top result): keep foreground
+        // discs anchored in front while only the removed trailing discs tuck smoothly behind.
+        if (isPrefixShrinkFaviconUpdate(displayedHosts = displayedHosts, targetHosts = candidateHosts)) {
+            val keptCount = candidateHosts.size
+            val removed = displayedSlots.drop(keptCount)
+            displayedSlots = displayedSlots.take(keptCount)
+            if (effectiveStepAnimate && removed.isNotEmpty()) {
+                outgoingGroup = OutgoingFaviconGroup.Icons(
+                    painters = removed.map { it.painter },
+                    startIndex = keptCount,
+                    reverseOrder = true,
+                )
+                outgoingGeneration += 1
+            } else {
+                outgoingGroup = null
+            }
+            return@LaunchedEffect
+        }
+
         val cachedNow = candidateHosts.mapNotNull { host ->
             loader.peekCached(host)?.let { host to it }
         }
@@ -664,6 +721,7 @@ internal fun AnimatedSearchFaviconBadge(
 
         fun commitFirstBatch(batch: List<Pair<String, Painter>>, triggeredAsynchronously: Boolean) {
             val previousSlots = displayedSlots
+            val incoming = batch.take(MAX_SEARCH_FAVICON_COUNT)
             val shouldAnimateSwap = if (previousSlots.isEmpty()) {
                 if (triggeredAsynchronously) allowMotion else effectiveStepAnimate
             } else {
@@ -677,7 +735,7 @@ internal fun AnimatedSearchFaviconBadge(
                 55
             }
             displayedGroupId += 1
-            displayedSlots = batch.take(MAX_SEARCH_FAVICON_COUNT).mapIndexed { idx, (host, painter) ->
+            displayedSlots = incoming.mapIndexed { idx, (host, painter) ->
                 SearchFaviconSlot(
                     host = host,
                     painter = painter,
@@ -689,7 +747,11 @@ internal fun AnimatedSearchFaviconBadge(
                 outgoingGroup = if (previousSlots.isEmpty()) {
                     OutgoingFaviconGroup.Fallback
                 } else {
-                    OutgoingFaviconGroup.Icons(previousSlots.map { it.painter })
+                    OutgoingFaviconGroup.Icons(
+                        painters = previousSlots.map { it.painter },
+                        startIndex = 0,
+                        reverseOrder = previousSlots.size > incoming.size,
+                    )
                 }
                 outgoingGeneration += 1
             } else {
@@ -790,11 +852,24 @@ internal fun AnimatedSearchFaviconBadge(
 
     val exitP = exitProgress.value
     val leaving = outgoingGroup
+    val rippleExitProgress = exitP * 0.48f
     val incomingWidth = widthForIconCount(displayedSlots.size)
-    // Hold width wide briefly while an outgoing wider stack clears out so adjacent pill
-    // text never collides with still-visible fading favicons when shrinking 3 -> 1 or 3 -> globe.
-    val outgoingHoldWidth = if (leaving is OutgoingFaviconGroup.Icons && exitP < 0.55f) {
-        widthForIconCount(leaving.painters.size)
+    // Track the rightmost outgoing disc still visibly present so the critically damped badge width
+    // follows tucking cards (3 -> 2 -> 1 -> globe) seamlessly without colliding with adjacent text.
+    val outgoingHoldWidth = if (leaving is OutgoingFaviconGroup.Icons && exitP < 0.999f) {
+        var rightmostVisibleSlot = -1
+        leaving.painters.indices.forEach { idx ->
+            val frame = searchFaviconRippleExit(
+                progress = rippleExitProgress,
+                index = idx,
+                count = leaving.painters.size,
+                reverseOrder = leaving.reverseOrder,
+            )
+            if (frame.alpha > 0.08f) {
+                rightmostVisibleSlot = maxOf(rightmostVisibleSlot, leaving.startIndex + idx)
+            }
+        }
+        if (rightmostVisibleSlot >= 0) widthForIconCount(rightmostVisibleSlot + 1) else 0.dp
     } else {
         0.dp
     }
@@ -802,14 +877,7 @@ internal fun AnimatedSearchFaviconBadge(
 
     val animatedWidth by animateDpAsState(
         targetValue = targetWidth,
-        animationSpec = if (allowMotion) {
-            spring(
-                dampingRatio = 0.78f,
-                stiffness = 380f,
-            )
-        } else {
-            snap()
-        },
+        animationSpec = if (allowMotion) FAVICON_WIDTH_SPRING else snap(),
         label = "search_favicon_badge_width",
     )
     val containerHeight = maxOf(iconSize, fallbackIconSize)
@@ -820,14 +888,15 @@ internal fun AnimatedSearchFaviconBadge(
             .height(containerHeight),
         contentAlignment = Alignment.CenterStart,
     ) {
+        // Back Z-plane (zIndex 0f): outgoing icons or globe recede behind the foreground layer.
         if (leaving != null && exitP < 0.999f) {
-            val rippleExitProgress = exitP * 0.48f
             when (leaving) {
                 OutgoingFaviconGroup.Fallback -> {
                     val frame = searchFaviconRippleExit(rippleExitProgress, index = 0, count = 1)
                     if (frame.alpha > 0.001f) {
                         Box(
                             modifier = Modifier
+                                .zIndex(0f)
                                 .width(fallbackSlotWidth)
                                 .height(containerHeight)
                                 .graphicsLayer {
@@ -856,12 +925,15 @@ internal fun AnimatedSearchFaviconBadge(
                     OverlappingFaviconLayout(
                         iconSize = iconSize,
                         overlap = overlap,
+                        startIndex = leaving.startIndex,
+                        modifier = Modifier.zIndex(0f),
                     ) {
                         leaving.painters.forEachIndexed { index, painter ->
                             val frame = searchFaviconRippleExit(
                                 progress = rippleExitProgress,
                                 index = index,
                                 count = leaving.painters.size,
+                                reverseOrder = leaving.reverseOrder,
                             )
                             CircularFaviconCircle(
                                 painter = painter,
@@ -884,6 +956,7 @@ internal fun AnimatedSearchFaviconBadge(
             }
         }
 
+        // Front Z-plane (zIndex 1f): incoming icons or fallback globe emerge cleanly in front.
         if (displayedSlots.isEmpty()) {
             val frame = if (fallbackEnterProgress.value < 1f) {
                 searchFaviconLoadReveal(fallbackEnterProgress.value, index = 0)
@@ -892,6 +965,7 @@ internal fun AnimatedSearchFaviconBadge(
             }
             Box(
                 modifier = Modifier
+                    .zIndex(1f)
                     .width(fallbackSlotWidth)
                     .height(containerHeight)
                     .then(
@@ -929,11 +1003,15 @@ internal fun AnimatedSearchFaviconBadge(
             OverlappingFaviconLayout(
                 iconSize = iconSize,
                 overlap = overlap,
-                modifier = if (testTagPrefix != null) {
-                    Modifier.testTag("${testTagPrefix}_stack")
-                } else {
-                    Modifier
-                },
+                modifier = Modifier
+                    .zIndex(1f)
+                    .then(
+                        if (testTagPrefix != null) {
+                            Modifier.testTag("${testTagPrefix}_stack")
+                        } else {
+                            Modifier
+                        }
+                    ),
             ) {
                 displayedSlots.forEachIndexed { index, slot ->
                     key(groupId, slot.host) {
