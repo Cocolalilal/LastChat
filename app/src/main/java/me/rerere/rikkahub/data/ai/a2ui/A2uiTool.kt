@@ -120,13 +120,20 @@ fun extractA2uiSurface(result: UIMessagePart.ToolResult): A2uiSurfaceState? {
     return null
 }
 
-fun extractA2uiSurfaceFromToolCall(toolCall: UIMessagePart.ToolCall): A2uiSurfaceState? {
+fun extractA2uiSurfaceFromToolCall(
+    toolCall: UIMessagePart.ToolCall,
+    allowStreaming: Boolean = false,
+): A2uiSurfaceState? {
     if (toolCall.toolName != RENDER_UI_TOOL_NAME) return null
     val metaElement = toolCall.metadata?.get(A2UI_SURFACE_METADATA_KEY)
     if (metaElement != null) {
         A2uiPayloadParser.parseJsonElement(metaElement)?.let { return it }
     }
-    return A2uiPayloadParser.parseRawText(toolCall.arguments)
+    return if (allowStreaming) {
+        A2uiPayloadParser.parseStreamingText(toolCall.arguments)
+    } else {
+        A2uiPayloadParser.parseRawText(toolCall.arguments)
+    }
 }
 
 internal val GENERATIVE_UI_SYSTEM_PROMPT = """

@@ -107,17 +107,17 @@ internal fun A2uiChartView(
     val textMeasurer = rememberTextMeasurer()
 
     val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
-    LaunchedEffect(chartType, data, series, reduceMotion) {
+    LaunchedEffect(chartType, reduceMotion) {
         if (reduceMotion) {
             progress.snapTo(1f)
         } else {
             progress.snapTo(0f)
-            progress.animateTo(1f, animationSpec = tween(480, easing = FastOutSlowInEasing))
+            progress.animateTo(1f, animationSpec = tween(420, easing = FastOutSlowInEasing))
         }
     }
 
     val normalizedType = chartType.trim().lowercase()
-    val effectiveSeries = remember(series, data) {
+    val rawSeries = remember(series, data) {
         if (series.isNotEmpty()) {
             series
         } else if (data.isNotEmpty()) {
@@ -126,16 +126,49 @@ internal fun A2uiChartView(
             emptyList()
         }
     }
-    val effectiveLabels = remember(labels, data, effectiveSeries) {
+    // Smoothly morph existing & newly streamed data points without flashing the chart back to 0
+    val previousSeriesValues = remember(chartType) { mutableListOf<List<Double>>() }
+    val morphAnim = remember(chartType) { Animatable(1f) }
+    LaunchedEffect(rawSeries, reduceMotion) {
+        if (reduceMotion || previousSeriesValues.isEmpty()) {
+            morphAnim.snapTo(1f)
+        } else {
+            morphAnim.snapTo(0f)
+            morphAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = 0.80f,
+                    stiffness = 300f,
+                ),
+            )
+        }
+        previousSeriesValues.clear()
+        rawSeries.forEach { previousSeriesValues.add(it.values) }
+    }
+    val effectiveSeries = if (reduceMotion || morphAnim.value >= 0.999f || previousSeriesValues.isEmpty()) {
+        rawSeries
+    } else {
+        val t = morphAnim.value.toDouble()
+        rawSeries.mapIndexed { sIdx, s ->
+            val prev = previousSeriesValues.getOrNull(sIdx).orEmpty()
+            s.copy(
+                values = s.values.mapIndexed { i, target ->
+                    val start = prev.getOrNull(i) ?: 0.0
+                    start + (target - start) * t
+                }
+            )
+        }
+    }
+    val effectiveLabels = remember(labels, data, rawSeries) {
         when {
             labels.isNotEmpty() -> labels
             data.isNotEmpty() -> data.map { it.label }
-            effectiveSeries.isNotEmpty() -> effectiveSeries.first().values.indices.map { "${it + 1}" }
+            rawSeries.isNotEmpty() -> rawSeries.first().values.indices.map { "${it + 1}" }
             else -> emptyList()
         }
     }
 
-    var selectedIndex by remember(chartType, data, series) { mutableIntStateOf(-1) }
+    var selectedIndex by remember(chartType, rawSeries.size) { mutableIntStateOf(-1) }
 
     Column(
         modifier = modifier.fillMaxWidth(),

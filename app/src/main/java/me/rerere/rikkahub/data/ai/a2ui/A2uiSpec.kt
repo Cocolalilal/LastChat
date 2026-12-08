@@ -170,6 +170,33 @@ object A2uiPayloadParser {
     }
 
     /**
+     * Progressive streaming parser for incomplete ```lastchat-ui``` blocks and in-flight
+     * `render_ui` tool arguments. Safely auto-closes partial JSON structures and strings so
+     * native components, text, rows, cards, and charts stream in live character-by-character,
+     * while holding back half-typed URLs, unrecognized half-typed component types, and
+     * incomplete `WebCanvas` HTML until ready.
+     */
+    fun parseStreamingText(
+        raw: String,
+        source: A2uiSurfaceSource = A2uiSurfaceSource.ModelTool,
+        fallbackTitle: String? = null,
+    ): A2uiSurfaceState? {
+        val stripped = stripLeadingCodeFence(raw).trim()
+        if (stripped.isBlank()) return null
+
+        // If already complete JSON or valid JSONL lines, parse directly first.
+        val direct = parseRawText(stripped, source, fallbackTitle)
+        if (direct != null) {
+            return sanitizeForStreaming(direct)
+        }
+
+        val repaired = repairPartialJson(stripped) ?: return null
+        val element = runCatching { A2uiJson.parseToJsonElement(repaired) }.getOrNull() ?: return null
+        val surface = parseJsonElement(element, source, fallbackTitle) ?: return null
+        return sanitizeForStreaming(surface)
+    }
+
+    /**
      * Best-effort extractor for streaming `render_ui` tool arguments before JSON is closed.
      * Returns title/subtitle if already streamed so the UI can show a live branded preview card.
      */
@@ -178,6 +205,318 @@ object A2uiPayloadParser {
         val title = extractPartialJsonString(partialArguments, "title")
         val subtitle = extractPartialJsonString(partialArguments, "subtitle")
         return title to subtitle
+    }
+
+    private val dropIfUnclosedKeys = setOf(
+        "url",
+        "src",
+        "image",
+        "imageurl",
+        "image_url",
+        "html",
+        "type",
+        "component",
+        "charttype",
+        "chart_type",
+        "layout",
+        "chrome",
+        "tone",
+        "badgetone",
+        "badge_tone",
+        "deltatone",
+        "bind",
+        "path",
+    )
+
+    private val knownCanonicalTypes = setOf(
+        "Column", "Row", "List", "Card", "Tabs", "Modal", "Divider", "Text", "Image",
+        "Icon", "Video", "AudioPlayer", "Button", "TextField", "CheckBox", "Switch",
+        "ChoicePicker", "Slider", "DateTimeInput", "MetricCard", "BentoGrid", "Chart",
+        "Checklist", "PhotoCollage", "ShowcaseCard", "ProgressRing", "ProgressBar",
+        "Timeline", "Badge", "ChipGroup", "Accordion", "DataTable", "Markdown",
+        "CodeBlock", "Carousel", "Callout", "SegmentedToggle", "Rating", "Stepper",
+        "WebCanvas", "McpApp",
+    )
+
+    private val containerTypes = setOf("Column", "Row", "List", "BentoGrid", "Card", "Tabs", "Carousel")
+
+    private val jsonNumberRegex = Regex("^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$")
+
+    /**
+     * Repairs a truncated JSON object/array prefix into valid JSON in a single linear pass:
+     * - Keeps unfinished display strings (title, label, value, description, etc.) streaming live.
+     * - Drops unfinished URL/type/enum/HTML strings and unfinished keys/colons/literals cleanly.
+     * - Closes all open arrays and objects in reverse nesting order.
+     */
+    internal fun repairPartialJson(raw: String): String? {
+        val startIdx = raw.indexOfFirst { it == '{' || it == '[' }
+        if (startIdx < 0) return null
+        val input = raw.substring(startIdx)
+
+        val out = StringBuilder(input.length + 32)
+        val containerStack = ArrayDeque<Char>() // '{' or '['
+        val entryStartStack = ArrayDeque<Int>() // index in `out` before current property/element (incl. leading comma)
+        val expectKeyStack = ArrayDeque<Boolean>() // for '{': true after '{' or ',', false after ':'
+        val currentKeyStack = ArrayDeque<String?>() // for '{': decoded current key name
+        val arrayParentKeyStack = ArrayDeque<String?>() // for '[': key name holding this array
+
+        var inString = false
+        var escaped = false
+        var currentStringBuf: StringBuilder? = null
+        var capturingKey = false
+
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (inString) {
+                out.append(ch)
+                if (escaped) {
+                    if (capturingKey) currentStringBuf?.append(ch)
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                    if (capturingKey && currentKeyStack.isNotEmpty()) {
+                        currentKeyStack[currentKeyStack.lastIndex] = currentStringBuf?.toString()
+                    }
+                    capturingKey = false
+                    currentStringBuf = null
+                } else {
+                    if (capturingKey) currentStringBuf?.append(ch)
+                }
+                i++
+                continue
+            }
+
+            when (ch) {
+                '"' -> {
+                    inString = true
+                    escaped = false
+                    if (containerStack.lastOrNull() == '{' && expectKeyStack.lastOrNull() == true) {
+                        capturingKey = true
+                        currentStringBuf = StringBuilder()
+                    } else {
+                        capturingKey = false
+                        currentStringBuf = null
+                    }
+                    out.append(ch)
+                }
+                '{' -> {
+                    out.append(ch)
+                    containerStack.addLast('{')
+                    entryStartStack.addLast(out.length)
+                    expectKeyStack.addLast(true)
+                    currentKeyStack.addLast(null)
+                    arrayParentKeyStack.addLast(null)
+                }
+                '[' -> {
+                    val parentKey = if (containerStack.lastOrNull() == '{') currentKeyStack.lastOrNull() else null
+                    out.append(ch)
+                    containerStack.addLast('[')
+                    entryStartStack.addLast(out.length)
+                    expectKeyStack.addLast(false)
+                    currentKeyStack.addLast(null)
+                    arrayParentKeyStack.addLast(parentKey)
+                }
+                '}', ']' -> {
+                    val expected = if (ch == '}') '{' else '['
+                    if (containerStack.lastOrNull() != expected) return null
+                    out.append(ch)
+                    containerStack.removeLast()
+                    entryStartStack.removeLast()
+                    expectKeyStack.removeLast()
+                    currentKeyStack.removeLast()
+                    arrayParentKeyStack.removeLast()
+                    if (containerStack.isEmpty()) {
+                        return out.toString()
+                    }
+                }
+                ':' -> {
+                    out.append(ch)
+                    if (containerStack.lastOrNull() == '{' && expectKeyStack.isNotEmpty()) {
+                        expectKeyStack[expectKeyStack.lastIndex] = false
+                    }
+                }
+                ',' -> {
+                    val commaPos = out.length
+                    out.append(ch)
+                    if (entryStartStack.isNotEmpty()) {
+                        entryStartStack[entryStartStack.lastIndex] = commaPos
+                    }
+                    if (containerStack.lastOrNull() == '{') {
+                        if (expectKeyStack.isNotEmpty()) expectKeyStack[expectKeyStack.lastIndex] = true
+                        if (currentKeyStack.isNotEmpty()) currentKeyStack[currentKeyStack.lastIndex] = null
+                    }
+                }
+                else -> out.append(ch)
+            }
+            i++
+        }
+
+        if (containerStack.isEmpty()) return out.toString()
+
+        // Handle EOF inside a string literal
+        if (inString) {
+            val topContainer = containerStack.last()
+            val topKeyLower = currentKeyStack.lastOrNull()?.lowercase()
+            val parentArrKeyLower = arrayParentKeyStack.lastOrNull()?.lowercase()
+            val shouldDrop = when {
+                topContainer == '{' && expectKeyStack.lastOrNull() == true -> true // unfinished key
+                topKeyLower != null && topKeyLower in dropIfUnclosedKeys -> true // unfinished URL/type/enum/HTML
+                topContainer == '[' && parentArrKeyLower == "images" -> true // unfinished image URL in collage
+                else -> false
+            }
+            if (shouldDrop) {
+                out.setLength(entryStartStack.last().coerceIn(0, out.length))
+            } else {
+                // Trim dangling escape sequences (`\` or incomplete `\uXXXX`) before closing quote
+                var trailingBackslashes = 0
+                var k = out.length - 1
+                while (k >= 0 && out[k] == '\\') {
+                    trailingBackslashes++
+                    k--
+                }
+                if (trailingBackslashes % 2 == 1) {
+                    out.setLength(out.length - 1)
+                } else {
+                    // Check incomplete \u escape near end (e.g. `\u12`)
+                    val tail = out.substring((out.length - 5).coerceAtLeast(0))
+                    val uIdx = tail.lastIndexOf("\\u")
+                    if (uIdx >= 0 && tail.length - uIdx < 6) {
+                        out.setLength(out.length - (tail.length - uIdx))
+                    }
+                }
+                out.append('"')
+            }
+        }
+
+        // Trim trailing whitespace and incomplete tokens outside strings
+        while (out.isNotEmpty() && out.last().isWhitespace()) {
+            out.setLength(out.length - 1)
+        }
+
+        if (out.isNotEmpty() && containerStack.isNotEmpty()) {
+            val lastChar = out.last()
+            val entryStart = entryStartStack.last().coerceIn(0, out.length)
+            when (lastChar) {
+                ',' -> out.setLength(out.length - 1)
+                ':' -> out.setLength(entryStart)
+                '{', '[', '}', ']', '"' -> Unit
+                else -> {
+                    // Check if the trailing primitive token (number/boolean/null) is complete
+                    var tokenStart = out.length - 1
+                    while (tokenStart >= 0 && out[tokenStart] !in charArrayOf('{', '[', ',', ':', ' ', '\t', '\n', '\r')) {
+                        tokenStart--
+                    }
+                    val token = out.substring(tokenStart + 1)
+                    val isCompleteLiteral = token == "true" ||
+                        token == "false" ||
+                        token == "null" ||
+                        jsonNumberRegex.matches(token)
+                    if (!isCompleteLiteral) {
+                        out.setLength(entryStart)
+                    }
+                }
+            }
+        }
+
+        // Strip any remaining trailing whitespace or comma left by truncation
+        while (out.isNotEmpty() && (out.last().isWhitespace() || out.last() == ',')) {
+            out.setLength(out.length - 1)
+        }
+
+        // Close all open containers in reverse order
+        for (idx in containerStack.lastIndex downTo 0) {
+            out.append(if (containerStack[idx] == '{') '}' else ']')
+        }
+
+        return out.toString()
+    }
+
+    private fun sanitizeForStreaming(surface: A2uiSurfaceState): A2uiSurfaceState? {
+        val rootId = surface.effectiveRootId()
+        if (rootId.isBlank() || rootId !in surface.components) return null
+
+        // Never mount half-streamed WebCanvas/McpApp HTML in a WebView while streaming
+        val containsWeb = surface.components.values.any { it.type == "WebCanvas" || it.type == "McpApp" }
+        if (containsWeb) return null
+
+        val filteredComponents = linkedMapOf<String, A2uiComponentNode>()
+        fun keepNode(nodeId: String, visited: Set<String>): Boolean {
+            if (nodeId in visited) return false
+            val node = surface.components[nodeId] ?: return false
+            if (node.type !in knownCanonicalTypes) return false
+            val nextVisited = visited + nodeId
+
+            if (node.type in containerTypes) {
+                val keptChildren = node.children.filter { keepNode(it, nextVisited) }
+                val hasTemplate = node.template != null && keepNode(node.template.componentId, nextVisited)
+                if (keptChildren.isEmpty() && !hasTemplate) return false
+                filteredComponents[nodeId] = node.copy(children = keptChildren)
+                return true
+            }
+
+            if (!hasStreamingContent(node, surface.dataModel)) return false
+            filteredComponents[nodeId] = node
+            return true
+        }
+
+        if (!keepNode(rootId, emptySet())) return null
+        val sanitized = surface.copy(components = filteredComponents)
+        return sanitized.takeIf { it.isRenderable }
+    }
+
+    private fun hasStreamingContent(node: A2uiComponentNode, dataModel: JsonObject): Boolean {
+        val p = node.props
+        return when (node.type) {
+            "Text", "Markdown" -> A2uiDataModel.resolveString(p["text"] ?: p["content"], dataModel).isNotBlank()
+            "CodeBlock" -> A2uiDataModel.resolveString(p["code"] ?: p["text"], dataModel).isNotBlank()
+            "Badge" -> A2uiDataModel.resolveString(p["label"] ?: p["text"], dataModel).isNotBlank()
+            "Button" -> A2uiDataModel.resolveString(p["label"] ?: p["text"], dataModel).isNotBlank()
+            "MetricCard" -> A2uiDataModel.resolveString(p["label"] ?: p["title"], dataModel).isNotBlank() ||
+                A2uiDataModel.resolveString(p["value"], dataModel).isNotBlank()
+            "ShowcaseCard" -> A2uiDataModel.resolveString(p["title"], dataModel).isNotBlank() ||
+                isSafeA2uiUrl(A2uiDataModel.resolveString(p["image"] ?: p["imageUrl"], dataModel), allowDataImage = true) ||
+                A2uiDataModel.resolveString(p["description"], dataModel).isNotBlank()
+            "Image" -> isSafeA2uiUrl(A2uiDataModel.resolveString(p["url"] ?: p["src"], dataModel), allowDataImage = true)
+            "PhotoCollage" -> {
+                val imgs = A2uiDataModel.resolveElement(p["images"], dataModel) as? JsonArray
+                imgs != null && imgs.any { el ->
+                    when (el) {
+                        is JsonPrimitive -> isSafeA2uiUrl(el.contentOrNull, allowDataImage = true)
+                        is JsonObject -> isSafeA2uiUrl(A2uiDataModel.resolveString(el["url"] ?: el["src"], dataModel), allowDataImage = true)
+                        else -> false
+                    }
+                }
+            }
+            "DataTable" -> (p["columns"] as? JsonArray)?.isNotEmpty() == true
+            "Chart" -> {
+                val data = (A2uiDataModel.resolveElement(p["data"], dataModel) as? JsonArray)
+                val series = (A2uiDataModel.resolveElement(p["series"], dataModel) as? JsonArray)
+                (data != null && data.isNotEmpty()) || (series != null && series.isNotEmpty())
+            }
+            "Callout" -> A2uiDataModel.resolveString(p["title"], dataModel).isNotBlank() ||
+                A2uiDataModel.resolveString(p["body"] ?: p["text"] ?: p["message"], dataModel).isNotBlank()
+            "Timeline" -> (A2uiDataModel.resolveElement(p["items"] ?: p["events"], dataModel) as? JsonArray)?.isNotEmpty() == true
+            "Checklist" -> {
+                val items = A2uiDataModel.resolveElement(p["items"], dataModel) as? JsonArray
+                val bind = p.stringOrNull("bind")
+                val bound = bind?.let { A2uiDataModel.getAtPointer(dataModel, it) as? JsonArray }
+                (items != null && items.isNotEmpty()) || (bound != null && bound.isNotEmpty())
+            }
+            "Divider" -> true
+            else -> p.isNotEmpty()
+        }
+    }
+
+    private fun stripLeadingCodeFence(raw: String): String {
+        val trimmed = raw.trim()
+        val closed = stripCodeFences(trimmed)
+        if (closed != trimmed) return closed
+        val openMatch = Regex("^```(?:json|jsonl|a2ui|lastchat-ui|lastchat_ui|genui)?\\s*", RegexOption.IGNORE_CASE)
+            .find(trimmed)
+        return if (openMatch != null) trimmed.substring(openMatch.range.last + 1) else trimmed
     }
 
     fun applyPatch(

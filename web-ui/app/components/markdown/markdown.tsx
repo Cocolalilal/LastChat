@@ -16,6 +16,7 @@ import {
   A2uiSurfaceCard,
   isInlineA2uiFenceLanguage,
   parseInlineA2uiPayload,
+  parseStreamingInlineA2uiPayload,
 } from "~/components/message/parts/a2ui-surface";
 import { CodeBlock } from "./code-block";
 import remarkRp from "./remark-rp";
@@ -202,12 +203,14 @@ export default function Markdown({
     if (match || isBlock || isIncomplete) {
       const language = match?.[1] || "";
       if (isInlineA2uiFenceLanguage(language)) {
+        const parsed = isIncomplete
+          ? parseStreamingInlineA2uiPayload(code)
+          : parseInlineA2uiPayload(code);
+        if (parsed) {
+          return <A2uiSurfaceCard surface={parsed} isStreaming={isIncomplete} className="my-2.5" />;
+        }
         if (isIncomplete) {
           return <A2uiStreamingBadge />;
-        }
-        const parsed = parseInlineA2uiPayload(code);
-        if (parsed) {
-          return <A2uiSurfaceCard surface={parsed} className="my-2.5" />;
         }
       }
       return (

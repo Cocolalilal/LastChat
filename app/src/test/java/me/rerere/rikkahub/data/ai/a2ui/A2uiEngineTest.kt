@@ -436,5 +436,44 @@ class A2uiEngineTest {
         assertNotNull(interactiveWidget)
         assertFalse(me.rerere.rikkahub.ui.components.a2ui.isEditorialBorderlessTree(interactiveWidget!!))
     }
+
+    @Test
+    fun streamingParserRepairsPartialJsonAndDropsIncompleteUrls() {
+        // 1. Mid-string display value streams character-by-character
+        val midText = """{"root":{"type":"MetricCard","label":"Avg Wait","value":"47 da"""
+        val s1 = A2uiPayloadParser.parseStreamingText(midText)
+        assertNotNull(s1)
+        val root1 = s1!!.components[s1.effectiveRootId()]!!
+        assertEquals("MetricCard", root1.type)
+        assertEquals("Avg Wait", (root1.props["label"] as JsonPrimitive).content)
+        assertEquals("47 da", (root1.props["value"] as JsonPrimitive).content)
+
+        // 2. Unclosed image URL is dropped until closing quote arrives, while title still streams
+        val midUrl = """{"root":{"type":"ShowcaseCard","title":"Petit Planet","image":"https://cdn.example.com/im"""
+        val s2 = A2uiPayloadParser.parseStreamingText(midUrl)
+        assertNotNull(s2)
+        val root2 = s2!!.components[s2.effectiveRootId()]!!
+        assertEquals("Petit Planet", (root2.props["title"] as JsonPrimitive).content)
+        assertNull(root2.props["image"])
+
+        // 3. Unclosed object key, dangling colon, and incomplete number/boolean literals repair cleanly
+        val midKey = """{"root":{"type":"MetricCard","label":"Wait","value":"47 days","del"""
+        assertNotNull(A2uiPayloadParser.parseStreamingText(midKey))
+        val danglingColon = """{"root":{"type":"MetricCard","label":"Wait","value": """
+        assertNotNull(A2uiPayloadParser.parseStreamingText(danglingColon))
+        val midLiteral = """{"root":{"type":"Chart","data":[{"label":"Jan","value":42},{"label":"Feb","value":12."""
+        val s3 = A2uiPayloadParser.parseStreamingText(midLiteral)
+        assertNotNull(s3)
+
+        // 4. Half-typed second child type is pruned while first child renders live
+        val midSecondChild = """{"root":{"type":"Row","children":[{"type":"MetricCard","label":"Queue","value":"47d"},{"type":"Metr"""
+        val s4 = A2uiPayloadParser.parseStreamingText(midSecondChild)
+        assertNotNull(s4)
+        assertEquals(1, s4!!.components[s4.effectiveRootId()]!!.children.size)
+
+        // 5. Partial WebCanvas HTML is held back until complete (never mounts half-HTML)
+        val midWeb = """{"root":{"type":"WebCanvas","title":"Chess","html":"<svg><rect"""
+        assertNull(A2uiPayloadParser.parseStreamingText(midWeb))
+    }
 }
 

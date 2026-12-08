@@ -153,6 +153,162 @@ function normalizeComponentType(raw: string): string {
   return map[lower] ?? raw;
 }
 
+const DROP_IF_UNCLOSED_KEYS = new Set([
+  "url", "src", "image", "imageurl", "image_url", "html", "type", "component",
+  "charttype", "chart_type", "layout", "chrome", "tone", "badgetone", "badge_tone",
+  "deltatone", "bind", "path",
+]);
+
+function repairPartialJson(raw: string): string | null {
+  const startIdx = raw.search(/[{\[]/);
+  if (startIdx < 0) return null;
+  const input = raw.slice(startIdx);
+
+  let out = "";
+  const containerStack: string[] = [];
+  const entryStartStack: number[] = [];
+  const expectKeyStack: boolean[] = [];
+  const currentKeyStack: (string | null)[] = [];
+  const arrayParentKeyStack: (string | null)[] = [];
+
+  let inString = false;
+  let escaped = false;
+  let capturingKey = false;
+  let keyBuf = "";
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        if (capturingKey) keyBuf += ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+        if (capturingKey && currentKeyStack.length > 0) {
+          currentKeyStack[currentKeyStack.length - 1] = keyBuf;
+        }
+        capturingKey = false;
+        keyBuf = "";
+      } else if (capturingKey) {
+        keyBuf += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      escaped = false;
+      if (containerStack[containerStack.length - 1] === "{" && expectKeyStack[expectKeyStack.length - 1]) {
+        capturingKey = true;
+        keyBuf = "";
+      } else {
+        capturingKey = false;
+      }
+      out += ch;
+    } else if (ch === "{") {
+      out += ch;
+      containerStack.push("{");
+      entryStartStack.push(out.length);
+      expectKeyStack.push(true);
+      currentKeyStack.push(null);
+      arrayParentKeyStack.push(null);
+    } else if (ch === "[") {
+      const parentKey = containerStack[containerStack.length - 1] === "{"
+        ? currentKeyStack[currentKeyStack.length - 1]
+        : null;
+      out += ch;
+      containerStack.push("[");
+      entryStartStack.push(out.length);
+      expectKeyStack.push(false);
+      currentKeyStack.push(null);
+      arrayParentKeyStack.push(parentKey);
+    } else if (ch === "}" || ch === "]") {
+      const expected = ch === "}" ? "{" : "[";
+      if (containerStack[containerStack.length - 1] !== expected) return null;
+      out += ch;
+      containerStack.pop();
+      entryStartStack.pop();
+      expectKeyStack.pop();
+      currentKeyStack.pop();
+      arrayParentKeyStack.pop();
+      if (containerStack.length === 0) return out;
+    } else if (ch === ":") {
+      out += ch;
+      if (containerStack[containerStack.length - 1] === "{" && expectKeyStack.length > 0) {
+        expectKeyStack[expectKeyStack.length - 1] = false;
+      }
+    } else if (ch === ",") {
+      const commaPos = out.length;
+      out += ch;
+      if (entryStartStack.length > 0) entryStartStack[entryStartStack.length - 1] = commaPos;
+      if (containerStack[containerStack.length - 1] === "{") {
+        expectKeyStack[expectKeyStack.length - 1] = true;
+        currentKeyStack[currentKeyStack.length - 1] = null;
+      }
+    } else {
+      out += ch;
+    }
+  }
+
+  if (containerStack.length === 0) return out;
+
+  if (inString) {
+    const top = containerStack[containerStack.length - 1];
+    const topKey = currentKeyStack[currentKeyStack.length - 1]?.toLowerCase() ?? null;
+    const parentArrKey = arrayParentKeyStack[arrayParentKeyStack.length - 1]?.toLowerCase() ?? null;
+    const shouldDrop =
+      (top === "{" && expectKeyStack[expectKeyStack.length - 1]) ||
+      (topKey !== null && DROP_IF_UNCLOSED_KEYS.has(topKey)) ||
+      (top === "[" && parentArrKey === "images");
+    if (shouldDrop) {
+      out = out.slice(0, entryStartStack[entryStartStack.length - 1]);
+    } else {
+      out = out.replace(/\\(?:u[0-9a-fA-F]{0,3})?$/, "");
+      out += '"';
+    }
+  }
+
+  out = out.trimEnd();
+  if (out.length > 0 && containerStack.length > 0) {
+    const last = out[out.length - 1];
+    const entryStart = entryStartStack[entryStartStack.length - 1];
+    if (last === ",") {
+      out = out.slice(0, -1);
+    } else if (last === ":") {
+      out = out.slice(0, entryStart);
+    } else if (!"{}[]\"".includes(last)) {
+      const m = /[^\{\}\[\],:\s]+$/.exec(out);
+      const token = m?.[0] ?? "";
+      const valid = token === "true" || token === "false" || token === "null" ||
+        /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(token);
+      if (!valid) {
+        out = out.slice(0, entryStart);
+      }
+    }
+  }
+
+  out = out.replace(/[\s,]+$/, "");
+  for (let i = containerStack.length - 1; i >= 0; i--) {
+    out += containerStack[i] === "{" ? "}" : "]";
+  }
+  return out;
+}
+
+export function parseStreamingInlineA2uiPayload(raw: string): A2uiSurfaceState | null {
+  const direct = parseInlineA2uiPayload(raw);
+  const candidate = direct ?? (() => {
+    const repaired = repairPartialJson(raw);
+    return repaired ? parseInlineA2uiPayload(repaired) : null;
+  })();
+  if (!candidate) return null;
+  const nodes = Object.values(candidate.components);
+  if (nodes.some((n) => n.type === "WebCanvas" || n.type === "McpApp")) return null;
+  return candidate;
+}
+
 export function parseInlineA2uiPayload(raw: string): A2uiSurfaceState | null {
   try {
     const parsed = JSON.parse(raw.trim());
@@ -426,10 +582,18 @@ export function extractA2uiSurfaceFromMetadata(metadata?: Record<string, unknown
 }
 
 export function A2uiStreamingBadge({ label }: { label?: string | null }) {
+  if (label) {
+    return (
+      <div className="my-2 flex w-full items-center gap-2.5 rounded-[16px] border border-border/40 bg-transparent px-3.5 py-2.5 text-xs text-muted-foreground">
+        <span className="h-2 w-2 animate-pulse rounded-full bg-primary" />
+        <span className="truncate font-medium">{label}</span>
+      </div>
+    );
+  }
   return (
-    <div className="my-2 flex w-full items-center gap-2.5 rounded-[16px] border border-border/40 bg-transparent px-3.5 py-2.5 text-xs text-muted-foreground">
-      <span className="h-2 w-2 animate-pulse rounded-full bg-primary" />
-      <span className="truncate font-medium">{label || "Building interactive view…"}</span>
+    <div className="my-2 flex w-full flex-col gap-2 rounded-[16px] border border-border/30 bg-transparent px-3.5 py-3">
+      <div className="h-2.5 w-2/5 animate-pulse rounded-full bg-muted-foreground/20" />
+      <div className="h-2.5 w-3/4 animate-pulse rounded-full bg-muted-foreground/15" />
     </div>
   );
 }
@@ -437,15 +601,22 @@ export function A2uiStreamingBadge({ label }: { label?: string | null }) {
 export function A2uiSurfaceCard({
   surface,
   onSendMessage,
+  isStreaming = false,
   className,
 }: {
   surface: A2uiSurfaceState;
   onSendMessage?: (text: string) => void;
+  isStreaming?: boolean;
   className?: string;
 }) {
   const [dataModel, setDataModel] = React.useState<Record<string, unknown>>(
     () => ({ ...(surface.dataModel ?? {}) }),
   );
+  React.useEffect(() => {
+    if (isStreaming) {
+      setDataModel({ ...(surface.dataModel ?? {}) });
+    }
+  }, [surface.dataModel, isStreaming]);
   const rootId = surface.rootId && surface.components[surface.rootId]
     ? surface.rootId
     : surface.components["root"]

@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -81,8 +82,10 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -94,6 +97,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -142,6 +146,54 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+private val streamingRevealTypes = setOf(
+    "Card", "MetricCard", "ShowcaseCard", "PhotoCollage", "Image", "DataTable",
+    "Chart", "ProgressRing", "ProgressBar", "Callout", "Timeline", "Accordion",
+    "Checklist", "Button", "ChoicePicker", "Slider", "Text", "Markdown", "Badge",
+    "CodeBlock", "Divider", "Tabs", "Carousel", "ChipGroup", "SegmentedToggle",
+    "Rating", "Stepper", "CheckBox", "Switch", "TextField", "DateTimeInput",
+)
+
+/**
+ * Smooth GPU-accelerated spring entrance for shapes that first mount while the AI is
+ * actively streaming a generative UI block. History messages (`isStreaming == false`)
+ * skip animation completely so scrolling stays instant at 120fps.
+ */
+@Composable
+private fun Modifier.a2uiStreamingReveal(isStreaming: Boolean): Modifier {
+    val reduceMotion = LocalMotionPolicy.current.reduceMotion
+    val shouldAnimate = remember { isStreaming && !reduceMotion }
+    if (!shouldAnimate) return this
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.74f, stiffness = 360f),
+        )
+    }
+    return this.graphicsLayer {
+        val p = progress.value
+        alpha = p.coerceIn(0f, 1f)
+        val scale = 0.94f + 0.06f * p
+        scaleX = scale
+        scaleY = scale
+        translationY = (1f - p) * 12.dp.toPx()
+    }
+}
+
+/**
+ * Expressive spring bounds morphing for dynamic containers whose children stream in or
+ * respond to live edits (respects system Reduce Motion).
+ */
+@Composable
+private fun Modifier.a2uiMorphSize(): Modifier {
+    val reduceMotion = LocalMotionPolicy.current.reduceMotion
+    if (reduceMotion) return this
+    return this.animateContentSize(
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 340f),
+    )
+}
+
 /**
  * Recursive A2UI v1.0 + LastChat Expressive + Tier 3 WebCanvas component dispatcher.
  */
@@ -159,61 +211,68 @@ internal fun A2uiNodeRenderer(
     if (!A2uiDataModel.isVisible(node.visibleIf, ctx.dataModel, bindScope)) return
 
     val nextVisited = visited + nodeId
+    val nodeMod = if (node.type in streamingRevealTypes) {
+        modifier.a2uiStreamingReveal(ctx.isStreaming)
+    } else {
+        modifier
+    }
 
     when (node.type) {
         // ── Tier 1: A2UI v1.0 Basic Catalog ─────────────────────────────────
-        "Column" -> A2uiColumn(node, ctx, bindScope, depth, nextVisited, modifier)
-        "Row" -> A2uiRow(node, ctx, bindScope, depth, nextVisited, modifier)
-        "List" -> A2uiList(node, ctx, bindScope, depth, nextVisited, modifier)
-        "Card" -> A2uiCard(node, ctx, bindScope, depth, nextVisited, modifier)
-        "Tabs" -> A2uiTabs(node, ctx, bindScope, depth, nextVisited, modifier)
-        "Modal" -> A2uiModalTrigger(node, ctx, bindScope, depth, nextVisited, modifier)
-        "Divider" -> A2uiDivider(node, ctx, bindScope, modifier)
-        "Text" -> A2uiText(node, ctx, bindScope, modifier)
-        "Image" -> A2uiImage(node, ctx, bindScope, modifier)
-        "Icon" -> A2uiIcon(node, ctx, bindScope, modifier)
-        "Video" -> A2uiMediaCard(node, ctx, bindScope, isVideo = true, modifier = modifier)
-        "AudioPlayer" -> A2uiMediaCard(node, ctx, bindScope, isVideo = false, modifier = modifier)
-        "Button" -> A2uiButton(node, ctx, bindScope, modifier)
-        "TextField" -> A2uiTextField(node, ctx, bindScope, modifier)
-        "CheckBox" -> A2uiCheckBoxRow(node, ctx, bindScope, asSwitch = false, modifier = modifier)
-        "Switch" -> A2uiCheckBoxRow(node, ctx, bindScope, asSwitch = true, modifier = modifier)
-        "ChoicePicker" -> A2uiChoicePicker(node, ctx, bindScope, modifier)
-        "Slider" -> A2uiSlider(node, ctx, bindScope, modifier)
-        "DateTimeInput" -> A2uiDateTimeInput(node, ctx, bindScope, modifier)
+        "Column" -> A2uiColumn(node, ctx, bindScope, depth, nextVisited, nodeMod)
+        "Row" -> A2uiRow(node, ctx, bindScope, depth, nextVisited, nodeMod)
+        "List" -> A2uiList(node, ctx, bindScope, depth, nextVisited, nodeMod)
+        "Card" -> A2uiCard(node, ctx, bindScope, depth, nextVisited, nodeMod)
+        "Tabs" -> A2uiTabs(node, ctx, bindScope, depth, nextVisited, nodeMod)
+        "Modal" -> A2uiModalTrigger(node, ctx, bindScope, depth, nextVisited, nodeMod)
+        "Divider" -> A2uiDivider(node, ctx, bindScope, nodeMod)
+        "Text" -> A2uiText(node, ctx, bindScope, nodeMod)
+        "Image" -> A2uiImage(node, ctx, bindScope, nodeMod)
+        "Icon" -> A2uiIcon(node, ctx, bindScope, nodeMod)
+        "Video" -> A2uiMediaCard(node, ctx, bindScope, isVideo = true, modifier = nodeMod)
+        "AudioPlayer" -> A2uiMediaCard(node, ctx, bindScope, isVideo = false, modifier = nodeMod)
+        "Button" -> A2uiButton(node, ctx, bindScope, nodeMod)
+        "TextField" -> A2uiTextField(node, ctx, bindScope, nodeMod)
+        "CheckBox" -> A2uiCheckBoxRow(node, ctx, bindScope, asSwitch = false, modifier = nodeMod)
+        "Switch" -> A2uiCheckBoxRow(node, ctx, bindScope, asSwitch = true, modifier = nodeMod)
+        "ChoicePicker" -> A2uiChoicePicker(node, ctx, bindScope, nodeMod)
+        "Slider" -> A2uiSlider(node, ctx, bindScope, nodeMod)
+        "DateTimeInput" -> A2uiDateTimeInput(node, ctx, bindScope, nodeMod)
 
         // ── Tier 2: LastChat Expressive Catalog ─────────────────────────────
-        "BentoGrid" -> A2uiBentoGrid(node, ctx, bindScope, depth, nextVisited, modifier)
-        "MetricCard" -> A2uiMetricCard(node, ctx, bindScope, modifier)
-        "Chart" -> A2uiChartNode(node, ctx, bindScope, modifier)
-        "ProgressRing" -> A2uiProgressRingNode(node, ctx, bindScope, modifier)
-        "ProgressBar" -> A2uiProgressBarNode(node, ctx, bindScope, modifier)
-        "Timeline" -> A2uiTimelineNode(node, ctx, bindScope, modifier)
-        "Badge" -> A2uiBadgeNode(node, ctx, bindScope, modifier)
-        "ChipGroup" -> A2uiChipGroupNode(node, ctx, bindScope, modifier)
-        "Accordion" -> A2uiAccordionNode(node, ctx, bindScope, depth, nextVisited, modifier)
-        "DataTable" -> A2uiDataTableNode(node, ctx, bindScope, modifier)
-        "Markdown" -> A2uiMarkdownNode(node, ctx, bindScope, modifier)
-        "CodeBlock" -> A2uiCodeBlockNode(node, ctx, bindScope, modifier)
-        "Carousel" -> A2uiCarouselNode(node, ctx, bindScope, depth, nextVisited, modifier)
-        "Callout" -> A2uiCalloutNode(node, ctx, bindScope, modifier)
-        "SegmentedToggle" -> A2uiSegmentedToggleNode(node, ctx, bindScope, modifier)
-        "Rating" -> A2uiRatingNode(node, ctx, bindScope, modifier)
-        "Stepper" -> A2uiStepperNode(node, ctx, bindScope, modifier)
-        "Checklist" -> A2uiChecklistNode(node, ctx, bindScope, modifier)
-        "PhotoCollage" -> A2uiPhotoCollageNode(node, ctx, bindScope, modifier)
-        "ShowcaseCard" -> A2uiShowcaseCardNode(node, ctx, bindScope, modifier)
+        "BentoGrid" -> A2uiBentoGrid(node, ctx, bindScope, depth, nextVisited, nodeMod)
+        "MetricCard" -> A2uiMetricCard(node, ctx, bindScope, nodeMod)
+        "Chart" -> A2uiChartNode(node, ctx, bindScope, nodeMod)
+        "ProgressRing" -> A2uiProgressRingNode(node, ctx, bindScope, nodeMod)
+        "ProgressBar" -> A2uiProgressBarNode(node, ctx, bindScope, nodeMod)
+        "Timeline" -> A2uiTimelineNode(node, ctx, bindScope, nodeMod)
+        "Badge" -> A2uiBadgeNode(node, ctx, bindScope, nodeMod)
+        "ChipGroup" -> A2uiChipGroupNode(node, ctx, bindScope, nodeMod)
+        "Accordion" -> A2uiAccordionNode(node, ctx, bindScope, depth, nextVisited, nodeMod)
+        "DataTable" -> A2uiDataTableNode(node, ctx, bindScope, nodeMod)
+        "Markdown" -> A2uiMarkdownNode(node, ctx, bindScope, nodeMod)
+        "CodeBlock" -> A2uiCodeBlockNode(node, ctx, bindScope, nodeMod)
+        "Carousel" -> A2uiCarouselNode(node, ctx, bindScope, depth, nextVisited, nodeMod)
+        "Callout" -> A2uiCalloutNode(node, ctx, bindScope, nodeMod)
+        "SegmentedToggle" -> A2uiSegmentedToggleNode(node, ctx, bindScope, nodeMod)
+        "Rating" -> A2uiRatingNode(node, ctx, bindScope, nodeMod)
+        "Stepper" -> A2uiStepperNode(node, ctx, bindScope, nodeMod)
+        "Checklist" -> A2uiChecklistNode(node, ctx, bindScope, nodeMod)
+        "PhotoCollage" -> A2uiPhotoCollageNode(node, ctx, bindScope, nodeMod)
+        "ShowcaseCard" -> A2uiShowcaseCardNode(node, ctx, bindScope, nodeMod)
 
         // ── Tier 3: Sandboxed WebCanvas & MCP Apps ──────────────────────────
-        "WebCanvas" -> A2uiWebCanvasNode(node, ctx, bindScope, isMcpApp = false, modifier = modifier)
-        "McpApp" -> A2uiWebCanvasNode(node, ctx, bindScope, isMcpApp = true, modifier = modifier)
+        "WebCanvas" -> A2uiWebCanvasNode(node, ctx, bindScope, isMcpApp = false, modifier = nodeMod)
+        "McpApp" -> A2uiWebCanvasNode(node, ctx, bindScope, isMcpApp = true, modifier = nodeMod)
 
         // Graceful fallback for unknown component types (renders children if container)
         else -> {
             if (node.children.isNotEmpty()) {
-                Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = nodeMod.fillMaxWidth().a2uiMorphSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     node.children.forEach { childId ->
-                        A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, nextVisited)
+                        key(childId) {
+                            A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, nextVisited)
+                        }
                     }
                 }
             }
@@ -242,7 +301,7 @@ private fun A2uiColumn(
         else -> Alignment.Start
     }
     Column(
-        modifier = modifier.fillMaxWidth().padding(pad),
+        modifier = modifier.fillMaxWidth().a2uiMorphSize().padding(pad),
         verticalArrangement = Arrangement.spacedBy(gap),
         horizontalAlignment = alignment,
     ) {
@@ -342,12 +401,14 @@ private fun A2uiRow(
 
     if (wrap) {
         FlowRow(
-            modifier = modifier.fillMaxWidth(),
+            modifier = modifier.fillMaxWidth().a2uiMorphSize(),
             horizontalArrangement = Arrangement.spacedBy(gap),
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {
             node.children.forEach { childId ->
-                A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
+                key(childId) {
+                    A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
+                }
             }
         }
     } else if (isNarrowScreen && hasDenseCards) {
@@ -355,17 +416,19 @@ private fun A2uiRow(
         // bullet lists never get squeezed into cramped ~160dp slivers.
         val scheme = MaterialTheme.colorScheme
         Column(
-            modifier = modifier.fillMaxWidth(),
+            modifier = modifier.fillMaxWidth().a2uiMorphSize(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             node.children.forEachIndexed { idx, childId ->
-                A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
-                val isBorderlessItem = ctx.surface.components[childId]?.type == "ShowcaseCard"
-                if (isBorderlessItem && idx < node.children.lastIndex) {
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = scheme.outlineVariant.copy(alpha = 0.24f),
-                    )
+                key(childId) {
+                    A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
+                    val isBorderlessItem = ctx.surface.components[childId]?.type == "ShowcaseCard"
+                    if (isBorderlessItem && idx < node.children.lastIndex) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = scheme.outlineVariant.copy(alpha = 0.24f),
+                        )
+                    }
                 }
             }
         }
@@ -376,12 +439,14 @@ private fun A2uiRow(
         val tileGap = 8.dp
         val tileRows = remember(node.children) { node.children.chunked(2) }
         Column(
-            modifier = modifier.fillMaxWidth(),
+            modifier = modifier.fillMaxWidth().a2uiMorphSize(),
             verticalArrangement = Arrangement.spacedBy(tileGap),
         ) {
             tileRows.forEach { rowChildren ->
                 if (rowChildren.size == 1) {
-                    A2uiNodeRenderer(rowChildren[0], ctx, bindScope, depth + 1, visited)
+                    key(rowChildren[0]) {
+                        A2uiNodeRenderer(rowChildren[0], ctx, bindScope, depth + 1, visited)
+                    }
                 } else {
                     CompositionLocalProvider(LocalA2uiCompactColumn provides true) {
                         Row(
@@ -392,19 +457,21 @@ private fun A2uiRow(
                             verticalAlignment = Alignment.Top,
                         ) {
                             rowChildren.forEach { childId ->
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight(),
-                                ) {
-                                    A2uiNodeRenderer(
-                                        childId,
-                                        ctx,
-                                        bindScope,
-                                        depth + 1,
-                                        visited,
-                                        modifier = Modifier.fillMaxHeight(),
-                                    )
+                                key(childId) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight(),
+                                    ) {
+                                        A2uiNodeRenderer(
+                                            childId,
+                                            ctx,
+                                            bindScope,
+                                            depth + 1,
+                                            visited,
+                                            modifier = Modifier.fillMaxHeight(),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -419,13 +486,16 @@ private fun A2uiRow(
             Row(
                 modifier = modifier
                     .fillMaxWidth()
+                    .a2uiMorphSize()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(gap),
                 verticalAlignment = verticalAlignment,
             ) {
                 node.children.forEach { childId ->
-                    Box(modifier = Modifier.width(176.dp)) {
-                        A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
+                    key(childId) {
+                        Box(modifier = Modifier.width(176.dp)) {
+                            A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited)
+                        }
                     }
                 }
             }
@@ -441,28 +511,31 @@ private fun A2uiRow(
             Row(
                 modifier = modifier
                     .fillMaxWidth()
+                    .a2uiMorphSize()
                     .then(if (equalizeRowHeight) Modifier.height(IntrinsicSize.Max) else Modifier),
                 horizontalArrangement = horizontalArrangement,
                 verticalAlignment = verticalAlignment,
             ) {
                 node.children.forEach { childId ->
-                    val childWeight = ctx.surface.components[childId]?.weight
-                    val childMod = when {
-                        childWeight != null && childWeight > 0f -> Modifier.weight(childWeight)
-                        !hasWeights && distribution == null && node.children.size in 2..3 &&
-                            ctx.surface.components[childId]?.type in equalWeightTypes ->
-                            Modifier.weight(1f)
-                        else -> Modifier
-                    }.then(if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier)
-                    Box(modifier = childMod) {
-                        A2uiNodeRenderer(
-                            childId,
-                            ctx,
-                            bindScope,
-                            depth + 1,
-                            visited,
-                            modifier = if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier,
-                        )
+                    key(childId) {
+                        val childWeight = ctx.surface.components[childId]?.weight
+                        val childMod = when {
+                            childWeight != null && childWeight > 0f -> Modifier.weight(childWeight)
+                            !hasWeights && distribution == null && node.children.size in 2..3 &&
+                                ctx.surface.components[childId]?.type in equalWeightTypes ->
+                                Modifier.weight(1f)
+                            else -> Modifier
+                        }.then(if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier)
+                        Box(modifier = childMod) {
+                            A2uiNodeRenderer(
+                                childId,
+                                ctx,
+                                bindScope,
+                                depth + 1,
+                                visited,
+                                modifier = if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier,
+                            )
+                        }
                     }
                 }
             }
@@ -485,6 +558,7 @@ private fun A2uiList(
         Row(
             modifier = modifier
                 .fillMaxWidth()
+                .a2uiMorphSize()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(gap),
         ) {
@@ -492,7 +566,7 @@ private fun A2uiList(
         }
     } else {
         Column(
-            modifier = modifier.fillMaxWidth(),
+            modifier = modifier.fillMaxWidth().a2uiMorphSize(),
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {
             RenderChildrenOrTemplate(node, ctx, bindScope, depth, visited)
@@ -516,34 +590,40 @@ private fun RenderChildrenOrTemplate(
             is JsonArray -> {
                 listElement.forEachIndexed { idx, _ ->
                     val itemPath = "${template.dataBinding.trimEnd('/')}/$idx"
-                    A2uiNodeRenderer(
-                        nodeId = template.componentId,
-                        ctx = ctx,
-                        bindScope = A2uiBindScope(itemBasePath = itemPath, itemIndex = idx),
-                        depth = depth + 1,
-                        visited = visited,
-                        modifier = itemModifier,
-                    )
+                    key(itemPath) {
+                        A2uiNodeRenderer(
+                            nodeId = template.componentId,
+                            ctx = ctx,
+                            bindScope = A2uiBindScope(itemBasePath = itemPath, itemIndex = idx),
+                            depth = depth + 1,
+                            visited = visited,
+                            modifier = itemModifier,
+                        )
+                    }
                 }
             }
             is JsonObject -> {
                 listElement.keys.forEachIndexed { idx, key ->
                     val itemPath = "${template.dataBinding.trimEnd('/')}/$key"
-                    A2uiNodeRenderer(
-                        nodeId = template.componentId,
-                        ctx = ctx,
-                        bindScope = A2uiBindScope(itemBasePath = itemPath, itemIndex = idx),
-                        depth = depth + 1,
-                        visited = visited,
-                        modifier = itemModifier,
-                    )
+                    key(itemPath) {
+                        A2uiNodeRenderer(
+                            nodeId = template.componentId,
+                            ctx = ctx,
+                            bindScope = A2uiBindScope(itemBasePath = itemPath, itemIndex = idx),
+                            depth = depth + 1,
+                            visited = visited,
+                            modifier = itemModifier,
+                        )
+                    }
                 }
             }
             else -> Unit
         }
     } else {
         node.children.forEach { childId ->
-            A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited, modifier = itemModifier)
+            key(childId) {
+                A2uiNodeRenderer(childId, ctx, bindScope, depth + 1, visited, modifier = itemModifier)
+            }
         }
     }
 }
@@ -1914,7 +1994,7 @@ private fun A2uiBentoGrid(
     val isCompactGrid = isNarrowScreen && columns >= 2
     CompositionLocalProvider(LocalA2uiCompactColumn provides isCompactGrid) {
         Column(
-            modifier = modifier.fillMaxWidth(),
+            modifier = modifier.fillMaxWidth().a2uiMorphSize(),
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {
             rows.forEachIndexed { rowIdx, rowItems ->
@@ -1923,18 +2003,20 @@ private fun A2uiBentoGrid(
                 }
                 if (rowItems.size == 1) {
                     val childId = rowItems[0].first
-                    A2uiNodeRenderer(
-                        childId,
-                        ctx,
-                        bindScope,
-                        depth + 1,
-                        visited,
-                    )
-                    if (columns == 1 && ctx.surface.components[childId]?.type == "ShowcaseCard" && rowIdx < rows.lastIndex) {
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = scheme.outlineVariant.copy(alpha = 0.24f),
+                    key(childId) {
+                        A2uiNodeRenderer(
+                            childId,
+                            ctx,
+                            bindScope,
+                            depth + 1,
+                            visited,
                         )
+                        if (columns == 1 && ctx.surface.components[childId]?.type == "ShowcaseCard" && rowIdx < rows.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = scheme.outlineVariant.copy(alpha = 0.24f),
+                            )
+                        }
                     }
                 } else {
                     Row(
@@ -1945,19 +2027,21 @@ private fun A2uiBentoGrid(
                         verticalAlignment = Alignment.Top,
                     ) {
                         rowItems.forEach { (childId, span) ->
-                            Box(
-                                modifier = Modifier
-                                    .weight(span.toFloat())
-                                    .then(if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier),
-                            ) {
-                                A2uiNodeRenderer(
-                                    childId,
-                                    ctx,
-                                    bindScope,
-                                    depth + 1,
-                                    visited,
-                                    modifier = if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier,
-                                )
+                            key(childId) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(span.toFloat())
+                                        .then(if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier),
+                                ) {
+                                    A2uiNodeRenderer(
+                                        childId,
+                                        ctx,
+                                        bindScope,
+                                        depth + 1,
+                                        visited,
+                                        modifier = if (equalizeRowHeight) Modifier.fillMaxHeight() else Modifier,
+                                    )
+                                }
                             }
                         }
                     }
@@ -2757,6 +2841,7 @@ private fun A2uiDataTableNode(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .a2uiMorphSize()
             .horizontalScroll(scrollState),
     ) {
         // Clean borderless editorial header row (exact locked column widths!)
@@ -2797,61 +2882,64 @@ private fun A2uiDataTableNode(
         )
 
         resolvedMatrix.forEachIndexed { rIdx, rowCells ->
-            Row(
-                modifier = Modifier
-                    .width(totalTableWidth)
-                    .padding(horizontal = edgePad, vertical = 11.dp),
-                horizontalArrangement = Arrangement.spacedBy(colGap),
-                verticalAlignment = Alignment.Top,
-            ) {
-                columns.forEachIndexed { colIdx, (_, _, alignRight) ->
-                    val cellText = rowCells.getOrNull(colIdx).orEmpty()
-                    val norm = cellText.trim().lowercase()
-                    val isPositivePill = colIdx > 0 && norm in setOf("yes", "✓", "free", "included")
-                    val isNegativeMuted = colIdx > 0 && norm in setOf("no", "✗", "none", "n/a", "—", "-")
+            key(rIdx) {
+                Row(
+                    modifier = Modifier
+                        .width(totalTableWidth)
+                        .a2uiStreamingReveal(ctx.isStreaming)
+                        .padding(horizontal = edgePad, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.spacedBy(colGap),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    columns.forEachIndexed { colIdx, (_, _, alignRight) ->
+                        val cellText = rowCells.getOrNull(colIdx).orEmpty()
+                        val norm = cellText.trim().lowercase()
+                        val isPositivePill = colIdx > 0 && norm in setOf("yes", "✓", "free", "included")
+                        val isNegativeMuted = colIdx > 0 && norm in setOf("no", "✗", "none", "n/a", "—", "-")
 
-                    Box(
-                        modifier = Modifier.width(colWidths[colIdx]),
-                        contentAlignment = if (alignRight) Alignment.CenterEnd else Alignment.CenterStart,
-                    ) {
-                        if (isPositivePill) {
-                            Surface(
-                                shape = AppShapes.ButtonPill,
-                                color = extend.green2,
-                            ) {
+                        Box(
+                            modifier = Modifier.width(colWidths[colIdx]),
+                            contentAlignment = if (alignRight) Alignment.CenterEnd else Alignment.CenterStart,
+                        ) {
+                            if (isPositivePill) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = extend.green2,
+                                ) {
+                                    Text(
+                                        text = cellText.trim(),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = extend.green9,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
+                                    )
+                                }
+                            } else {
                                 Text(
-                                    text = cellText.trim(),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = extend.green9,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
+                                    text = cellText,
+                                    style = if (colIdx == 0) {
+                                        MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                                    } else {
+                                        MaterialTheme.typography.bodyMedium
+                                    },
+                                    color = when {
+                                        isNegativeMuted -> scheme.onSurfaceVariant
+                                        colIdx == 0 -> scheme.onSurface
+                                        else -> scheme.onSurface.copy(alpha = 0.90f)
+                                    },
+                                    textAlign = if (alignRight) TextAlign.End else TextAlign.Start,
                                 )
                             }
-                        } else {
-                            Text(
-                                text = cellText,
-                                style = if (colIdx == 0) {
-                                    MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
-                                } else {
-                                    MaterialTheme.typography.bodyMedium
-                                },
-                                color = when {
-                                    isNegativeMuted -> scheme.onSurfaceVariant
-                                    colIdx == 0 -> scheme.onSurface
-                                    else -> scheme.onSurface.copy(alpha = 0.90f)
-                                },
-                                textAlign = if (alignRight) TextAlign.End else TextAlign.Start,
-                            )
                         }
                     }
                 }
-            }
 
-            if (rIdx < resolvedMatrix.lastIndex) {
-                HorizontalDivider(
-                    modifier = Modifier.width(totalTableWidth),
-                    thickness = 0.5.dp,
-                    color = scheme.outlineVariant.copy(alpha = 0.22f),
-                )
+                if (rIdx < resolvedMatrix.lastIndex) {
+                    HorizontalDivider(
+                        modifier = Modifier.width(totalTableWidth),
+                        thickness = 0.5.dp,
+                        color = scheme.outlineVariant.copy(alpha = 0.22f),
+                    )
+                }
             }
         }
     }
@@ -3673,6 +3761,7 @@ private fun A2uiPhotoCollageNode(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .a2uiMorphSize()
             .clip(RoundedCornerShape(outerRadius)),
     ) {
         when (visiblePhotos.size) {
@@ -3822,6 +3911,7 @@ private fun A2uiShowcaseCardNode(
         Row(
             modifier = modifier
                 .fillMaxWidth()
+                .a2uiMorphSize()
                 .then(clickMod),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.Top,
@@ -3847,7 +3937,7 @@ private fun A2uiShowcaseCardNode(
             ) {
                 if (badge.isNotBlank()) {
                     Surface(
-                        shape = AppShapes.ButtonPill,
+                        shape = RoundedCornerShape(10.dp),
                         color = badgeTone.container,
                     ) {
                         Text(
@@ -3893,22 +3983,25 @@ private fun A2uiShowcaseCardNode(
                 }
                 if (bullets.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        bullets.forEach { bullet ->
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                Text(
-                                    text = "•",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = scheme.primary,
-                                )
-                                Text(
-                                    text = bullet,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = scheme.onSurface.copy(alpha = 0.88f),
-                                    modifier = Modifier.weight(1f),
-                                )
+                        bullets.forEachIndexed { bIdx, bullet ->
+                            key(bIdx) {
+                                Row(
+                                    modifier = Modifier.a2uiStreamingReveal(ctx.isStreaming),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Text(
+                                        text = "•",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = scheme.primary,
+                                    )
+                                    Text(
+                                        text = bullet,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = scheme.onSurface.copy(alpha = 0.88f),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         }
                     }
@@ -3938,6 +4031,7 @@ private fun A2uiShowcaseCardNode(
         Column(
             modifier = modifier
                 .fillMaxWidth()
+                .a2uiMorphSize()
                 .then(clickMod),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -3960,7 +4054,7 @@ private fun A2uiShowcaseCardNode(
                     )
                     if (imageBadge.isNotBlank() && imageStatus == A2uiImageStatus.Loaded) {
                         Surface(
-                            shape = AppShapes.ButtonPill,
+                            shape = RoundedCornerShape(10.dp),
                             color = Color.Black.copy(alpha = 0.64f),
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
@@ -4003,7 +4097,7 @@ private fun A2uiShowcaseCardNode(
                 ) {
                     if (badge.isNotBlank()) {
                         Surface(
-                            shape = AppShapes.ButtonPill,
+                            shape = RoundedCornerShape(10.dp),
                             color = badgeTone.container,
                             border = BorderStroke(0.5.dp, badgeTone.border),
                         ) {
@@ -4046,22 +4140,25 @@ private fun A2uiShowcaseCardNode(
 
             if (bullets.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    bullets.forEach { bullet ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Text(
-                                text = "•",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = scheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = bullet,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = scheme.onSurface.copy(alpha = 0.90f),
-                                modifier = Modifier.weight(1f),
-                            )
+                    bullets.forEachIndexed { bIdx, bullet ->
+                        key(bIdx) {
+                            Row(
+                                modifier = Modifier.a2uiStreamingReveal(ctx.isStreaming),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(
+                                    text = "•",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = bullet,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = scheme.onSurface.copy(alpha = 0.90f),
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                 }

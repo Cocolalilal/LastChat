@@ -1819,14 +1819,27 @@ private fun AssistantMessageTurn(
                                 if (part.toolName == me.rerere.rikkahub.data.ai.a2ui.RENDER_UI_TOOL_NAME &&
                                     part.toolCallId !in renderedUiCallIds
                                 ) {
-                                    val parsed = remember(part.toolCallId, part.arguments) {
-                                        me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurfaceFromToolCall(part)
+                                    var lastStreamingSurface by remember(part.toolCallId) {
+                                        mutableStateOf<me.rerere.rikkahub.data.ai.a2ui.A2uiSurfaceState?>(null)
                                     }
-                                    if (parsed != null) {
+                                    val parsed = remember(part.toolCallId, part.arguments, loading) {
+                                        me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurfaceFromToolCall(
+                                            part,
+                                            allowStreaming = loading,
+                                        )
+                                    }
+                                    val activeSurface = parsed ?: if (loading) lastStreamingSurface else null
+                                    if (loading && parsed != null && parsed.isRenderable) {
+                                        androidx.compose.runtime.SideEffect {
+                                            lastStreamingSurface = parsed
+                                        }
+                                    }
+                                    if (activeSurface != null) {
                                         me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
-                                            initialSurface = parsed,
+                                            initialSurface = activeSurface,
                                             workspaceId = assistant?.workspaceId?.toString(),
                                             onSendMessage = onGenerativeUiAction,
+                                            isStreaming = loading,
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(vertical = 6.dp),
@@ -1892,6 +1905,7 @@ private sealed interface AssistantStackSlot {
     data class GenerativeUi(
         val key: String,
         val surface: me.rerere.rikkahub.data.ai.a2ui.A2uiSurfaceState,
+        val streaming: Boolean = false,
     ) : AssistantStackSlot
     data class GenerativeUiLoading(
         val key: String,
@@ -1982,6 +1996,7 @@ private fun AssistantBubbleStack(
                         initialSurface = slot.surface,
                         workspaceId = assistant?.workspaceId?.toString(),
                         onSendMessage = onGenerativeUiAction,
+                        isStreaming = slot.streaming,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -2173,9 +2188,18 @@ private fun buildAssistantStackSlots(
                         if (part.toolName == me.rerere.rikkahub.data.ai.a2ui.RENDER_UI_TOOL_NAME &&
                             part.toolCallId !in renderedUiCallIds
                         ) {
-                            val parsed = me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurfaceFromToolCall(part)
+                            val parsed = me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurfaceFromToolCall(
+                                part,
+                                allowStreaming = loading,
+                            )
                             if (parsed != null) {
-                                add(AssistantStackSlot.GenerativeUi(key = part.toolCallId, surface = parsed))
+                                add(
+                                    AssistantStackSlot.GenerativeUi(
+                                        key = part.toolCallId,
+                                        surface = parsed,
+                                        streaming = loading,
+                                    )
+                                )
                             } else if (loading) {
                                 val (title, subtitle) = me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.extractStreamingHeader(part.arguments)
                                 add(

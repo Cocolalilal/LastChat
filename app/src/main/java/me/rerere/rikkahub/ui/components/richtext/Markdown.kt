@@ -1918,29 +1918,36 @@ private fun MarkdownNode(
             // Inline LastChat A2UI blocks & Mermaid diagrams: render directly without HighlightCodeBlock wrapper
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 if (isInlineUiFence) {
-                    if (hasEnd) {
-                        val parsedSurface = remember(code) {
+                    var lastStreamingSurface by remember {
+                        mutableStateOf<me.rerere.rikkahub.data.ai.a2ui.A2uiSurfaceState?>(null)
+                    }
+                    val parsedNow = remember(code, hasEnd) {
+                        if (hasEnd) {
                             me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.parseRawText(code)
-                        }
-                        if (parsedSurface != null && parsedSurface.isRenderable) {
-                            me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
-                                initialSurface = parsedSurface,
-                                modifier = modifier
-                                    .mediaEdgePadding(node, paragraphSpacing)
-                                    .fillMaxWidth(),
-                            )
                         } else {
-                            HighlightCodeBlock(
-                                code = code,
-                                language = "json",
-                                modifier = modifier
-                                    .mediaEdgePadding(node, paragraphSpacing)
-                                    .fillMaxWidth(),
-                                onExpandedStreamingContentChanged = onExpandedStreamingCodeBlockChanged,
-                                completeCodeBlock = true,
-                            )
+                            me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.parseStreamingText(code)
                         }
+                    }
+                    val activeSurface = if (hasEnd) {
+                        parsedNow
                     } else {
+                        parsedNow ?: lastStreamingSurface
+                    }
+                    if (!hasEnd && parsedNow != null && parsedNow.isRenderable) {
+                        androidx.compose.runtime.SideEffect {
+                            lastStreamingSurface = parsedNow
+                        }
+                    }
+
+                    if (activeSurface != null && activeSurface.isRenderable) {
+                        me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
+                            initialSurface = activeSurface,
+                            isStreaming = !hasEnd,
+                            modifier = modifier
+                                .mediaEdgePadding(node, paragraphSpacing)
+                                .fillMaxWidth(),
+                        )
+                    } else if (!hasEnd) {
                         val (streamTitle, streamSubtitle) = remember(code) {
                             me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.extractStreamingHeader(code)
                         }
@@ -1950,6 +1957,16 @@ private fun MarkdownNode(
                             modifier = modifier
                                 .mediaEdgePadding(node, paragraphSpacing)
                                 .fillMaxWidth(),
+                        )
+                    } else {
+                        HighlightCodeBlock(
+                            code = code,
+                            language = "json",
+                            modifier = modifier
+                                .mediaEdgePadding(node, paragraphSpacing)
+                                .fillMaxWidth(),
+                            onExpandedStreamingContentChanged = onExpandedStreamingCodeBlockChanged,
+                            completeCodeBlock = true,
                         )
                     }
                 } else if (hasEnd && normalizedLanguage == "mermaid") {

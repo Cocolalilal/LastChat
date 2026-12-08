@@ -3,10 +3,13 @@ package me.rerere.rikkahub.ui.components.a2ui
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -23,8 +26,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -38,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,6 +100,7 @@ internal data class A2uiRenderContext(
     val dataModel: JsonObject,
     val workspaceId: String?,
     val busyActionKey: String?,
+    val isStreaming: Boolean = false,
     val onUpdateData: (path: String, value: JsonElement) -> Unit,
     val onAppendArray: (path: String, item: JsonElement) -> Unit,
     val onRemoveArray: (path: String, index: Int) -> Unit,
@@ -181,6 +188,7 @@ fun A2uiSurfaceCard(
     initialSurface: A2uiSurfaceState,
     workspaceId: String? = null,
     onSendMessage: ((String) -> Unit)? = null,
+    isStreaming: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -188,6 +196,7 @@ fun A2uiSurfaceCard(
     val effectiveWorkspaceId = workspaceId ?: env.workspaceId
     val effectiveSendMessage = onSendMessage ?: env.onSendMessage
     val effectiveAiTurn = env.onRequestAiTurn
+    val reduceMotion = LocalMotionPolicy.current.reduceMotion
 
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
@@ -196,15 +205,17 @@ fun A2uiSurfaceCard(
     val scope = rememberCoroutineScope()
     val mcpManager = koinInject<McpManager>()
 
-    var surface by remember(initialSurface.surfaceId, initialSurface.components.size, initialSurface.title) {
-        mutableStateOf(initialSurface)
-    }
-    var dataModel by remember(initialSurface.surfaceId, initialSurface.dataModel) {
-        mutableStateOf(initialSurface.dataModel)
-    }
+    var surface by remember(initialSurface.surfaceId) { mutableStateOf(initialSurface) }
+    var dataModel by remember(initialSurface.surfaceId) { mutableStateOf(initialSurface.dataModel) }
     var busyActionKey by remember { mutableStateOf<String?>(null) }
     var activeModal by remember { mutableStateOf<A2uiModalRequest?>(null) }
     var fullscreenOpen by remember { mutableStateOf(false) }
+
+    // Stream token updates & parent surface edits live into the mounted card without remounting
+    LaunchedEffect(initialSurface) {
+        surface = initialSurface
+        dataModel = initialSurface.dataModel
+    }
 
     fun copyText(text: String) {
         if (text.isBlank()) return
@@ -429,6 +440,7 @@ fun A2uiSurfaceCard(
         dataModel = dataModel,
         workspaceId = effectiveWorkspaceId,
         busyActionKey = busyActionKey,
+        isStreaming = isStreaming,
         onUpdateData = { path, value ->
             dataModel = A2uiDataModel.setAtPointer(dataModel, path, value)
         },
@@ -485,10 +497,19 @@ fun A2uiSurfaceCard(
             surface.expandable
         )
     val showExpandAction = surface.expandable && !isWebRoot
+    val morphMod = if (reduceMotion) {
+        Modifier
+    } else {
+        Modifier.animateContentSize(
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = 340f),
+        )
+    }
 
     val surfaceBody: @Composable () -> Unit = {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(morphMod),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (showEditorialHeader) {
@@ -538,6 +559,7 @@ fun A2uiSurfaceCard(
                 Box(
                     modifier = modifier
                         .fillMaxWidth()
+                        .then(morphMod)
                         .padding(innerPad),
                 ) {
                     surfaceBody()
@@ -550,7 +572,11 @@ fun A2uiSurfaceCard(
             CompositionLocalProvider(
                 LocalOpticalFrame provides OpticalFrame(outer = 20.dp, inset = 0.dp),
             ) {
-                Box(modifier = modifier.fillMaxWidth()) {
+                Box(
+                    modifier = modifier
+                        .fillMaxWidth()
+                        .then(morphMod),
+                ) {
                     surfaceBody()
                 }
             }
@@ -563,7 +589,9 @@ fun A2uiSurfaceCard(
                 shape = outerShape,
                 color = scheme.surfaceContainerLow.copy(alpha = 0.88f),
                 border = lastChatHairlineBorder(scheme, alpha = 0.42f),
-                modifier = modifier.fillMaxWidth(),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .then(morphMod),
             ) {
                 CompositionLocalProvider(
                     LocalOpticalFrame provides OpticalFrame(outer = 24.dp, inset = pad),
@@ -577,11 +605,16 @@ fun A2uiSurfaceCard(
 
         // 4. Hairline card on clean canvas OR frosted card over custom character background
         else -> {
-            val containerColor = when {
+            val targetContainerColor = when {
                 env.hasCustomBackground -> scheme.surfaceContainerLow.copy(alpha = 0.90f)
                 chromeMode == "card" -> scheme.surfaceContainerLow
                 else -> Color.Transparent
             }
+            val animatedContainerColor by animateColorAsState(
+                targetValue = targetContainerColor,
+                animationSpec = tween(220),
+                label = "a2ui_outer_bg",
+            )
             val borderStroke = if (env.hasCustomBackground) {
                 lastChatHairlineBorder(scheme, alpha = 0.45f)
             } else {
@@ -590,9 +623,11 @@ fun A2uiSurfaceCard(
             val pad = 16.dp
             Surface(
                 shape = outerShape,
-                color = containerColor,
+                color = animatedContainerColor,
                 border = borderStroke,
-                modifier = modifier.fillMaxWidth(),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .then(morphMod),
             ) {
                 CompositionLocalProvider(
                     LocalOpticalFrame provides OpticalFrame(outer = 24.dp, inset = 12.dp),
@@ -832,7 +867,6 @@ fun A2uiStreamingPlaceholderCard(
     val border = if (env.insideBubble) null else lastChatHairlineBorder(scheme, alpha = 0.32f)
     val labelText = title?.takeIf { it.isNotBlank() }
         ?: subtitle?.takeIf { it.isNotBlank() }
-        ?: "Building interactive view…"
 
     Surface(
         shape = AppShapes.CardSmall,
@@ -840,25 +874,51 @@ fun A2uiStreamingPlaceholderCard(
         border = border,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
+        if (labelText != null) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .alpha(pulseAlpha)
+                        .clip(CircleShape)
+                        .background(scheme.primary),
+                )
+                Text(
+                    text = labelText,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            Column(
                 modifier = Modifier
-                    .size(8.dp)
-                    .alpha(pulseAlpha)
-                    .clip(CircleShape)
-                    .background(scheme.primary),
-            )
-            Text(
-                text = labelText,
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.42f)
+                        .height(10.dp)
+                        .alpha(pulseAlpha * 0.55f)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(scheme.onSurfaceVariant.copy(alpha = 0.28f)),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.76f)
+                        .height(10.dp)
+                        .alpha(pulseAlpha * 0.38f)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(scheme.onSurfaceVariant.copy(alpha = 0.22f)),
+                )
+            }
         }
     }
 }
