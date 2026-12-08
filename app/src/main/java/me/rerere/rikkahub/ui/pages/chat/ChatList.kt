@@ -824,15 +824,15 @@ private fun SharedTransitionScope.ChatListNormal(
                             isPendingAssistantTurn = needsPhantomLoadingTurn && index == displayGroups.lastIndex,
                         )
                     },
-                    contentType = { _, group ->
-                        // Distinguish tool-bearing assistant turns (heavy composition subtrees)
-                        // from text-only turns so Compose reuses the most appropriate slot.
-                        if (group.role == me.rerere.ai.core.MessageRole.USER) {
-                            "user"
-                        } else if (group.nodes.any { it.role == me.rerere.ai.core.MessageRole.TOOL }) {
-                            "assistant_tools"
-                        } else {
-                            "assistant_text"
+                    contentType = { index, group ->
+                        // Keep the latest assistant turn on a stable contentType so adding tool
+                        // nodes mid-turn (e.g. reasoning -> first tool call) never disposes and
+                        // remounts the active turn's pill/avatar/animations.
+                        when {
+                            group.role == me.rerere.ai.core.MessageRole.USER -> "user"
+                            index == displayGroups.lastIndex -> "assistant_last"
+                            group.nodes.any { it.role == me.rerere.ai.core.MessageRole.TOOL } -> "assistant_tools"
+                            else -> "assistant_text"
                         }
                     },
                 ) { index, group ->

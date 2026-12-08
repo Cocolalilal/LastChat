@@ -523,4 +523,131 @@ class ActivitySearchFaviconUiTest {
         compose.onNodeWithTag("activity_pill_reasoning").assertDoesNotExist()
         compose.onNodeWithTag("activity_pill_search").assertDoesNotExist()
     }
+
+    @Test
+    fun pillNeverDisappearsOnKeySwapAfterReasoningAndSuppressesBriefWaitingGap() {
+        val loader = ImmediateFaviconLoader()
+        var pillKey by mutableStateOf<Any>("phantom-node-id")
+        var pillState by mutableStateOf<ActivityState>(
+            ActivityState.Reasoning(title = "Working through the problem")
+        )
+
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalSearchFaviconLoader provides loader) {
+                    ActivityPillRow(
+                        state = pillState,
+                        onClick = {},
+                        maxBubbleWidth = 320.dp,
+                        key = pillKey,
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithTag("activity_pill_reasoning").assertIsDisplayed().assertHeightIsEqualTo(36.dp)
+
+        // Simulate phantom -> real node UUID swap + brief post-reasoning Waiting gap
+        compose.mainClock.autoAdvance = false
+        pillKey = "real-node-id"
+        pillState = ActivityState.Waiting
+        compose.mainClock.advanceTimeBy(120L)
+        compose.waitForIdle()
+
+        // Pill must remain visible (no disappearance on key swap, no premature flash to Waiting dots)
+        compose.onNodeWithTag("activity_pill_reasoning").assertIsDisplayed().assertHeightIsEqualTo(36.dp)
+
+        // Real next step arrives within the 380ms debounce window -> transitions directly to search
+        pillState = ActivityState.ToolUse(
+            toolName = "search_web",
+            displayName = "Searching web",
+            searchUrls = step1Urls,
+        )
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("activity_pill_search").assertIsDisplayed().assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun multiSearchTransitionsAcrossVaryingIconCountsAndNoIconsStaySmooth() {
+        val step2a = CompletableDeferred<Painter?>()
+        val step2b = CompletableDeferred<Painter?>()
+        val hybridLoader = object : SearchFaviconLoader {
+            private val cached = mapOf(
+                "pcgamer.com" to ColorPainter(Color.Red),
+                "theverge.com" to ColorPainter(Color.Blue),
+                "ign.com" to ColorPainter(Color.Green),
+            )
+            override fun peekCached(host: String): Painter? = cached[host]
+            override suspend fun load(context: Context, host: String, sizePx: Int): Painter? =
+                cached[host] ?: when (host) {
+                    "anandtech.com" -> step2a.await()
+                    "techpowerup.com" -> step2b.await()
+                    else -> null
+                }
+        }
+
+        var pillState by mutableStateOf<ActivityState>(
+            ActivityState.ToolUse(
+                toolName = "search_web",
+                displayName = "Searching web",
+                searchUrls = step1Urls, // 3 icons
+            )
+        )
+
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalSearchFaviconLoader provides hybridLoader) {
+                    ActivityPillRow(
+                        state = pillState,
+                        onClick = {},
+                        maxBubbleWidth = 320.dp,
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertIsDisplayed()
+
+        // Step 2 has 2 uncached icons -> Step 1 stays calmly visible while Step 2 loads, then swaps to 2 icons
+        pillState = ActivityState.ToolUse(
+            toolName = "search_web",
+            displayName = "Searching web",
+            searchUrls = listOf("https://anandtech.com/1", "https://techpowerup.com/2"),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertIsDisplayed()
+
+        step2a.complete(ColorPainter(Color.Cyan))
+        step2b.complete(ColorPainter(Color.Magenta))
+        compose.waitForIdle()
+        compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertDoesNotExist()
+
+        // Step 3 has no URLs -> transitions cleanly to fallback globe
+        pillState = ActivityState.ToolUse(
+            toolName = "search_web",
+            displayName = "Searching web",
+            searchUrls = emptyList(),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithTag("search_favicon_fallback", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_stack", useUnmergedTree = true).assertDoesNotExist()
+
+        // Step 4 returns to 3 icons -> renders cleanly at 36dp
+        pillState = ActivityState.ToolUse(
+            toolName = "search_web",
+            displayName = "Searching web",
+            searchUrls = step1Urls,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithTag("activity_pill_search").assertHeightIsEqualTo(36.dp)
+        compose.onNodeWithTag("search_favicon_item_0", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_1", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("search_favicon_item_2", useUnmergedTree = true).assertIsDisplayed()
+    }
 }

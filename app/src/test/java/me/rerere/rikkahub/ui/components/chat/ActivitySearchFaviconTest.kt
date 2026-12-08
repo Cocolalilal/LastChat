@@ -512,4 +512,53 @@ class ActivitySearchFaviconTest {
             dynamicIslandLeadingKey(doneWorkspace, showSearchSiteIcons = true),
         )
     }
+
+    @Test
+    fun pillTransitionDelayMs_debouncesWaitingGapsAndPacesRapidSteps() {
+        val searchEmpty = ActivityState.ToolUse(toolName = "search_web", displayName = "Searching web", searchUrls = emptyList())
+        val searchWithUrls = searchEmpty.copy(searchUrls = listOf("https://pcgamer.com/1"))
+        val reasoning = ActivityState.Reasoning(title = "Thinking")
+        val workspace = ActivityState.ToolUse(toolName = "workspace_read_file", displayName = "Reading file")
+        val completed = ActivityState.CompletedSingle(type = ActivityType.SEARCH, searchUrls = listOf("https://pcgamer.com/1"))
+
+        // Live URLs arriving on the same search step apply immediately (0ms)
+        assertEquals(0L, pillTransitionDelayMs(searchEmpty, searchWithUrls, elapsedSinceLastCommitMs = 10L, showSearchSiteIcons = true))
+
+        // Emerging from Hidden or stepping off initial Waiting applies immediately
+        assertEquals(0L, pillTransitionDelayMs(ActivityState.Hidden, ActivityState.Waiting, elapsedSinceLastCommitMs = 0L, showSearchSiteIcons = true))
+        assertEquals(0L, pillTransitionDelayMs(ActivityState.Waiting, reasoning, elapsedSinceLastCommitMs = 15L, showSearchSiteIcons = true))
+
+        // Dropping from Reasoning or ToolUse back to Waiting is debounced so brief inter-step pauses never flash dots
+        assertEquals(PILL_WAITING_DEBOUNCE_MS, pillTransitionDelayMs(reasoning, ActivityState.Waiting, elapsedSinceLastCommitMs = 1000L, showSearchSiteIcons = true))
+        assertEquals(PILL_WAITING_DEBOUNCE_MS, pillTransitionDelayMs(searchWithUrls, ActivityState.Waiting, elapsedSinceLastCommitMs = 1000L, showSearchSiteIcons = true))
+
+        // Ultra-fast step-to-step change enforces remaining minimum dwell; settled step transitions immediately
+        assertEquals(PILL_MIN_STEP_DWELL_MS - 60L, pillTransitionDelayMs(reasoning, workspace, elapsedSinceLastCommitMs = 60L, showSearchSiteIcons = true))
+        assertEquals(0L, pillTransitionDelayMs(reasoning, workspace, elapsedSinceLastCommitMs = PILL_MIN_STEP_DWELL_MS + 20L, showSearchSiteIcons = true))
+
+        // Terminal completion respects brief grace if brand new, immediate once settled
+        assertEquals(PILL_COMPLETION_MIN_DWELL_MS - 40L, pillTransitionDelayMs(searchWithUrls, completed, elapsedSinceLastCommitMs = 40L, showSearchSiteIcons = true))
+        assertEquals(0L, pillTransitionDelayMs(searchWithUrls, completed, elapsedSinceLastCommitMs = 200L, showSearchSiteIcons = true))
+    }
+
+    @Test
+    fun directionalFaviconLoadReveal_glidesTrailingIconsPurelyHorizontally() {
+        val leadStart = searchFaviconLoadReveal(0f, index = 0)
+        assertTrue(leadStart.translationYFraction > 0f)
+        assertTrue(leadStart.scale < 1f)
+
+        // Trailing icons (index 1, 2) emerge strictly horizontally from behind their left neighbor
+        for (idx in 1..2) {
+            val start = searchFaviconLoadReveal(0f, index = idx)
+            val mid = searchFaviconLoadReveal(0.5f, index = idx)
+            val end = searchFaviconLoadReveal(1f, index = idx)
+            assertEquals(0f, start.translationYFraction, 0.0001f)
+            assertEquals(0f, mid.translationYFraction, 0.0001f)
+            assertEquals(0f, end.translationYFraction, 0.0001f)
+            assertTrue(start.translationXFraction < -0.5f)
+            assertEquals(0f, end.translationXFraction, 0.0001f)
+            assertEquals(1f, end.alpha, 0.0001f)
+            assertEquals(1f, end.scale, 0.0001f)
+        }
+    }
 }

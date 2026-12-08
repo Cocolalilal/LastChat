@@ -70,8 +70,10 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -459,6 +461,114 @@ internal fun dynamicIslandLeadingKey(
     is ActivityState.CompletedMultiple -> "none"
 }
 
+internal const val PILL_MIN_STEP_DWELL_MS = 340L
+internal const val PILL_WAITING_DEBOUNCE_MS = 380L
+internal const val PILL_COMPLETION_MIN_DWELL_MS = 160L
+
+/**
+ * Identifies the visual phase of an [ActivityState] for transition pacing.
+ * Streaming payload updates within the same phase (e.g. reasoningText tokens or searchUrls
+ * arriving on the active search step) produce the same key so they apply immediately.
+ */
+internal fun activityStateTransitionKey(
+    state: ActivityState,
+    showSearchSiteIcons: Boolean,
+): String = when (state) {
+    is ActivityState.Hidden -> "hidden"
+    is ActivityState.Waiting -> "waiting"
+    is ActivityState.Ocr -> "ocr"
+    is ActivityState.LoadingModel -> "loading_model:${state.modelName.orEmpty()}"
+    is ActivityState.Reasoning -> "reasoning:${state.title?.trim().orEmpty()}"
+    is ActivityState.ToolUse -> {
+        val type = categorizeToolName(state.toolName)
+        "tool:$type:${state.displayName.trim()}:$showSearchSiteIcons"
+    }
+    is ActivityState.Replying -> "replying"
+    is ActivityState.CompletedSingle -> "completed_single:${state.type}:${state.count}:$showSearchSiteIcons"
+    is ActivityState.CompletedMultiple -> {
+        "completed_multi:${state.reasoningDurationMs != null}:${state.activityTypes}:$showSearchSiteIcons"
+    }
+}
+
+/**
+ * Pure pacing decision for transitioning the activity pill from [displayed] to [incoming].
+ * - Same phase updates apply immediately (0ms).
+ * - Emerging from Hidden or stepping off initial Waiting dots applies immediately (0ms).
+ * - Dropping from a substantive live step back to Waiting dots is debounced so brief pauses
+ *   right after Reasoning or between consecutive tool calls never flash dots or cut transitions.
+ * - Ultra-fast live steps enforce a minimum dwell (coalescing intermediate flickers).
+ */
+internal fun pillTransitionDelayMs(
+    displayed: ActivityState,
+    incoming: ActivityState,
+    elapsedSinceLastCommitMs: Long,
+    showSearchSiteIcons: Boolean,
+): Long {
+    if (activityStateTransitionKey(displayed, showSearchSiteIcons) ==
+        activityStateTransitionKey(incoming, showSearchSiteIcons)
+    ) {
+        return 0L
+    }
+    if (displayed is ActivityState.Hidden) {
+        return 0L
+    }
+    if (displayed is ActivityState.Waiting && incoming !is ActivityState.Hidden) {
+        return 0L
+    }
+    if (incoming is ActivityState.Waiting) {
+        return PILL_WAITING_DEBOUNCE_MS
+    }
+    if (incoming is ActivityState.CompletedSingle ||
+        incoming is ActivityState.CompletedMultiple ||
+        incoming is ActivityState.Hidden
+    ) {
+        return (PILL_COMPLETION_MIN_DWELL_MS - elapsedSinceLastCommitMs).coerceAtLeast(0L)
+    }
+    return (PILL_MIN_STEP_DWELL_MS - elapsedSinceLastCommitMs).coerceAtLeast(0L)
+}
+
+@Composable
+private fun rememberStabilizedActivityState(
+    targetState: ActivityState,
+    showSearchSiteIcons: Boolean,
+    bypass: Boolean,
+): ActivityState {
+    if (bypass) return targetState
+
+    var displayedState by remember { mutableStateOf(targetState) }
+    var lastCommitFrameMs by remember { mutableLongStateOf(-1L) }
+    val latestTargetState by rememberUpdatedState(targetState)
+
+    val displayedPhaseKey = activityStateTransitionKey(displayedState, showSearchSiteIcons)
+    val targetPhaseKey = activityStateTransitionKey(targetState, showSearchSiteIcons)
+
+    if (displayedPhaseKey == targetPhaseKey && displayedState != targetState) {
+        displayedState = targetState
+    }
+
+    LaunchedEffect(targetPhaseKey, showSearchSiteIcons) {
+        val nowMs = withFrameNanos { it / 1_000_000L }
+        if (lastCommitFrameMs < 0L) {
+            lastCommitFrameMs = nowMs
+        }
+        val current = displayedState
+        val target = latestTargetState
+        val waitMs = pillTransitionDelayMs(
+            displayed = current,
+            incoming = target,
+            elapsedSinceLastCommitMs = (nowMs - lastCommitFrameMs).coerceAtLeast(0L),
+            showSearchSiteIcons = showSearchSiteIcons,
+        )
+        if (waitMs > 0L) {
+            delay(waitMs)
+        }
+        displayedState = latestTargetState
+        lastCommitFrameMs = withFrameNanos { it / 1_000_000L }
+    }
+
+    return displayedState
+}
+
 // One critically damped clock. Size, corners, color, and the crossfade all read it,
 // so a tap mid-flight reverses from the live value instead of restarting a second spring.
 // 320 is a small step up from 240: still no bounce, just a little quicker.
@@ -639,37 +749,48 @@ internal fun ActivityPillRow(
         label = "pill_scale",
     )
 
-    val wasCompletedInitially = remember(key) {
+    val wasCompletedInitially = remember {
         state is ActivityState.CompletedMultiple || state is ActivityState.CompletedSingle
     }
-    val visible = state !is ActivityState.Hidden
-    var lastVisibleState by remember(key) {
-        mutableStateOf(state.takeUnless { it is ActivityState.Hidden })
+    val stabilizedState = rememberStabilizedActivityState(
+        targetState = state,
+        showSearchSiteIcons = showSearchSiteIcons,
+        bypass = wasCompletedInitially || !allowMotion,
+    )
+    val visible = stabilizedState !is ActivityState.Hidden
+    var lastVisibleState by remember {
+        mutableStateOf(stabilizedState.takeUnless { it is ActivityState.Hidden })
     }
-    if (state !is ActivityState.Hidden) {
-        lastVisibleState = state
+    if (stabilizedState !is ActivityState.Hidden) {
+        lastVisibleState = stabilizedState
     }
 
-    val presence = remember(key) {
+    // Only animate emergence from 0f on initial mount when starting Hidden or initial Waiting.
+    // Mounting mid-turn already in Reasoning/ToolUse/Replying/Completed starts at 1f so the
+    // pill can never blink or vanish mid-turn even if the parent list slot recomposes.
+    val presence = remember {
         val initial = when {
             !visible -> 0f
-            wasCompletedInitially || !allowMotion -> 1f
-            else -> 0f
+            !allowMotion || wasCompletedInitially -> 1f
+            stabilizedState is ActivityState.Waiting -> 0f
+            else -> 1f
         }
         Animatable(initial)
     }
 
-    LaunchedEffect(visible, allowMotion) {
+    LaunchedEffect(presence, visible, allowMotion) {
         if (!allowMotion) {
             presence.snapTo(if (visible) 1f else 0f)
         } else if (visible) {
-            presence.animateTo(1f, DYNAMIC_ISLAND_ENTER_SPEC)
+            if (presence.value < 1f) {
+                presence.animateTo(1f, DYNAMIC_ISLAND_ENTER_SPEC)
+            }
         } else {
             presence.animateTo(0f, DYNAMIC_ISLAND_EXIT_SPEC)
         }
     }
 
-    val renderState = if (visible) state else lastVisibleState
+    val renderState = if (visible) stabilizedState else lastVisibleState
     if (renderState == null || (!visible && presence.value <= 0.001f)) {
         return
     }
@@ -807,10 +928,10 @@ private fun AnimatedSinglePill(
     val isMultiPill = multiPillCount > 1
     // History opens already settled. A live turn starts tucked so the siblings can
     // fly out once, the same way a minimize ends.
-    val siblingReveal = remember(key) { Animatable(if (wasCompletedInitially || !allowMotion) 1f else 0f) }
+    val siblingReveal = remember { Animatable(if (wasCompletedInitially || !allowMotion) 1f else 0f) }
     // Minimize of a multi-step card keeps the timeline in one piece while it shrinks
     // to the leftmost pill. Expand from rest leaves this false so the ripple stays.
-    var tuckMinimize by remember(key) { mutableStateOf(false) }
+    var tuckMinimize by remember { mutableStateOf(false) }
     LaunchedEffect(surfaceExpanded, allowMotion, isMultiPill, wasCompletedInitially) {
         val open = surfaceExpanded
         if (!allowMotion) {
@@ -865,6 +986,7 @@ private fun AnimatedSinglePill(
             shrink.join()
         }
         if (progress.value <= 0.02f) {
+            progress.snapTo(0f)
             tuckMinimize = false
             retainedExpanded = null
         }
@@ -1378,9 +1500,7 @@ private fun DynamicIslandSinglePillContent(
             contentAlignment = Alignment.CenterStart,
             label = "pill_label_slot",
             contentKey = { it?.text.orEmpty() },
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .clipToBounds(),
+            modifier = Modifier.weight(1f, fill = false),
         ) { targetLabel ->
             if (targetLabel == null) {
                 Spacer(Modifier.size(0.dp))
