@@ -1645,6 +1645,12 @@ function analyzeStreamingWebHtml(rawHtml: string) {
     working = working.replace(/<script\b[^>]*>[\s\S]*$/i, "");
   }
 
+  const bodyAttrs = working.match(/<body\b([^>]*)>/i)?.[1] ?? "";
+  const bodyClassMatch = bodyAttrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const bodyClass = (bodyClassMatch?.[1] || bodyClassMatch?.[2] || "").trim();
+  const bodyStyleMatch = bodyAttrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const bodyStyle = (bodyStyleMatch?.[1] || bodyStyleMatch?.[2] || "").trim();
+
   working = working
     .replace(/<!doctype[^>]*>/gi, "")
     .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, "")
@@ -1673,6 +1679,8 @@ function analyzeStreamingWebHtml(rawHtml: string) {
   return {
     stylesCss: styles.join("\n"),
     bodyHtml,
+    bodyClass,
+    bodyStyle,
     scripts,
     readyToRevealLive: hasVisibleDom && !hasUnclosedStyle,
   };
@@ -1712,8 +1720,20 @@ function buildWebUiStreamingShellHtml(frameId: string): string {
   var lastCss = "";
   var finalized = false;
   function reportHeight() {
-    var h = Math.ceil(Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0));
+    if (!document.body) return;
+    var bodyScroll = document.body.scrollHeight || 0;
+    var bodyRect = document.body.getBoundingClientRect ? document.body.getBoundingClientRect().height : 0;
+    var h = Math.ceil(Math.max(bodyScroll, bodyRect)) + 6;
     if (h > 40 && window.parent) window.parent.postMessage({ type: "lc-height", frameId: frameId, height: h }, "*");
+  }
+  function applyBodyMeta(bodyClass, bodyStyle, streaming) {
+    if (!document.body) return;
+    var cls = (bodyClass || "").trim();
+    if (streaming) cls = cls ? cls + " lc-streaming" : "lc-streaming";
+    document.body.className = cls;
+    var st = (bodyStyle || "").trim();
+    if (st) document.body.setAttribute("style", st);
+    else document.body.removeAttribute("style");
   }
   function syncAttrs(target, source) {
     for (var i = target.attributes.length - 1; i >= 0; i--) {
@@ -1783,7 +1803,7 @@ function buildWebUiStreamingShellHtml(frameId: string): string {
     if (d.type === "lc-patch" && !finalized) {
       applyCss(d.css);
       if (document.body) {
-        document.body.classList.add("lc-streaming");
+        applyBodyMeta(d.bodyClass, d.bodyStyle, true);
         var tpl = document.createElement("template");
         tpl.innerHTML = d.bodyHtml || "";
         morphChildren(document.body, tpl.content, true);
@@ -1793,17 +1813,21 @@ function buildWebUiStreamingShellHtml(frameId: string): string {
       finalized = true;
       applyCss(d.css);
       if (document.body) {
-        document.body.classList.remove("lc-streaming");
+        applyBodyMeta(d.bodyClass, d.bodyStyle, false);
         var tpl2 = document.createElement("template");
         tpl2.innerHTML = d.bodyHtml || "";
         morphChildren(document.body, tpl2.content, false);
+        var animNodes = document.body.querySelectorAll(".lc-enter, .lc-enter-svg");
+        for (var k = 0; k < animNodes.length; k++) {
+          animNodes[k].classList.remove("lc-enter", "lc-enter-svg");
+        }
       }
       var scripts = Array.isArray(d.scripts) ? d.scripts : [];
       for (var i = 0; i < scripts.length; i++) {
         try {
           var s = document.createElement("script");
           s.textContent = scripts[i];
-          document.head.appendChild(s);
+          (document.body || document.head).appendChild(s);
         } catch (e) {}
       }
       try {
@@ -1818,6 +1842,9 @@ function buildWebUiStreamingShellHtml(frameId: string): string {
   window.addEventListener("load", function() {
     if (typeof ResizeObserver !== "undefined" && document.body) {
       new ResizeObserver(reportHeight).observe(document.body);
+    }
+    if (typeof MutationObserver !== "undefined" && document.body) {
+      new MutationObserver(function() { requestAnimationFrame(reportHeight); }).observe(document.body, { childList: true, subtree: true });
     }
     if (window.parent) window.parent.postMessage({ type: "lc-ready", frameId: frameId }, "*");
   });
@@ -1845,34 +1872,35 @@ function LiveWebCanvas({
   const iframeRef = React.useRef<HTMLIFrameElement | null>(null);
   const [shellReady, setShellReady] = React.useState(!startedStreaming);
   const [height, setHeight] = React.useState(startedStreaming && isStreaming ? Math.min(180, requestedHeight) : requestedHeight);
-  const finalizedRef = React.useRef(false);
+  const [reloadFallback, setReloadFallback] = React.useState(false);
+  const lastFinalizedHtmlRef = React.useRef<string | null>(null);
   const lastPushRef = React.useRef(0);
 
   const shellSrcDoc = React.useMemo(
-    () => (startedStreaming ? buildWebUiStreamingShellHtml(frameId) : html),
-    [startedStreaming, frameId, startedStreaming ? "" : html],
+    () => (startedStreaming && !reloadFallback ? buildWebUiStreamingShellHtml(frameId) : html),
+    [startedStreaming, reloadFallback, frameId, startedStreaming && !reloadFallback ? "" : html],
   );
   const snapshot = React.useMemo(
-    () => (startedStreaming ? analyzeStreamingWebHtml(html) : null),
-    [startedStreaming, html],
+    () => (startedStreaming && !reloadFallback ? analyzeStreamingWebHtml(html) : null),
+    [startedStreaming, reloadFallback, html],
   );
 
   React.useEffect(() => {
-    if (!startedStreaming) return;
+    if (!startedStreaming || reloadFallback) return;
     const onMsg = (ev: MessageEvent) => {
       const d = ev.data;
       if (!d || d.frameId !== frameId) return;
       if (d.type === "lc-ready") setShellReady(true);
       if (d.type === "lc-height" && typeof d.height === "number") {
-        setHeight(Math.max(100, Math.min(640, d.height)));
+        setHeight(Math.max(100, Math.min(760, d.height)));
       }
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
-  }, [startedStreaming, frameId]);
+  }, [startedStreaming, reloadFallback, frameId]);
 
   React.useEffect(() => {
-    if (!startedStreaming || !shellReady || !snapshot) return;
+    if (!startedStreaming || reloadFallback || !shellReady || !snapshot) return;
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
 
@@ -1882,29 +1910,44 @@ function LiveWebCanvas({
       const wait = 90 - (now - lastPushRef.current);
       const send = () => {
         lastPushRef.current = Date.now();
-        win.postMessage({ type: "lc-patch", frameId, css: snapshot.stylesCss, bodyHtml: snapshot.bodyHtml }, "*");
+        win.postMessage(
+          {
+            type: "lc-patch",
+            frameId,
+            css: snapshot.stylesCss,
+            bodyHtml: snapshot.bodyHtml,
+            bodyClass: snapshot.bodyClass,
+            bodyStyle: snapshot.bodyStyle,
+          },
+          "*",
+        );
       };
       if (wait > 0) {
         const t = window.setTimeout(send, wait);
         return () => window.clearTimeout(t);
       }
       send();
-    } else if (!finalizedRef.current) {
-      finalizedRef.current = true;
+    } else if (lastFinalizedHtmlRef.current == null) {
+      lastFinalizedHtmlRef.current = html;
       win.postMessage(
         {
           type: "lc-finalize",
           frameId,
           css: snapshot.stylesCss,
           bodyHtml: snapshot.bodyHtml,
+          bodyClass: snapshot.bodyClass,
+          bodyStyle: snapshot.bodyStyle,
           scripts: snapshot.scripts,
         },
         "*",
       );
+    } else if (lastFinalizedHtmlRef.current !== html) {
+      lastFinalizedHtmlRef.current = html;
+      setReloadFallback(true);
     }
-  }, [startedStreaming, shellReady, isStreaming, snapshot, frameId]);
+  }, [startedStreaming, reloadFallback, shellReady, isStreaming, html, snapshot, frameId]);
 
-  const showShimmer = startedStreaming && isStreaming && (!shellReady || !snapshot?.readyToRevealLive);
+  const showShimmer = startedStreaming && !reloadFallback && isStreaming && (!shellReady || !snapshot?.readyToRevealLive);
 
   return (
     <div

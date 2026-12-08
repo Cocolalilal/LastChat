@@ -516,12 +516,14 @@ class A2uiEngineTest {
         assertFalse(emptyCanvas.hasVisibleDom)
         assertFalse(emptyCanvas.readyToRevealLive)
 
-        // 5. Completed HTML extracts styles, body, and scripts cleanly in order
+        // 5. Completed HTML extracts styles, body, body class/style, and scripts cleanly in order
         val complete = me.rerere.rikkahub.ui.components.a2ui.analyzeStreamingHtml(
-            "<style>body{margin:0}</style><div>Ready</div><script>init();</script>"
+            "<style>body{margin:0}</style><body class=\"game-root\" style=\"display:flex\"><div>Ready</div><script>init();</script></body>"
         )
         assertEquals("body{margin:0}", complete.stylesCss)
         assertEquals("<div>Ready</div>", complete.bodyHtml)
+        assertEquals("game-root", complete.bodyClass)
+        assertEquals("display:flex", complete.bodyStyle)
         assertEquals(listOf("init();"), complete.scripts)
         assertTrue(complete.readyToRevealLive)
     }

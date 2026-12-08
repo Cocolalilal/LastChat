@@ -14,7 +14,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
@@ -56,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,6 +94,8 @@ import me.rerere.rikkahub.ui.theme.AppShapes
 internal data class StreamingHtmlSnapshot(
     val stylesCss: String,
     val bodyHtml: String,
+    val bodyClass: String = "",
+    val bodyStyle: String = "",
     val scripts: List<String>,
     val hasUnclosedStyle: Boolean,
     val hasUnclosedScript: Boolean,
@@ -107,6 +109,9 @@ private val styleBlockRegex = Regex("<style\\b[^>]*>([\\s\\S]*?)</style>", Regex
 private val openStyleTailRegex = Regex("<style\\b[^>]*>[\\s\\S]*$", RegexOption.IGNORE_CASE)
 private val scriptBlockRegex = Regex("<script\\b[^>]*>([\\s\\S]*?)</script>", RegexOption.IGNORE_CASE)
 private val openScriptTailRegex = Regex("<script\\b[^>]*>[\\s\\S]*$", RegexOption.IGNORE_CASE)
+private val bodyOpenTagRegex = Regex("<body\\b([^>]*)>", RegexOption.IGNORE_CASE)
+private val classAttrRegex = Regex("\\bclass\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')", RegexOption.IGNORE_CASE)
+private val styleAttrRegex = Regex("\\bstyle\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')", RegexOption.IGNORE_CASE)
 private val htmlCommentRegex = Regex("<!--[\\s\\S]*?-->")
 private val visibleMarkupTagRegex = Regex(
     "<(?:svg|path|rect|circle|ellipse|polygon|polyline|line|button|input|select|textarea|table|img|h[1-6]|li|label|meter|progress)\\b",
@@ -115,8 +120,8 @@ private val visibleMarkupTagRegex = Regex(
 
 /**
  * Splits partial or complete HTML into closed `<style>` CSS, safe script-free `bodyHtml`
- * (with incomplete trailing tags/comments stripped), and closed `<script>` bodies (executed only
- * once finalized). Prevents FOUC, leaked raw CSS/JS text, and broken partial tags while streaming.
+ * (preserving `<body>` class/style and stripping incomplete trailing tags/comments), and
+ * closed `<script>` bodies (executed only once finalized).
  */
 internal fun analyzeStreamingHtml(rawHtml: String): StreamingHtmlSnapshot {
     if (rawHtml.isBlank()) {
@@ -157,6 +162,15 @@ internal fun analyzeStreamingHtml(rawHtml: String): StreamingHtmlSnapshot {
         working = openScriptTailRegex.replace(working, "")
     }
 
+    // Extract optional class/style from <body> before stripping wrapper tags
+    val bodyTagAttrs = bodyOpenTagRegex.find(working)?.groupValues?.getOrNull(1).orEmpty()
+    val bodyClass = classAttrRegex.find(bodyTagAttrs)?.let { m ->
+        m.groupValues[1].ifEmpty { m.groupValues[2] }
+    }.orEmpty().trim()
+    val bodyStyle = styleAttrRegex.find(bodyTagAttrs)?.let { m ->
+        m.groupValues[1].ifEmpty { m.groupValues[2] }
+    }.orEmpty().trim()
+
     // 3. Strip outer document wrapper tags (keep inner body content cleanly)
     working = working
         .replace(Regex("<!doctype[^>]*>", RegexOption.IGNORE_CASE), "")
@@ -190,6 +204,8 @@ internal fun analyzeStreamingHtml(rawHtml: String): StreamingHtmlSnapshot {
     return StreamingHtmlSnapshot(
         stylesCss = styles.joinToString("\n"),
         bodyHtml = bodyHtml,
+        bodyClass = bodyClass,
+        bodyStyle = bodyStyle,
         scripts = scripts,
         hasUnclosedStyle = hasUnclosedStyle,
         hasUnclosedScript = hasUnclosedScript,
@@ -247,8 +263,8 @@ internal fun A2uiSandboxedWebCanvas(
     }
 
     val initialDefaultHeight = when {
-        startedStreaming && isStreaming -> (requestedHeightDp ?: 156).coerceIn(112, 620)
-        else -> (requestedHeightDp ?: 300).coerceIn(120, 620)
+        startedStreaming && isStreaming -> (requestedHeightDp ?: 156).coerceIn(112, 760)
+        else -> (requestedHeightDp ?: 300).coerceIn(120, 760)
     }
     var measuredHeightDp by remember(surfaceId, requestedHeightDp) {
         mutableStateOf(initialDefaultHeight.dp)
@@ -310,98 +326,139 @@ internal fun A2uiSandboxedWebCanvas(
         ).value
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(animatedHeightDp)
-            .clip(RoundedCornerShape(cardRadius)),
+    val showInlineTopTitle = remember(title, rawHtml) {
+        val t = title?.trim().orEmpty()
+        if (t.isBlank()) {
+            false
+        } else {
+            val escaped = Regex.escape(t)
+            !Regex(">\\s*$escaped\\s*<", RegexOption.IGNORE_CASE).containsMatchIn(rawHtml)
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        SandboxedWebViewHost(
-            surfaceId = surfaceId,
-            html = fullHtml,
-            liveStreamingMode = startedStreaming,
-            isStreaming = isStreaming,
-            streamSnapshot = streamSnapshot,
-            onShellReady = { shellReady = true },
-            mcpServerId = mcpServerId,
-            onMeasuredHeightDp = { h ->
-                val minH = if (isStreaming) 88 else 120
-                val clamped = h.coerceIn(minH, 640).dp
-                if (clamped != measuredHeightDp) {
-                    measuredHeightDp = clamped
-                }
-            },
-            onAction = onAction,
-            onStateChange = onStateChange,
-            onRequestAiTurn = onRequestAiTurn,
-            onMcpToolCall = onMcpToolCall,
-            onCopy = onCopy,
-            onToast = onToast,
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        // Calm breathing canvas silhouette while initial <style> or pure-JS <canvas> streams
-        AnimatedVisibility(
-            visible = showShimmerOverlay,
-            enter = fadeIn(tween(140)),
-            exit = fadeOut(tween(260)),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            A2uiWebStreamingOverlay(
-                title = title,
-                pulseAlpha = streamDotAlpha,
-                hasCustomBackground = env.hasCustomBackground,
-            )
-        }
-
-        // Subtle breathing indicator tucked in top-right while visibly streaming live DOM
-        AnimatedVisibility(
-            visible = isStreaming && !showShimmerOverlay,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(180)),
+        // Non-overlapping top utility strip: never collides with top-right HUD / scores / controls
+        Row(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(12.dp),
+                .fillMaxWidth()
+                .height(30.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .alpha(streamDotAlpha)
-                    .clip(CircleShape)
-                    .background(scheme.primary),
-            )
-        }
+            if (showInlineTopTitle && !title.isNullOrBlank()) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Box(modifier = Modifier.weight(1f))
+            }
 
-        // Discreet floating translucent expand pill in top-right (appears softly once finished!)
-        AnimatedVisibility(
-            visible = !isStreaming,
-            enter = fadeIn(tween(220)) + scaleIn(initialScale = 0.85f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)),
-            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(8.dp),
-        ) {
             Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .lastChatBouncyPressScale(expandInteraction, pressedScale = 0.85f)
-                    .clip(CircleShape)
-                    .background(scheme.surfaceContainerHigh.copy(alpha = 0.72f))
-                    .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.4f), CircleShape)
-                    .clickable(
-                        interactionSource = expandInteraction,
-                        indication = null,
-                    ) {
-                        haptics.perform(HapticPattern.Pop)
-                        fullscreenOpen = true
-                    },
+                modifier = Modifier.size(30.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.OpenInFull,
-                    contentDescription = "Expand",
-                    tint = scheme.onSurface.copy(alpha = 0.85f),
-                    modifier = Modifier.size(14.dp),
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isStreaming && !showShimmerOverlay,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(180)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .alpha(streamDotAlpha)
+                            .clip(CircleShape)
+                            .background(scheme.primary),
+                    )
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isStreaming,
+                    enter = fadeIn(tween(220)) + scaleIn(
+                        initialScale = 0.85f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+                    ),
+                    exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .lastChatBouncyPressScale(expandInteraction, pressedScale = 0.85f)
+                            .clip(CircleShape)
+                            .background(scheme.surfaceContainerHigh.copy(alpha = 0.76f))
+                            .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.4f), CircleShape)
+                            .clickable(
+                                interactionSource = expandInteraction,
+                                indication = null,
+                            ) {
+                                haptics.perform(HapticPattern.Pop)
+                                fullscreenOpen = true
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInFull,
+                            contentDescription = "Expand",
+                            tint = scheme.onSurface.copy(alpha = 0.85f),
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(animatedHeightDp)
+                .clip(RoundedCornerShape(cardRadius)),
+        ) {
+            key(surfaceId) {
+                SandboxedWebViewHost(
+                    surfaceId = surfaceId,
+                    html = fullHtml,
+                    rawHtml = rawHtml,
+                    fallbackFullHtml = fullscreenHtml,
+                    liveStreamingMode = startedStreaming,
+                    isStreaming = isStreaming,
+                    streamSnapshot = streamSnapshot,
+                    onShellReady = { shellReady = true },
+                    mcpServerId = mcpServerId,
+                    onMeasuredHeightDp = { h ->
+                        val minH = if (isStreaming) 88 else 120
+                        val clamped = h.coerceIn(minH, 760).dp
+                        if (clamped != measuredHeightDp) {
+                            measuredHeightDp = clamped
+                        }
+                    },
+                    onAction = onAction,
+                    onStateChange = onStateChange,
+                    onRequestAiTurn = onRequestAiTurn,
+                    onMcpToolCall = onMcpToolCall,
+                    onCopy = onCopy,
+                    onToast = onToast,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Calm breathing canvas silhouette while initial <style> or pure-JS <canvas> streams
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showShimmerOverlay,
+                enter = fadeIn(tween(140)),
+                exit = fadeOut(tween(260)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                A2uiWebStreamingOverlay(
+                    title = title,
+                    pulseAlpha = streamDotAlpha,
+                    hasCustomBackground = env.hasCustomBackground,
                 )
             }
         }
@@ -451,6 +508,8 @@ internal fun A2uiSandboxedWebCanvas(
                 SandboxedWebViewHost(
                     surfaceId = surfaceId,
                     html = fullscreenHtml,
+                    rawHtml = rawHtml,
+                    fallbackFullHtml = fullscreenHtml,
                     liveStreamingMode = false,
                     isStreaming = false,
                     streamSnapshot = null,
@@ -553,6 +612,8 @@ private fun A2uiWebStreamingOverlay(
 private fun SandboxedWebViewHost(
     surfaceId: String,
     html: String,
+    rawHtml: String,
+    fallbackFullHtml: String,
     liveStreamingMode: Boolean,
     isStreaming: Boolean,
     streamSnapshot: StreamingHtmlSnapshot?,
@@ -584,13 +645,17 @@ private fun SandboxedWebViewHost(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedHtml by remember { mutableStateOf<String?>(null) }
     var pageLoaded by remember { mutableStateOf(false) }
-    var finalizedSent by remember { mutableStateOf(false) }
+    var lastFinalizedRawHtml by remember { mutableStateOf<String?>(null) }
     var lastPushTimeMs by remember { mutableLongStateOf(0L) }
     var lastDispatchedKey by remember { mutableStateOf<String?>(null) }
 
     val bridge = remember(haptics, scope, surfaceId) {
         LastChatWebCanvasBridge(
             mainHandler = mainHandler,
+            onShellReady = {
+                pageLoaded = true
+                currentOnShellReady()
+            },
             onHeight = { h -> currentOnHeight(h) },
             onHaptic = { pattern ->
                 val resolved = when (pattern.trim().lowercase()) {
@@ -665,13 +730,13 @@ private fun SandboxedWebViewHost(
     }
 
     // Throttled live DOM morphing + seamless in-place script finalization
-    LaunchedEffect(liveStreamingMode, pageLoaded, isStreaming, streamSnapshot) {
+    LaunchedEffect(liveStreamingMode, pageLoaded, isStreaming, rawHtml, fallbackFullHtml, streamSnapshot) {
         if (!liveStreamingMode || !pageLoaded || streamSnapshot == null) return@LaunchedEffect
         val view = webViewRef ?: return@LaunchedEffect
 
         if (isStreaming) {
             if (!streamSnapshot.readyToRevealLive) return@LaunchedEffect
-            val patchKey = "${streamSnapshot.stylesCss.length}:${streamSnapshot.bodyHtml}"
+            val patchKey = "${streamSnapshot.stylesCss.length}:${streamSnapshot.bodyClass}:${streamSnapshot.bodyStyle}:${streamSnapshot.bodyHtml}"
             if (patchKey == lastDispatchedKey) return@LaunchedEffect
 
             val now = System.currentTimeMillis()
@@ -681,20 +746,30 @@ private fun SandboxedWebViewHost(
             val payloadJson = buildJsonObject {
                 put("css", JsonPrimitive(streamSnapshot.stylesCss))
                 put("bodyHtml", JsonPrimitive(streamSnapshot.bodyHtml))
+                put("bodyClass", JsonPrimitive(streamSnapshot.bodyClass))
+                put("bodyStyle", JsonPrimitive(streamSnapshot.bodyStyle))
             }.toString()
             val b64 = Base64.encodeToString(payloadJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
             view.evaluateJavascript("window.__lcApplyStreamPatch && window.__lcApplyStreamPatch('$b64');", null)
             lastPushTimeMs = System.currentTimeMillis()
             lastDispatchedKey = patchKey
-        } else if (!finalizedSent) {
-            finalizedSent = true
+        } else if (lastFinalizedRawHtml == null) {
+            lastFinalizedRawHtml = fallbackFullHtml
             val payloadJson = buildJsonObject {
                 put("css", JsonPrimitive(streamSnapshot.stylesCss))
                 put("bodyHtml", JsonPrimitive(streamSnapshot.bodyHtml))
+                put("bodyClass", JsonPrimitive(streamSnapshot.bodyClass))
+                put("bodyStyle", JsonPrimitive(streamSnapshot.bodyStyle))
                 put("scripts", JsonArray(streamSnapshot.scripts.map { JsonPrimitive(it) }))
             }.toString()
             val b64 = Base64.encodeToString(payloadJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
             view.evaluateJavascript("window.__lcFinalizeStream && window.__lcFinalizeStream('$b64');", null)
+        } else if (lastFinalizedRawHtml != fallbackFullHtml) {
+            // If final HTML or theme CSS vars changed after initial finalize (e.g. late flush or dark/light switch),
+            // cleanly reload the full document so all scripts & styles match the latest state.
+            lastFinalizedRawHtml = fallbackFullHtml
+            view.loadDataWithBaseURL("https://lastchat.local/", fallbackFullHtml, "text/html", "UTF-8", null)
+            lastLoadedHtml = fallbackFullHtml
         }
     }
 
@@ -838,6 +913,7 @@ private fun postJsonRpcToWebView(webViewProvider: () -> WebView?, payload: Strin
 
 private class LastChatWebCanvasBridge(
     private val mainHandler: Handler,
+    private val onShellReady: () -> Unit,
     private val onHeight: (Int) -> Unit,
     private val onHaptic: (String) -> Unit,
     private val onAction: (String, String) -> Unit,
@@ -848,6 +924,11 @@ private class LastChatWebCanvasBridge(
     private val onAskAi: (String, String, String) -> Unit,
     private val onMcpRpc: (String, String, String) -> Unit,
 ) {
+    @JavascriptInterface
+    fun shellReady() {
+        mainHandler.post { onShellReady() }
+    }
+
     @JavascriptInterface
     fun updateHeight(heightCssPx: Int) {
         mainHandler.post { onHeight(heightCssPx) }
@@ -1007,16 +1088,22 @@ private fun buildLastChatBaseHead(
               };
             }
             window.__lcReportHeight = function() {
-              if (!nativeBridge) return;
-              var bodyH = document.body ? document.body.scrollHeight : 0;
-              var docH = document.documentElement ? document.documentElement.scrollHeight : 0;
-              var h = Math.ceil(Math.max(bodyH, docH));
+              if (!nativeBridge || !document.body) return;
+              var bodyScroll = document.body.scrollHeight || 0;
+              var bodyRect = document.body.getBoundingClientRect ? document.body.getBoundingClientRect().height : 0;
+              var h = Math.ceil(Math.max(bodyScroll, bodyRect)) + 6;
               if (h > 40) nativeBridge.updateHeight(h);
             };
             window.addEventListener('load', function() {
+              if (nativeBridge && nativeBridge.shellReady) nativeBridge.shellReady();
               window.__lcReportHeight();
               if (typeof ResizeObserver !== 'undefined' && document.body) {
                 new ResizeObserver(window.__lcReportHeight).observe(document.body);
+              }
+              if (typeof MutationObserver !== 'undefined' && document.body) {
+                new MutationObserver(function() {
+                  requestAnimationFrame(window.__lcReportHeight);
+                }).observe(document.body, { childList: true, subtree: true });
               }
               setTimeout(window.__lcReportHeight, 120);
               setTimeout(window.__lcReportHeight, 450);
@@ -1186,13 +1273,28 @@ internal fun buildLiveStreamingShellHtml(
               }
             }
 
+            function applyBodyMeta(bodyClass, bodyStyle, streaming) {
+              if (!document.body) return;
+              var cls = (bodyClass || '').trim();
+              if (streaming) {
+                cls = cls ? (cls + ' lc-streaming') : 'lc-streaming';
+              }
+              document.body.className = cls;
+              var st = (bodyStyle || '').trim();
+              if (st) {
+                document.body.setAttribute('style', st);
+              } else {
+                document.body.removeAttribute('style');
+              }
+            }
+
             window.__lcApplyStreamPatch = function(b64) {
               if (window.__lcFinalized) return;
               try {
                 var data = decodePayload(b64);
                 applyStyle(data.css);
                 if (document.body) {
-                  document.body.classList.add('lc-streaming');
+                  applyBodyMeta(data.bodyClass, data.bodyStyle, true);
                   var tpl = document.createElement('template');
                   tpl.innerHTML = data.bodyHtml || '';
                   morphChildren(document.body, tpl.content, true);
@@ -1212,17 +1314,21 @@ internal fun buildLiveStreamingShellHtml(
                 var data = decodePayload(b64);
                 applyStyle(data.css);
                 if (document.body) {
-                  document.body.classList.remove('lc-streaming');
+                  applyBodyMeta(data.bodyClass, data.bodyStyle, false);
                   var tpl = document.createElement('template');
                   tpl.innerHTML = data.bodyHtml || '';
                   morphChildren(document.body, tpl.content, false);
+                  var animNodes = document.body.querySelectorAll('.lc-enter, .lc-enter-svg');
+                  for (var k = 0; k < animNodes.length; k++) {
+                    animNodes[k].classList.remove('lc-enter', 'lc-enter-svg');
+                  }
                 }
                 var scripts = Array.isArray(data.scripts) ? data.scripts : [];
                 for (var i = 0; i < scripts.length; i++) {
                   try {
                     var s = document.createElement('script');
                     s.textContent = scripts[i];
-                    document.head.appendChild(s);
+                    (document.body || document.head).appendChild(s);
                   } catch (se) {
                     console.error('lcScript error', se);
                   }

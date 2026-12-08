@@ -43,7 +43,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -205,17 +204,18 @@ fun A2uiSurfaceCard(
     val scope = rememberCoroutineScope()
     val mcpManager = koinInject<McpManager>()
 
-    var surface by remember(initialSurface.surfaceId) { mutableStateOf(initialSurface) }
+    // Derive active surface synchronously so streaming -> finalized transitions never lag by a frame
+    var localPatchedSurface by remember(initialSurface) { mutableStateOf<A2uiSurfaceState?>(null) }
+    val surface = localPatchedSurface ?: initialSurface
     var dataModel by remember(initialSurface.surfaceId) { mutableStateOf(initialSurface.dataModel) }
+    var lastInitialDataModel by remember(initialSurface.surfaceId) { mutableStateOf(initialSurface.dataModel) }
+    if (initialSurface.dataModel != lastInitialDataModel) {
+        lastInitialDataModel = initialSurface.dataModel
+        dataModel = initialSurface.dataModel
+    }
     var busyActionKey by remember { mutableStateOf<String?>(null) }
     var activeModal by remember { mutableStateOf<A2uiModalRequest?>(null) }
     var fullscreenOpen by remember { mutableStateOf(false) }
-
-    // Stream token updates & parent surface edits live into the mounted card without remounting
-    LaunchedEffect(initialSurface) {
-        surface = initialSurface
-        dataModel = initialSurface.dataModel
-    }
 
     fun copyText(text: String) {
         if (text.isBlank()) return
@@ -352,7 +352,7 @@ fun A2uiSurfaceCard(
                                     ?: responseEl
                                 nextData = A2uiDataModel.setAtPointer(nextData, targetPath, valueToWrite, bindScope)
                             }
-                            surface = nextSurface
+                            localPatchedSurface = nextSurface
                             dataModel = nextData
                             haptics.perform(HapticPattern.Success)
                         }.onFailure { err ->
@@ -392,7 +392,7 @@ fun A2uiSurfaceCard(
                         busyActionKey = null
                         callResult.onSuccess { responseEl ->
                             val patched = A2uiPayloadParser.applyPatch(surface.copy(dataModel = dataModel), responseEl)
-                            surface = patched
+                            localPatchedSurface = patched
                             dataModel = patched.dataModel
                             haptics.perform(HapticPattern.Success)
                         }.onFailure { err ->
