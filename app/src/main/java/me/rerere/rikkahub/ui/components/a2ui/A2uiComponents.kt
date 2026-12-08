@@ -4217,6 +4217,7 @@ private fun A2uiWebCanvasNode(
         mcpServerId = serverId,
         initialData = node.props["initialToolResult"] ?: ctx.dataModel,
         requestedHeightDp = height,
+        isStreaming = ctx.isStreaming,
         onAction = ctx.onWebAction,
         onStateChange = ctx.onUpdateData,
         onRequestAiTurn = ctx.onRequestAiTurn,

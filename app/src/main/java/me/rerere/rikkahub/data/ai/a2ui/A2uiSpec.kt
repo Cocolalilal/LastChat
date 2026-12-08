@@ -213,7 +213,6 @@ object A2uiPayloadParser {
         "image",
         "imageurl",
         "image_url",
-        "html",
         "type",
         "component",
         "charttype",
@@ -438,10 +437,6 @@ object A2uiPayloadParser {
         val rootId = surface.effectiveRootId()
         if (rootId.isBlank() || rootId !in surface.components) return null
 
-        // Never mount half-streamed WebCanvas/McpApp HTML in a WebView while streaming
-        val containsWeb = surface.components.values.any { it.type == "WebCanvas" || it.type == "McpApp" }
-        if (containsWeb) return null
-
         val filteredComponents = linkedMapOf<String, A2uiComponentNode>()
         fun keepNode(nodeId: String, visited: Set<String>): Boolean {
             if (nodeId in visited) return false
@@ -505,6 +500,7 @@ object A2uiPayloadParser {
                 val bound = bind?.let { A2uiDataModel.getAtPointer(dataModel, it) as? JsonArray }
                 (items != null && items.isNotEmpty()) || (bound != null && bound.isNotEmpty())
             }
+            "WebCanvas", "McpApp" -> A2uiDataModel.resolveString(p["html"], dataModel).isNotBlank()
             "Divider" -> true
             else -> p.isNotEmpty()
         }

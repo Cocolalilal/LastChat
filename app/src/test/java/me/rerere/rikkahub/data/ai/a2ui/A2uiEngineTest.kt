@@ -471,9 +471,59 @@ class A2uiEngineTest {
         assertNotNull(s4)
         assertEquals(1, s4!!.components[s4.effectiveRootId()]!!.children.size)
 
-        // 5. Partial WebCanvas HTML is held back until complete (never mounts half-HTML)
-        val midWeb = """{"root":{"type":"WebCanvas","title":"Chess","html":"<svg><rect"""
-        assertNull(A2uiPayloadParser.parseStreamingText(midWeb))
+        // 5. Partial WebCanvas HTML streams live into the persistent DOM-morphing shell
+        val midWeb = """{"root":{"type":"WebCanvas","title":"Chess","html":"<style>.b{color:red}</style><svg><rect width=\"10\" height=\"10\"/>"""
+        val s5 = A2uiPayloadParser.parseStreamingText(midWeb)
+        assertNotNull(s5)
+        val root5 = s5!!.components[s5.effectiveRootId()]!!
+        assertEquals("WebCanvas", root5.type)
+        assertTrue((root5.props["html"] as JsonPrimitive).content.contains("<rect"))
+    }
+
+    @Test
+    fun analyzeStreamingHtmlHandlesStylesScriptsAndPartialTags() {
+        // 1. Unclosed <style> holds back live reveal (zero FOUC) and never leaks CSS into bodyHtml
+        val midStyle = me.rerere.rikkahub.ui.components.a2ui.analyzeStreamingHtml(
+            "<style>.board { display: grid; grid-template"
+        )
+        assertTrue(midStyle.hasUnclosedStyle)
+        assertFalse(midStyle.readyToRevealLive)
+        assertEquals("", midStyle.bodyHtml)
+
+        // 2. Closed <style> + visible markup strips incomplete trailing tag and reveals live
+        val midDom = me.rerere.rikkahub.ui.components.a2ui.analyzeStreamingHtml(
+            "<style>.card{padding:8px}</style><div class=\"card\"><h3>Chess</h3><button class=\"bt"
+        )
+        assertFalse(midDom.hasUnclosedStyle)
+        assertTrue(midDom.hasVisibleDom)
+        assertTrue(midDom.readyToRevealLive)
+        assertEquals(".card{padding:8px}", midDom.stylesCss)
+        assertTrue(midDom.bodyHtml.contains("<h3>Chess</h3>"))
+        assertFalse(midDom.bodyHtml.contains("<button class=\"bt"))
+
+        // 3. Unclosed <script> is stripped from bodyHtml and never leaks raw JS
+        val midScript = me.rerere.rikkahub.ui.components.a2ui.analyzeStreamingHtml(
+            "<style>.c{}</style><div>Score: 10</div><script>const x = 1; draw("
+        )
+        assertTrue(midScript.hasUnclosedScript)
+        assertTrue(midScript.readyToRevealLive)
+        assertFalse(midScript.bodyHtml.contains("const x"))
+
+        // 4. Pure empty <canvas> with no visible DOM yet stays in calm shimmer until finalized
+        val emptyCanvas = me.rerere.rikkahub.ui.components.a2ui.analyzeStreamingHtml(
+            "<style>canvas{width:100%}</style><canvas id=\"sim\"></canvas><script>requestAnimationFrame("
+        )
+        assertFalse(emptyCanvas.hasVisibleDom)
+        assertFalse(emptyCanvas.readyToRevealLive)
+
+        // 5. Completed HTML extracts styles, body, and scripts cleanly in order
+        val complete = me.rerere.rikkahub.ui.components.a2ui.analyzeStreamingHtml(
+            "<style>body{margin:0}</style><div>Ready</div><script>init();</script>"
+        )
+        assertEquals("body{margin:0}", complete.stylesCss)
+        assertEquals("<div>Ready</div>", complete.bodyHtml)
+        assertEquals(listOf("init();"), complete.scripts)
+        assertTrue(complete.readyToRevealLive)
     }
 }
 

@@ -154,7 +154,7 @@ function normalizeComponentType(raw: string): string {
 }
 
 const DROP_IF_UNCLOSED_KEYS = new Set([
-  "url", "src", "image", "imageurl", "image_url", "html", "type", "component",
+  "url", "src", "image", "imageurl", "image_url", "type", "component",
   "charttype", "chart_type", "layout", "chrome", "tone", "badgetone", "badge_tone",
   "deltatone", "bind", "path",
 ]);
@@ -305,7 +305,10 @@ export function parseStreamingInlineA2uiPayload(raw: string): A2uiSurfaceState |
   })();
   if (!candidate) return null;
   const nodes = Object.values(candidate.components);
-  if (nodes.some((n) => n.type === "WebCanvas" || n.type === "McpApp")) return null;
+  if (nodes.length === 0) return null;
+  if (nodes.every((n) => (n.type === "WebCanvas" || n.type === "McpApp") && !String(n.props?.html ?? "").trim())) {
+    return null;
+  }
   return candidate;
 }
 
@@ -779,6 +782,7 @@ export function A2uiSurfaceCard({
         dataModel={dataModel}
         onUpdateData={updateData}
         onAction={handleAction}
+        isStreaming={isStreaming}
         depth={0}
         visited={new Set()}
       />
@@ -959,6 +963,7 @@ function A2uiNode({
   dataModel,
   onUpdateData,
   onAction,
+  isStreaming = false,
   basePath,
   itemIndex,
   depth,
@@ -969,6 +974,7 @@ function A2uiNode({
   dataModel: Record<string, unknown>;
   onUpdateData: (path: string, value: unknown) => void;
   onAction: (action: unknown, basePath?: string, itemIndex?: number) => void;
+  isStreaming?: boolean;
   basePath?: string;
   itemIndex?: number;
   depth: number;
@@ -989,6 +995,7 @@ function A2uiNode({
       dataModel={dataModel}
       onUpdateData={onUpdateData}
       onAction={onAction}
+      isStreaming={isStreaming}
       basePath={nextBase ?? basePath}
       itemIndex={nextIdx ?? itemIndex}
       depth={depth + 1}
@@ -1588,19 +1595,16 @@ function A2uiNode({
     case "WebCanvas":
     case "McpApp": {
       const html = resolveText(props.html, dataModel, basePath, itemIndex);
-      const title = resolveText(props.title, dataModel, basePath, itemIndex, node.type === "McpApp" ? "MCP App" : "Interactive View");
+      const title = resolveText(props.title, dataModel, basePath, itemIndex, node.type === "McpApp" ? "MCP App" : "");
       const height = Math.min(540, Math.max(140, Number(props.height ?? 300)));
       if (!html) return null;
       return (
-        <div className="overflow-hidden rounded-[20px]">
-          <iframe
-            title={title}
-            srcDoc={html}
-            sandbox="allow-scripts"
-            className="w-full border-0 bg-transparent"
-            style={{ height }}
-          />
-        </div>
+        <LiveWebCanvas
+          html={html}
+          title={title}
+          requestedHeight={height}
+          isStreaming={isStreaming}
+        />
       );
     }
 
@@ -1614,4 +1618,320 @@ function A2uiNode({
       }
       return null;
   }
+}
+
+function analyzeStreamingWebHtml(rawHtml: string) {
+  const styles: string[] = [];
+  const scripts: string[] = [];
+  let working = rawHtml;
+
+  working = working.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_m, css: string) => {
+    const t = css.trim();
+    if (t) styles.push(t);
+    return "";
+  });
+  const hasUnclosedStyle = /<style\b[^>]*>[\s\S]*$/i.test(working);
+  if (hasUnclosedStyle) {
+    working = working.replace(/<style\b[^>]*>[\s\S]*$/i, "");
+  }
+
+  working = working.replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi, (_m, js: string) => {
+    const t = js.trim();
+    if (t) scripts.push(t);
+    return "";
+  });
+  const hasUnclosedScript = /<script\b[^>]*>[\s\S]*$/i.test(working);
+  if (hasUnclosedScript) {
+    working = working.replace(/<script\b[^>]*>[\s\S]*$/i, "");
+  }
+
+  working = working
+    .replace(/<!doctype[^>]*>/gi, "")
+    .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, "")
+    .replace(/<head\b[^>]*>[\s\S]*$/gi, "")
+    .replace(/<\/?(?:html|body)\b[^>]*>/gi, "");
+
+  const lastComment = working.lastIndexOf("<!--");
+  if (lastComment >= 0 && working.indexOf("-->", lastComment + 4) < 0) {
+    working = working.slice(0, lastComment);
+  }
+  const lastLt = working.lastIndexOf("<");
+  const lastGt = working.lastIndexOf(">");
+  if (lastLt > lastGt) {
+    working = working.slice(0, lastLt);
+  }
+
+  const bodyHtml = working.trim();
+  const withoutComments = bodyHtml.replace(/<!--[\s\S]*?-->/g, "");
+  const plainText = withoutComments.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  const hasVisibleDom =
+    plainText.length >= 2 ||
+    /<(?:svg|path|rect|circle|ellipse|polygon|polyline|line|button|input|select|textarea|table|img|h[1-6]|li|label|meter|progress)\b/i.test(
+      withoutComments,
+    );
+
+  return {
+    stylesCss: styles.join("\n"),
+    bodyHtml,
+    scripts,
+    readyToRevealLive: hasVisibleDom && !hasUnclosedStyle,
+  };
+}
+
+function buildWebUiStreamingShellHtml(frameId: string): string {
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style id="lc-stream-core">
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; background: transparent; color: inherit;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+    font-size: 14px; line-height: 1.45; overflow-x: hidden;
+  }
+  body.lc-streaming { pointer-events: none; user-select: none; }
+  @keyframes lcReveal { from { opacity: 0; transform: translateY(6px) scale(0.975); } to { opacity: 1; transform: none; } }
+  @keyframes lcSvgReveal { from { opacity: 0; } to { opacity: 1; } }
+  .lc-enter { animation: lcReveal 260ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .lc-enter-svg { animation: lcSvgReveal 220ms ease-out both; }
+  @keyframes lcShimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+  body.lc-streaming canvas {
+    background: linear-gradient(110deg, rgba(128,128,128,.08) 28%, rgba(128,128,128,.18) 50%, rgba(128,128,128,.08) 72%);
+    background-size: 220% 100%; animation: lcShimmer 1.6s ease-in-out infinite; border-radius: 12px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .lc-enter, .lc-enter-svg, body.lc-streaming canvas { animation: none !important; }
+  }
+</style>
+<style id="lc-stream-user"></style>
+<script>
+(function() {
+  var frameId = ${JSON.stringify(frameId)};
+  var lastCss = "";
+  var finalized = false;
+  function reportHeight() {
+    var h = Math.ceil(Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0));
+    if (h > 40 && window.parent) window.parent.postMessage({ type: "lc-height", frameId: frameId, height: h }, "*");
+  }
+  function syncAttrs(target, source) {
+    for (var i = target.attributes.length - 1; i >= 0; i--) {
+      var n = target.attributes[i].name;
+      if (n !== "class" && !source.hasAttribute(n)) target.removeAttribute(n);
+    }
+    for (var j = 0; j < source.attributes.length; j++) {
+      var a = source.attributes[j];
+      if (a.name !== "class" && target.getAttribute(a.name) !== a.value) target.setAttribute(a.name, a.value);
+    }
+    var anim = target.classList && target.classList.contains("lc-enter") ? "lc-enter"
+      : (target.classList && target.classList.contains("lc-enter-svg") ? "lc-enter-svg" : "");
+    var nextCls = source.getAttribute("class") || "";
+    var curCls = (target.getAttribute("class") || "").replace(/\\blc-enter(?:-svg)?\\b/g, "").trim();
+    if (curCls !== nextCls.trim()) {
+      target.setAttribute("class", anim ? (nextCls ? nextCls + " " + anim : anim) : nextCls);
+    }
+  }
+  function attachReveal(node) {
+    if (!node || node.nodeType !== 1 || !node.classList) return;
+    var tag = node.nodeName.toLowerCase();
+    if (tag === "br" || tag === "style" || tag === "script" || tag === "defs") return;
+    var cls = (node.namespaceURI === "http://www.w3.org/2000/svg" && tag !== "svg") ? "lc-enter-svg" : "lc-enter";
+    node.classList.add(cls);
+    var done = function() { if (node.classList) node.classList.remove(cls); };
+    node.addEventListener("animationend", done, { once: true });
+    setTimeout(done, 340);
+  }
+  function morphChildren(targetParent, sourceParent, animateNew) {
+    var nextNodes = Array.prototype.slice.call(sourceParent.childNodes);
+    var curIdx = 0;
+    for (var i = 0; i < nextNodes.length; i++) {
+      var nextNode = nextNodes[i];
+      var existing = targetParent.childNodes[curIdx];
+      if (!existing) {
+        var added = targetParent.appendChild(nextNode);
+        if (animateNew) attachReveal(added);
+        curIdx++; continue;
+      }
+      if (existing.nodeType === nextNode.nodeType && existing.nodeName === nextNode.nodeName && existing.namespaceURI === nextNode.namespaceURI) {
+        if (existing.nodeType === 3) {
+          if (existing.nodeValue !== nextNode.nodeValue) existing.nodeValue = nextNode.nodeValue;
+        } else if (existing.nodeType === 1) {
+          syncAttrs(existing, nextNode);
+          morphChildren(existing, nextNode, animateNew);
+        }
+        curIdx++;
+      } else {
+        var ins = targetParent.insertBefore(nextNode, existing);
+        if (animateNew) attachReveal(ins);
+        curIdx++;
+      }
+    }
+    while (targetParent.childNodes.length > curIdx) targetParent.removeChild(targetParent.lastChild);
+  }
+  function applyCss(css) {
+    var next = css || "";
+    if (next !== lastCss) {
+      var el = document.getElementById("lc-stream-user");
+      if (el) el.textContent = next;
+      lastCss = next;
+    }
+  }
+  window.addEventListener("message", function(ev) {
+    var d = ev && ev.data;
+    if (!d || d.frameId !== frameId) return;
+    if (d.type === "lc-patch" && !finalized) {
+      applyCss(d.css);
+      if (document.body) {
+        document.body.classList.add("lc-streaming");
+        var tpl = document.createElement("template");
+        tpl.innerHTML = d.bodyHtml || "";
+        morphChildren(document.body, tpl.content, true);
+      }
+      requestAnimationFrame(reportHeight);
+    } else if (d.type === "lc-finalize" && !finalized) {
+      finalized = true;
+      applyCss(d.css);
+      if (document.body) {
+        document.body.classList.remove("lc-streaming");
+        var tpl2 = document.createElement("template");
+        tpl2.innerHTML = d.bodyHtml || "";
+        morphChildren(document.body, tpl2.content, false);
+      }
+      var scripts = Array.isArray(d.scripts) ? d.scripts : [];
+      for (var i = 0; i < scripts.length; i++) {
+        try {
+          var s = document.createElement("script");
+          s.textContent = scripts[i];
+          document.head.appendChild(s);
+        } catch (e) {}
+      }
+      try {
+        document.dispatchEvent(new Event("DOMContentLoaded"));
+        window.dispatchEvent(new Event("load"));
+      } catch (e) {}
+      reportHeight();
+      setTimeout(reportHeight, 90);
+      setTimeout(reportHeight, 320);
+    }
+  });
+  window.addEventListener("load", function() {
+    if (typeof ResizeObserver !== "undefined" && document.body) {
+      new ResizeObserver(reportHeight).observe(document.body);
+    }
+    if (window.parent) window.parent.postMessage({ type: "lc-ready", frameId: frameId }, "*");
+  });
+})();
+</script>
+</head>
+<body class="lc-streaming"></body>
+</html>`;
+}
+
+function LiveWebCanvas({
+  html,
+  title,
+  requestedHeight,
+  isStreaming,
+}: {
+  html: string;
+  title: string;
+  requestedHeight: number;
+  isStreaming: boolean;
+}) {
+  const startedStreamingRef = React.useRef(isStreaming);
+  const startedStreaming = startedStreamingRef.current;
+  const frameId = React.useId();
+  const iframeRef = React.useRef<HTMLIFrameElement | null>(null);
+  const [shellReady, setShellReady] = React.useState(!startedStreaming);
+  const [height, setHeight] = React.useState(startedStreaming && isStreaming ? Math.min(180, requestedHeight) : requestedHeight);
+  const finalizedRef = React.useRef(false);
+  const lastPushRef = React.useRef(0);
+
+  const shellSrcDoc = React.useMemo(
+    () => (startedStreaming ? buildWebUiStreamingShellHtml(frameId) : html),
+    [startedStreaming, frameId, startedStreaming ? "" : html],
+  );
+  const snapshot = React.useMemo(
+    () => (startedStreaming ? analyzeStreamingWebHtml(html) : null),
+    [startedStreaming, html],
+  );
+
+  React.useEffect(() => {
+    if (!startedStreaming) return;
+    const onMsg = (ev: MessageEvent) => {
+      const d = ev.data;
+      if (!d || d.frameId !== frameId) return;
+      if (d.type === "lc-ready") setShellReady(true);
+      if (d.type === "lc-height" && typeof d.height === "number") {
+        setHeight(Math.max(100, Math.min(640, d.height)));
+      }
+    };
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+  }, [startedStreaming, frameId]);
+
+  React.useEffect(() => {
+    if (!startedStreaming || !shellReady || !snapshot) return;
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+
+    if (isStreaming) {
+      if (!snapshot.readyToRevealLive) return;
+      const now = Date.now();
+      const wait = 90 - (now - lastPushRef.current);
+      const send = () => {
+        lastPushRef.current = Date.now();
+        win.postMessage({ type: "lc-patch", frameId, css: snapshot.stylesCss, bodyHtml: snapshot.bodyHtml }, "*");
+      };
+      if (wait > 0) {
+        const t = window.setTimeout(send, wait);
+        return () => window.clearTimeout(t);
+      }
+      send();
+    } else if (!finalizedRef.current) {
+      finalizedRef.current = true;
+      win.postMessage(
+        {
+          type: "lc-finalize",
+          frameId,
+          css: snapshot.stylesCss,
+          bodyHtml: snapshot.bodyHtml,
+          scripts: snapshot.scripts,
+        },
+        "*",
+      );
+    }
+  }, [startedStreaming, shellReady, isStreaming, snapshot, frameId]);
+
+  const showShimmer = startedStreaming && isStreaming && (!shellReady || !snapshot?.readyToRevealLive);
+
+  return (
+    <div
+      className="relative overflow-hidden rounded-[20px] transition-[height] duration-300 ease-out"
+      style={{ height }}
+    >
+      <iframe
+        ref={iframeRef}
+        title={title || "Interactive View"}
+        srcDoc={shellSrcDoc}
+        sandbox="allow-scripts"
+        className="h-full w-full border-0 bg-transparent"
+      />
+      {showShimmer ? (
+        <div className="absolute inset-0 flex flex-col gap-3 rounded-[20px] border border-border/30 bg-muted/40 p-4 backdrop-blur-sm">
+          {title ? (
+            <div className="flex items-center gap-2 text-xs font-semibold text-foreground/85">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-primary" />
+              <span className="truncate">{title}</span>
+            </div>
+          ) : (
+            <div className="h-2.5 w-2/5 animate-pulse rounded-full bg-muted-foreground/25" />
+          )}
+          <div className="h-16 w-full animate-pulse rounded-[14px] bg-muted-foreground/15" />
+          <div className="h-2 w-3/5 animate-pulse rounded-full bg-muted-foreground/15" />
+        </div>
+      ) : null}
+    </div>
+  );
 }
