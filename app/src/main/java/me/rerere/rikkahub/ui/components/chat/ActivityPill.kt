@@ -1584,19 +1584,27 @@ private fun DynamicIslandSinglePillContent(
                 } else {
                     rememberedShimmer
                 }
-                Text(
-                    text = targetText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .onSizeChanged { textSize ->
-                            measuredTextWidths[targetText] = textSize.width
-                        }
-                        .then(if (activeShimmer) Modifier.shimmer(true) else Modifier),
-                )
+                // Each label layer owns the full pill height and centers its text, so the
+                // glyphs stay optically centered regardless of how AnimatedContent aligns
+                // or resizes its container mid-transition.
+                Box(
+                    modifier = Modifier.height(PILL_HEIGHT),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = targetText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .onSizeChanged { textSize ->
+                                measuredTextWidths[targetText] = textSize.width
+                            }
+                            .then(if (activeShimmer) Modifier.shimmer(true) else Modifier),
+                    )
+                }
             }
         }
 
