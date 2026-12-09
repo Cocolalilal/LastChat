@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import me.rerere.rikkahub.ui.hooks.rememberSwipeNeighborState
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
 
 import androidx.compose.foundation.background
@@ -34,7 +37,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -42,11 +44,11 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -60,8 +62,6 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
@@ -69,12 +69,9 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -92,16 +89,16 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.automirrored.rounded.Input
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.launch
 import me.rerere.ai.core.InputSchema
 import me.rerere.rikkahub.R
@@ -128,7 +125,6 @@ import me.rerere.rikkahub.ui.components.ui.AutoAIIconWithUrl
 import me.rerere.rikkahub.ui.hooks.EditState
 import me.rerere.rikkahub.ui.hooks.EditStateContent
 import me.rerere.rikkahub.ui.hooks.useEditState
-import me.rerere.rikkahub.ui.theme.extendColors
 import me.rerere.rikkahub.ui.theme.AppShapes
 import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
@@ -141,26 +137,64 @@ import org.koin.compose.koinInject
 fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val mcpConfigs = settings.mcpServers
-    val creationState = useEditState<McpServerConfig> {
+    val oauthManager = koinInject<McpOAuthManager>()
+
+    fun saveServerConfig(
+        newConfig: McpServerConfig,
+        isNew: Boolean,
+        startOAuthAfterSave: Boolean = false,
+    ) {
+        val previous = if (isNew) null else settings.mcpServers.firstOrNull { it.id == newConfig.id }
+        val urlChanged = previous != null && previous.endpointUrl.trim() != newConfig.endpointUrl.trim()
+        val leftOAuth = previous?.commonOptions?.authMode == McpAuthMode.OAUTH &&
+            newConfig.commonOptions.authMode != McpAuthMode.OAUTH
+        val shouldClearOAuth = leftOAuth || (urlChanged && newConfig.commonOptions.authMode == McpAuthMode.OAUTH)
+        if (shouldClearOAuth) {
+            oauthManager.disconnect(newConfig.id)
+        }
+        val hasCreds = !shouldClearOAuth && oauthManager.hasCredentials(newConfig.id)
+        val normalized = normalizeMcpConfig(newConfig, hasOAuthCredentials = hasCreds)
+        val shouldStartOAuth = startOAuthAfterSave &&
+            normalized.commonOptions.authMode == McpAuthMode.OAUTH &&
+            normalized.endpointUrl.isNotBlank()
         vm.updateSettings(
-            settings.copy(
-                mcpServers = mcpConfigs + it
-            )
-        )
+            afterPersist = if (shouldStartOAuth) {
+                { oauthManager.startAuthorization(normalized) }
+            } else {
+                null
+            },
+        ) { latest ->
+            val updatedList = if (isNew || latest.mcpServers.none { it.id == normalized.id }) {
+                latest.mcpServers + normalized
+            } else {
+                latest.mcpServers.map { if (it.id == normalized.id) normalized else it }
+            }
+            latest.copy(mcpServers = updatedList)
+        }
     }
-    val editState = useEditState<McpServerConfig> { newConfig ->
-        vm.updateSettings(
-            settings.copy(
-                mcpServers = mcpConfigs.map {
-                    if (it.id == newConfig.id) {
-                        newConfig
+
+    fun signOutServer(config: McpServerConfig) {
+        oauthManager.disconnect(config.id)
+        vm.updateSettings { latest ->
+            latest.copy(
+                mcpServers = latest.mcpServers.map { existing ->
+                    if (existing.id == config.id) {
+                        existing.clone(commonOptions = existing.commonOptions.copy(enable = false))
                     } else {
-                        it
+                        existing
                     }
                 }
-            ))
+            )
+        }
     }
-    
+
+    val creationState = useEditState<McpServerConfig> {
+        saveServerConfig(it, isNew = true)
+    }
+    val editState = useEditState<McpServerConfig> { newConfig ->
+        saveServerConfig(newConfig, isNew = false)
+    }
+
     // Delete confirmation state - at function level so accessible by dialog
     var showDeleteDialog by remember { mutableStateOf(false) }
     var mcpToDelete by remember { mutableStateOf<McpServerConfig?>(null) }
@@ -169,7 +203,6 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
     var setupRequiredPreset by remember { mutableStateOf<McpConnectionPreset?>(null) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val lazyListState = rememberLazyListState()
-    val oauthManager = koinInject<McpOAuthManager>()
     val haptics = rememberPremiumHaptics(enabled = settings.displaySetting.enableUIHaptics)
 
     fun addConnection(preset: McpConnectionPreset) {
@@ -187,6 +220,7 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
         val config = preset.createConfig()
         vm.updateSettings(
             settings.copy(mcpServers = listOf(config) + mcpConfigs),
+            base = settings,
             afterPersist = if (preset.authMode == McpAuthMode.OAUTH) {
                 { oauthManager.startAuthorization(config) }
             } else {
@@ -266,22 +300,8 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
                     }
                 )
         ) {
-            // Track which item is being dragged and its offset
-            var draggingIndex by remember { mutableStateOf(-1) }
-            var dragOffset by remember { mutableFloatStateOf(0f) }
-            var isUnlocked by remember { mutableStateOf(false) }
-            var neighborsUnlocked by remember { mutableStateOf(false) }
+            val swipeNeighbors = rememberSwipeNeighborState()
             
-            // Reset neighborsUnlocked when offset returns to 0 (entry back in place)
-            if (dragOffset == 0f && neighborsUnlocked) {
-                neighborsUnlocked = false
-            }
-            
-            // Screen-level fade on left edge
-            val density = androidx.compose.ui.platform.LocalDensity.current
-            val unlockThresholdPx = with(density) { 35.dp.toPx() }
-            val fadeProgress = (kotlin.math.abs(dragOffset) / unlockThresholdPx).coerceIn(0f, 1f)
-            val backgroundColor = MaterialTheme.colorScheme.surfaceContainerLowest
             
             Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
@@ -343,45 +363,14 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
                         }
                         
                         // Calculate neighbor offset based on distance from dragging item
-                        val thresholdPx = with(density) { 35.dp.toPx() }
-                        
-                        // Check if we just crossed the threshold
-                        if (draggingIndex >= 0 && !neighborsUnlocked && kotlin.math.abs(dragOffset) >= thresholdPx) {
-                            neighborsUnlocked = true
-                        }
-                        
-                        // Neighbors only follow if we haven't unlocked yet
-                        val shouldNeighborFollow = draggingIndex >= 0 && 
-                            draggingIndex != index && 
-                            !isUnlocked && 
-                            !neighborsUnlocked
-                        
-                        val neighborOffset = if (shouldNeighborFollow) {
-                            val distance = kotlin.math.abs(index - draggingIndex)
-                            when (distance) {
-                                1 -> dragOffset * 0.35f  // Direct neighbors get 35%
-                                2 -> dragOffset * 0.12f  // Neighbors of neighbors get 12%
-                                else -> 0f
-                            }
-                        } else {
-                            0f
-                        }
+                        val neighborOffset = swipeNeighbors.offsetFor(index, mcpConfigs) { it.id }
                         
                         McpServerItem(
                             item = mcpConfig,
                             position = position,
                             neighborOffset = neighborOffset,
-                            onDragProgress = { offset, unlocked ->
-                                draggingIndex = index
-                                dragOffset = offset
-                                isUnlocked = unlocked
-                            },
-                            onDragEnd = {
-                                if (draggingIndex == index) {
-                                    draggingIndex = -1
-                                    dragOffset = 0f
-                                }
-                            },
+                            onDragProgress = { offset, unlocked -> swipeNeighbors.update(mcpConfig.id, offset, unlocked) },
+                            onDragEnd = { swipeNeighbors.end(mcpConfig.id) },
                             onEdit = {
                                 editState.open(mcpConfig)
                             },
@@ -427,19 +416,44 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
             },
             onConfirm = {
                 mcpToDelete?.let { mcp ->
-                    vm.updateSettings(
-                        settings.copy(
-                            mcpServers = mcpConfigs.filter { it.id != mcp.id }
+                    vm.updateSettings { latest ->
+                        latest.copy(
+                            mcpServers = latest.mcpServers.filter { it.id != mcp.id }
                         )
-                    )
+                    }
                 }
                 showDeleteDialog = false
                 mcpToDelete = null
             },
         )
     }
-    McpServerConfigModal(creationState)
-    McpServerConfigModal(editState)
+    McpServerConfigModal(
+        state = creationState,
+        isCreating = true,
+        originalUrl = null,
+        onSaveAndSignIn = { config ->
+            saveServerConfig(config, isNew = true, startOAuthAfterSave = true)
+            creationState.dismiss()
+        },
+        onSignOut = null,
+    )
+    McpServerConfigModal(
+        state = editState,
+        isCreating = false,
+        originalUrl = editState.currentState?.id?.let { id ->
+            mcpConfigs.firstOrNull { it.id == id }?.endpointUrl
+        },
+        onSaveAndSignIn = { config ->
+            saveServerConfig(config, isNew = false, startOAuthAfterSave = true)
+            editState.dismiss()
+        },
+        onSignOut = { config ->
+            signOutServer(config)
+            editState.currentState = config.clone(
+                commonOptions = config.commonOptions.copy(enable = false)
+            )
+        },
+    )
     if (showConnectionsSheet) {
         McpConnectionsSheet(
             installedPresetIds = mcpConfigs.mapNotNull { it.commonOptions.presetId }.toSet(),
@@ -459,14 +473,10 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
         McpImportModal(
             onDismiss = { showImportDialog = false },
             onImport = { importedConfigs ->
-                val existingNames = mcpConfigs.map { it.commonOptions.name.trim().lowercase() }.toSet()
-                val newConfigs = importedConfigs.filter { it.commonOptions.name.trim().lowercase() !in existingNames }
-                if (newConfigs.isNotEmpty()) {
-                    vm.updateSettings(
-                        settings.copy(
-                            mcpServers = mcpConfigs + newConfigs
-                        )
-                    )
+                vm.updateSettings { latest ->
+                    val existingNames = latest.mcpServers.map { it.commonOptions.name.trim().lowercase() }.toSet()
+                    val newConfigs = importedConfigs.filter { it.commonOptions.name.trim().lowercase() !in existingNames }
+                    if (newConfigs.isEmpty()) latest else latest.copy(mcpServers = latest.mcpServers + newConfigs)
                 }
                 showImportDialog = false
             }
@@ -712,10 +722,7 @@ private fun McpServerItem(
         modifier = modifier
     ) { animatedShape ->
         // Define the normal card color (used for both enabled background and disabled border)
-        val normalCardColor = if (LocalDarkMode.current) 
-            MaterialTheme.colorScheme.surfaceContainerLow 
-        else 
-            MaterialTheme.colorScheme.surfaceContainerHigh
+        val normalCardColor = MaterialTheme.colorScheme.surfaceContainerLow
         
         val disabledBackground = MaterialTheme.colorScheme.surfaceContainerHighest
         
@@ -799,19 +806,17 @@ private fun McpServerItem(
                     style = MaterialTheme.typography.titleMedium,
                 )
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                    // Show disabled tag only for disabled items (with gray styling)
-                    if (!item.commonOptions.enable) {
+                val needsSignIn = item.commonOptions.authMode == McpAuthMode.OAUTH && !hasOAuthCredentials
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (needsSignIn) {
                         Tag(type = TagType.DEFAULT) {
-                            Text(
-                                if (item.commonOptions.authMode == McpAuthMode.OAUTH && !hasOAuthCredentials) {
-                                    "Sign-in required"
-                                } else {
-                                    stringResource(R.string.setting_provider_page_disabled)
-                                }
-                            )
+                            Text("Sign-in required")
+                        }
+                    } else if (!item.commonOptions.enable) {
+                        Tag(type = TagType.DEFAULT) {
+                            Text(stringResource(R.string.setting_provider_page_disabled))
                         }
                     }
                     if (oauthStatus == McpOAuthStatus.WaitingForUser) {
@@ -869,13 +874,32 @@ private fun McpServerItem(
 
 
 @Composable
-private fun McpServerConfigModal(state: EditState<McpServerConfig>) {
+private fun McpServerConfigModal(
+    state: EditState<McpServerConfig>,
+    isCreating: Boolean,
+    originalUrl: String?,
+    onSaveAndSignIn: (McpServerConfig) -> Unit,
+    onSignOut: ((McpServerConfig) -> Unit)?,
+) {
     state.EditStateContent { config, updateValue ->
         val pagerState = rememberPagerState { 2 }
         val scope = rememberCoroutineScope()
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val oauthManager = koinInject<McpOAuthManager>()
+        val oauthStatuses by oauthManager.statuses.collectAsStateWithLifecycle()
+        val oauthStatus = oauthStatuses[config.id] ?: McpOAuthStatus.Idle
+        val hasOAuthCredentials = remember(oauthStatuses, config.id, isCreating) {
+            !isCreating && oauthManager.hasCredentials(config.id)
+        }
+        val urlChanged = !isCreating && originalUrl != null &&
+            originalUrl.trim() != config.endpointUrl.trim()
+        val isSignedIn = hasOAuthCredentials && !urlChanged
+        val canSave = config.commonOptions.name.isNotBlank()
+        val canStartOAuth = canSave && config.endpointUrl.isNotBlank()
+        val haptics = rememberPremiumHaptics()
+
         ModalBottomSheet(
-containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             onDismissRequest = {
                 state.dismiss()
             },
@@ -938,7 +962,20 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                         0 -> {
                             McpCommonOptionsConfigure(
                                 config = config,
-                                update = updateValue
+                                update = updateValue,
+                                isSignedIn = isSignedIn,
+                                oauthStatus = oauthStatus,
+                                canStartOAuth = canStartOAuth,
+                                onSaveAndSignIn = {
+                                    haptics.perform(HapticPattern.Pop)
+                                    onSaveAndSignIn(config)
+                                },
+                                onSignOut = onSignOut?.let { handler ->
+                                    {
+                                        haptics.perform(HapticPattern.Pop)
+                                        handler(config)
+                                    }
+                                },
                             )
                         }
 
@@ -952,16 +989,30 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TextButton(
+                        enabled = canSave,
                         onClick = {
-                            if (config.commonOptions.name.isNotBlank()) {
-                                state.confirm()
-                            }
+                            haptics.perform(HapticPattern.Pop)
+                            state.confirm()
                         }
                     ) {
                         Text(stringResource(R.string.setting_mcp_page_save))
+                    }
+                    if (config.commonOptions.authMode == McpAuthMode.OAUTH && !isSignedIn) {
+                        Button(
+                            enabled = canStartOAuth,
+                            onClick = {
+                                haptics.perform(HapticPattern.Pop)
+                                onSaveAndSignIn(config)
+                            }
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.setting_mcp_page_oauth_sign_in))
+                        }
                     }
                 }
             }
@@ -972,7 +1023,12 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
 @Composable
 private fun McpCommonOptionsConfigure(
     config: McpServerConfig,
-    update: (McpServerConfig) -> Unit
+    update: (McpServerConfig) -> Unit,
+    isSignedIn: Boolean,
+    oauthStatus: McpOAuthStatus,
+    canStartOAuth: Boolean,
+    onSaveAndSignIn: () -> Unit,
+    onSignOut: (() -> Unit)?,
 ) {
     Column(
         modifier = Modifier
@@ -1155,81 +1211,232 @@ private fun McpCommonOptionsConfigure(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // 请求头配置
+        // Authentication mode
         FormItem(
             label = {
-                Text(stringResource(R.string.setting_mcp_page_custom_headers))
+                Text(stringResource(R.string.setting_mcp_page_auth_mode))
             },
             description = {
-                Text(stringResource(R.string.setting_mcp_page_custom_headers_desc))
+                Text(stringResource(R.string.setting_mcp_page_auth_mode_desc))
             }
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                config.commonOptions.headers.forEachIndexed { index, header ->
-                    var headerName by remember(header.first) { mutableStateOf(header.first) }
-                    var headerValue by remember(header.second) { mutableStateOf(header.second) }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            OutlinedTextField(
-                                value = headerName,
-                                onValueChange = {
-                                    headerName = it
-                                    val updatedHeaders =
-                                        config.commonOptions.headers.toMutableList()
-                                    updatedHeaders[index] =
-                                        it.trim() to updatedHeaders[index].second
+            val authModes = listOf(
+                McpAuthMode.NONE to stringResource(R.string.setting_mcp_page_auth_none),
+                McpAuthMode.OAUTH to stringResource(R.string.setting_mcp_page_auth_oauth),
+                McpAuthMode.CUSTOM_HEADERS to stringResource(R.string.setting_mcp_page_auth_headers),
+            )
+            val selectedAuthMode = when (config.commonOptions.authMode) {
+                McpAuthMode.NONE -> McpAuthMode.NONE
+                McpAuthMode.OAUTH, McpAuthMode.EXTERNAL_OAUTH_SETUP -> McpAuthMode.OAUTH
+                McpAuthMode.CUSTOM_HEADERS -> McpAuthMode.CUSTOM_HEADERS
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    authModes.forEachIndexed { index, (mode, label) ->
+                        SegmentedButton(
+                            shape = SegmentedButtonDefaults.itemShape(index, authModes.size),
+                            selected = selectedAuthMode == mode,
+                            onClick = {
+                                if (config.commonOptions.authMode != mode) {
                                     update(
-                                        when (config) {
-                                            is McpServerConfig.SseTransportServer -> config.copy(
-                                                commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                            )
-
-                                            is McpServerConfig.StreamableHTTPServer -> config.copy(
-                                                commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                            )
-                                        }
+                                        config.clone(
+                                            commonOptions = config.commonOptions.copy(authMode = mode)
+                                        )
                                     )
-                                },
-                                label = { Text(stringResource(R.string.setting_mcp_page_header_name)) },
-                                modifier = Modifier.fillMaxWidth(),
-                                placeholder = { Text(stringResource(R.string.setting_mcp_page_header_name_placeholder)) },
-                                shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = headerValue,
-                                onValueChange = {
-                                    headerValue = it
-                                    val updatedHeaders =
-                                        config.commonOptions.headers.toMutableList()
-                                    updatedHeaders[index] = updatedHeaders[index].first to it.trim()
-                                    update(
-                                        when (config) {
-                                            is McpServerConfig.SseTransportServer -> config.copy(
-                                                commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                            )
-
-                                            is McpServerConfig.StreamableHTTPServer -> config.copy(
-                                                commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                            )
-                                        }
-                                    )
-                                },
-                                label = { Text(stringResource(R.string.setting_mcp_page_header_value)) },
-                                modifier = Modifier.fillMaxWidth(),
-                                placeholder = { Text(stringResource(R.string.setting_mcp_page_header_value_placeholder)) },
-                                shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
-                            )
+                                }
+                            },
+                        ) {
+                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton(onClick = {
+                    }
+                }
+
+                if (selectedAuthMode == McpAuthMode.OAUTH) {
+                    Surface(
+                        shape = AppShapes.CardSmall,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Tag(type = if (isSignedIn) TagType.SUCCESS else TagType.DEFAULT) {
+                                    Text(
+                                        stringResource(
+                                            if (isSignedIn) {
+                                                R.string.setting_mcp_page_oauth_signed_in
+                                            } else {
+                                                R.string.setting_mcp_page_oauth_not_signed_in
+                                            }
+                                        )
+                                    )
+                                }
+                                if (oauthStatus == McpOAuthStatus.WaitingForUser) {
+                                    Tag(type = TagType.INFO) { Text("Waiting for sign-in") }
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.setting_mcp_page_oauth_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (oauthStatus is McpOAuthStatus.Error) {
+                                Text(
+                                    text = oauthStatus.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            if (isSignedIn) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (onSignOut != null) {
+                                        OutlinedButton(
+                                            onClick = onSignOut,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Icon(
+                                                Icons.AutoMirrored.Rounded.Logout,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(stringResource(R.string.setting_mcp_page_oauth_sign_out))
+                                        }
+                                    }
+                                    Button(
+                                        enabled = canStartOAuth,
+                                        onClick = onSaveAndSignIn,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.Login,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.setting_mcp_page_oauth_reconnect))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (config.commonOptions.authMode == McpAuthMode.CUSTOM_HEADERS || config.commonOptions.headers.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 请求头配置
+            FormItem(
+                label = {
+                    Text(stringResource(R.string.setting_mcp_page_custom_headers))
+                },
+                description = {
+                    Text(stringResource(R.string.setting_mcp_page_custom_headers_desc))
+                }
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    config.commonOptions.headers.forEachIndexed { index, header ->
+                        var headerName by remember(header.first) { mutableStateOf(header.first) }
+                        var headerValue by remember(header.second) { mutableStateOf(header.second) }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                OutlinedTextField(
+                                    value = headerName,
+                                    onValueChange = {
+                                        headerName = it
+                                        val updatedHeaders =
+                                            config.commonOptions.headers.toMutableList()
+                                        updatedHeaders[index] =
+                                            it.trim() to updatedHeaders[index].second
+                                        update(
+                                            when (config) {
+                                                is McpServerConfig.SseTransportServer -> config.copy(
+                                                    commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                                                )
+
+                                                is McpServerConfig.StreamableHTTPServer -> config.copy(
+                                                    commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                                                )
+                                            }
+                                        )
+                                    },
+                                    label = { Text(stringResource(R.string.setting_mcp_page_header_name)) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    placeholder = { Text(stringResource(R.string.setting_mcp_page_header_name_placeholder)) },
+                                    shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = headerValue,
+                                    onValueChange = {
+                                        headerValue = it
+                                        val updatedHeaders =
+                                            config.commonOptions.headers.toMutableList()
+                                        updatedHeaders[index] = updatedHeaders[index].first to it.trim()
+                                        update(
+                                            when (config) {
+                                                is McpServerConfig.SseTransportServer -> config.copy(
+                                                    commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                                                )
+
+                                                is McpServerConfig.StreamableHTTPServer -> config.copy(
+                                                    commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                                                )
+                                            }
+                                        )
+                                    },
+                                    label = { Text(stringResource(R.string.setting_mcp_page_header_value)) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    placeholder = { Text(stringResource(R.string.setting_mcp_page_header_value_placeholder)) },
+                                    shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
+                                )
+                            }
+                            IconButton(onClick = {
+                                val updatedHeaders = config.commonOptions.headers.toMutableList()
+                                updatedHeaders.removeAt(index)
+                                update(
+                                    when (config) {
+                                        is McpServerConfig.SseTransportServer -> config.copy(
+                                            commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                                        )
+
+                                        is McpServerConfig.StreamableHTTPServer -> config.copy(
+                                            commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                                        )
+                                    }
+                                )
+                            }) {
+                                Icon(
+                                    Icons.Rounded.Delete,
+                                    contentDescription = stringResource(R.string.setting_mcp_page_delete_header)
+                                )
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = {
                             val updatedHeaders = config.commonOptions.headers.toMutableList()
-                            updatedHeaders.removeAt(index)
+                            updatedHeaders.add("" to "")
                             update(
                                 when (config) {
                                     is McpServerConfig.SseTransportServer -> config.copy(
@@ -1241,39 +1448,16 @@ private fun McpCommonOptionsConfigure(
                                     )
                                 }
                             )
-                        }) {
-                            Icon(
-                                Icons.Rounded.Delete,
-                                contentDescription = stringResource(R.string.setting_mcp_page_delete_header)
-                            )
-                        }
-                    }
-                }
-
-                Button(
-                    onClick = {
-                        val updatedHeaders = config.commonOptions.headers.toMutableList()
-                        updatedHeaders.add("" to "")
-                        update(
-                            when (config) {
-                                is McpServerConfig.SseTransportServer -> config.copy(
-                                    commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                )
-
-                                is McpServerConfig.StreamableHTTPServer -> config.copy(
-                                    commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                )
-                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            Icons.Rounded.Add,
+                            contentDescription = stringResource(R.string.setting_mcp_page_add_header)
                         )
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        Icons.Rounded.Add,
-                        contentDescription = stringResource(R.string.setting_mcp_page_add_header)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.setting_mcp_page_add_header))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.setting_mcp_page_add_header))
+                    }
                 }
             }
         }
@@ -1300,7 +1484,7 @@ private fun McpToolsConfigure(
             Card(
                 shape = me.rerere.rikkahub.ui.theme.AppShapes.CardLarge,
                 colors = androidx.compose.material3.CardDefaults.cardColors(
-                    containerColor = if (LocalDarkMode.current) androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerLow else androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerHigh
+                    containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerLow
                 )
             ) {
                 Row(
@@ -1364,22 +1548,75 @@ private fun McpToolsConfigure(
     }
 }
 
-private fun parseMcpServersFromJson(json: String): List<McpServerConfig> {
+internal fun normalizeMcpConfig(
+    config: McpServerConfig,
+    hasOAuthCredentials: Boolean,
+): McpServerConfig {
+    val trimmedName = config.commonOptions.name.trim()
+    val trimmedUrl = config.endpointUrl.trim()
+    val cleanedHeaders = config.commonOptions.headers
+        .map { (key, value) -> key.trim() to value.trim() }
+        .filter { (key, _) -> key.isNotBlank() }
+    val resolvedEnable = if (config.commonOptions.authMode == McpAuthMode.OAUTH && !hasOAuthCredentials) {
+        false
+    } else {
+        config.commonOptions.enable
+    }
+    val updatedCommon = config.commonOptions.copy(
+        name = trimmedName,
+        headers = cleanedHeaders,
+        enable = resolvedEnable,
+    )
+    return when (config) {
+        is McpServerConfig.SseTransportServer -> config.copy(
+            commonOptions = updatedCommon,
+            url = trimmedUrl,
+        )
+
+        is McpServerConfig.StreamableHTTPServer -> config.copy(
+            commonOptions = updatedCommon,
+            url = trimmedUrl,
+        )
+    }
+}
+
+internal fun parseMcpServersFromJson(json: String): List<McpServerConfig> {
     val root = JsonInstant.parseToJsonElement(json) as? JsonObject ?: return emptyList()
     val mcpServers = root["mcpServers"] as? JsonObject ?: return emptyList()
     return mcpServers.entries.mapNotNull { (name, element) ->
         val configObject = element as? JsonObject ?: return@mapNotNull null
-        val url = configObject["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val url = (configObject["url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         if (url.isBlank()) return@mapNotNull null
 
-        val type = configObject["type"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+        val type = (configObject["type"] as? JsonPrimitive)?.contentOrNull?.lowercase().orEmpty()
         val headers = (configObject["headers"] as? JsonObject)
             ?.entries
             ?.mapNotNull { (key, value) ->
-                value.jsonPrimitive.contentOrNull?.let { key to it }
+                (value as? JsonPrimitive)?.contentOrNull?.let { key to it }
             }
             .orEmpty()
-        val commonOptions = McpCommonOptions(name = name, headers = headers)
+        val explicitAuth = ((configObject["authMode"] ?: configObject["auth"]) as? JsonPrimitive)
+            ?.contentOrNull
+            ?.trim()
+            ?.lowercase()
+        val matchedPreset = if (headers.isEmpty()) {
+            findMcpConnectionPreset(presetId = null, url = url, name = null)
+        } else {
+            null
+        }
+        val authMode = when (explicitAuth) {
+            "oauth" -> McpAuthMode.OAUTH
+            "none" -> McpAuthMode.NONE
+            "headers", "custom_headers", "custom-headers" -> McpAuthMode.CUSTOM_HEADERS
+            else -> matchedPreset?.authMode ?: McpAuthMode.CUSTOM_HEADERS
+        }
+        val commonOptions = McpCommonOptions(
+            enable = authMode != McpAuthMode.OAUTH,
+            name = name,
+            headers = headers,
+            authMode = authMode,
+            presetId = matchedPreset?.id,
+        )
         when (type) {
             "sse" -> McpServerConfig.SseTransportServer(commonOptions = commonOptions, url = url)
             else -> McpServerConfig.StreamableHTTPServer(commonOptions = commonOptions, url = url)

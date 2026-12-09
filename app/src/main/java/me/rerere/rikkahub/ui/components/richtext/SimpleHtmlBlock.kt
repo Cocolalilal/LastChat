@@ -44,7 +44,11 @@ import androidx.compose.ui.unit.dp
 import me.rerere.common.html.SimpleHtmlElement
 import me.rerere.common.html.SimpleHtmlNode
 import me.rerere.common.html.SimpleHtmlText
+import me.rerere.rikkahub.ui.components.chat.LocalMessageBubbleColor
+import me.rerere.rikkahub.ui.components.chat.LocalMessageBubbleShape
 import me.rerere.rikkahub.ui.components.table.DataTable
+import me.rerere.rikkahub.ui.components.chat.chatImageOutline
+import me.rerere.rikkahub.ui.theme.LocalOpticalFrame
 import me.rerere.rikkahub.utils.BidiDirection
 import me.rerere.rikkahub.utils.appLocale
 import me.rerere.rikkahub.utils.resolveBidiDirection
@@ -372,20 +376,30 @@ private fun RenderImage(
 ) {
     val src = imgElement.attr("src")
     val alt = imgElement.attr("alt")
+    val frame = LocalOpticalFrame.current
+    val bubbleShape = LocalMessageBubbleShape.current
+    val bubbleColor = LocalMessageBubbleColor.current
+    val imageShape = bubbleShape ?: if (frame.nested) frame.innerShape else RoundedCornerShape(8.dp)
     if (src.isNotEmpty()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp),
+                .then(if (bubbleShape != null) Modifier else Modifier.padding(vertical = 8.dp)),
             contentAlignment = Alignment.Center
         ) {
             ZoomableAsyncImage(
                 model = src,
                 contentDescription = alt.takeIf { it.isNotEmpty() },
                 modifier = Modifier
+                    .then(
+                        if (bubbleShape != null && bubbleColor != null) {
+                            Modifier.chatImageOutline(imageShape, bubbleColor)
+                        } else {
+                            Modifier.clip(imageShape)
+                        }
+                    )
                     .fillMaxWidth()
-                    .heightIn(max = 400.dp)
-                    .clip(RoundedCornerShape(8.dp)),
+                    .heightIn(max = 400.dp),
                 contentScale = ContentScale.Fit,
             )
         }

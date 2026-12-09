@@ -1,9 +1,27 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import me.rerere.rikkahub.utils.plus
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import me.rerere.rikkahub.ui.hooks.rememberSwipeNeighborState
+import me.rerere.rikkahub.ui.hooks.rememberReorderableItems
+import me.rerere.rikkahub.ui.hooks.reorderedByKeys
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import me.rerere.rikkahub.ui.pages.setting.components.AddonEmptyState
+import me.rerere.rikkahub.ui.pages.setting.components.AddonTextEditor
+import me.rerere.rikkahub.utils.fileSizeToString
+import me.rerere.rikkahub.ui.pages.setting.components.AddonPromptField
+import me.rerere.rikkahub.ui.pages.setting.components.CharacterAccessSection
+import me.rerere.rikkahub.ui.pages.setting.components.SettingGroupItem
+import me.rerere.rikkahub.ui.pages.setting.components.SettingsGroup
+import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,25 +75,24 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import me.rerere.rikkahub.ui.components.ui.LastChatDestructiveConfirmDialog
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -97,7 +114,6 @@ import me.rerere.rikkahub.ui.components.nav.OneUITopAppBar
 import me.rerere.rikkahub.ui.components.ui.AutoSaveIndicator
 import me.rerere.rikkahub.ui.components.ui.FormItem
 import me.rerere.rikkahub.ui.components.ui.DebouncedTextField
-import me.rerere.rikkahub.ui.components.ui.HapticSwitch
 import me.rerere.rikkahub.ui.components.ui.ItemPosition
 import me.rerere.rikkahub.ui.components.ui.MaterialIconPickerDialog
 import me.rerere.rikkahub.ui.components.ui.PhysicsSwipeToDelete
@@ -113,232 +129,13 @@ import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
 import me.rerere.rikkahub.ui.theme.AppShapes
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import me.rerere.rikkahub.utils.SkillExportImport
-import me.rerere.rikkahub.utils.plus
 import org.koin.androidx.compose.koinViewModel
-import sh.calvin.reorderable.ReorderableItem
-import sh.calvin.reorderable.rememberReorderableLazyListState
+import me.rerere.rikkahub.ui.hooks.AppReorderableItem
+import me.rerere.rikkahub.ui.hooks.rememberAppReorderableLazyListState
 
 @Composable
-fun SettingSkillsPage(
-    scrollToSkillId: String? = null,
-    vm: SettingVM = koinViewModel(),
-) {
-    val settings by vm.settings.collectAsStateWithLifecycle()
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val haptics = rememberPremiumHaptics()
-    val navController = LocalNavController.current
-    val context = LocalContext.current
-    val toaster = LocalToaster.current
-    val listState = rememberLazyListState()
-    val useWideLayout = LocalSettingsWideLayout.current
-
-    var showAddDialog by remember { mutableStateOf(false) }
-    var editingSkill by remember { mutableStateOf<Skill?>(null) }
-
-    LaunchedEffect(scrollToSkillId, settings.skills) {
-        if (scrollToSkillId.isNullOrBlank()) return@LaunchedEffect
-        val index = settings.skills.indexOfFirst { it.id.toString() == scrollToSkillId }
-        if (index >= 0) {
-            listState.animateScrollToItem(index + 1)
-            editingSkill = settings.skills[index]
-        }
-    }
-
-    val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        when (val result = SkillExportImport.importFromUri(context, uri)) {
-            is SkillExportImport.ImportResult.Success -> {
-                runCatching { SkillExportImport.installPackage(context, result) }
-                    .onSuccess { installedSkill ->
-                        vm.updateSettings(settings.copy(skills = settings.skills + installedSkill))
-                        haptics.perform(HapticPattern.Success)
-                        toaster.show(context.getString(R.string.skill_import_success, installedSkill.name))
-                    }
-                    .onFailure {
-                        haptics.perform(HapticPattern.Error)
-                        toaster.show(it.message ?: "Could not install skill package")
-                    }
-            }
-
-            is SkillExportImport.ImportResult.Error -> {
-                haptics.perform(HapticPattern.Error)
-                toaster.show(result.message)
-            }
-        }
-    }
-
-    Scaffold(
-        topBar = {
-            OneUITopAppBar(
-                title = stringResource(R.string.prompt_injections_page_skills),
-                scrollBehavior = scrollBehavior,
-                navigationIcon = { BackButton() }
-            )
-        },
-        bottomBar = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 16.dp)
-            ) {
-                if (!useWideLayout) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .offset(y = -ScreenOffset),
-                        shape = RoundedCornerShape(28.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        tonalElevation = 6.dp,
-                        shadowElevation = 8.dp
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .padding(12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Category,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        haptics.perform(HapticPattern.Tick)
-                                        navController.navigate(Screen.SettingLorebooks) {
-                                            popUpTo(Screen.SettingSkills()) { inclusive = true }
-                                            launchSingleTop = true
-                                        }
-                                    }
-                                    .padding(12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Book,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .then(if (useWideLayout) Modifier else Modifier.offset(y = -ScreenOffset)),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    FloatingActionButton(
-                        onClick = {
-                            haptics.perform(HapticPattern.Tick)
-                            importLauncher.launch(arrayOf("application/json", "text/markdown", "application/zip", "*/*"))
-                        },
-                        shape = AppShapes.CardLarge,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Input,
-                            contentDescription = stringResource(R.string.import_label)
-                        )
-                    }
-
-                    FloatingActionButton(
-                        onClick = {
-                            haptics.perform(HapticPattern.Pop)
-                            showAddDialog = true
-                        },
-                        shape = AppShapes.CardLarge
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.add))
-                    }
-                }
-            }
-        },
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
-    ) { contentPadding ->
-        SkillsPageContent(
-            settings = settings,
-            vm = vm,
-            haptics = haptics,
-            listState = listState,
-            contentPadding = contentPadding,
-            onEditSkill = { editingSkill = it }
-        )
-    }
-
-    if (showAddDialog || editingSkill != null) {
-        SkillEditorSheet(
-            skill = editingSkill,
-            assistants = settings.assistants,
-            onDismiss = {
-                showAddDialog = false
-                editingSkill = null
-            },
-            onSave = { savedSkill ->
-                val persistedSkill = SkillExportImport.syncManagedSkill(context, savedSkill)
-                if (editingSkill == null) {
-                    vm.updateSettings(settings.copy(skills = settings.skills + persistedSkill))
-                } else {
-                    vm.updateSettings(
-                        settings.copy(
-                            skills = settings.skills.map {
-                                if (it.id == persistedSkill.id) persistedSkill else it
-                            }
-                        )
-                    )
-                }
-                showAddDialog = false
-                editingSkill = null
-            },
-            onSavePreservingPackage = { savedSkill ->
-                vm.updateSettings(
-                    settings.copy(
-                        skills = settings.skills.map {
-                            if (it.id == savedSkill.id) savedSkill else it
-                        }
-                    )
-                )
-                showAddDialog = false
-                editingSkill = null
-            },
-            onPackageMetadataChanged = { savedSkill ->
-                vm.updateSettings(
-                    settings.copy(
-                        skills = settings.skills.map {
-                            if (it.id == savedSkill.id) savedSkill else it
-                        }
-                    )
-                )
-            },
-            onAutoSave = { savedSkill ->
-                val persistedSkill = SkillExportImport.syncManagedSkill(context, savedSkill)
-                vm.updateSettings(
-                    settings.copy(
-                        skills = settings.skills.map {
-                            if (it.id == persistedSkill.id) persistedSkill else it
-                        }
-                    )
-                )
-            }
-        )
-    }
+fun SettingSkillsPage(scrollToSkillId: String? = null, vm: SettingVM = koinViewModel()) {
+    SettingPromptInjectionsPage(initialPage = 0, scrollToSkillId = scrollToSkillId, vm = vm)
 }
 
 @Composable
@@ -350,43 +147,27 @@ fun SkillsPageContent(
     contentPadding: PaddingValues,
     onEditSkill: (Skill) -> Unit = {},
 ) {
+    if (settings.skills.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.Center) {
+            AddonEmptyState(Icons.Rounded.Category, stringResource(R.string.skills_page_empty_title))
+        }
+        return
+    }
     val context = LocalContext.current
     val toaster = LocalToaster.current
-    val density = LocalDensity.current
 
-    var draggingIndex by remember { mutableStateOf(-1) }
-    var dragOffset by remember { mutableFloatStateOf(0f) }
-    var isUnlocked by remember { mutableStateOf(false) }
-    var neighborsUnlocked by remember { mutableStateOf(false) }
-    var orderedSkills by remember { mutableStateOf(settings.skills) }
-    var isReordering by remember { mutableStateOf(false) }
-    var awaitingPersistedOrder by remember { mutableStateOf(false) }
+    val swipeNeighbors = rememberSwipeNeighborState()
+    val itemOrder = rememberReorderableItems(settings.skills, key = { it.id }) { order ->
+        vm.updateSettings { latest -> latest.copy(skills = latest.skills.reorderedByKeys(order) { it.id }) }
+    }
+    val orderedSkills = itemOrder.items
     val canDelete = true
 
-    LaunchedEffect(settings.skills, isReordering) {
-        if (!isReordering) {
-            if (awaitingPersistedOrder && settings.skills.map { it.id } != orderedSkills.map { it.id }) {
-                return@LaunchedEffect
-            }
-            awaitingPersistedOrder = false
-            orderedSkills = settings.skills
-        }
-    }
 
-    if (dragOffset == 0f && neighborsUnlocked) {
-        neighborsUnlocked = false
-    }
-
-    val reorderableState = rememberReorderableLazyListState(listState) { from, to ->
-        val fromIndex = from.index
-        val toIndex = to.index
-        if (fromIndex !in orderedSkills.indices || toIndex !in 0..orderedSkills.size) {
-            return@rememberReorderableLazyListState
-        }
-        orderedSkills = orderedSkills.toMutableList().apply {
-            add(toIndex, removeAt(fromIndex))
-        }
-    }
+    val reorderableState = rememberAppReorderableLazyListState(
+        listState, itemOrder,
+        scrollThresholdPadding = contentPadding + PaddingValues(bottom = 45.dp),
+    )
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -397,158 +178,75 @@ fun SkillsPageContent(
             contentPadding = contentPadding + PaddingValues(16.dp) + PaddingValues(bottom = 45.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (orderedSkills.isEmpty()) {
-                item(key = "empty") {
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (LocalDarkMode.current) {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHighest
-                            }
-                        ),
-                        shape = AppShapes.CardLarge
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(32.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Category,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(48.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                                )
-                                Text(
-                                    text = stringResource(R.string.skills_page_empty_title),
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Text(
-                                    text = stringResource(R.string.skills_page_empty_desc),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
+            itemsIndexed(
+                items = orderedSkills,
+                key = { _, skill -> skill.id }
+            ) { index, skill ->
+                val position = when {
+                    orderedSkills.size == 1 -> ItemPosition.ONLY
+                    index == 0 -> ItemPosition.FIRST
+                    index == orderedSkills.lastIndex -> ItemPosition.LAST
+                    else -> ItemPosition.MIDDLE
                 }
-            } else {
-                itemsIndexed(
-                    items = orderedSkills,
-                    key = { _, skill -> skill.id }
-                ) { index, skill ->
-                    val position = when {
-                        orderedSkills.size == 1 -> ItemPosition.ONLY
-                        index == 0 -> ItemPosition.FIRST
-                        index == orderedSkills.lastIndex -> ItemPosition.LAST
-                        else -> ItemPosition.MIDDLE
-                    }
 
-                    val thresholdPx = with(density) { 35.dp.toPx() }
-                    if (draggingIndex >= 0 && !neighborsUnlocked && kotlin.math.abs(dragOffset) >= thresholdPx) {
-                        neighborsUnlocked = true
-                    }
+                val neighborOffset = swipeNeighbors.offsetFor(index, orderedSkills) { it.id }
 
-                    val shouldNeighborFollow = draggingIndex >= 0 &&
-                        draggingIndex != index &&
-                        !isUnlocked &&
-                        !neighborsUnlocked
-
-                    val neighborOffset = if (shouldNeighborFollow) {
-                        when (kotlin.math.abs(index - draggingIndex)) {
-                            1 -> dragOffset * 0.35f
-                            2 -> dragOffset * 0.12f
-                            else -> 0f
-                        }
-                    } else {
-                        0f
-                    }
-
-                    ReorderableItem(
-                        state = reorderableState,
-                        key = skill.id
-                    ) { isDragging ->
-                        androidx.compose.runtime.key(canDelete) {
-                            PhysicsSwipeToDelete(
-                                position = position,
-                                deleteEnabled = canDelete,
-                                neighborOffset = neighborOffset,
-                                onDragProgress = { offset, unlocked ->
-                                    draggingIndex = index
-                                    dragOffset = offset
-                                    isUnlocked = unlocked
-                                },
-                                onDragEnd = {
-                                    if (draggingIndex == index) {
-                                        draggingIndex = -1
-                                        dragOffset = 0f
-                                    }
-                                },
-                                onDelete = {
-                                    val deletedSkill = skill
-                                    vm.updateSettings(
-                                        settings.copy(skills = settings.skills.filter { it.id != skill.id })
-                                    )
-                                    toaster.show(
-                                        message = context.getString(
-                                            R.string.skills_page_deleted,
-                                            skill.name.ifEmpty { context.getString(R.string.skills_page_unnamed) }
-                                        ),
-                                        action = ToastAction(
-                                            label = context.getString(R.string.undo),
-                                            onClick = {
-                                                vm.updateSettings(
-                                                    settings.copy(
-                                                        skills = settings.skills.toMutableList().apply {
-                                                            add(index.coerceAtMost(size), deletedSkill)
-                                                        }
-                                                    )
-                                                )
-                                            }
-                                        )
-                                    )
-                                },
-                                modifier = Modifier
-                                    .scale(if (isDragging) 0.95f else 1f)
-                                    .fillMaxWidth()
-                            ) {
-                                SkillCard(
-                                    skill = skill,
-                                    position = position,
-                                    onEdit = { onEditSkill(skill) },
-                                    dragHandle = {
-                                        IconButton(
-                                            onClick = {},
-                                            modifier = Modifier.longPressDraggableHandle(
-                                                onDragStarted = {
-                                                    isReordering = true
-                                                    haptics.perform(HapticPattern.Pop)
-                                                },
-                                                onDragStopped = {
-                                                    isReordering = false
-                                                    if (orderedSkills.map { it.id } != settings.skills.map { it.id }) {
-                                                        awaitingPersistedOrder = true
-                                                        vm.updateSettings(settings.copy(skills = orderedSkills))
-                                                    }
-                                                    haptics.perform(HapticPattern.Thud)
+                AppReorderableItem(
+                    state = reorderableState,
+                    key = skill.id
+                ) { isDragging ->
+                    PhysicsSwipeToDelete(
+                        position = position,
+                        deleteEnabled = canDelete,
+                        neighborOffset = neighborOffset,
+                        onDragProgress = { offset, unlocked -> swipeNeighbors.update(skill.id, offset, unlocked) },
+                        onDragEnd = { swipeNeighbors.end(skill.id) },
+                        onDelete = {
+                            val deletedSkill = skill
+                            vm.updateSettings { settings -> settings.copy(skills = settings.skills.filter { it.id != skill.id }) }
+                            toaster.show(
+                                message = context.getString(
+                                    R.string.skills_page_deleted,
+                                    skill.name.ifEmpty { context.getString(R.string.skills_page_unnamed) }
+                                ),
+                                action = ToastAction(
+                                    label = context.getString(R.string.undo),
+                                    onClick = {
+                                        vm.updateSettings { settings -> settings.copy(
+                                                skills = settings.skills.toMutableList().apply {
+                                                    add(index.coerceAtMost(size), deletedSkill)
                                                 }
-                                            )
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DragIndicator,
-                                                contentDescription = stringResource(R.string.drag_to_reorder)
-                                            )
-                                        }
+                                            ) }
                                     }
                                 )
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                    ) {
+                        SkillCard(
+                            skill = skill,
+                            position = position,
+                            onEdit = { onEditSkill(skill) },
+                            dragHandle = {
+                                IconButton(
+                                    onClick = {},
+                                    modifier = Modifier.longPressDraggableHandle(
+                                        onDragStarted = {
+                                            haptics.perform(HapticPattern.Pop)
+                                        },
+                                        onDragStopped = {
+                                            haptics.perform(HapticPattern.Thud)
+                                        }
+                                    )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DragIndicator,
+                                        contentDescription = stringResource(R.string.drag_to_reorder)
+                                    )
+                                }
                             }
-                        }
+                        )
                     }
                 }
             }
@@ -710,51 +408,15 @@ private fun SkillCard(
 }
 
 @Composable
-private fun SkillAssistantToggleRow(
-    assistant: me.rerere.rikkahub.data.model.Assistant,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        UIAvatar(
-            value = assistant.avatar,
-            name = assistant.name.ifBlank { stringResource(R.string.text_selection_assistant) },
-            modifier = Modifier.size(32.dp),
-        )
-        Text(
-            text = assistant.name.ifBlank { stringResource(R.string.text_selection_assistant) },
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        HapticSwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange
-        )
-    }
-}
-
-@Composable
-fun SkillEditorSheet(
+fun SkillEditorPage(
     skill: Skill?,
     assistants: List<me.rerere.rikkahub.data.model.Assistant>,
-    onDismiss: () -> Unit,
     onSave: (Skill) -> Unit,
-    onSavePreservingPackage: ((Skill) -> Unit)? = null,
     onPackageMetadataChanged: ((Skill) -> Unit)? = null,
     onAutoSave: ((Skill) -> Unit)? = null,
+    isSaving: Boolean = false,
 ) {
     val isEditing = skill != null
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val toaster = LocalToaster.current
@@ -764,13 +426,11 @@ fun SkillEditorSheet(
     var description by remember { mutableStateOf(skill?.description ?: "") }
     var icon by remember { mutableStateOf(skill?.icon) }
     var instructions by remember { mutableStateOf(skill?.instructions ?: "") }
-    var alwaysEnabled by remember { mutableStateOf(skill?.alwaysEnabled ?: false) }
-    var disableModelInvocation by remember { mutableStateOf(skill?.disableModelInvocation ?: false) }
-    var userInvocable by remember { mutableStateOf(skill?.userInvocable ?: true) }
     var injectionPosition by remember { mutableStateOf(skill?.injectionPosition ?: InjectionPosition.AFTER_SYSTEM) }
     var depth by remember { mutableStateOf(skill?.depth?.toString() ?: "0") }
     var availableForAllAssistants by remember { mutableStateOf(skill?.availableForAllAssistants ?: true) }
     var availableAssistantIds by remember { mutableStateOf(skill?.availableAssistantIds ?: emptySet()) }
+    var availableExcludedAssistantIds by remember { mutableStateOf(skill?.availableExcludedAssistantIds ?: emptySet()) }
     var showIconPicker by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var namePending by remember { mutableStateOf(false) }
@@ -780,9 +440,9 @@ fun SkillEditorSheet(
     var packageEntries by remember(skill?.id) { mutableStateOf(emptyList<SkillExportImport.PackageEntry>()) }
     var editingPackagePath by remember { mutableStateOf<String?>(null) }
     var editingPackageContent by remember { mutableStateOf("") }
+    var packageFileSaving by remember { mutableStateOf(false) }
     var showAddPackageFile by remember { mutableStateOf(false) }
     var deletePackagePath by remember { mutableStateOf<String?>(null) }
-    var skillMdEditedDirectly by remember { mutableStateOf(false) }
     val isAutoSaving = isEditing && (namePending || descriptionPending || instructionsPending)
 
     fun refreshPackageFiles(currentSkill: Skill? = packageSkillMetadata ?: skill) {
@@ -798,417 +458,147 @@ fun SkillEditorSheet(
 
     LaunchedEffect(skill?.id) {
         val currentSkill = skill ?: return@LaunchedEffect
-        val entries = withContext(Dispatchers.IO) {
-            var currentEntries = SkillExportImport.listPackageEntries(context, currentSkill)
-            if (currentEntries.none { it.relativePath == "SKILL.md" }) {
-                SkillExportImport.syncManagedSkill(context, currentSkill)
-                currentEntries = SkillExportImport.listPackageEntries(context, currentSkill)
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                withSkillPackageEdit {
+                    SkillExportImport.ensureManagedSkillPackage(context, currentSkill)
+                    SkillExportImport.listPackageEntries(context, currentSkill)
+                }
             }
-            currentEntries
         }
-        packageEntries = entries
+        result.onSuccess { packageEntries = it }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            toaster.show(it.message ?: "Could not read skill package")
+        }
     }
 
-    ModalBottomSheet(
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        sheetGesturesEnabled = false,
-        dragHandle = {
-            IconButton(
-                onClick = {
-                    scope.launch {
-                        sheetState.hide()
-                        onDismiss()
-                    }
-                }
-            ) {
-                Icon(Icons.Rounded.KeyboardArrowDown, null)
-            }
-        }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 32.dp)
-                .fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(
-                        if (isEditing) R.string.skills_page_edit_skill else R.string.skills_page_add_skill
-                    ),
-                    style = MaterialTheme.typography.titleLarge
-                )
-                AutoSaveIndicator(visible = isAutoSaving)
-            }
+    val initialSkill = remember(skill?.id) { skill ?: Skill() }
+    val formEnabled = !isSaving || isEditing
+    fun currentDraft(): Skill = (packageSkillMetadata ?: skill ?: initialSkill).copy(
+        name = name.trim(), description = description.trim(), icon = icon, instructions = instructions,
+        alwaysEnabled = false,
+        injectionPosition = injectionPosition, depth = depth.toIntOrNull()?.coerceAtLeast(0) ?: 0,
+        availableForAllAssistants = availableForAllAssistants, availableAssistantIds = availableAssistantIds,
+        availableExcludedAssistantIds = availableExcludedAssistantIds,
+        updatedAt = System.currentTimeMillis(),
+    )
 
-            Column(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                FormItem(label = { Text(stringResource(R.string.skills_page_name)) }) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            onClick = { showIconPicker = true },
-                            modifier = Modifier.size(56.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer
-                        ) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = ModeIcons.getIcon(icon ?: "category"),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(28.dp),
-                                    tint = MaterialTheme.colorScheme.onTertiaryContainer
-                                )
-                            }
-                        }
+    fun persistDraft() {
+        if (isEditing) onAutoSave?.invoke(currentDraft())
+    }
 
-                        DebouncedTextField(
-                            value = name,
-                            onValueChange = { rawNewName ->
-                                val processed = rawNewName.lowercase()
-                                    .filter { c -> c.isLetterOrDigit() || c == '-' || c == '_' }
-                                    .take(64)
-                                name = processed
-                                if (skill != null) {
-                                    onAutoSave?.invoke(skill.copy(
-                                        name = processed,
-                                        description = description.trim(),
-                                        icon = icon,
-                                        instructions = instructions,
-                                        alwaysEnabled = alwaysEnabled,
-                                        disableModelInvocation = disableModelInvocation,
-                                        userInvocable = userInvocable,
-                                        injectionPosition = injectionPosition,
-                                        depth = depth.toIntOrNull()?.coerceAtLeast(0) ?: 0,
-                                        availableForAllAssistants = availableForAllAssistants,
-                                        availableAssistantIds = if (availableForAllAssistants) emptySet() else availableAssistantIds,
-                                        updatedAt = System.currentTimeMillis()
-                                    ))
-                                }
-                            },
-                            stateKey = "skill_name_${skill?.id ?: "new"}",
-                            modifier = Modifier.weight(1f),
-                            placeholder = stringResource(R.string.skills_page_name_placeholder),
-                            singleLine = true,
-                            onPendingChange = { namePending = it },
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
-                        )
-                    }
-                }
-
-                if (showIconPicker) {
-                    MaterialIconPickerDialog(
-                        onDismiss = { showIconPicker = false },
-                        onIconSelected = { selectedIcon ->
-                            icon = selectedIcon
-                            showIconPicker = false
-                        }
-                    )
-                }
-
-                FormItem(label = { Text(stringResource(R.string.skills_page_description)) }) {
-                    DebouncedTextField(
-                        value = description,
-                        onValueChange = { rawVal ->
-                            val processed = rawVal.take(1024)
-                            description = processed
-                            if (skill != null) {
-                                onAutoSave?.invoke(skill.copy(
-                                    name = name.trim(),
-                                    description = processed.trim(),
-                                    icon = icon,
-                                    instructions = instructions,
-                                    alwaysEnabled = alwaysEnabled,
-                                    disableModelInvocation = disableModelInvocation,
-                                    userInvocable = userInvocable,
-                                    injectionPosition = injectionPosition,
-                                    depth = depth.toIntOrNull()?.coerceAtLeast(0) ?: 0,
-                                    availableForAllAssistants = availableForAllAssistants,
-                                    availableAssistantIds = if (availableForAllAssistants) emptySet() else availableAssistantIds,
-                                    updatedAt = System.currentTimeMillis()
-                                ))
-                            }
-                        },
-                        stateKey = "skill_desc_${skill?.id ?: "new"}",
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = stringResource(R.string.skills_page_description_placeholder),
-                        minLines = 2,
-                        maxLines = 4,
-                        onPendingChange = { descriptionPending = it },
-                    )
-                }
-
-                FormItem(label = { Text(stringResource(R.string.skills_page_instructions)) }) {
-                    DebouncedTextField(
-                        value = instructions,
-                        onValueChange = { newVal ->
-                            instructions = newVal
-                            if (skill != null) {
-                                onAutoSave?.invoke(skill.copy(
-                                    name = name.trim(),
-                                    description = description.trim(),
-                                    icon = icon,
-                                    instructions = newVal,
-                                    alwaysEnabled = alwaysEnabled,
-                                    disableModelInvocation = disableModelInvocation,
-                                    userInvocable = userInvocable,
-                                    injectionPosition = injectionPosition,
-                                    depth = depth.toIntOrNull()?.coerceAtLeast(0) ?: 0,
-                                    availableForAllAssistants = availableForAllAssistants,
-                                    availableAssistantIds = if (availableForAllAssistants) emptySet() else availableAssistantIds,
-                                    updatedAt = System.currentTimeMillis()
-                                ))
-                            }
-                        },
-                        stateKey = "skill_instructions_${skill?.id ?: "new"}",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(200.dp),
-                        placeholder = stringResource(R.string.skills_page_instructions_placeholder),
-                        onPendingChange = { instructionsPending = it },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 20.sp
-                        )
-                    )
-                }
-                if (skill != null) {
-                    SkillPackageFilesCard(
-                        skill = packageSkillMetadata ?: skill,
-                        entries = packageEntries,
-                        onAddFile = {
-                            haptics.perform(HapticPattern.Pop)
-                            showAddPackageFile = true
-                        },
-                        onEditFile = { entry ->
-                            haptics.perform(HapticPattern.Tick)
-                            scope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        SkillExportImport.readPackageTextFile(
-                                            context = context,
-                                            skill = packageSkillMetadata ?: skill,
-                                            relativePath = entry.relativePath,
-                                        )
-                                    }
-                                }
-                                result.onSuccess { content ->
-                                    editingPackageContent = content
-                                    editingPackagePath = entry.relativePath
-                                }.onFailure {
-                                    toaster.show(it.message ?: "This file cannot be edited")
-                                }
-                            }
-                        },
-                        onDeleteFile = { entry ->
-                            haptics.perform(HapticPattern.Tick)
-                            deletePackagePath = entry.relativePath
-                        },
-                    )
-                }
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (LocalDarkMode.current) {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHighest
-                        }
-                    ),
-                    shape = AppShapes.CardLarge
-                ) {
-                    Column {
-                        ListItem(
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            headlineContent = { Text(stringResource(R.string.skills_page_available_for_all_characters)) },
-                            supportingContent = { Text(stringResource(R.string.skills_page_available_for_all_characters_desc)) },
-                            trailingContent = {
-                                HapticSwitch(
-                                    checked = availableForAllAssistants,
-                                    onCheckedChange = { checked ->
-                                        availableForAllAssistants = checked
-                                        if (checked) {
-                                            availableAssistantIds = emptySet()
-                                        }
-                                    }
-                                )
-                            }
-                        )
-                        ExpandableContent(visible = !availableForAllAssistants) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                assistants.forEach { assistant ->
-                                    SkillAssistantToggleRow(
-                                        assistant = assistant,
-                                        checked = availableAssistantIds.contains(assistant.id),
-                                        onCheckedChange = { checked ->
-                                            availableAssistantIds = if (checked) {
-                                                availableAssistantIds + assistant.id
-                                            } else {
-                                                availableAssistantIds - assistant.id
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                        ListItem(
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            headlineContent = { Text(stringResource(R.string.skills_page_always_enabled)) },
-                            supportingContent = { Text(stringResource(R.string.skills_page_always_enabled_desc)) },
-                            trailingContent = {
-                                HapticSwitch(
-                                    checked = alwaysEnabled,
-                                    onCheckedChange = { checked -> alwaysEnabled = checked }
-                                )
-                            }
-                        )
-                        ListItem(
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            headlineContent = { Text(stringResource(R.string.skills_page_disable_model_invocation)) },
-                            supportingContent = { Text(stringResource(R.string.skills_page_disable_model_invocation_desc)) },
-                            trailingContent = {
-                                HapticSwitch(
-                                    checked = disableModelInvocation,
-                                    onCheckedChange = { disableModelInvocation = it }
-                                )
-                            }
-                        )
-                        ListItem(
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            headlineContent = { Text(stringResource(R.string.skills_page_user_invocable)) },
-                            supportingContent = { Text(stringResource(R.string.skills_page_user_invocable_desc)) },
-                            trailingContent = {
-                                HapticSwitch(
-                                    checked = userInvocable,
-                                    onCheckedChange = { userInvocable = it }
-                                )
-                            }
-                        )
-                    }
-                }
-
-                FormItem(label = { Text(stringResource(R.string.lorebook_entry_injection_position)) }) {
-                    Select(
-                        options = InjectionPosition.entries,
-                        selectedOption = injectionPosition,
-                        onOptionSelected = { injectionPosition = it },
-                        optionToString = { position ->
-                            when (position) {
-                                InjectionPosition.BEFORE_SYSTEM -> stringResource(R.string.injection_position_before_system)
-                                InjectionPosition.AFTER_SYSTEM -> stringResource(R.string.injection_position_after_system)
-                                InjectionPosition.TOP_OF_CHAT -> stringResource(R.string.injection_position_top_of_chat)
-                                InjectionPosition.BEFORE_LATEST -> stringResource(R.string.injection_position_before_latest)
-                                InjectionPosition.AT_DEPTH -> stringResource(R.string.injection_position_at_depth)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (injectionPosition == InjectionPosition.AT_DEPTH) {
-                    FormItem(label = { Text("Depth") }, description = { Text("Messages before the latest message") }) {
-                        OutlinedTextField(
-                            value = depth,
-                            onValueChange = { depth = it.filter(Char::isDigit) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    androidx.activity.compose.BackHandler(enabled = isSaving && !isEditing) { }
+    Scaffold(
+        modifier = Modifier.imePadding(),
+        topBar = {
+            TopAppBar(
+                title = { Text(if (isEditing) name.ifBlank { stringResource(R.string.skills_page_unnamed) }
+                    else stringResource(R.string.skills_page_add_skill), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = {
+                    if (isSaving && !isEditing) Box(Modifier.size(48.dp)) else BackButton()
+                },
+                actions = {
+                    AutoSaveIndicator(visible = isAutoSaving || isSaving)
                     if (isEditing) {
-                        TextButton(onClick = { showExportDialog = true }) {
-                            Text(stringResource(R.string.export_label))
-                        }
-                    }
-                    TextButton(
-                        onClick = {
-                            val base = packageSkillMetadata ?: skill ?: Skill()
-                            val availableIds = if (availableForAllAssistants) emptySet() else availableAssistantIds
-                            val savedSkill = base.copy(
-                                name = name.trim(),
-                                description = description.trim(),
-                                icon = icon,
-                                instructions = instructions,
-                                enabled = true,
-                                alwaysEnabled = alwaysEnabled,
-                                disableModelInvocation = disableModelInvocation,
-                                userInvocable = userInvocable,
-                                injectionPosition = injectionPosition,
-                                depth = depth.toIntOrNull()?.coerceAtLeast(0) ?: 0,
-                                availableForAllAssistants = availableForAllAssistants,
-                                availableAssistantIds = availableIds,
-                                updatedAt = System.currentTimeMillis()
-                            )
-                            if (skillMdEditedDirectly && onSavePreservingPackage != null) {
-                                onSavePreservingPackage(savedSkill)
-                            } else {
-                                onSave(savedSkill)
+                        Box {
+                            IconButton(onClick = { haptics.perform(HapticPattern.Pop); showExportDialog = true },
+                                enabled = !isAutoSaving && !isSaving) {
+                                Icon(Icons.Rounded.IosShare, contentDescription = stringResource(R.string.export_label))
                             }
+                            SkillExportMenu(skill = currentDraft(), expanded = showExportDialog,
+                                onDismiss = { showExportDialog = false })
                         }
-                    ) {
-                        Text(
-                            text = stringResource(if (isEditing) R.string.save else R.string.create),
-                            fontWeight = FontWeight.Bold
-                        )
+                    } else {
+                        TextButton(
+                            enabled = name.isNotBlank() && instructions.isNotBlank() &&
+                                !namePending && !descriptionPending && !instructionsPending && !isSaving,
+                            onClick = { haptics.perform(HapticPattern.Success); onSave(currentDraft()) },
+                        ) { Text(stringResource(R.string.create)) }
                     }
-                }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+                .verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
+        ) {
+            SettingsGroup(title = "") {
+                SettingGroupItem(title = stringResource(R.string.skills_page_name), trailing = {
+                    DebouncedTextField(value = name, onValueChange = { value ->
+                        name = value.lowercase().filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(64)
+                        persistDraft()
+                    }, stateKey = "skill_name_${skill?.id ?: "new"}", singleLine = true,
+                        inputTransformation = InputTransformation {
+                            val normalized = asCharSequence().toString().lowercase()
+                                .filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(64)
+                            if (normalized != asCharSequence().toString()) replace(0, length, normalized)
+                        },
+                        modifier = Modifier.fillMaxWidth(0.5f), onPendingChange = { namePending = it }, enabled = formEnabled)
+                })
+                SettingGroupItem(title = "Icon", icon = { Icon(ModeIcons.getIcon(icon ?: "category"), null) },
+                    onClick = if (formEnabled) ({ showIconPicker = true }) else null)
             }
+            FormItem(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), label = {
+                Text(stringResource(R.string.skills_page_description), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }) {
+                DebouncedTextField(value = description, onValueChange = { description = it.take(1024); persistDraft() },
+                    stateKey = "skill_desc_${skill?.id ?: "new"}", minLines = 2, maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodySmall,
+                    onPendingChange = { descriptionPending = it }, enabled = formEnabled)
+            }
+            AddonPromptField(title = stringResource(R.string.skills_page_instructions), value = instructions,
+                onValueChange = { instructions = it; persistDraft() }, stateKey = "skill_instructions_${skill?.id ?: "new"}",
+                enabled = formEnabled, onPendingChange = { instructionsPending = it })
+            CharacterAccessSection(
+                assistants = assistants, selectedIds = availableAssistantIds, enabled = formEnabled, entryName = name,
+                title = "Automatic activation", allSelected = availableForAllAssistants,
+                excludedIds = availableExcludedAssistantIds,
+                onAllSelectedChange = {
+                    availableForAllAssistants = it
+                    availableAssistantIds = emptySet()
+                    availableExcludedAssistantIds = emptySet()
+                    persistDraft()
+                },
+                onSelectionChange = { id, selected ->
+                    if (availableForAllAssistants) {
+                        availableExcludedAssistantIds = if (selected) availableExcludedAssistantIds - id else availableExcludedAssistantIds + id
+                    } else {
+                        availableAssistantIds = if (selected) availableAssistantIds + id else availableAssistantIds - id
+                    }
+                    persistDraft()
+                },
+            )
+            if (skill != null) SkillPackageFilesCard(
+                skill = packageSkillMetadata ?: skill, entries = packageEntries, enabled = !isAutoSaving && !isSaving,
+                onAddFile = { haptics.perform(HapticPattern.Pop); showAddPackageFile = true },
+                onEditFile = { entry ->
+                    haptics.perform(HapticPattern.Pop)
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            withSkillPackageEdit { runCatching { SkillExportImport.readPackageTextFile(context, packageSkillMetadata ?: skill, entry.relativePath) } }
+                        }
+                        result.onSuccess { editingPackageContent = it; editingPackagePath = entry.relativePath }
+                            .onFailure { toaster.show(it.message ?: "This file cannot be edited") }
+                    }
+                },
+                onDeleteFile = { entry -> haptics.perform(HapticPattern.Pop); deletePackagePath = entry.relativePath },
+            )
         }
     }
-
-    if (showExportDialog && skill != null) {
-        SkillExportDialog(
-            skill = (packageSkillMetadata ?: skill).copy(
-                name = name.trim(),
-                description = description.trim(),
-                icon = icon,
-                instructions = instructions,
-                enabled = true,
-                alwaysEnabled = alwaysEnabled,
-                disableModelInvocation = disableModelInvocation,
-                userInvocable = userInvocable,
-                injectionPosition = injectionPosition,
-                depth = depth.toIntOrNull()?.coerceAtLeast(0) ?: 0,
-                availableForAllAssistants = availableForAllAssistants,
-                availableAssistantIds = if (availableForAllAssistants) emptySet() else availableAssistantIds,
-            ),
-            onDismiss = { showExportDialog = false }
-        )
-    }
+    if (showIconPicker) MaterialIconPickerDialog(
+        onDismiss = { showIconPicker = false },
+        onIconSelected = { icon = it; showIconPicker = false; persistDraft() },
+    )
 
     editingPackagePath?.let { relativePath ->
         SkillPackageTextEditorDialog(
             relativePath = relativePath,
-            initialContent = editingPackageContent,
-            onDismiss = { editingPackagePath = null },
+            initialContent = editingPackageContent, saving = packageFileSaving,
+            onDismiss = { if (!packageFileSaving) editingPackagePath = null },
             onSave = { content ->
-                val currentSkill = packageSkillMetadata ?: skill ?: return@SkillPackageTextEditorDialog
+                val currentSkill = currentDraft()
                 val parsedSkill = if (relativePath == "SKILL.md") {
                     when (val parsed = SkillExportImport.importFromString(content)) {
                         is SkillExportImport.ImportResult.Success -> {
@@ -1225,18 +615,17 @@ fun SkillEditorSheet(
                     }
                 } else null
 
+                packageFileSaving = true
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
                         runCatching {
-                            SkillExportImport.savePackageTextFile(
-                                context = context,
-                                skill = currentSkill,
-                                relativePath = relativePath,
-                                content = content,
-                            )
+                            withSkillPackageEdit {
+                                SkillExportImport.savePackageTextFile(context, currentSkill, relativePath, content)
+                            }
                         }
                     }
                     result.onSuccess {
+                        packageFileSaving = false
                         if (parsedSkill != null) {
                             val updatedSkill = currentSkill.copy(
                                 name = parsedSkill.name,
@@ -1255,15 +644,13 @@ fun SkillEditorSheet(
                             name = updatedSkill.name
                             description = updatedSkill.description
                             instructions = updatedSkill.instructions
-                            disableModelInvocation = updatedSkill.disableModelInvocation
-                            userInvocable = updatedSkill.userInvocable
-                            skillMdEditedDirectly = true
                             onPackageMetadataChanged?.invoke(updatedSkill)
                         }
                         editingPackagePath = null
                         haptics.perform(HapticPattern.Success)
                         refreshPackageFiles(packageSkillMetadata ?: currentSkill)
                     }.onFailure {
+                        packageFileSaving = false
                         haptics.perform(HapticPattern.Error)
                         toaster.show(it.message ?: "Could not save skill file")
                     }
@@ -1282,7 +669,9 @@ fun SkillEditorSheet(
                         runCatching {
                             require(relativePath != "SKILL.md") { "SKILL.md already exists" }
                             require(packageEntries.none { it.relativePath == relativePath }) { "A package file already exists at this path" }
-                            SkillExportImport.savePackageTextFile(context, currentSkill, relativePath, content)
+                            withSkillPackageEdit {
+                                SkillExportImport.savePackageTextFile(context, currentSkill, relativePath, content)
+                            }
                         }
                     }
                     result.onSuccess {
@@ -1299,37 +688,28 @@ fun SkillEditorSheet(
     }
 
     deletePackagePath?.let { relativePath ->
-        AlertDialog(
-            onDismissRequest = { deletePackagePath = null },
-            title = { Text("Delete skill file?") },
-            text = { Text(relativePath, fontFamily = FontFamily.Monospace) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val currentSkill = packageSkillMetadata ?: skill ?: return@TextButton
-                        scope.launch {
-                            val deleted = withContext(Dispatchers.IO) {
-                                SkillExportImport.deletePackageFile(context, currentSkill, relativePath)
-                            }
-                            if (deleted) {
-                                haptics.perform(HapticPattern.Success)
-                                refreshPackageFiles(currentSkill)
-                            } else {
-                                haptics.perform(HapticPattern.Error)
-                                toaster.show("Could not delete skill file")
-                            }
-                            deletePackagePath = null
-                        }
+        LastChatDestructiveConfirmDialog(
+            title = "Delete skill file?", consequence = relativePath,
+            onDismiss = { deletePackagePath = null },
+            onConfirm = {
+                val currentSkill = packageSkillMetadata ?: skill
+                deletePackagePath = null
+                if (currentSkill != null) scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { withSkillPackageEdit { SkillExportImport.deletePackageFile(context, currentSkill, relativePath) } }
                     }
-                ) { Text(stringResource(R.string.delete)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletePackagePath = null }) {
-                    Text(stringResource(R.string.cancel))
+                    result.onSuccess { deleted ->
+                        if (deleted) { haptics.perform(HapticPattern.Success); refreshPackageFiles(currentSkill) }
+                        else toaster.show("Could not delete skill file")
+                    }.onFailure {
+                        if (it is kotlinx.coroutines.CancellationException) throw it
+                        toaster.show(it.message ?: "Could not delete skill file")
+                    }
                 }
             },
         )
     }
+
 }
 
 @Composable
@@ -1339,111 +719,24 @@ private fun SkillPackageFilesCard(
     onAddFile: () -> Unit,
     onEditFile: (SkillExportImport.PackageEntry) -> Unit,
     onDeleteFile: (SkillExportImport.PackageEntry) -> Unit,
+    enabled: Boolean = true,
 ) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = if (LocalDarkMode.current) {
-                MaterialTheme.colorScheme.surfaceContainerLow
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerHighest
-            }
-        ),
-        shape = AppShapes.CardLarge,
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Package files", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "${skill.name.ifBlank { "skill" }}/ · ${entries.count { !it.isDirectory }} files",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                TextButton(onClick = onAddFile) {
-                    Icon(Icons.Rounded.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text("New file")
-                }
-            }
-
-            if (entries.isEmpty()) {
-                Text(
-                    "This skill has no package files yet.",
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                entries.forEach { entry ->
-                    val depth = entry.relativePath.count { it == '/' }
-                    ListItem(
-                        modifier = Modifier.padding(start = (depth * 14).dp),
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        leadingContent = {
-                            Icon(
-                                imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Description,
-                                contentDescription = null,
-                                tint = if (entry.isDirectory) MaterialTheme.colorScheme.tertiary
-                                else MaterialTheme.colorScheme.primary,
-                            )
-                        },
-                        headlineContent = {
-                            Text(
-                                entry.name,
-                                fontFamily = FontFamily.Monospace,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        supportingContent = if (!entry.isDirectory) {
-                            {
-                                Text(
-                                    formatSkillFileSize(entry.sizeBytes),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        } else null,
-                        trailingContent = if (!entry.isDirectory) {
-                            {
-                                Row {
-                                    if (entry.isTextEditable) {
-                                        IconButton(onClick = { onEditFile(entry) }) {
-                                            Icon(Icons.Rounded.Edit, contentDescription = stringResource(R.string.edit))
-                                        }
-                                    }
-                                    if (entry.relativePath != "SKILL.md") {
-                                        IconButton(onClick = { onDeleteFile(entry) }) {
-                                            Icon(
-                                                Icons.Rounded.Delete,
-                                                contentDescription = stringResource(R.string.delete),
-                                                tint = MaterialTheme.colorScheme.error,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        } else null,
-                    )
-                }
-            }
+    SettingsGroup(title = "Package files") {
+        SettingGroupItem(title = "New file", icon = { Icon(Icons.Rounded.Add, null) }, onClick = onAddFile.takeIf { enabled })
+        entries.forEach { entry ->
+            SettingGroupItem(
+                title = entry.relativePath,
+                subtitle = if (entry.isDirectory) null else entry.sizeBytes.fileSizeToString(),
+                icon = { Icon(if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Description, null) },
+                onClick = if (enabled && entry.isTextEditable && !entry.isDirectory) ({ onEditFile(entry) }) else null,
+                trailing = if (!entry.isDirectory && entry.relativePath != "SKILL.md") ({
+                    IconButton(enabled = enabled, onClick = { onDeleteFile(entry) }) {
+                        Icon(Icons.Rounded.Delete, stringResource(R.string.delete))
+                    }
+                }) else null,
+            )
         }
     }
-}
-
-private fun formatSkillFileSize(bytes: Long): String = when {
-    bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
-    else -> "${bytes / (1024 * 1024)} MB"
 }
 
 @Composable
@@ -1452,48 +745,11 @@ private fun SkillPackageTextEditorDialog(
     initialContent: String,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
+    saving: Boolean = false,
 ) {
-    var content by remember(relativePath, initialContent) { mutableStateOf(initialContent) }
+    AddonTextEditor(title = relativePath, initialContent = initialContent,
+        onDismiss = onDismiss, onSave = onSave, monospace = true, saving = saving)
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Column {
-                Text(relativePath.substringAfterLast('/'), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    relativePath,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        },
-        text = {
-            OutlinedTextField(
-                value = content,
-                onValueChange = { content = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(420.dp),
-                textStyle = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    lineHeight = 19.sp,
-                ),
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(content) }) {
-                Text(stringResource(R.string.save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.cancel))
-            }
-        },
-    )
 }
 
 @Composable
@@ -1515,12 +771,13 @@ private fun AddSkillPackageFileDialog(
         onDismissRequest = onDismiss,
         title = { Text("New package file") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = relativePath,
                     onValueChange = { relativePath = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Path") },
+                    shape = AppShapes.InputField,
                     placeholder = { Text("references/guide.md", fontFamily = FontFamily.Monospace) },
                     supportingText = if (pathInvalid) {
                         { Text("Use a relative path without empty, . or .. segments") }
@@ -1532,9 +789,10 @@ private fun AddSkillPackageFileDialog(
                 OutlinedTextField(
                     value = content,
                     onValueChange = { content = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(240.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 5,
+                    maxLines = 10,
+                    shape = AppShapes.InputField,
                     label = { Text("Content") },
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 )
@@ -1557,109 +815,43 @@ private fun AddSkillPackageFileDialog(
 }
 
 @Composable
-private fun SkillExportDialog(
+private fun SkillExportMenu(
     skill: Skill,
+    expanded: Boolean,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val toaster = LocalToaster.current
 
-    val skillMdLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/markdown")
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                val content = SkillExportImport.exportToSkillMd(skill)
-                context.contentResolver.openOutputStream(uri)?.use {
-                    it.write(content.toByteArray())
-                }
-            }.onSuccess {
-                toaster.show(context.getString(R.string.skill_export_success))
-            }.onFailure {
-                toaster.show(
-                    context.getString(
-                        R.string.export_failed_message,
-                        it.message ?: context.getString(R.string.backup_page_unknown_error)
-                    )
-                )
+    val scope = rememberCoroutineScope()
+    fun exportFile(write: suspend () -> Unit) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { write() } }
+            result.onSuccess { toaster.show(context.getString(R.string.skill_export_success)) }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                toaster.show(it.message ?: context.getString(R.string.export_failed_message, ""))
             }
         }
-        onDismiss()
+    }
+    val skillMdLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        if (uri != null) exportFile {
+            context.contentResolver.openOutputStream(uri)?.use { it.write(SkillExportImport.exportToSkillMd(skill).toByteArray()) }
+                ?: error("Could not open export destination")
+        }
+    }
+    val skillPackageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) exportFile {
+            withSkillPackageEdit {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(SkillExportImport.exportPackage(context, skill)) }
+                    ?: error("Could not open export destination")
+            }
+        }
     }
 
-    val skillPackageLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/zip")
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use {
-                    it.write(SkillExportImport.exportPackage(context, skill))
-                } ?: error("Could not open export destination")
-            }.onSuccess {
-                toaster.show(context.getString(R.string.skill_export_success))
-            }.onFailure {
-                toaster.show(it.message ?: "Could not export skill package")
-            }
-        }
-        onDismiss()
-    }
-
-    ModalBottomSheet(
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        onDismissRequest = onDismiss
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(24.dp)
-                .padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.skill_export_format),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-
-            Card(
-                onClick = {
-                    skillMdLauncher.launch(SkillExportImport.getSuggestedFileName(skill, "skill_md"))
-                },
-                colors = CardDefaults.cardColors(
-                    containerColor = if (LocalDarkMode.current) {
-                        MaterialTheme.colorScheme.surfaceContainerLow
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    }
-                ),
-                shape = AppShapes.CardLarge
-            ) {
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text(stringResource(R.string.export_format_skill_md)) },
-                    supportingContent = { Text(stringResource(R.string.skills_claude_standard)) },
-                    leadingContent = {
-                        Icon(Icons.Rounded.Code, contentDescription = null)
-                    }
-                )
-            }
-
-            Card(
-                onClick = { skillPackageLauncher.launch("${skill.name.ifBlank { "skill" }}.zip") },
-                colors = CardDefaults.cardColors(
-                    containerColor = if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow
-                    else MaterialTheme.colorScheme.surfaceContainerHighest
-                ),
-                shape = AppShapes.CardLarge
-            ) {
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("Full skill package (.zip)") },
-                    supportingContent = { Text("Includes SKILL.md, scripts, references, and assets") },
-                    leadingContent = { Icon(Icons.Rounded.Archive, contentDescription = null) }
-                )
-            }
-        }
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(text = { Text("SKILL.md") },
+            onClick = { onDismiss(); skillMdLauncher.launch(SkillExportImport.getSuggestedFileName(skill, "skill_md")) })
+        DropdownMenuItem(text = { Text("Package (.zip)") },
+            onClick = { onDismiss(); skillPackageLauncher.launch("${skill.name.ifBlank { "skill" }}.zip") })
     }
 }

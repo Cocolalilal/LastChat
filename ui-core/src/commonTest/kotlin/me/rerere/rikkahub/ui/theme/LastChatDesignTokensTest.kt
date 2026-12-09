@@ -55,6 +55,54 @@ class LastChatDesignTokensTest {
     }
 
     @Test
+    fun lightenedEdgeIsALittleQuieterThanTheOldOutlineOnBlack() {
+        val cases = listOf(
+            Triple(Color(0xFF261D1E), Color(0xFF524345), AppSurface.GlassAlphaDark),
+            Triple(Color(0xFF2A2A2A), Color(0xFF444444), AppSurface.GlassAlphaDark),
+        )
+        cases.forEach { (surface, outline, glassAlpha) ->
+            val stroke = AppSurface.softEdgeLightenStroke(outline, surface, glassAlpha)
+            val glassOnBlack = Color(
+                red = surface.red * glassAlpha,
+                green = surface.green * glassAlpha,
+                blue = surface.blue * glassAlpha,
+                alpha = 1f,
+            )
+            val quietAlpha = AppSurface.SoftEdgeAlpha * AppSurface.SoftEdgeQuiet
+            val expected = srcOver(outline.copy(alpha = quietAlpha), glassOnBlack)
+            val actual = srcOver(stroke, glassOnBlack)
+            assertClose(expected.red, actual.red)
+            assertClose(expected.green, actual.green)
+            assertClose(expected.blue, actual.blue)
+            val full = srcOver(outline.copy(alpha = AppSurface.SoftEdgeAlpha), glassOnBlack)
+            assertTrue(actual.red + actual.green + actual.blue <= full.red + full.green + full.blue + 0.001f)
+            val lightBackdrop = Color(
+                red = surface.red * glassAlpha + (1f - glassAlpha),
+                green = surface.green * glassAlpha + (1f - glassAlpha),
+                blue = surface.blue * glassAlpha + (1f - glassAlpha),
+                alpha = 1f,
+            )
+            val lightened = srcOver(stroke, lightBackdrop)
+            assertTrue(lightened.red + lightened.green + lightened.blue >= lightBackdrop.red + lightBackdrop.green + lightBackdrop.blue - 0.02f)
+        }
+    }
+
+    @Test
+    fun lightGlassKeepsAnOutlineInsteadOfApplyingADarkGlassHighlight() {
+        val scheme = sakuraColorScheme(false).withLastChatContrast(false)
+        assertEquals(AppSurface.softEdgeColor(scheme),
+            AppSurface.borderColor(scheme, scheme.surfaceContainer, blurEnabled = true, dark = false))
+        assertEquals(AppSurface.softEdgeColor(scheme),
+            AppSurface.borderColor(scheme, scheme.surfaceContainer, blurEnabled = false, dark = false))
+    }
+
+    @Test
+    fun imageRimIsThickerThanAHairline() {
+        assertEquals(4.dp, AppSurface.ImageRimWidth)
+        assertTrue(AppSurface.ImageRimWidth > 1.dp)
+    }
+
+    @Test
     fun floatingSurfaceUsesGlassAlphaOnlyWhenBlurIsOn() {
         val charcoal = Color(0xFF261D1E)
         val darkGlass = AppSurface.resolve(charcoal = charcoal, blurEnabled = true, dark = true)
@@ -90,10 +138,40 @@ class LastChatDesignTokensTest {
     }
 
     @Test
+    fun nestedCornersStayConcentric() {
+        assertEquals(24.dp, AppShapes.MessageBubbleRadius)
+        assertEquals(6.dp, AppShapes.MessageBubbleJoint)
+        assertEquals(RoundedCornerShape(24.dp), AppShapes.CardMedium)
+        assertEquals(AppShapes.CardMedium, AppShapes.InputField)
+        assertEquals(8.dp, AppShapes.concentric(AppShapes.MessageBubbleRadius, AppShapes.MessageBubblePaddingHorizontal))
+        assertEquals(AppShapes.MessageBubbleInner, AppShapes.concentricShape(24.dp, 16.dp))
+        // Accordion row is the 24dp panel minus 4dp list padding.
+        assertEquals(20.dp, AppShapes.concentric(24.dp, 4.dp))
+        // Detail cards: 20dp row minus 14dp content padding.
+        assertEquals(6.dp, AppShapes.concentric(20.dp, 14.dp))
+        // Ask-user options: that card minus its 10dp padding, clamped.
+        assertEquals(0.dp, AppShapes.concentric(6.dp, 10.dp))
+        assertEquals(0.dp, AppShapes.concentric(8.dp, 10.dp, stroke = 1.dp))
+        // Live timeline content: 24dp panel minus the larger of 14dp and 12dp.
+        assertEquals(10.dp, AppShapes.concentric(24.dp, 14.dp))
+    }
+
+    @Test
     fun groupedBubblePositionsAreStable() {
         assertEquals(BubblePosition.SINGLE, getBubblePosition(0, 1))
         assertEquals(BubblePosition.FIRST, getBubblePosition(0, 3))
         assertEquals(BubblePosition.MIDDLE, getBubblePosition(1, 3))
         assertEquals(BubblePosition.LAST, getBubblePosition(2, 3))
     }
+}
+
+private fun srcOver(src: Color, dst: Color): Color {
+    val outA = src.alpha + dst.alpha * (1f - src.alpha)
+    if (outA <= 0f) return Color.Transparent
+    fun channel(s: Float, d: Float) = (s * src.alpha + d * dst.alpha * (1f - src.alpha)) / outA
+    return Color(channel(src.red, dst.red), channel(src.green, dst.green), channel(src.blue, dst.blue), outA)
+}
+
+private fun assertClose(expected: Float, actual: Float) {
+    assertTrue(kotlin.math.abs(expected - actual) < 0.01f, "expected $expected actual $actual")
 }

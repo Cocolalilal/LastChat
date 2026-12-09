@@ -1,5 +1,5 @@
 [versions]
-agp = "8.13.0"
+agp = "8.13.2"
 barcodeScanning = "17.3.0"
 cameraCore = "1.5.1"
 dav4jvm = "af443c2fbb7760a50e138e591b54cc62887f1e58"
@@ -10,6 +10,8 @@ coreKtx = "1.17.0"
 junit = "4.13.2"
 junitVersion = "1.3.0"
 espressoCore = "3.7.0"
+concurrentFutures = "1.3.0"
+androidTestRunner = "1.7.0"
 commons-compress = "1.27.1"
 lifecycleRuntimeKtx = "2.9.4"
 activityCompose = "1.11.0"
@@ -55,7 +57,7 @@ ktor = "3.5.1"
 glance = "1.1.1"
 security-crypto = "1.1.0-alpha06"
 jmdns = "3.6.3"
-litertlm = "0.11.0"
+litertlm = "0.18.0"
 localagentsRag = "0.3.0"
 protobufJavalite = "3.25.1"
 
@@ -72,6 +74,8 @@ jlatexmath = { module = "com.github.rikkahub.jlatexmath-android:jlatexmath", ver
 jlatexmath-font-greek = { module = "com.github.rikkahub.jlatexmath-android:jlatexmath-font-greek", version.ref = "jlatexmath" }
 jlatexmath-font-cyrillic = { module = "com.github.rikkahub.jlatexmath-android:jlatexmath-font-cyrillic", version.ref = "jlatexmath" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidTestRunner" }
+androidx-concurrent-futures-ktx = { module = "androidx.concurrent:concurrent-futures-ktx", version.ref = "concurrentFutures" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleRuntimeKtx" }

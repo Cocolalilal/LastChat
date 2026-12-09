@@ -22,6 +22,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import me.rerere.rikkahub.ui.components.avatar.animated.avatarTarget
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +34,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -46,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,7 +92,6 @@ import me.rerere.ai.ui.MessageNode
 import me.rerere.rikkahub.data.model.chatAttachmentDisplayName
 import me.rerere.rikkahub.data.model.chatAttachmentMimeHint
 import me.rerere.rikkahub.data.model.chatAttachmentState
-import me.rerere.rikkahub.data.model.replacePersonaPlaceholders
 import me.rerere.rikkahub.data.model.replaceRegexes
 import me.rerere.ai.ui.versionSelectionIndices
 import me.rerere.rikkahub.data.ai.tools.parseJsonElementWithRecovery
@@ -95,8 +100,10 @@ import me.rerere.rikkahub.ui.components.message.ChatMessageActionsSheet
 import me.rerere.rikkahub.ui.components.message.ChatMessageCopySheet
 import me.rerere.rikkahub.ui.components.richtext.buildMarkdownPreviewHtml
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
+import me.rerere.rikkahub.ui.components.richtext.markdownBubbleRunCount
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
+import me.rerere.rikkahub.ui.components.ui.distinctFaviconUrls
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
@@ -108,7 +115,10 @@ import me.rerere.rikkahub.utils.formatNumber
 import me.rerere.rikkahub.utils.getFileMimeType
 import me.rerere.rikkahub.utils.getFileNameFromUri
 import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
+import me.rerere.rikkahub.ui.components.ui.FileActionBottomSheet
+import me.rerere.rikkahub.utils.ResolvedLocalFile
 import me.rerere.rikkahub.utils.openAttachmentUri
+import me.rerere.rikkahub.utils.resolveLocalFileTarget
 import me.rerere.rikkahub.data.datastore.getEffectiveDisplaySetting
 import me.rerere.rikkahub.data.datastore.getEffectiveTTSProvider
 import me.rerere.ai.core.MessageRole as AIMessageRole
@@ -213,6 +223,38 @@ data class MessageTurnGroup(
     val combinedGenerationDurationMs: Long? by lazy {
         val durations = filteredNodes.mapNotNull { it.currentMessage.generationDurationMs }
         if (durations.isNotEmpty()) durations.sum() else null
+    }
+
+    /**
+     * The visible node in this turn that message actions (TTS, copy, edit, delete, fork, metadata)
+     * should target. Always resolves from [filteredNodes] so an unselected regeneration's trailing
+     * node is never used.
+     */
+    val actionTargetNode: MessageNode by lazy {
+        filteredNodes
+            .asReversed()
+            .firstOrNull { node ->
+                node.currentMessage.role == role && node.currentMessage.toContentText().isNotBlank()
+            }
+            ?: filteredNodes
+                .asReversed()
+                .firstOrNull { node ->
+                    node.currentMessage.parts.any { part ->
+                        part is UIMessagePart.Text || part is UIMessagePart.Reasoning || part is UIMessagePart.Thinking
+                    }
+                }
+            ?: filteredNodes.lastOrNull()
+            ?: lastNode
+    }
+
+    /** Full visible assistant text of the currently selected turn version for TTS playback. */
+    internal fun visibleAssistantSpeechText(): String {
+        return filteredNodes.asSequence()
+            .map { it.currentMessage }
+            .filter { it.role == MessageRole.ASSISTANT }
+            .map { it.toContentText() }
+            .filter { it.isNotBlank() }
+            .joinToString(separator = "\n\n")
     }
 }
 
@@ -319,11 +361,13 @@ private fun JsonElement.lightSignature(depth: Int = 0): Int {
 internal fun MessageTurnGroup.activityStateSignature(
     loading: Boolean,
     includeReasoningText: Boolean = false,
+    showSearchSiteIcons: Boolean = true,
 ): Long {
     var hash = SIGNATURE_OFFSET
         .mix(role.hashCode())
         .mix(activeVersionTag.hashCode())
         .mix(if (loading) 1 else 0)
+        .mix(if (showSearchSiteIcons) 1 else 0)
 
     filteredNodes.forEach { node ->
         val message = node.currentMessage
@@ -340,6 +384,10 @@ internal fun MessageTurnGroup.activityStateSignature(
                     .mix(annotation.source.hashCode())
                     .mix(sampledStringHash(annotation.fileName))
                     .mix(annotation.pageNumbers.size)
+
+                is UIMessageAnnotation.UrlCitation -> hash
+                    .mix(annotation::class.hashCode())
+                    .let { if (showSearchSiteIcons) it.mix(sampledStringHash(annotation.url)) else it }
 
                 else -> hash.mix(annotation::class.hashCode())
             }
@@ -375,10 +423,24 @@ internal fun MessageTurnGroup.activityStateSignature(
                     .mix(sampledStringHash(part.arguments))
                     .mix(part.approvalState.hashCode())
 
-                is UIMessagePart.ToolResult -> hash
-                    .mix(4)
-                    .mix(sampledStringHash(part.toolCallId))
-                    .mix(sampledStringHash(part.toolName))
+                is UIMessagePart.ToolResult -> {
+                    var resultHash = hash
+                        .mix(4)
+                        .mix(sampledStringHash(part.toolCallId))
+                        .mix(sampledStringHash(part.toolName))
+                    if (showSearchSiteIcons && isWebSearchToolName(part.toolName)) {
+                        val urls = extractSearchUrlsFromJson(
+                            toolName = part.toolName,
+                            argumentsJson = part.arguments,
+                            resultJson = part.content,
+                        )
+                        resultHash = resultHash.mix(urls.size)
+                        urls.forEach { url ->
+                            resultHash = resultHash.mix(sampledStringHash(url))
+                        }
+                    }
+                    resultHash
+                }
 
                 else -> hash.mix(part::class.hashCode())
             }
@@ -611,6 +673,7 @@ private fun AttachmentRow(
 
     val context = LocalContext.current
     val haptics = rememberPremiumHaptics()
+    var pendingFile by remember { mutableStateOf<ResolvedLocalFile?>(null) }
     val saturationMatrix = remember {
         android.graphics.ColorMatrix().apply { setSaturation(0f) }
     }
@@ -671,10 +734,19 @@ private fun AttachmentRow(
                         onClick = {
                             if (attachment.url.isNotBlank()) {
                                 haptics.perform(HapticPattern.Pop)
-                                context.openAttachmentUri(
-                                    uri = attachment.url.toUri(),
-                                    mimeType = attachment.mimeType,
+                                val resolved = context.resolveLocalFileTarget(
+                                    target = attachment.url,
+                                    displayNameHint = attachment.fileName,
+                                    mimeHint = attachment.mimeType,
                                 )
+                                if (resolved != null) {
+                                    pendingFile = resolved
+                                } else {
+                                    context.openAttachmentUri(
+                                        uri = attachment.url.toUri(),
+                                        mimeType = attachment.mimeType,
+                                    )
+                                }
                             }
                         }
                     )
@@ -690,6 +762,13 @@ private fun AttachmentRow(
                 }
             }
         }
+    }
+
+    pendingFile?.let { file ->
+        FileActionBottomSheet(
+            file = file,
+            onDismissRequest = { pendingFile = null },
+        )
     }
 }
 
@@ -759,7 +838,7 @@ internal fun buildTimelineEntries(
                     entries.add(TimelineEntry.ToolCall(
                         id = reserveEntryId("tool_$rawId"),
                         toolName = resolvedToolName,
-                        displayName = getToolDisplayName(resolvedToolName),
+                        displayName = getToolDisplayName(resolvedToolName, part.arguments),
                         argumentsText = part.arguments,
                         resultText = result?.content?.toString(),
                         argumentsJson = argumentsJson,
@@ -844,8 +923,11 @@ private fun toolResultMatchKey(toolCallId: String, toolName: String): String {
 /**
  * Get display name for a tool.
  */
-private fun getToolDisplayName(toolName: String): String {
+private fun getToolDisplayName(toolName: String, arguments: String = ""): String {
     return when (toolName) {
+        "phone_use" -> me.rerere.rikkahub.phoneuse.phoneActionLabel(
+            me.rerere.rikkahub.data.ai.tools.phoneUseActionOf(arguments).orEmpty()
+        )
         "search_web" -> "Searching web"
         "search_memory" -> "Recalling memories"
         "scrape_web" -> "Reading page"
@@ -869,13 +951,81 @@ private fun getToolDisplayName(toolName: String): String {
     }
 }
 
+private fun extractSearchUrlsFromMatch(match: ToolCallMatch): List<String> {
+    val resolvedToolName = resolveActivityToolName(match.call.toolName, match.call.arguments)
+    return extractSearchUrlsFromJson(
+        toolName = resolvedToolName,
+        argumentsJson = match.result?.arguments,
+        resultJson = match.result?.content,
+        argumentsText = match.call.arguments,
+    )
+}
+
+private fun extractTurnSearchUrls(
+    toolCallMatches: List<ToolCallMatch>,
+    annotations: List<UIMessageAnnotation>,
+): List<String> {
+    val candidates = mutableListOf<String>()
+    for (i in toolCallMatches.indices.reversed()) {
+        val match = toolCallMatches[i]
+        val resolvedName = resolveActivityToolName(match.call.toolName, match.call.arguments)
+        if (isWebSearchToolName(resolvedName)) {
+            candidates.addAll(extractSearchUrlsFromMatch(match))
+        }
+    }
+    annotations.filterIsInstance<UIMessageAnnotation.UrlCitation>().forEach { citation ->
+        citation.url.takeIf { it.isNotBlank() }?.let(candidates::add)
+    }
+    return distinctFaviconUrls(candidates)
+}
+
+private fun extractLiveSearchUrls(
+    parts: List<UIMessagePart>,
+    toolCallMatches: List<ToolCallMatch>,
+): List<String> {
+    // 1. Prefer URLs from currently in-progress search/scrape calls (e.g. scrape_web arguments).
+    val activeCandidates = mutableListOf<String>()
+    toolCallMatches.forEach { match ->
+        if (match.result == null) {
+            val resolvedName = resolveActivityToolName(match.call.toolName, match.call.arguments)
+            if (isWebSearchToolName(resolvedName)) {
+                activeCandidates.addAll(extractSearchUrlsFromMatch(match))
+            }
+        }
+    }
+    val activeUrls = distinctFaviconUrls(activeCandidates)
+    if (activeUrls.isNotEmpty()) return activeUrls
+
+    // 2. If this search step immediately follows another search/scrape without an intervening
+    //    reasoning or non-search tool step, hold the latest visited sites until new results arrive.
+    val lastNonSearchBoundary = parts.indexOfLast { part ->
+        when (part) {
+            is UIMessagePart.Reasoning -> true
+            is UIMessagePart.ToolCall -> !isWebSearchToolName(resolveActivityToolName(part.toolName, part.arguments))
+            is UIMessagePart.ToolResult -> !isWebSearchToolName(part.toolName)
+            else -> false
+        }
+    }
+    val trailingParts = if (lastNonSearchBoundary >= 0) parts.drop(lastNonSearchBoundary + 1) else parts
+    val trailingMatches = matchToolCallsToResults(trailingParts)
+    for (i in trailingMatches.indices.reversed()) {
+        val match = trailingMatches[i]
+        if (match.result != null) {
+            val urls = extractSearchUrlsFromMatch(match)
+            if (urls.isNotEmpty()) return urls
+        }
+    }
+    return emptyList()
+}
+
 /**
  * Determine the current activity state from message parts.
  */
 internal fun deriveActivityState(
     parts: List<UIMessagePart>,
     annotations: List<UIMessageAnnotation> = emptyList(),
-    loading: Boolean
+    loading: Boolean,
+    showSearchSiteIcons: Boolean = true,
 ): ActivityState {
     val reasoningParts = parts.filterIsInstance<UIMessagePart.Reasoning>()
     val toolCalls = parts.filterIsInstance<UIMessagePart.ToolCall>()
@@ -906,6 +1056,11 @@ internal fun deriveActivityState(
         val hasReasoning = totalReasoningMs > 0 || reasoningParts.isNotEmpty()
         val hasTools = toolCategories.isNotEmpty()
         val hasOcr = ocrAnnotations.isNotEmpty()
+        val completedSearchUrls = if (showSearchSiteIcons && ActivityType.SEARCH in toolCategories) {
+            extractTurnSearchUrls(toolCallMatches, annotations)
+        } else {
+            emptyList()
+        }
         
         // Count distinct activity categories (not individual tools)
         val activityCount = (if (hasReasoning) 1 else 0) + (if (hasOcr) 1 else 0) + toolCategories.size
@@ -924,9 +1079,11 @@ internal fun deriveActivityState(
                 type = toolCategories.first(),
                 toolName = resolveActivityToolName(toolCalls.first().toolName, toolCalls.first().arguments),
                 displayName = getToolDisplayName(
-                    resolveActivityToolName(toolCalls.first().toolName, toolCalls.first().arguments)
+                    resolveActivityToolName(toolCalls.first().toolName, toolCalls.first().arguments),
+                    toolCalls.first().arguments
                 ),
-                count = toolCalls.size  // Pass total count of tool calls
+                count = toolCalls.size,  // Pass total count of tool calls
+                searchUrls = completedSearchUrls,
             )
             else -> ActivityState.CompletedMultiple(
                 reasoningDurationMs = if (hasReasoning) totalReasoningMs else null,
@@ -935,7 +1092,8 @@ internal fun deriveActivityState(
                         add(ActivityType.OCR)
                     }
                     addAll(toolCategories)
-                }
+                },
+                searchUrls = completedSearchUrls,
             )
         }
     }
@@ -954,10 +1112,16 @@ internal fun deriveActivityState(
     val activeTool = toolCallMatches.lastOrNull { it.result == null }?.call
     if (activeTool != null) {
         val resolvedToolName = resolveActivityToolName(activeTool.toolName, activeTool.arguments)
+        val liveSearchUrls = if (showSearchSiteIcons && isWebSearchToolName(resolvedToolName)) {
+            extractLiveSearchUrls(parts, toolCallMatches)
+        } else {
+            emptyList()
+        }
         return ActivityState.ToolUse(
             toolName = resolvedToolName,
-            displayName = getToolDisplayName(resolvedToolName),
-            startTimeMs = System.currentTimeMillis()
+            displayName = getToolDisplayName(resolvedToolName, activeTool.arguments),
+            startTimeMs = System.currentTimeMillis(),
+            searchUrls = liveSearchUrls,
         )
     }
     
@@ -965,6 +1129,31 @@ internal fun deriveActivityState(
     if (hasRecentText) {
         // Text is being generated after all tools completed - show "Replying" state
         return ActivityState.Replying
+    }
+
+    // Keep the search pill visible with the newly returned website favicons while the model
+    // digests the search results before emitting reasoning, another search, or its reply.
+    if (showSearchSiteIcons) {
+        val lastSignificantPart = parts.lastOrNull { part ->
+            part !is UIMessagePart.Text || part.text.isNotBlank()
+        }
+        if (lastSignificantPart is UIMessagePart.ToolResult && isWebSearchToolName(lastSignificantPart.toolName)) {
+            val lastSearchMatch = toolCallMatches.lastOrNull { match ->
+                match.result != null && isWebSearchToolName(resolveActivityToolName(match.call.toolName, match.call.arguments))
+            }
+            if (lastSearchMatch != null) {
+                val urls = extractSearchUrlsFromMatch(lastSearchMatch)
+                if (urls.isNotEmpty()) {
+                    val resolvedToolName = resolveActivityToolName(lastSearchMatch.call.toolName, lastSearchMatch.call.arguments)
+                    return ActivityState.ToolUse(
+                        toolName = resolvedToolName,
+                        displayName = getToolDisplayName(resolvedToolName, lastSearchMatch.call.arguments),
+                        startTimeMs = System.currentTimeMillis(),
+                        searchUrls = urls,
+                    )
+                }
+            }
+        }
     }
 
     if (ocrAnnotations.isNotEmpty()) {
@@ -1004,6 +1193,8 @@ fun ChatMessageTurn(
     onModeClick: ((me.rerere.ai.ui.UsedMode) -> Unit)? = null,
     onMemoryClick: ((me.rerere.ai.ui.UsedMemory) -> Unit)? = null,
     onExpandedStreamingCodeBlockChanged: (() -> Unit)? = null,
+    onGenerativeUiAction: (String) -> Unit = {},
+    onRequestGenerativeUiTurn: (suspend (surfaceId: String, prompt: String, stateJson: kotlinx.serialization.json.JsonElement?) -> Result<kotlinx.serialization.json.JsonElement>)? = null,
 ) {
     val settings = LocalSettings.current
     val context = LocalContext.current
@@ -1024,6 +1215,14 @@ fun ChatMessageTurn(
     )
     val configuration = LocalConfiguration.current
     val maxBubbleWidth = (configuration.screenWidthDp * 0.85f).dp
+    // Where this turn sits on screen, so avatars can look at what happens to it.
+    val avatarStage = me.rerere.rikkahub.ui.components.avatar.animated.LocalAvatarStage.current
+    val turnBounds = remember { arrayOfNulls<androidx.compose.ui.geometry.Rect>(1) }
+    fun stageEmit(kind: me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.EventKind) =
+        avatarStage.emit(kind, at = turnBounds[0]?.center)
+    val trackedModifier = modifier.then(
+        Modifier.onGloballyPositioned { turnBounds[0] = it.boundsInWindow() }
+    )
     
     // State for sheets
     var showActionsSheet by remember { mutableStateOf(false) }
@@ -1039,15 +1238,18 @@ fun ChatMessageTurn(
     // compare large JsonElement tool payloads on the UI thread.
     val isTimelineLive = loading && isLastTurn
     val includeReasoningText = timelineOpen || effectiveDisplay.reasoningPreviewEnabled
+    val showSearchSiteIcons = effectiveDisplay.showSearchSiteIcons
     val activitySignature = group.activityStateSignature(
         loading = isTimelineLive,
-        includeReasoningText = includeReasoningText
+        includeReasoningText = includeReasoningText,
+        showSearchSiteIcons = showSearchSiteIcons,
     )
     val activityState = remember(activitySignature) {
         deriveActivityState(
             parts = group.allParts,
             annotations = group.allAnnotations,
             loading = isTimelineLive,
+            showSearchSiteIcons = showSearchSiteIcons,
         )
     }
 
@@ -1067,17 +1269,7 @@ fun ChatMessageTurn(
         }
     }
 
-    // Actions should target the visible assistant content node instead of blindly using lastNode,
-    // because the last node in a turn can be a tool node.
-    val actionTargetNode = group.filteredNodes
-        .asReversed()
-        .firstOrNull { node ->
-            node.currentMessage.parts.any { part ->
-                part is UIMessagePart.Text || part is UIMessagePart.Reasoning || part is UIMessagePart.Thinking
-            }
-        }
-        ?: group.filteredNodes.lastOrNull()
-        ?: group.lastNode
+    val actionTargetNode = group.actionTargetNode
     
     ProvideTextStyle(textStyle) {
         when (group.role) {
@@ -1089,11 +1281,17 @@ fun ChatMessageTurn(
                     maxWidth = maxBubbleWidth,
                     showToolbar = showUserToolbar,
                     onToggleToolbar = { showUserToolbar = !showUserToolbar },
-                    onCopy = { context.copyMessageToClipboard(group.lastNode.currentMessage) },
-                    onRegenerate = { onRegenerate(group.lastNode) },
-                    onOpenMenu = { showActionsSheet = true },
+                    onCopy = { context.copyMessageToClipboard(actionTargetNode.currentMessage) },
+                    onRegenerate = {
+                        stageEmit(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.EventKind.Regenerated)
+                        onRegenerate(actionTargetNode)
+                    },
+                    onOpenMenu = {
+                        showActionsSheet = true
+                        stageEmit(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.EventKind.MenuOpened)
+                    },
                     showRegenerate = showRegenerate,
-                    modifier = modifier
+                    modifier = trackedModifier
                 )
             }
             
@@ -1117,6 +1315,7 @@ fun ChatMessageTurn(
                         if (activityState is ActivityState.Hidden) return@AssistantMessageTurn
                         if (timelineOpen && timelineOpenRequest?.focusType == type) {
                             timelineOpen = false
+                            avatarStage.emit(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.EventKind.PillCollapsed, at = avatarStage.target(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.Target.ActivityPill)?.center)
                         } else {
                             timelineOpenRequest = TimelineOpenRequest(
                                 focusType = type,
@@ -1127,28 +1326,45 @@ fun ChatMessageTurn(
                                 }
                             )
                             timelineOpen = true
+                            avatarStage.emit(
+                                me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.EventKind.PillExpanded,
+                                at = avatarStage.target(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.Target.ActivityPill)?.center
+                                    ?: turnBounds[0]?.center,
+                            )
                         }
                     },
-                    onTimelineDismiss = { timelineOpen = false },
+                    onTimelineDismiss = {
+                        if (timelineOpen) avatarStage.emit(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.EventKind.PillCollapsed, at = avatarStage.target(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.Target.ActivityPill)?.center)
+                        timelineOpen = false
+                    },
                     onBubbleClick = {
                         if (timelineOpen) {
                             timelineOpen = false
                         } else if (isLastTurn) {
                             showActionsSheet = true
+                            stageEmit(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.EventKind.MenuOpened)
                         } else {
                             actionsExpanded = !actionsExpanded
                         }
                     },
-                    onRegenerate = { onRegenerate(group.lastNode) },
+                    onRegenerate = {
+                        stageEmit(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.EventKind.Regenerated)
+                        onRegenerate(actionTargetNode)
+                    },
                     onUpdate = onUpdate,
-                    onOpenActionSheet = { showActionsSheet = true },
+                    onOpenActionSheet = {
+                        showActionsSheet = true
+                        stageEmit(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.EventKind.MenuOpened)
+                    },
                     showRegenerate = showRegenerate,
                     onEditLorebookEntry = onEditLorebookEntry,
                     onModeClick = onModeClick,
                     onMemoryClick = onMemoryClick,
                     onExpandedStreamingCodeBlockChanged = onExpandedStreamingCodeBlockChanged,
                     ttsProviderOverride = ttsProviderOverride,
-                    modifier = modifier
+                    onGenerativeUiAction = onGenerativeUiAction,
+                    onRequestGenerativeUiTurn = onRequestGenerativeUiTurn,
+                    modifier = trackedModifier
                 )
             }
             
@@ -1160,7 +1376,10 @@ fun ChatMessageTurn(
         ChatMessageActionsSheet(
             message = actionTargetNode.currentMessage,
             onEdit = { onEdit(actionTargetNode) },
-            onDelete = { onDelete(actionTargetNode) },
+            onDelete = {
+                stageEmit(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.EventKind.Deleted)
+                onDelete(actionTargetNode)
+            },
             onFork = { onFork(actionTargetNode) },
             model = model,
             onSelectAndCopy = { showSelectCopySheet = true },
@@ -1254,39 +1473,31 @@ private fun UserMessageTurn(
                         onToggleToolbar()
                     }
                 ) {
-                    val userNickname = settings.displaySetting.userNickname
-                    val displayContent = remember(part.text, assistant, userNickname) {
+                    val displayContent = remember(part.text, assistant) {
                         part.text
-                            .replacePersonaPlaceholders(
-                                assistant = assistant,
-                                userNickname = userNickname,
-                            )
                             .replaceRegexes(
                                 assistant = assistant,
                                 scope = AssistantAffectScope.USER,
                                 visual = true,
                             )
                     }
-                    MarkdownBlock(
-                        workspaceId = assistant?.workspaceId?.toString(),
+                    ExpandableMessageContent(
                         content = displayContent,
-                        paragraphSpacing = 12.dp,
-                        onClickCitation = {}
-                    )
+                        fadeColor = MaterialTheme.colorScheme.primaryContainer,
+                    ) { visibleContent ->
+                        MarkdownBlock(
+                            workspaceId = assistant?.workspaceId?.toString(),
+                            content = visibleContent,
+                            paragraphSpacing = 12.dp,
+                            onClickCitation = {}
+                        )
+                    }
                 }
             }
         }
         
         // Toolbar - appears on tap
-        AnimatedVisibility(
-            visible = showToolbar,
-            enter = expandVertically(
-                animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f)
-            ) + fadeIn(),
-            exit = shrinkVertically(
-                animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f)
-            ) + fadeOut()
-        ) {
+        me.rerere.rikkahub.ui.motion.ExpandableContent(visible = showToolbar) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1383,6 +1594,8 @@ private fun AssistantMessageTurn(
     onMemoryClick: ((me.rerere.ai.ui.UsedMemory) -> Unit)?,
     onExpandedStreamingCodeBlockChanged: (() -> Unit)?,
     ttsProviderOverride: me.rerere.tts.provider.TTSProviderSetting?,
+    onGenerativeUiAction: (String) -> Unit = {},
+    onRequestGenerativeUiTurn: (suspend (surfaceId: String, prompt: String, stateJson: kotlinx.serialization.json.JsonElement?) -> Result<kotlinx.serialization.json.JsonElement>)? = null,
     modifier: Modifier = Modifier
 ) {
     val isTimelineLive = loading && isLastTurn
@@ -1421,6 +1634,52 @@ private fun AssistantMessageTurn(
     
     // Check if there's interesting activity (reasoning or tools)
     val hasInterestingActivity = activityState !is ActivityState.Hidden
+    // Keep the pill composed during a turn that has or had activity (or is actively loading)
+    // so Hidden <-> Waiting/Replying transitions animate smoothly instead of hard-cutting.
+    // Completed history turns that start Hidden still skip composing ActivityPillRow.
+    val hadActivityInTurn = remember {
+        mutableStateOf(hasInterestingActivity || loading)
+    }
+    if (hasInterestingActivity || loading) {
+        hadActivityInTurn.value = true
+    }
+    // Only the newest assistant turn shows its avatar (chat list sets this); older
+    // turns ease it away and give the space back.
+    val avatarVisible = me.rerere.rikkahub.ui.components.avatar.animated.LocalAvatarAnimate.current
+    val assistantPill: (@Composable () -> Unit)? = if (!hasInterestingActivity && !hadActivityInTurn.value) null else {
+        {
+            ActivityPillRow(
+                state = activityState,
+                onClick = { type ->
+                    haptics.perform(HapticPattern.Pop)
+                    onActivityPillClick(type)
+                },
+                connectsToBubbleBelow = false,
+                modifier = Modifier
+                    .widthIn(max = maxWidth)
+                    .then(
+                        if (isLastTurn && hasInterestingActivity) {
+                            Modifier.avatarTarget(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.Target.ActivityPill)
+                        } else {
+                            Modifier
+                        }
+                    ),
+                reasoningPreviewEnabled = effectiveDisplay.reasoningPreviewEnabled,
+                showSearchSiteIcons = effectiveDisplay.showSearchSiteIcons,
+                maxBubbleWidth = maxWidth,
+                timelineOpen = timelineOpen,
+                timelineEntries = timelineEntries,
+                initialTimelineOpenRequest = initialTimelineOpenRequest,
+                assistantId = assistant?.id?.toString(),
+                timelineLive = isTimelineLive,
+                onTimelineDismiss = {
+                    haptics.perform(HapticPattern.Pop)
+                    onTimelineDismiss()
+                },
+                key = group.firstNode.id
+            )
+        }
+    }
     
     // Collect all text parts from filtered nodes (only nodes matching active versionTag)
     val allTextBubbles = mutableListOf<Pair<MessageNode, UIMessagePart.Text>>()
@@ -1432,15 +1691,17 @@ private fun AssistantMessageTurn(
         }
     }
     
+
+
     // Consistent spacing between all elements
     val elementSpacing = 4.dp
     
     val chatAnimationsEnabled = LocalChatAnimationsEnabled.current
-    Column(
+    me.rerere.rikkahub.ui.components.settings.CollapseSpacingColumn(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (chatAnimationsEnabled && (loading || timelineOpen)) {
+                if (chatAnimationsEnabled && loading) {
                     Modifier.animateContentSize(
                         animationSpec = tween(
                             durationMillis = 220,
@@ -1462,219 +1723,157 @@ private fun AssistantMessageTurn(
                     Modifier
                 }
             ),
-        verticalArrangement = Arrangement.spacedBy(
-            if (showAssistantBubbles) elementSpacing else 3.dp
-        )
+        spacing = if (showAssistantBubbles) elementSpacing else 3.dp,
     ) {
-        if (showAssistantBubbles) {
-            // Layout varies based on whether there's an activity bar
-            if (hasInterestingActivity) {
-                // WITH ACTIVITIES:
-                // [Name] (if enabled)
-                // [Avatar] [Pills row]
-                // [Full-width bubble]
-                
-                // Name above pills (only if enabled)
-                if (showModelName) {
-                    Text(
-                        text = avatarName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.graphicsLayer { alpha = nameAlpha }
-                    )
-                }
-                
-                // Avatar + Pills row
-                Row(
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(elementSpacing)
-                ) {
-                    if (showIcon) {
-                        UIAvatar(
-                            name = avatarName,
-                            modifier = Modifier.size(36.dp),
-                            value = avatarValue,
-                            loading = loading,
-                        )
-                    }
-
-                    ActivityPillRow(
-                        state = activityState,
-                        onClick = { type ->
-                            haptics.perform(HapticPattern.Pop)
-                            onActivityPillClick(type)
-                        },
-                        connectsToBubbleBelow = false,  // Bubbles are separate - fully rounded
-                        modifier = Modifier.widthIn(max = maxWidth),
-                        reasoningPreviewEnabled = effectiveDisplay.reasoningPreviewEnabled,
-                        maxBubbleWidth = maxWidth,
-                        timelineOpen = timelineOpen,
-                        timelineEntries = timelineEntries,
-                        initialTimelineOpenRequest = initialTimelineOpenRequest,
-                        assistantId = assistant?.id?.toString(),
-                        timelineLive = isTimelineLive,
-                        onTimelineDismiss = {
-                            haptics.perform(HapticPattern.Pop)
-                            onTimelineDismiss()
-                        },
-                        key = group.firstNode.id
-                    )
-                }
-            } else {
-                // WITHOUT ACTIVITIES:
-                // [Avatar] [Name] (side by side)
-                // [Full-width bubble]
-
-                if (showIcon || showModelName) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (showIcon) {
-                            UIAvatar(
-                                name = avatarName,
-                                modifier = Modifier.size(36.dp),
-                                value = avatarValue,
-                                loading = loading,
-                            )
-                        }
-                        if (showModelName) {
-                            Text(
-                                text = avatarName,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.graphicsLayer { alpha = nameAlpha }
-                            )
-                        }
-                    }
-                }
-            }
-
-            AttachmentRow(
-                attachments = attachments,
-                alignEnd = false,
+        AssistantTurnHeader(
+            showIcon = showIcon,
+            avatarVisible = avatarVisible,
+            avatarName = avatarName,
+            avatarValue = avatarValue,
+            loading = loading,
+            showModelName = showModelName,
+            nameAlpha = nameAlpha,
+            pill = assistantPill,
+        )
+        val a2uiEnvironment = remember(
+            assistant?.background,
+            showAssistantBubbles,
+            assistant?.workspaceId,
+            onGenerativeUiAction,
+            onRequestGenerativeUiTurn,
+        ) {
+            me.rerere.rikkahub.ui.components.a2ui.A2uiEnvironment(
+                hasCustomBackground = !assistant?.background.isNullOrBlank(),
+                insideBubble = showAssistantBubbles,
+                workspaceId = assistant?.workspaceId?.toString(),
+                onSendMessage = onGenerativeUiAction,
+                onRequestAiTurn = onRequestGenerativeUiTurn,
             )
-            
-            // Message bubbles - full width, standard bubble positions (no connection to pills)
-            allTextBubbles.forEachIndexed { index, (node, part) ->
-                val position = when {
-                    allTextBubbles.size == 1 -> BubblePosition.SINGLE
-                    index == 0 -> BubblePosition.FIRST
-                    index == allTextBubbles.lastIndex -> BubblePosition.LAST
-                    else -> BubblePosition.MIDDLE
-                }
-                
-                GroupedMessageBubble(
-                    position = position,
-                    role = BubbleRole.ASSISTANT,
-                    modifier = Modifier.widthIn(max = maxWidth),
-                    onClick = handleBubbleClick
-                ) {
-                    val userNickname = settings.displaySetting.userNickname
-                    val displayContent = remember(part.text, assistant, userNickname) {
-                        part.text.trimStart()
-                            .replacePersonaPlaceholders(
-                                assistant = assistant,
-                                userNickname = userNickname,
-                            )
-                            .replaceRegexes(
-                                assistant = assistant,
-                                scope = AssistantAffectScope.ASSISTANT,
-                                visual = true,
-                            )
-                    }
-                    MarkdownBlock(
-                        workspaceId = assistant?.workspaceId?.toString(),
-                        content = displayContent,
-                        paragraphSpacing = 12.dp,
-                        streamingTextReveal = loading && index == allTextBubbles.lastIndex,
-                        onExpandedStreamingCodeBlockChanged = onExpandedStreamingCodeBlockChanged,
-                        onClickCitation = { id -> onCitationClick(id) }
-                    )
-                }
-            }
-        } else {
-            // No bubbles for characters:
-            // [Avatar] [Name] (side by side)
-            // [Activity pills] below avatar row
-            // [Full-width text]
-
-            if (showIcon || showModelName) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (showIcon) {
-                        UIAvatar(
-                            name = avatarName,
-                            modifier = Modifier.size(36.dp),
-                            value = avatarValue,
-                            loading = loading,
-                        )
-                    }
-                    if (showModelName) {
-                        Text(
-                            text = avatarName,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.graphicsLayer { alpha = nameAlpha }
-                        )
-                    }
-                }
-            }
-
-            if (activityState !is ActivityState.Hidden) {
-                ActivityPillRow(
-                    state = activityState,
-                    onClick = { type ->
-                        haptics.perform(HapticPattern.Pop)
-                        onActivityPillClick(type)
-                    },
-                    connectsToBubbleBelow = false,
-                    modifier = Modifier.widthIn(max = maxWidth),
-                    reasoningPreviewEnabled = effectiveDisplay.reasoningPreviewEnabled,
-                    maxBubbleWidth = maxWidth,
-                    timelineOpen = timelineOpen,
-                    timelineEntries = timelineEntries,
-                    initialTimelineOpenRequest = initialTimelineOpenRequest,
-                    assistantId = assistant?.id?.toString(),
-                    timelineLive = isTimelineLive,
-                    onTimelineDismiss = {
-                        haptics.perform(HapticPattern.Pop)
-                        onTimelineDismiss()
-                    },
-                    key = group.firstNode.id
-                )
-            }
-
-            AttachmentRow(
-                attachments = attachments,
-                alignEnd = false,
-            )
-
-            allTextBubbles.forEachIndexed { index, (_, part) ->
-                val userNickname = settings.displaySetting.userNickname
-                val displayContent = remember(part.text, assistant, userNickname) {
-                    part.text.trimStart()
-                        .replacePersonaPlaceholders(
-                            assistant = assistant,
-                            userNickname = userNickname,
-                        )
-                        .replaceRegexes(
-                            assistant = assistant,
-                            scope = AssistantAffectScope.ASSISTANT,
-                            visual = true,
-                        )
-                }
-                MarkdownBlock(
-                    workspaceId = assistant?.workspaceId?.toString(),
-                    content = displayContent,
-                    paragraphSpacing = 12.dp,
-                    streamingTextReveal = loading && index == allTextBubbles.lastIndex,
+        }
+        androidx.compose.runtime.CompositionLocalProvider(
+            me.rerere.rikkahub.ui.components.a2ui.LocalA2uiEnvironment provides a2uiEnvironment,
+        ) {
+            if (showAssistantBubbles) {
+                AssistantBubbleStack(
+                    group = group,
+                    assistant = assistant,
+                    loading = loading,
+                    maxWidth = maxWidth,
+                    onBubbleClick = handleBubbleClick,
                     onExpandedStreamingCodeBlockChanged = onExpandedStreamingCodeBlockChanged,
-                    onClickCitation = { id -> onCitationClick(id) },
-                    modifier = Modifier.clickable { handleBubbleClick() }
+                    onCitationClick = onCitationClick,
+                    onGenerativeUiAction = onGenerativeUiAction,
                 )
+            } else {
+                AttachmentRow(
+                    attachments = attachments,
+                    alignEnd = false,
+                )
+
+                val renderedUiCallIds = remember(group.generativeUiSignature()) {
+                    group.filteredNodes
+                        .flatMap { it.currentMessage.parts }
+                        .filterIsInstance<UIMessagePart.ToolResult>()
+                        .filter { it.metadata?.containsKey(me.rerere.rikkahub.data.ai.a2ui.A2UI_SURFACE_METADATA_KEY) == true }
+                        .map { it.toolCallId }
+                        .toSet()
+                }
+                val lastTextPart = allTextBubbles.lastOrNull()?.second
+
+                group.filteredNodes.forEach { node ->
+                    node.currentMessage.parts.forEach { part ->
+                        when (part) {
+                            is UIMessagePart.Text -> {
+                                if (part.text.isBlank()) return@forEach
+                                val isLastText = part === lastTextPart
+                                val displayContent = remember(part.text, assistant) {
+                                    part.text.trimStart()
+                                        .replaceRegexes(
+                                            assistant = assistant,
+                                            scope = AssistantAffectScope.ASSISTANT,
+                                            visual = true,
+                                        )
+                                }
+                                MarkdownBlock(
+                                    workspaceId = assistant?.workspaceId?.toString(),
+                                    content = displayContent,
+                                    paragraphSpacing = 12.dp,
+                                    streamingTextReveal = loading && isLastText,
+                                    onExpandedStreamingCodeBlockChanged = onExpandedStreamingCodeBlockChanged,
+                                    onClickCitation = { id -> onCitationClick(id) },
+                                    modifier = Modifier
+                                        .clickable { handleBubbleClick() }
+                                        .then(
+                                            if (loading && isLastText) {
+                                                Modifier.avatarTarget(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.Target.StreamingText)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                )
+                            }
+                            is UIMessagePart.ToolResult -> {
+                                val surface = remember(part.toolCallId, part.metadata) {
+                                    me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurface(part)
+                                }
+                                if (surface != null) {
+                                    me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
+                                        initialSurface = surface,
+                                        workspaceId = assistant?.workspaceId?.toString(),
+                                        onSendMessage = onGenerativeUiAction,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp),
+                                    )
+                                }
+                            }
+                            is UIMessagePart.ToolCall -> {
+                                if (part.toolName == me.rerere.rikkahub.data.ai.a2ui.RENDER_UI_TOOL_NAME &&
+                                    part.toolCallId !in renderedUiCallIds
+                                ) {
+                                    var lastStreamingSurface by remember(part.toolCallId) {
+                                        mutableStateOf<me.rerere.rikkahub.data.ai.a2ui.A2uiSurfaceState?>(null)
+                                    }
+                                    val parsed = remember(part.toolCallId, part.arguments, loading) {
+                                        me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurfaceFromToolCall(
+                                            part,
+                                            allowStreaming = loading,
+                                        )
+                                    }
+                                    val activeSurface = parsed ?: if (loading) lastStreamingSurface else null
+                                    if (loading && parsed != null && parsed.isRenderable) {
+                                        androidx.compose.runtime.SideEffect {
+                                            lastStreamingSurface = parsed
+                                        }
+                                    }
+                                    if (activeSurface != null) {
+                                        me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
+                                            initialSurface = activeSurface,
+                                            workspaceId = assistant?.workspaceId?.toString(),
+                                            onSendMessage = onGenerativeUiAction,
+                                            isStreaming = loading,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 6.dp),
+                                        )
+                                    } else if (loading) {
+                                        val (title, subtitle) = remember(part.arguments) {
+                                            me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.extractStreamingHeader(part.arguments)
+                                        }
+                                        me.rerere.rikkahub.ui.components.a2ui.A2uiStreamingPlaceholderCard(
+                                            title = title,
+                                            subtitle = subtitle,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
             }
         }
         
@@ -1690,17 +1889,11 @@ private fun AssistantMessageTurn(
         // Action buttons
         val showActions = !loading && (isLastTurn || actionsExpanded)
         
-        AnimatedVisibility(
-            visible = showActions,
-            enter = expandVertically(spring(dampingRatio = 0.7f, stiffness = 300f)) +
-                    slideInVertically(spring(dampingRatio = 0.6f, stiffness = 300f)) { -it } +
-                    fadeIn(spring(dampingRatio = 0.8f, stiffness = 400f)),
-            exit = shrinkVertically(spring(dampingRatio = 0.8f, stiffness = 400f)) +
-                   slideOutVertically(spring(dampingRatio = 0.8f, stiffness = 500f)) { -it } +
-                   fadeOut()
-        ) {
+        // Same motion as the fixed settings sections: one tween for height + alpha that
+        // reaches exactly zero, and the column takes its gap down with it (no end snap).
+        me.rerere.rikkahub.ui.motion.ExpandableContent(visible = showActions) {
             ChatMessageActionButtons(
-                message = group.lastNode.currentMessage,
+                message = group.actionTargetNode.currentMessage,
                 onRegenerate = onRegenerate,
                 node = group.nodeWithMostVersions,
                 onUpdate = onUpdate,
@@ -1710,7 +1903,343 @@ private fun AssistantMessageTurn(
                 onModeClick = onModeClick,
                 onMemoryClick = onMemoryClick,
                 ttsProviderOverride = ttsProviderOverride,
+                speechText = group.visibleAssistantSpeechText(),
             )
+        }
+    }
+}
+
+private sealed interface AssistantStackSlot {
+    data class Text(val markdown: String, val streaming: Boolean) : AssistantStackSlot
+    data class Picture(val attachment: RenderableAttachment.Image) : AssistantStackSlot
+    data class File(val attachment: RenderableAttachment.File) : AssistantStackSlot
+    data class Missing(val attachment: RenderableAttachment.Placeholder) : AssistantStackSlot
+    data class GenerativeUi(
+        val key: String,
+        val surface: me.rerere.rikkahub.data.ai.a2ui.A2uiSurfaceState,
+        val streaming: Boolean = false,
+    ) : AssistantStackSlot
+    data class GenerativeUiLoading(
+        val key: String,
+        val title: String?,
+        val subtitle: String?,
+    ) : AssistantStackSlot
+}
+
+/**
+ * One assistant turn, drawn as a stack of grouped bubbles: prose, then each
+ * attachment, code block, image, table, or A2UI generative surface as its own bubble.
+ * The parts stay one message.
+ */
+@Composable
+private fun AssistantBubbleStack(
+    group: MessageTurnGroup,
+    assistant: me.rerere.rikkahub.data.model.Assistant?,
+    loading: Boolean,
+    maxWidth: androidx.compose.ui.unit.Dp,
+    onBubbleClick: () -> Unit,
+    onExpandedStreamingCodeBlockChanged: (() -> Unit)?,
+    onCitationClick: (String) -> Unit,
+    onGenerativeUiAction: (String) -> Unit = {},
+) {
+    val settings = LocalSettings.current
+    val context = LocalContext.current
+    val defaultVideoLabel = stringResource(R.string.chat_message_attachment_video)
+    val defaultAudioLabel = stringResource(R.string.chat_message_attachment_audio)
+    val haptics = rememberPremiumHaptics()
+    var pendingStackFile by remember { mutableStateOf<ResolvedLocalFile?>(null) }
+    val slots = remember(
+        group.attachmentsSignature(),
+        group.generativeUiSignature(),
+        group.filteredNodes.map { it.currentMessage.parts.filterIsInstance<UIMessagePart.Text>().joinToString { part -> part.text } },
+        assistant,
+        loading,
+        defaultVideoLabel,
+        defaultAudioLabel,
+    ) {
+        buildAssistantStackSlots(
+            context = context,
+            group = group,
+            assistant = assistant,
+            loading = loading,
+            fallbackVideoLabel = defaultVideoLabel,
+            fallbackAudioLabel = defaultAudioLabel,
+        )
+    }
+    val runCounts = slots.map { slot ->
+        when (slot) {
+            is AssistantStackSlot.Text -> markdownBubbleRunCount(slot.markdown)
+            else -> 1
+        }
+    }
+    val total = runCounts.sum()
+    if (total == 0) return
+    var cursor = 0
+    slots.forEachIndexed { index, slot ->
+        val count = runCounts[index]
+        val leadingCount = cursor
+        when (slot) {
+            is AssistantStackSlot.Text -> {
+                MarkdownBlock(
+                    workspaceId = assistant?.workspaceId?.toString(),
+                    content = slot.markdown,
+                    paragraphSpacing = 12.dp,
+                    streamingTextReveal = slot.streaming,
+                    onExpandedStreamingCodeBlockChanged = onExpandedStreamingCodeBlockChanged,
+                    onClickCitation = onCitationClick,
+                    splitIntoMessageBubbles = true,
+                    bubbleLeadingCount = leadingCount,
+                    bubbleTotalCount = total,
+                    onBubbleClick = onBubbleClick,
+                    modifier = Modifier
+                        .widthIn(max = maxWidth)
+                        .then(if (slot.streaming) Modifier.avatarTarget(me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.Target.StreamingText) else Modifier),
+                )
+            }
+            is AssistantStackSlot.GenerativeUi -> {
+                GroupedMessageBubble(
+                    position = getBubblePosition(cursor, total),
+                    role = BubbleRole.ASSISTANT,
+                    contentPaddingHorizontal = 0.dp,
+                    contentPaddingVertical = 0.dp,
+                    modifier = Modifier.widthIn(max = maxWidth),
+                ) {
+                    me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
+                        initialSurface = slot.surface,
+                        workspaceId = assistant?.workspaceId?.toString(),
+                        onSendMessage = onGenerativeUiAction,
+                        isStreaming = slot.streaming,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            is AssistantStackSlot.GenerativeUiLoading -> {
+                GroupedMessageBubble(
+                    position = getBubblePosition(cursor, total),
+                    role = BubbleRole.ASSISTANT,
+                    contentPaddingHorizontal = 0.dp,
+                    contentPaddingVertical = 0.dp,
+                    modifier = Modifier.widthIn(max = maxWidth),
+                ) {
+                    me.rerere.rikkahub.ui.components.a2ui.A2uiStreamingPlaceholderCard(
+                        title = slot.title,
+                        subtitle = slot.subtitle,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            is AssistantStackSlot.Picture -> {
+                val archivedModifier = if (slot.attachment.archived) {
+                    Modifier.graphicsLayer(alpha = 0.72f)
+                } else {
+                    Modifier
+                }
+                GroupedMessageBubble(
+                    position = getBubblePosition(cursor, total),
+                    role = BubbleRole.ASSISTANT,
+                    contentPaddingHorizontal = 0.dp,
+                    contentPaddingVertical = 0.dp,
+                    modifier = Modifier.widthIn(max = maxWidth),
+                ) {
+                    ZoomableAsyncImage(
+                        model = slot.attachment.url,
+                        contentDescription = slot.attachment.label,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .then(
+                                run {
+                                    val shape = LocalMessageBubbleShape.current
+                                    val bubbleColor = LocalMessageBubbleColor.current
+                                    if (shape != null && bubbleColor != null) {
+                                        Modifier.chatImageOutline(shape, bubbleColor)
+                                    } else if (shape != null) {
+                                        Modifier.clip(shape)
+                                    } else {
+                                        Modifier
+                                    }
+                                }
+                            )
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .then(archivedModifier),
+                    )
+                }
+            }
+            is AssistantStackSlot.File -> {
+                GroupedMessageBubble(
+                    position = getBubblePosition(cursor, total),
+                    role = BubbleRole.ASSISTANT,
+                    modifier = Modifier
+                        .widthIn(max = maxWidth)
+                        .graphicsLayer(alpha = if (slot.attachment.archived) 0.72f else 1f),
+                    onClick = {
+                        if (slot.attachment.url.isNotBlank()) {
+                            haptics.perform(HapticPattern.Pop)
+                            val resolved = context.resolveLocalFileTarget(
+                                target = slot.attachment.url,
+                                displayNameHint = slot.attachment.fileName,
+                                mimeHint = slot.attachment.mimeType,
+                            )
+                            if (resolved != null) {
+                                pendingStackFile = resolved
+                            } else {
+                                context.openAttachmentUri(
+                                    uri = slot.attachment.url.toUri(),
+                                    mimeType = slot.attachment.mimeType,
+                                )
+                            }
+                        } else {
+                            onBubbleClick()
+                        }
+                    },
+                ) {
+                    Text(
+                        text = if (slot.attachment.archived && slot.attachment.url.isBlank()) {
+                            "${slot.attachment.fileName} (archived)"
+                        } else {
+                            slot.attachment.fileName
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            is AssistantStackSlot.Missing -> {
+                GroupedMessageBubble(
+                    position = getBubblePosition(cursor, total),
+                    role = BubbleRole.ASSISTANT,
+                    modifier = Modifier
+                        .widthIn(max = maxWidth)
+                        .graphicsLayer(alpha = 0.72f),
+                    onClick = onBubbleClick,
+                ) {
+                    Text(
+                        text = slot.attachment.fileName,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        }
+        cursor += count
+    }
+
+
+    pendingStackFile?.let { file ->
+        FileActionBottomSheet(
+            file = file,
+            onDismissRequest = { pendingStackFile = null },
+        )
+    }
+
+}
+
+private fun MessageTurnGroup.generativeUiSignature(): Long {
+    var hash = 17L
+    filteredNodes.forEach { node ->
+        node.currentMessage.parts.forEach { part ->
+            when (part) {
+                is UIMessagePart.ToolCall -> if (part.toolName == me.rerere.rikkahub.data.ai.a2ui.RENDER_UI_TOOL_NAME) {
+                    hash = hash * 31L + part.toolCallId.hashCode() + part.arguments.length
+                }
+                is UIMessagePart.ToolResult -> if (part.metadata?.containsKey(me.rerere.rikkahub.data.ai.a2ui.A2UI_SURFACE_METADATA_KEY) == true) {
+                    hash = hash * 31L + part.toolCallId.hashCode() + 97L
+                }
+                else -> Unit
+            }
+        }
+    }
+    return hash
+}
+
+private fun buildAssistantStackSlots(
+    context: Context,
+    group: MessageTurnGroup,
+    assistant: me.rerere.rikkahub.data.model.Assistant?,
+    loading: Boolean,
+    fallbackVideoLabel: String,
+    fallbackAudioLabel: String,
+): List<AssistantStackSlot> {
+    val textParts = group.filteredNodes.flatMap { node ->
+        node.currentMessage.parts.filterIsInstance<UIMessagePart.Text>().filter { it.text.isNotBlank() }
+    }
+    val lastText = textParts.lastOrNull()
+    val renderedUiCallIds = group.filteredNodes
+        .flatMap { it.currentMessage.parts }
+        .filterIsInstance<UIMessagePart.ToolResult>()
+        .filter { it.metadata?.containsKey(me.rerere.rikkahub.data.ai.a2ui.A2UI_SURFACE_METADATA_KEY) == true }
+        .map { it.toolCallId }
+        .toSet()
+
+    return buildList {
+        group.filteredNodes.forEach { node ->
+            node.currentMessage.parts.forEach { part ->
+                when (part) {
+                    is UIMessagePart.Text -> {
+                        if (part.text.isBlank()) return@forEach
+                        val markdown = part.text.trimStart()
+                            .replaceRegexes(
+                                assistant = assistant,
+                                scope = AssistantAffectScope.ASSISTANT,
+                                visual = true,
+                            )
+                        if (markdown.isNotBlank()) {
+                            add(
+                                AssistantStackSlot.Text(
+                                    markdown = markdown,
+                                    streaming = loading && part === lastText,
+                                )
+                            )
+                        }
+                    }
+                    is UIMessagePart.ToolResult -> {
+                        val surface = me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurface(part)
+                        if (surface != null) {
+                            add(AssistantStackSlot.GenerativeUi(key = part.toolCallId, surface = surface))
+                        }
+                    }
+                    is UIMessagePart.ToolCall -> {
+                        if (part.toolName == me.rerere.rikkahub.data.ai.a2ui.RENDER_UI_TOOL_NAME &&
+                            part.toolCallId !in renderedUiCallIds
+                        ) {
+                            val parsed = me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurfaceFromToolCall(
+                                part,
+                                allowStreaming = loading,
+                            )
+                            if (parsed != null) {
+                                add(
+                                    AssistantStackSlot.GenerativeUi(
+                                        key = part.toolCallId,
+                                        surface = parsed,
+                                        streaming = loading,
+                                    )
+                                )
+                            } else if (loading) {
+                                val (title, subtitle) = me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.extractStreamingHeader(part.arguments)
+                                add(
+                                    AssistantStackSlot.GenerativeUiLoading(
+                                        key = part.toolCallId,
+                                        title = title,
+                                        subtitle = subtitle,
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        collectRenderableAttachments(
+                            context = context,
+                            parts = listOf(part),
+                            fallbackVideoLabel = fallbackVideoLabel,
+                            fallbackAudioLabel = fallbackAudioLabel,
+                        ).forEach { attachment ->
+                            when (attachment) {
+                                is RenderableAttachment.Image -> add(AssistantStackSlot.Picture(attachment))
+                                is RenderableAttachment.File -> add(AssistantStackSlot.File(attachment))
+                                is RenderableAttachment.Placeholder -> add(AssistantStackSlot.Missing(attachment))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1810,4 +2339,89 @@ private fun TokenStatisticsInline(
             }
         }
     }
+}
+
+
+/**
+ * Shared assistant turn header for every layout (bubbles on or off):
+ * [avatar] [name above the activity pill]. The avatar always sits left of the pill.
+ */
+@Composable
+internal fun AssistantTurnHeader(
+    showIcon: Boolean,
+    avatarVisible: Boolean,
+    avatarName: String,
+    avatarValue: Avatar,
+    loading: Boolean,
+    showModelName: Boolean,
+    nameAlpha: Float,
+    pill: (@Composable () -> Unit)?,
+    /** Harness only: freeze the avatar slot at this progress. */
+    avatarProgressOverride: Float? = null,
+) {
+    // No name label above assistant replies: just [avatar] [pill]. ([showModelName] /
+    // [nameAlpha] are kept for callers but no longer draw a label.)
+    if (!showIcon && pill == null) return
+    // The name always starts at the message's left edge (same as turns without an
+    // avatar), so nothing above the text shifts sideways between turns. The avatar
+    // sits directly left of the pill, centred on it; without a pill, centred on the
+    // name. Its slot eases open/closed, so only the pill/name glides, never jumps.
+    val avatar: @Composable () -> Unit = {
+        if (showIcon) {
+            AssistantAvatarSlot(visible = avatarVisible, progressOverride = avatarProgressOverride) {
+                UIAvatar(
+                    name = avatarName,
+                    modifier = Modifier.size(AssistantAvatarSize),
+                    value = avatarValue,
+                    loading = loading,
+                )
+            }
+        }
+    }
+    // Keep avatar() in a single composition slot whether or not the activity pill is present,
+    // so reasoning/tool pills appearing or disappearing never destroy and reset AnimatedMarkAvatar.
+    Row(verticalAlignment = if (pill != null) Alignment.Top else Alignment.CenterVertically) {
+        avatar()
+        pill?.invoke()
+    }
+}
+
+private val AssistantAvatarSize = 36.dp
+private val AssistantAvatarGap = 4.dp
+
+/**
+ * Avatar that fades and scales away while its layout space (width + height) eases
+ * closed, and comes back the same way. First composition shows the current state
+ * without animating, so older turns simply appear without an avatar.
+ */
+@Composable
+internal fun AssistantAvatarSlot(
+    visible: Boolean,
+    progressOverride: Float? = null,
+    content: @Composable () -> Unit,
+) {
+    val animated by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(durationMillis = 420, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "assistantAvatarSlot",
+    )
+    val progress = progressOverride ?: animated
+    if (progress <= 0.001f && (progressOverride != null || !visible)) return
+    androidx.compose.foundation.layout.Box(
+        modifier = Modifier.layout { measurable, _ ->
+            val side = AssistantAvatarSize.roundToPx()
+            val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(side, side))
+            val w = ((AssistantAvatarSize + AssistantAvatarGap).toPx() * progress).toInt()
+            val h = (side * progress).toInt()
+            layout(w, h) {
+                placeable.placeWithLayer(0, (h - side) / 2) {
+                    val s = 0.35f + 0.65f * progress
+                    scaleX = s
+                    scaleY = s
+                    alpha = progress
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+                }
+            }
+        }
+    ) { content() }
 }

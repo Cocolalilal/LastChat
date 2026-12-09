@@ -1,11 +1,13 @@
 package me.rerere.ai.provider.providers
 
+import me.rerere.ai.util.toProviderError
+import me.rerere.ai.provider.providers.opencode.OpenCodeEndpoint
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import me.rerere.common.platform.PlatformLog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -45,6 +47,10 @@ import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.ImageAspectRatio
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.util.KeyOutcome
+import me.rerere.ai.util.withProviderKeyFailover
+import me.rerere.ai.util.streamWithProviderKeyFailover
+import me.rerere.ai.util.reportHttpStatusFailure
+import me.rerere.ai.util.KeyRequestException
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.PooledKey
 import me.rerere.ai.ui.ImageGenerationResult
@@ -71,6 +77,59 @@ import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 private const val TAG = "GoogleProvider"
+
+/**
+ * Build Gemini thinkingConfig. Returns null when the field must be omitted.
+ *
+ * Google rejects `{ "includeThoughts": true }` unless thinking is actually
+ * enabled via thinkingBudget / thinkingLevel. Assistant AUTO (-1/null) used to
+ * send includeThoughts alone → HTTP 400 on streamGenerateContent
+ * ("include_thoughts is only enabled when thinking is enabled").
+ */
+internal fun buildGoogleThinkingConfig(
+    modelId: String,
+    abilities: Collection<ModelAbility>,
+    thinkingBudget: Int?,
+): JsonObject? {
+    if (ModelAbility.REASONING !in abilities) return null
+
+    val isGeminiPro = modelId.contains(Regex("2\\.5.*pro", RegexOption.IGNORE_CASE))
+    val isGemini4 = ModelRegistry.GEMINI_4.match(modelId = modelId)
+    val isGemini3 = ModelRegistry.GEMINI_3_SERIES.match(modelId = modelId)
+
+    if (isGemini3 || isGemini4) {
+        return buildJsonObject {
+            put("includeThoughts", true)
+            when (val level = ReasoningLevel.fromBudgetTokens(thinkingBudget)) {
+                ReasoningLevel.AUTO -> {}
+                ReasoningLevel.OFF -> put("thinkingLevel", if (isGemini4) "low" else "minimal")
+                ReasoningLevel.LOW -> put("thinkingLevel", "low")
+                ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
+                ReasoningLevel.HIGH, ReasoningLevel.MAX -> put("thinkingLevel", "high")
+            }
+        }
+    }
+
+    return when (thinkingBudget) {
+        0 -> {
+            if (isGeminiPro) {
+                // Gemini 2.5 Pro cannot disable thinking; keep summaries on.
+                buildJsonObject { put("includeThoughts", true) }
+            } else {
+                null // omit thinkingConfig entirely when thinking is off
+            }
+        }
+        null, -1 -> buildJsonObject {
+            // Explicit dynamic budget so includeThoughts is valid for Flash-Lite etc.
+            put("includeThoughts", true)
+            put("thinkingBudget", -1)
+        }
+        else -> buildJsonObject {
+            put("includeThoughts", true)
+            put("thinkingBudget", thinkingBudget)
+        }
+    }
+}
 
 internal fun buildGoogleToolsPayload(params: TextGenerationParams): JsonArray? {
     if (params.tools.isEmpty() && params.builtInTools.isEmpty()) {
@@ -139,6 +198,7 @@ class GoogleProvider(
     }
 
     private fun buildUrl(providerSetting: ProviderSetting.Google, path: String, selectedKey: PooledKey? = null): String {
+        if (OpenCodeEndpoint.from(providerSetting.baseUrl) != null) return "${providerSetting.baseUrl}/$path"
         return if (!providerSetting.vertexAI) {
             val key = selectedKey?.value ?: selectKey(providerSetting).value
             "${providerSetting.baseUrl}/$path".appendQueryParameter("key", key)
@@ -150,11 +210,16 @@ class GoogleProvider(
     private suspend fun buildHeaders(
         providerSetting: ProviderSetting.Google,
         customHeaders: List<CustomHeader> = emptyList(),
-        includeJsonContentType: Boolean = false
+        includeJsonContentType: Boolean = false,
+        selectedKey: PooledKey? = null,
     ): Map<String, String> {
         var headers = customHeaders.toHeaderMap().withReferHeaders(providerSetting.baseUrl)
         if (includeJsonContentType) {
             headers = headers + ("Content-Type" to "application/json")
+        }
+        if (OpenCodeEndpoint.from(providerSetting.baseUrl) != null) {
+            val key = selectedKey?.value ?: selectKey(providerSetting).value
+            headers = headers + ("Authorization" to "Bearer $key")
         }
         if (providerSetting.vertexAI) {
             headers = headers + ("Authorization" to "Bearer ${fetchVertexAccessToken(providerSetting)}")
@@ -227,88 +292,68 @@ class GoogleProvider(
     ): MessageChunk = withContext(me.rerere.ai.util.providerIoDispatcher) {
         val requestBody = buildCompletionRequestBody(messages, params)
 
-        val selectedKey = selectKey(providerSetting)
-        val url = buildUrl(
-            providerSetting = providerSetting,
-            path = if (providerSetting.vertexAI) {
-                "publishers/google/models/${params.model.modelId}:generateContent"
-            } else {
-                "models/${params.model.modelId}:generateContent"
-            },
-            selectedKey = selectedKey
-        )
-
         val encodedRequestBody = json.encodeToString(requestBody)
-        val response = platformHttpClient.execute(
-            PlatformHttpRequest(
-                method = "POST",
-                url = url,
-                headers = buildHeaders(
-                    providerSetting = providerSetting,
-                    customHeaders = params.customHeaders,
-                    includeJsonContentType = true
-                ),
-                body = encodedRequestBody.encodeToByteArray(),
-                mediaType = "application/json",
-                proxy = providerSetting.proxy.toPlatformProxy()
+        withProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
+            val url = buildUrl(
+                providerSetting = providerSetting,
+                path = if (providerSetting.vertexAI) {
+                    "publishers/google/models/${params.model.modelId}:generateContent"
+                } else {
+                    "models/${params.model.modelId}:generateContent"
+                },
+                selectedKey = selectedKey
             )
-        )
 
-        val bodyStr = response.body.decodeToString()
-        if (response.statusCode !in 200..299) {
-            when (response.statusCode) {
-                401, 403 -> keyRoulette.reportOutcome(
-                    selectedKey.id,
-                    KeyOutcome.AuthFailure(
-                        statusCode = response.statusCode,
-                        keyName = selectedKey.name,
-                        providerId = providerSetting.id,
-                        providerName = providerSetting.name,
-                        errorMessage = bodyStr
-                    )
+            val response = platformHttpClient.execute(
+                PlatformHttpRequest(
+                    method = "POST",
+                    url = url,
+                    headers = buildHeaders(
+                        providerSetting = providerSetting,
+                        customHeaders = params.customHeaders,
+                        includeJsonContentType = true,
+                        selectedKey = selectedKey,
+                    ),
+                    body = encodedRequestBody.encodeToByteArray(),
+                    mediaType = "application/json",
+                    proxy = providerSetting.proxy.toPlatformProxy()
                 )
-                402 -> keyRoulette.reportOutcome(
-                    selectedKey.id,
-                    KeyOutcome.QuotaExhausted(
-                        keyName = selectedKey.name,
-                        providerId = providerSetting.id,
-                        providerName = providerSetting.name,
-                        errorMessage = bodyStr
-                    )
+            )
+
+            val bodyStr = response.body.decodeToString()
+            if (response.statusCode !in 200..299) {
+                keyRoulette.reportHttpStatusFailure(
+                    key = selectedKey,
+                    providerSetting = providerSetting,
+                    statusCode = response.statusCode,
+                    errorBody = bodyStr,
                 )
-                429 -> keyRoulette.reportOutcome(
-                    selectedKey.id,
-                    KeyOutcome.RateLimited()
-                )
-                in 500..599 -> keyRoulette.reportOutcome(
-                    selectedKey.id,
-                    KeyOutcome.Error(response.statusCode, temporary = true)
+                throw KeyRequestException(
+                    statusCode = response.statusCode,
+                    message = "Failed to get response: ${response.statusCode} $bodyStr",
                 )
             }
-            throw Exception("Failed to get response: ${response.statusCode} $bodyStr")
+            keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
+
+            val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+
+            val candidates = bodyJson["candidates"]?.jsonArray ?: JsonArray(emptyList())
+            val usage = bodyJson["usageMetadata"]?.jsonObject
+
+            MessageChunk(
+                id = Uuid.random().toString(),
+                model = params.model.modelId,
+                choices = candidates.map { candidate ->
+                    UIMessageChoice(
+                        message = parseMessage(candidate.jsonObject),
+                        index = 0,
+                        finishReason = null,
+                        delta = null
+                    )
+                },
+                usage = parseUsageMeta(usage)
+            )
         }
-        keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
-
-        val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-
-        val candidates = bodyJson["candidates"]?.jsonArray ?: JsonArray(emptyList())
-        val usage = bodyJson["usageMetadata"]?.jsonObject
-
-        val messageChunk = MessageChunk(
-            id = Uuid.random().toString(),
-            model = params.model.modelId,
-            choices = candidates.map { candidate ->
-                UIMessageChoice(
-                    message = parseMessage(candidate.jsonObject),
-                    index = 0,
-                    finishReason = null,
-                    delta = null
-                )
-            },
-            usage = parseUsageMeta(usage)
-        )
-
-        messageChunk
     }
 
     override suspend fun countInputTokens(
@@ -354,8 +399,9 @@ class GoogleProvider(
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): Flow<MessageChunk> {
-        val selectedKey = selectKey(providerSetting)
-        return streamTextWithKey(providerSetting, messages, params, selectedKey)
+        return streamWithProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
+            streamTextWithKey(providerSetting, messages, params, selectedKey)
+        }
     }
 
     private fun streamTextWithKey(
@@ -383,7 +429,8 @@ class GoogleProvider(
             headers = buildHeaders(
                 providerSetting = providerSetting,
                 customHeaders = params.customHeaders,
-                includeJsonContentType = true
+                includeJsonContentType = true,
+                selectedKey = selectedKey,
             ),
             body = encodedRequestBody.encodeToByteArray(),
             mediaType = "application/json",
@@ -404,43 +451,36 @@ class GoogleProvider(
                         close()
                     }
                     is PlatformServerEvent.Failure -> {
-                        when (event.statusCode) {
-                            401, 403 -> keyRoulette.reportOutcome(
-                                selectedKey.id,
-                                KeyOutcome.AuthFailure(
-                                    statusCode = event.statusCode ?: 401,
-                                    keyName = selectedKey.name,
-                                    providerId = providerSetting.id,
-                                    providerName = providerSetting.name,
-                                    errorMessage = event.body ?: event.message
+                        val statusCode = event.statusCode ?: 0
+                        val cause = parseStreamFailure(event)
+                        if (statusCode != 0) {
+                            keyRoulette.reportHttpStatusFailure(
+                                key = selectedKey,
+                                providerSetting = providerSetting,
+                                statusCode = statusCode,
+                                errorBody = event.body ?: event.message,
+                            )
+                            close(
+                                KeyRequestException(
+                                    statusCode = statusCode,
+                                    message = cause.message ?: "Stream failed #$statusCode",
+                                    cause = cause,
                                 )
                             )
-                            402 -> keyRoulette.reportOutcome(
-                                selectedKey.id,
-                                KeyOutcome.QuotaExhausted(
-                                    keyName = selectedKey.name,
-                                    providerId = providerSetting.id,
-                                    providerName = providerSetting.name,
-                                    errorMessage = event.body ?: event.message
-                                )
-                            )
-                            429 -> keyRoulette.reportOutcome(
-                                selectedKey.id,
-                                KeyOutcome.RateLimited()
-                            )
-                            in 500..599 -> keyRoulette.reportOutcome(
-                                selectedKey.id,
-                                KeyOutcome.Error(event.statusCode ?: 500, temporary = true)
-                            )
+                        } else {
+                            close(cause)
                         }
-                        close(parseStreamFailure(event))
                     }
                     is PlatformServerEvent.Event -> {
+                        if (event.event == "error") {
+                            close(me.rerere.ai.util.providerHttpError(null, event.data))
+                            return@collect
+                        }
                         PlatformLog.i(TAG, "onEvent: ${event.data}")
                         runCatching {
                             parseStreamChunk(event.data, params.model.modelId)?.let {
                                 hasEmittedChunk = true
-                                trySend(it)
+                                send(it)
                             }
                         }.onFailure { error ->
                             error.printStackTrace()
@@ -453,14 +493,6 @@ class GoogleProvider(
 
         awaitClose {
             job.cancel()
-        }
-    }.retryWhen { cause, attempt ->
-        if (attempt < 3 && cause.message?.contains("429") == true) {
-            PlatformLog.w(TAG, "streamText: Rate limit (429) hit. Retrying attempt ${attempt + 1}...")
-            kotlinx.coroutines.delay(1000L * (attempt + 1))
-            true
-        } else {
-            false
         }
     }
 
@@ -499,31 +531,7 @@ class GoogleProvider(
         )
     }
 
-    private fun parseStreamFailure(event: PlatformServerEvent.Failure): Throwable {
-        val fallback = Exception(
-            "Stream failed${event.statusCode?.let { " #$it" }.orEmpty()}: ${event.message.orEmpty()}"
-        )
-        val bodyRaw = event.body
-        return try {
-            if (!bodyRaw.isNullOrBlank()) {
-                val bodyElement = json.parseToJsonElement(bodyRaw)
-                println(bodyElement)
-                if (bodyElement is JsonObject) {
-                    Exception(
-                        bodyElement["error"]?.jsonObjectOrNull?.get("message")?.jsonPrimitive?.contentOrNull
-                            ?: "unknown"
-                    )
-                } else {
-                    fallback
-                }
-            } else {
-                fallback
-            }
-        } catch (e: Throwable) {
-            e.printStackTrace()
-            e
-        }
-    }
+    private fun parseStreamFailure(event: PlatformServerEvent.Failure): Throwable = event.toProviderError()
 
 
     private fun buildCompletionRequestBody(
@@ -556,36 +564,12 @@ class GoogleProvider(
                     add(JsonPrimitive("IMAGE"))
                 })
             }
-            if (params.model.abilities.contains(ModelAbility.REASONING)) {
-                put("thinkingConfig", buildJsonObject {
-                    put("includeThoughts", true)
-
-                    val isGeminiPro =
-                        params.model.modelId.contains(Regex("2\\.5.*pro", RegexOption.IGNORE_CASE))
-                    val isGemini3 = ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId)
-
-                    if (isGemini3) {
-                        when (val level = ReasoningLevel.fromBudgetTokens(params.thinkingBudget)) {
-                            ReasoningLevel.AUTO -> {}
-                            ReasoningLevel.OFF -> put("thinkingLevel", "minimal")
-                            ReasoningLevel.LOW -> put("thinkingLevel", "low")
-                            ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
-                            ReasoningLevel.HIGH, ReasoningLevel.MAX -> put("thinkingLevel", "high")
-                        }
-                    } else when (params.thinkingBudget) {
-                        null, -1 -> {} // 如果是自动，不设置thinkingBudget参数
-
-                        0 -> {
-                            // disable thinking if not gemini pro
-                            if (!isGeminiPro) {
-                                put("thinkingBudget", 0)
-                                put("includeThoughts", false)
-                            }
-                        }
-
-                        else -> put("thinkingBudget", params.thinkingBudget)
-                    }
-                })
+            buildGoogleThinkingConfig(
+                modelId = params.model.modelId,
+                abilities = params.model.abilities,
+                thinkingBudget = params.thinkingBudget,
+            )?.let { thinkingConfig ->
+                put("thinkingConfig", thinkingConfig)
             }
         })
 

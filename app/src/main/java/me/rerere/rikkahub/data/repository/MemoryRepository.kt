@@ -50,10 +50,10 @@ class MemoryRepository(
             memoryDAO.getMemoriesOfAssistantFlow(assistantId),
             chatEpisodeDAO.getEpisodesOfAssistantFlow(assistantId)
         ) { memories, episodes ->
-            val coreMemories = memories.map { 
+            val coreMemories = memories.map {
                 AssistantMemory(it.id, it.content, it.type, !it.embedding.isNullOrBlank() || it.embeddingBlob != null, it.embeddingModelId, it.createdAt)
             }
-            val episodicMemories = episodes.map { 
+            val episodicMemories = episodes.map {
                 AssistantMemory(
                     id = -it.id,
                     content = it.content,
@@ -396,9 +396,9 @@ class MemoryRepository(
             createdAt = System.currentTimeMillis(),
             lastAccessedAt = System.currentTimeMillis()
         )
-        
+
         val id = memoryDAO.insertMemory(entity)
-        
+
         if (embeddingResult != null) {
              val modelId = embeddingResult.modelId
              embeddingCacheDAO.insertEmbedding(
@@ -521,7 +521,7 @@ class MemoryRepository(
         val memories = if (includeCore) memoryDAO.getMemoriesOfAssistantLimited(assistantId, fetchLimit) else emptyList()
         val episodes = if (includeEpisodes) chatEpisodeDAO.getEpisodesOfAssistantLimited(assistantId, fetchLimit) else emptyList()
         var hasCompatibleStoredEmbedding = false
-        
+
         val memoryScores = memories.mapNotNull { memory ->
                 val embeddings = if (queryEmbedding != null) getStoredEmbeddings(
                     memoryId = memory.id,
@@ -548,12 +548,12 @@ class MemoryRepository(
                 } else {
                     0.1f + (keywordScore * 0.9f)
                 }
-                
+
                 if (MemoryVectorMath.passesRecallThreshold(score, keywordScore, similarityThreshold)) {
                     Triple(memory, score, true)
                 } else null
         }
-        
+
         val episodeScores = episodes.mapNotNull { episode ->
                 val embeddings = if (queryEmbedding != null) getStoredEmbeddings(
                     memoryId = episode.id,
@@ -580,21 +580,21 @@ class MemoryRepository(
                 } else {
                     keywordScore
                 }
-                
+
                 val ageInMillis = System.currentTimeMillis() - episode.startTime
                 val ageInDays = ageInMillis / (1000.0 * 60 * 60 * 24)
                 val recency = (1.0 / (1.0 + (ageInDays / 7.0))).toFloat()
-                
+
                 val score = (combinedScore * 0.7f) + (recency * 0.3f)
-                
+
                 if (MemoryVectorMath.passesRecallThreshold(score, keywordScore, similarityThreshold)) {
                     Triple(episode as Any, score, false)
                 } else null
         }
-        
+
         // Combine and sort by score
         val allScored = (memoryScores + episodeScores).sortedByDescending { it.second }
-        
+
         // Update lastAccessedAt for retrieved memories in a single transaction
         val retrieved = allScored.take(safeLimit)
         if (retrieved.isNotEmpty()) {
@@ -611,7 +611,7 @@ class MemoryRepository(
                 }
             }
         }
-        
+
         val matches = allScored.take(safeLimit).mapNotNull { triple ->
             val item = triple.first
             val score = triple.second
@@ -819,14 +819,14 @@ class MemoryRepository(
             }
             onProgress(current, total)
         }
-        
+
         return successCount to failureCount
     }
 
     /**
      * Embed only memories that are missing embeddings or have wrong model.
      * Called during consolidation to fix any gaps without regenerating everything.
-     * 
+     *
      * @param assistantId The assistant ID to fix embeddings for
      * @return Pair of (successCount, failureCount)
      */
@@ -834,16 +834,16 @@ class MemoryRepository(
         val memories = memoryDAO.getMemoriesOfAssistant(assistantId)
         val episodes = chatEpisodeDAO.getEpisodesOfAssistant(assistantId)
         val currentModelId = embeddingService.getEmbeddingModelId(assistantId)
-        
+
         var successCount = 0
         var failureCount = 0
         var providerFailure: Exception? = null
 
         // Filter to only memories that need embedding
-        val memoriesNeedingEmbedding = memories.filter { 
+        val memoriesNeedingEmbedding = memories.filter {
             decodeEmbeddings(it.embedding, it.embeddingBlob) == null || it.embeddingModelId != currentModelId
         }
-        val episodesNeedingEmbedding = episodes.filter { 
+        val episodesNeedingEmbedding = episodes.filter {
             decodeEmbeddings(it.embedding, it.embeddingBlob) == null || it.embeddingModelId != currentModelId
         }
 
@@ -888,7 +888,7 @@ class MemoryRepository(
                 failureCount++
             }
         }
-        
+
         return successCount to failureCount
     }
 

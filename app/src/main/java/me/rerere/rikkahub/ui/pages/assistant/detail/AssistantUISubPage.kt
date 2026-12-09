@@ -158,6 +158,14 @@ fun AssistantUISubPage(
                 globalValue = settings.displaySetting.autoCloseThinking,
                 onValueChange = { updateUI(uiSettings.copy(autoCloseThinking = it)) }
             )
+
+            TriStateSettingItem(
+                title = stringResource(R.string.setting_ui_show_search_site_icons_title),
+                subtitle = stringResource(R.string.setting_ui_show_search_site_icons_desc),
+                value = uiSettings.showSearchSiteIcons,
+                globalValue = settings.displaySetting.showSearchSiteIcons,
+                onValueChange = { updateUI(uiSettings.copy(showSearchSiteIcons = it)) }
+            )
         }
 
         // Message Jumper Settings

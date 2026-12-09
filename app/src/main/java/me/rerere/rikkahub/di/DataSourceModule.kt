@@ -45,6 +45,10 @@ import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.QuickSettingsCache
 import me.rerere.rikkahub.data.datastore.SecureStore
+import me.rerere.rikkahub.data.datastore.AndroidKeyRouletteStore
+import me.rerere.ai.util.KeyRoulette
+import me.rerere.ai.util.KeyRouletteStore
+import me.rerere.ai.util.SmartKeyRoulette
 import me.rerere.rikkahub.data.datastore.SecretKeyManager
 import me.rerere.rikkahub.data.datastore.SpontaneousMessagingStateStore
 import me.rerere.rikkahub.data.db.AppDatabase
@@ -75,6 +79,7 @@ import kotlin.time.Duration.Companion.seconds
 
 const val SEARCH_PLATFORM_HTTP_CLIENT = "searchPlatformHttpClient"
 private const val MCP_OKHTTP_CLIENT = "mcpOkHttpClient"
+private const val SUBSCRIPTION_FALLBACK_HTTP_CLIENT = "subscriptionFallbackHttpClient"
 private const val MCP_PLATFORM_HTTP_CLIENT = "mcpPlatformHttpClient"
 
 val dataSourceModule = module {
@@ -84,6 +89,14 @@ val dataSourceModule = module {
 
     single {
         SecureStore(context = get())
+    }
+
+    single<KeyRouletteStore> {
+        AndroidKeyRouletteStore(context = get())
+    }
+
+    single<KeyRoulette> {
+        SmartKeyRoulette(store = get()).also { KeyRoulette.install(it) }
     }
 
     single {
@@ -120,6 +133,8 @@ val dataSourceModule = module {
                 AppDatabase.MIGRATION_31_32,
                 AppDatabase.MIGRATION_32_33,
                 AppDatabase.MIGRATION_40_39,
+                AppDatabase.MIGRATION_39_41,
+                AppDatabase.MIGRATION_40_41,
             )
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onOpen(db: SupportSQLiteDatabase) {
@@ -304,6 +319,18 @@ val dataSourceModule = module {
     }
 
 
+    single<PlatformHttpClient>(named(SUBSCRIPTION_FALLBACK_HTTP_CLIENT)) {
+        OkHttpPlatformHttpClient(get<OkHttpClient>(named(MCP_OKHTTP_CLIENT)).newBuilder()
+            .dns(me.rerere.rikkahub.data.ai.subscription.SubscriptionDns.create()).build())
+    }
+
+    single {
+        me.rerere.rikkahub.data.ai.subscription.SubscriptionAuthManager(
+            client = get<PlatformHttpClient>(named(MCP_PLATFORM_HTTP_CLIENT)), secrets = get(),
+            fallbackClient = get(named(SUBSCRIPTION_FALLBACK_HTTP_CLIENT)),
+        )
+    }
+
     single<PlatformHttpClient>(named(MCP_PLATFORM_HTTP_CLIENT)) {
         OkHttpPlatformHttpClient(get<OkHttpClient>(named(MCP_OKHTTP_CLIENT)))
     }
@@ -375,7 +402,22 @@ val dataSourceModule = module {
     }
 
     single<AppImageLoaderFactory> {
-        val okHttpClient = get<OkHttpClient>()
+        val imageOkHttpClient = get<OkHttpClient>().newBuilder()
+            .connectTimeout(12.seconds)
+            .readTimeout(20.seconds)
+            .writeTimeout(20.seconds)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val updated = if (req.header(HttpHeaders.Accept) == null) {
+                    req.newBuilder()
+                        .header(HttpHeaders.Accept, "image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+                        .build()
+                } else {
+                    req
+                }
+                chain.proceed(updated)
+            }
+            .build()
         AppImageLoaderFactory { context ->
             ImageLoader.Builder(context)
                 .crossfade(true)
@@ -392,7 +434,7 @@ val dataSourceModule = module {
                 }
                 .components {
                     add(HttpUrlImageInterceptor())
-                    add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
+                    add(OkHttpNetworkFetcherFactory(callFactory = { imageOkHttpClient }))
                     add(SvgDecoder.Factory(scaleToDensity = true))
                 }
                 .build()
@@ -449,11 +491,19 @@ val dataSourceModule = module {
     single { me.rerere.asr.local.SherpaSttRuntime() }
 
     single {
+        // Ensure persisted KeyRoulette is installed before providers call KeyRoulette.default().
+        get<KeyRoulette>()
         ProviderManager(
             platformHttpClient = get(),
             platformMediaEncoder = AndroidPlatformMediaEncoder(),
             platformJwtSigner = AndroidPlatformJwtSigner(),
         ).apply {
+            registerProvider("subscription", me.rerere.ai.provider.providers.SubscriptionProvider(
+                client = get<PlatformHttpClient>(named(MCP_PLATFORM_HTTP_CLIENT)),
+                fallbackClient = get(named(SUBSCRIPTION_FALLBACK_HTTP_CLIENT)),
+                mediaEncoder = AndroidPlatformMediaEncoder(),
+                tokens = get<me.rerere.rikkahub.data.ai.subscription.SubscriptionAuthManager>(),
+            ))
             // The on-device provider lives in :local-llm, so register it here (see ProviderManager).
             registerProvider(
                 me.rerere.locallm.litert.LiteRtProvider.NAME,
@@ -493,10 +543,12 @@ private fun HttpRequestBuilder.appendMcpHeaders(
     headers.appendAll(StringValues.build {
         val base = config.commonOptions.headers.toMap()
         val hasManualAuthorization = base.keys.any { it.equals("Authorization", ignoreCase = true) }
-        val resolved = if (hasManualAuthorization) {
-            base
-        } else {
+        val shouldAttachOAuth = config.commonOptions.authMode == me.rerere.rikkahub.data.ai.mcp.McpAuthMode.OAUTH &&
+            !hasManualAuthorization
+        val resolved = if (shouldAttachOAuth) {
             base + oauthManager.authorizationHeaders(config.id)
+        } else {
+            base
         }
         resolved.forEach { (name, value) -> append(name, value) }
     })

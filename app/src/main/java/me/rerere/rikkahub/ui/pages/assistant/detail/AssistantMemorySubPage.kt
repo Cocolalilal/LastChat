@@ -51,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import me.rerere.rikkahub.ui.components.ui.HapticSwitch
+import me.rerere.rikkahub.ui.components.settings.CollapseSpacingColumn
 import me.rerere.rikkahub.ui.motion.ExpandableContent
 import me.rerere.rikkahub.ui.components.ui.SummarizerModelTipBanner
 import androidx.compose.material3.Tab
@@ -185,7 +186,7 @@ fun AssistantMemorySettings(
             },
         )
     }
-    
+
     // Embedding progress dialog
     if (embeddingProgress != null && embeddingProgress.isRunning) {
         AlertDialog(
@@ -241,13 +242,13 @@ fun AssistantMemorySettings(
     val currentEmbeddingModelId by assistantDetailVM.currentEmbeddingModelId.collectAsState()
     val currentMode = getMemoryMode(assistant)
 
-    Column(
+    CollapseSpacingColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
             .verticalScroll(rememberScrollState())
             .imePadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        spacing = 16.dp,
     ) {
         // Mode Indicator
         MemoryModeIndicator(mode = currentMode)
@@ -257,9 +258,9 @@ fun AssistantMemorySettings(
         // ═══════════════════════════════════════════════════════════════════
         SettingsGroupHeader(title = stringResource(R.string.assistant_memory_settings_title))
 
-        Column(
+        CollapseSpacingColumn(
             modifier = Modifier.clip(RoundedCornerShape(24.dp)),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            spacing = 4.dp,
         ) {
             // Master Toggle - Enable Memory (always visible)
             MemorySettingsItem(
@@ -269,7 +270,12 @@ fun AssistantMemorySettings(
                 trailing = {
                     HapticSwitch(
                         checked = assistant.enableMemory,
-                        onCheckedChange = { onUpdateAssistant(assistant.copy(enableMemory = it)) }
+                        onCheckedChange = { enabled ->
+                            onUpdateAssistant(assistant.copy(
+                                enableMemory = enabled,
+                                enableMemoryConsolidation = enabled && assistant.enableMemoryConsolidation,
+                            ))
+                        }
                     )
                 }
             )
@@ -404,7 +410,7 @@ fun AssistantMemorySettings(
                 // Regenerate embeddings button (visible when embeddings are missing or outdated)
                 ExpandableContent(visible = needsEmbeddingRegeneration && requestEmbeddingRegeneration != null) {
                     Surface(
-                        color = if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                         shape = RoundedCornerShape(24.dp)
                     ) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -552,7 +558,7 @@ private fun MemorySettingsItem(
             }
         },
         enabled = onClick != null,
-        color = if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(
             topStart = topCorner,
             topEnd = topCorner,
@@ -602,7 +608,7 @@ private fun MemorySettingsItem(
 private fun MemoryModeIndicator(mode: MemoryMode) {
     val backgroundColor by animateColorAsState(
         targetValue = if (mode == MemoryMode.OFF)
-            if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest
+            MaterialTheme.colorScheme.surfaceContainerLow
         else
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f),
         animationSpec = spring(),
@@ -669,7 +675,7 @@ private fun RagSettingsCard(
     ) {
         // Similarity Threshold
         Surface(
-            color = if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
             shape = RoundedCornerShape(24.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -727,15 +733,15 @@ private fun ConsolidationSettingsCard(
     showSummarizerWarning: Boolean = false,
     onNavigateToSummarizerSettings: () -> Unit = {}
 ) {
-    Column(
+    CollapseSpacingColumn(
         modifier = Modifier.clip(RoundedCornerShape(24.dp)),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        spacing = 4.dp,
     ) {
         ExpandableContent(visible = showSummarizerWarning) {
             SummarizerModelTipBanner(onClick = onNavigateToSummarizerSettings)
         }
         Surface(
-            color = if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
             shape = RoundedCornerShape(10.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -773,7 +779,7 @@ private fun ConsolidationSettingsCard(
 
         if (assistant.lastConsolidationTime > 0) {
             Surface(
-                color = if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = AppShapes.ListItemLast,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -820,12 +826,12 @@ private fun MemoryStatisticsCard(
     val withEmbeddings = memories.count { it.hasEmbedding }
 
     Surface(
-        color = if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(24.dp)
     ) {
-        Column(
+        CollapseSpacingColumn(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            spacing = 12.dp,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -861,15 +867,15 @@ private fun MemoryStatisticsCard(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-                
+
                 // Show embeddings when RAG is enabled
                 ExpandableContent(visible = assistant.useRagMemoryRetrieval) {
                     StatItem(
                         value = withEmbeddings.toString(),
                         label = stringResource(R.string.assistant_memory_embedded),
-                        color = if (withEmbeddings < memories.size) 
-                            MaterialTheme.colorScheme.error 
-                        else 
+                        color = if (withEmbeddings < memories.size)
+                            MaterialTheme.colorScheme.error
+                        else
                             MaterialTheme.colorScheme.tertiary
                     )
                 }
@@ -931,14 +937,14 @@ private fun ManageMemoriesSection(
     var selectedTab by remember { mutableIntStateOf(initialMemoryTab ?: 0) }
     var sortOrder by remember { mutableStateOf(MemorySortOrder.NEWEST_FIRST) }
     var showSortMenu by remember { mutableStateOf(false) }
-    
+
     // Auto-select tab when navigating from context sources
     LaunchedEffect(initialMemoryTab) {
         if (initialMemoryTab != null) {
             selectedTab = initialMemoryTab
         }
     }
-    
+
     // Auto-open memory editor when navigating from context sources
     LaunchedEffect(scrollToMemoryId, memories) {
         if (scrollToMemoryId != null && memories.isNotEmpty()) {
@@ -951,7 +957,7 @@ private fun ManageMemoriesSection(
 
     val coreMemories = memories.filter { it.type == 0 }
     val episodicMemories = memories.filter { it.type == 1 }
-    
+
     // Filter and sort based on current settings
     val displayMemories = if (showMemoryTypes) {
         when (selectedTab) {
@@ -970,7 +976,7 @@ private fun ManageMemoriesSection(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    CollapseSpacingColumn(spacing = 12.dp) {
         // Header
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1036,7 +1042,7 @@ private fun ManageMemoriesSection(
                         }
                     }
                 }
-                
+
 
                 IconButton(onClick = onAddMemory) {
                     Icon(
@@ -1110,10 +1116,10 @@ private fun ManageMemoriesSection(
                     )
                 }
             }
-            
+
             if (displayMemories.isEmpty()) {
                 Surface(
-                    color = if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -1147,13 +1153,13 @@ private fun MemoryItem(
     val haptics = rememberPremiumHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    
+
     val scale by animateFloatAsState(
         targetValue = if (isPressed) 0.98f else 1f,
         animationSpec = spring(dampingRatio = 0.5f, stiffness = 400f),
         label = "scale"
     )
-    
+
     val topCorner by animateDpAsState(
         targetValue = when (position) {
             "ONLY", "FIRST" -> 24.dp
@@ -1170,12 +1176,12 @@ private fun MemoryItem(
         animationSpec = spring(dampingRatio = 0.8f, stiffness = 200f),
         label = "bottomCorner"
     )
-    
+
     if (showDeleteConfirmation) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirmation = false },
             title = { Text(stringResource(R.string.assistant_page_delete)) },
-            text = { 
+            text = {
                 Text(
                     text = stringResource(R.string.delete_memory_confirmation) + "\n\n\"${memory.content.take(100)}${if (memory.content.length > 100) "..." else ""}\""
                 )
@@ -1197,10 +1203,10 @@ private fun MemoryItem(
             }
         )
     }
-    
+
     Surface(
         onClick = { onEditMemory(memory) },
-        color = if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(
             topStart = topCorner,
             topEnd = topCorner,
@@ -1253,7 +1259,7 @@ private fun MemoryItem(
                                 )
                             }
                         }
-                        
+
                         if (isMissingEmbedding) {
                             Surface(
                                 color = MaterialTheme.colorScheme.error,
@@ -1263,7 +1269,7 @@ private fun MemoryItem(
                                     text = stringResource(R.string.assistant_memory_no_embedding),
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                    color = Color.White
+                                    color = MaterialTheme.colorScheme.onError
                                 )
                             }
                         } else if (isModelMismatch) {
@@ -1281,7 +1287,7 @@ private fun MemoryItem(
                         }
                     }
                 }
-                
+
                 Text(
                     text = memory.content,
                     maxLines = 4,
@@ -1289,12 +1295,12 @@ private fun MemoryItem(
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-            
+
             // Only show delete for core memories (user-created)
             if (memory.type == 0) {
-                IconButton(onClick = { 
+                IconButton(onClick = {
                     haptics.perform(HapticPattern.Pop)
-                    showDeleteConfirmation = true 
+                    showDeleteConfirmation = true
                 }) {
                     Icon(Icons.Rounded.Delete, stringResource(R.string.assistant_page_delete))
                 }
@@ -1311,19 +1317,19 @@ private fun MemoryDebugger(
     val (query, setQuery) = remember { mutableStateOf("") }
 
     Surface(
-        color = if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(24.dp)
     ) {
-        Column(
+        CollapseSpacingColumn(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            spacing = 12.dp,
         ) {
             Text(
                 text = stringResource(R.string.assistant_memory_test_retrieval_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1396,7 +1402,7 @@ private fun MemoryDebugger(
                     )
                     state.results.forEachIndexed { index, (memory, score) ->
                         Surface(
-                            color = if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {

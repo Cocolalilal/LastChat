@@ -216,6 +216,10 @@
     <string name="assistant_profile_appearance">Appearance</string>
 
     <!-- Assistant tools -->
+    <string name="assistant_tools_generative_ui_group">Generative UI</string>
+    <string name="assistant_tools_generative_ui_title">Interactive Generative UI</string>
+    <string name="assistant_tools_generative_ui_desc">Let this character render native LastChat cards, charts, interactive controls, MCP UIs, and custom visual canvases inline</string>
+    <string name="activity_timeline_tool_render_ui">Generative UI</string>
     <string name="assistant_tools_search_group">Search</string>
     <string name="assistant_tools_search_provider">Search Provider</string>
     <string name="assistant_tools_prefer_builtin">Prefer Built-in Search</string>
@@ -347,6 +351,14 @@
     <string name="setting_search_preset_zhipu_desc">Zhipu AI web search</string>
     <string name="setting_search_preset_metaso_desc">Metaso Chinese search engine</string>
     <string name="setting_search_preset_bocha_desc">Bocha search with summary</string>
+    <string name="setting_search_preset_venice_desc">Private web search and page scraping via Venice AI</string>
+    <string name="search_field_venice_provider">Search Backend</string>
+    <string name="search_field_venice_provider_desc">Brave and Exa use zero data retention; Google queries are anonymized by Venice</string>
+    <string name="model_privacy_e2ee">E2EE</string>
+    <string name="model_privacy_tee">TEE</string>
+    <string name="model_privacy_private">Private</string>
+    <string name="model_privacy_anonymized">Anonymized</string>
+    <string name="setting_provider_page_privacy_tier">Privacy &amp; Security</string>
     <string name="search_field_api_key">API Key</string>
     <string name="search_field_depth">Depth</string>
     <string name="search_field_api_url">API URL</string>
@@ -433,4 +445,16 @@
     <string name="a11y_remove_provider_override">Remove override</string>
     <string name="a11y_toggle_view_mode">Toggle view mode</string>
     <string name="a11y_assistant_widget">Assistant</string>
+
+    <string name="file_action_sheet_title">File</string>
+    <string name="file_action_preview">Preview</string>
+    <string name="file_action_preview_desc">View in LastChat</string>
+    <string name="file_action_open">Open</string>
+    <string name="file_action_open_desc">Open with another app</string>
+    <string name="file_action_share_desc">Send via apps</string>
+    <string name="file_action_save_downloads">Downloads</string>
+    <string name="file_action_save_downloads_desc">Save to Downloads</string>
+    <string name="file_action_preview_loading">Loading preview…</string>
+    <string name="file_action_preview_failed">Unable to preview this file</string>
+    <string name="file_action_not_found">File not found</string>
 </resources>

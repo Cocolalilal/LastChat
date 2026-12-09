@@ -1,5 +1,16 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import me.rerere.rikkahub.utils.plus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import me.rerere.rikkahub.ui.hooks.rememberSwipeNeighborState
+import me.rerere.rikkahub.ui.hooks.rememberReorderableItems
+import me.rerere.rikkahub.ui.hooks.reorderedByKeys
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,7 +43,6 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DragIndicator
-import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ViewModule
@@ -40,14 +50,9 @@ import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingToolbarDefaults.ScreenOffset
 import androidx.compose.material3.FloatingToolbarDefaults.floatingToolbarVerticalNestedScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
@@ -61,12 +66,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,7 +77,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,30 +95,28 @@ import kotlinx.serialization.json.contentOrNull
 import me.rerere.common.platform.PlatformHttpClient
 import me.rerere.common.platform.PlatformHttpRequest
 import me.rerere.rikkahub.ui.components.nav.BackButton
-import me.rerere.rikkahub.ui.components.ui.AutoAIIconWithUrl
 import me.rerere.rikkahub.ui.components.ui.ItemPosition
 import me.rerere.rikkahub.ui.components.ui.OutlinedNumberInput
 import me.rerere.rikkahub.ui.components.ui.PhysicsSwipeToDelete
 import me.rerere.rikkahub.ui.components.ui.Tag
 import me.rerere.rikkahub.ui.components.ui.TagType
-import me.rerere.rikkahub.data.ai.models.ttsProviderIconUri
 import me.rerere.rikkahub.ui.context.LocalTTSState
 import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
 import me.rerere.rikkahub.ui.pages.setting.components.TTSProviderConfigure
 import me.rerere.rikkahub.ui.theme.AppShapes
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
+import me.rerere.tts.provider.GeminiTtsCatalog
 import me.rerere.tts.provider.TTSProviderSetting
 import me.rerere.rikkahub.ui.pages.setting.components.TTSProviderIcon
 import me.rerere.tts.provider.TTSVoice
 import me.rerere.tts.provider.android.discoverLocalTtsEngines
 import me.rerere.tts.provider.android.discoverLocalTtsVoices
 import me.rerere.tts.provider.withVoiceApplied
-import me.rerere.rikkahub.utils.plus
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
-import sh.calvin.reorderable.ReorderableItem
-import sh.calvin.reorderable.rememberReorderableLazyListState
+import me.rerere.rikkahub.ui.hooks.AppReorderableItem
+import me.rerere.rikkahub.ui.hooks.rememberAppReorderableLazyListState
 import kotlin.uuid.Uuid
 
 @Composable
@@ -129,11 +128,11 @@ fun SettingTTSProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
     val scope = rememberCoroutineScope()
 
     fun updateProvider(updated: TTSProviderSetting) {
-        vm.updateSettings(
-            settings.copy(
-                ttsProviders = settings.ttsProviders.map { if (it.id == updated.id) updated else it }
-            )
-        )
+        vm.updateSettings { settings -> settings.copy(
+                ttsProviders = settings.ttsProviders.map {
+                    if (it.id == updated.id) me.rerere.rikkahub.data.datastore.mergeTtsProviderEdit(provider, updated, it) else it
+                }
+            ) }
     }
 
     Scaffold(
@@ -298,24 +297,21 @@ private fun TtsVoiceTab(
     contentPadding: PaddingValues,
 ) {
     val lazyListState = rememberLazyListState()
-    val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        onUpdateProvider(provider.moveVoice(from.index, to.index))
+    val voiceOrder = rememberReorderableItems(provider.voices, key = { it.id }) { order ->
+        onUpdateProvider(provider.copyProvider(voices = provider.voices.reorderedByKeys(order) { it.id }))
     }
+    val reorderableState = rememberAppReorderableLazyListState(
+        lazyListState, voiceOrder,
+        scrollThresholdPadding = contentPadding + PaddingValues(bottom = 104.dp),
+    )
     var editingVoice by remember(provider.id) { mutableStateOf<TTSVoice?>(null) }
     var showManualVoiceSheet by remember(provider.id) { mutableStateOf(false) }
     var showProviderVoicesSheet by remember(provider.id) { mutableStateOf(false) }
     val tts = LocalTTSState.current
-    val density = LocalDensity.current
     val haptics = rememberPremiumHaptics()
     var expanded by remember { mutableStateOf(true) }
-    var draggingIndex by remember { mutableStateOf(-1) }
-    var dragOffset by remember { mutableFloatStateOf(0f) }
-    var isUnlocked by remember { mutableStateOf(false) }
-    var neighborsUnlocked by remember { mutableStateOf(false) }
+    val swipeNeighbors = rememberSwipeNeighborState()
 
-    if (dragOffset == 0f && neighborsUnlocked) {
-        neighborsUnlocked = false
-    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -349,14 +345,14 @@ private fun TtsVoiceTab(
                         Text(
                             text = "Add or fetch voices to use this provider.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 32.dp),
                         )
                     }
                 }
             }
-            itemsIndexed(provider.voices, key = { _, voice -> voice.id }) { index, voice ->
+            itemsIndexed(voiceOrder.items, key = { _, voice -> voice.id }) { index, voice ->
                 val position = when {
                     provider.voices.size == 1 -> ItemPosition.ONLY
                     index == 0 -> ItemPosition.FIRST
@@ -364,27 +360,9 @@ private fun TtsVoiceTab(
                     else -> ItemPosition.MIDDLE
                 }
 
-                val thresholdPx = with(density) { 35.dp.toPx() }
-                if (draggingIndex >= 0 && !neighborsUnlocked && kotlin.math.abs(dragOffset) >= thresholdPx) {
-                    neighborsUnlocked = true
-                }
+                val neighborOffset = swipeNeighbors.offsetFor(index, voiceOrder.items) { it.id }
 
-                val shouldNeighborFollow = draggingIndex >= 0 &&
-                    draggingIndex != index &&
-                    !isUnlocked &&
-                    !neighborsUnlocked
-
-                val neighborOffset = if (shouldNeighborFollow) {
-                    when (kotlin.math.abs(index - draggingIndex)) {
-                        1 -> dragOffset * 0.35f
-                        2 -> dragOffset * 0.12f
-                        else -> 0f
-                    }
-                } else {
-                    0f
-                }
-
-                ReorderableItem(reorderableState, key = voice.id) { isDragging ->
+                AppReorderableItem(reorderableState, key = voice.id) { isDragging ->
                     TtsVoiceRow(
                         provider = provider,
                         voice = voice,
@@ -392,17 +370,8 @@ private fun TtsVoiceTab(
                         onEdit = { editingVoice = voice },
                         onDelete = { onUpdateProvider(provider.delVoice(voice)) },
                         neighborOffset = neighborOffset,
-                        onDragProgress = { offset, unlocked ->
-                            draggingIndex = index
-                            dragOffset = offset
-                            isUnlocked = unlocked
-                        },
-                        onDragEnd = {
-                            if (draggingIndex == index) {
-                                draggingIndex = -1
-                                dragOffset = 0f
-                            }
-                        },
+                        onDragProgress = { offset, unlocked -> swipeNeighbors.update(voice.id, offset, unlocked) },
+                        onDragEnd = { swipeNeighbors.end(voice.id) },
                         onTest = {
                             tts.speak(
                                 text = "Hello, this is what this voice sounds like.",
@@ -424,15 +393,7 @@ private fun TtsVoiceTab(
                                 Icon(Icons.Rounded.DragIndicator, null)
                             }
                         },
-                        modifier = Modifier.graphicsLayer {
-                            if (isDragging) {
-                                scaleX = 0.95f
-                                scaleY = 0.95f
-                            } else {
-                                scaleX = 1f
-                                scaleY = 1f
-                            }
-                        },
+                        modifier = Modifier,
                     )
                 }
             }
@@ -580,7 +541,7 @@ private fun TtsVoiceRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(0.dp))
-                .background(if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHigh)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .clickable(onClick = onEdit)
                 .padding(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -680,13 +641,39 @@ private fun VoiceEditorSheet(
                 )
             }
             item {
-                OutlinedTextField(
-                    value = current.model.orEmpty(),
-                    onValueChange = { current = current.copy(model = it.takeIf(String::isNotBlank)) },
-                    label = { Text("Model override") },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = AppShapes.InputField,
-                )
+                if (provider is TTSProviderSetting.Gemini) {
+                    var expanded by remember(current.id) { mutableStateOf(false) }
+                    androidx.compose.material3.ExposedDropdownMenuBox(
+                        expanded = expanded, onExpandedChange = { expanded = it },
+                    ) {
+                        OutlinedTextField(
+                            value = current.model.orEmpty(),
+                            onValueChange = { current = current.copy(model = it.takeIf(String::isNotBlank)) },
+                            label = { Text("Model override") },
+                            placeholder = { Text(provider.model) },
+                            modifier = Modifier.fillMaxWidth().menuAnchor(
+                                androidx.compose.material3.ExposedDropdownMenuAnchorType.PrimaryEditable),
+                            shape = AppShapes.InputField,
+                            trailingIcon = { androidx.compose.material3.ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+                        )
+                        ExposedDropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                            GeminiTtsCatalog.modelOptions(current.model ?: provider.model).forEach { model ->
+                                androidx.compose.material3.DropdownMenuItem(text = { Text(model) }, onClick = {
+                                    current = current.copy(model = model)
+                                    expanded = false
+                                })
+                            }
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = current.model.orEmpty(),
+                        onValueChange = { current = current.copy(model = it.takeIf(String::isNotBlank)) },
+                        label = { Text("Model override") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = AppShapes.InputField,
+                    )
+                }
             }
             if (provider is TTSProviderSetting.MiniMax) {
                 item {
@@ -738,8 +725,11 @@ private fun ProviderVoicesFab(
     val httpClient = koinInject<PlatformHttpClient>()
     val haptics = rememberPremiumHaptics()
     val tts = LocalTTSState.current
-    var discovered by remember(provider.id) { mutableStateOf(providerPresetVoices(provider)) }
-    var isFetching by remember { mutableStateOf(false) }
+    val gemini = provider as? TTSProviderSetting.Gemini
+    var discovered by remember(provider.id, gemini?.model, gemini?.baseUrl, gemini?.apiKey) {
+        mutableStateOf(providerPresetVoices(provider))
+    }
+    var isFetching by remember(provider.id, gemini?.model, gemini?.baseUrl, gemini?.apiKey) { mutableStateOf(false) }
     var filterText by remember(provider.id) { mutableStateOf("") }
     val filterKeywords = filterText.split(" ").filter { it.isNotBlank() }
     val filteredVoices = discovered.fastFilter { voice ->
@@ -758,20 +748,37 @@ private fun ProviderVoicesFab(
         provider.voices.any { selectedVoice -> voicesReferToSameProviderVoice(selectedVoice, voice) }
     }
 
-    fun fetchVoices() {
+    suspend fun refreshVoices() {
         if (isFetching) return
-        scope.launch {
-            isFetching = true
-            discovered = fetchProviderVoices(context, httpClient, provider).ifEmpty { discovered }
+        isFetching = true
+        try {
+            // A successful response replaces the fallback wholesale, including an empty list.
+            // Failures retain the last good in-session catalog rather than losing saved choices.
+            discovered = withTimeout(20_000) { fetchProviderVoices(context, httpClient, provider) }
+        } catch (_: TimeoutCancellationException) {
+            // Keep the current catalog available when discovery times out.
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Offline, restricted keys and proxies without /voices keep the fallback/last result.
+        } finally {
             isFetching = false
         }
+    }
+
+    fun fetchVoices() { scope.launch { refreshVoices() } }
+
+    // Refresh on every opening and whenever the endpoint/key/model changes. The fallback is
+    // immediately usable while loading; a nonempty fallback must never suppress discovery.
+    LaunchedEffect(showSheet, provider.id, gemini?.model, gemini?.baseUrl, gemini?.apiKey) {
+        if (showSheet && gemini != null) refreshVoices()
     }
 
     FloatingActionButton(
         onClick = {
             haptics.perform(HapticPattern.Tick)
             onOpen()
-            if (discovered.isEmpty()) fetchVoices()
+            if (gemini == null && discovered.isEmpty()) fetchVoices()
         },
         shape = AppShapes.CardLarge,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1047,12 +1054,12 @@ private fun ManualVoiceSheet(
     }
 }
 
-private fun providerPresetVoices(provider: TTSProviderSetting): List<TTSVoice> {
+internal fun providerPresetVoices(provider: TTSProviderSetting): List<TTSVoice> {
     return when (provider) {
         is TTSProviderSetting.OpenAI -> listOf("alloy", "echo", "fable", "onyx", "nova", "shimmer").map {
             TTSVoice(name = it.replaceFirstChar(Char::uppercaseChar), providerVoiceId = it, model = provider.model)
         }
-        is TTSProviderSetting.Gemini -> listOf("Kore", "Puck", "Charon", "Fenrir", "Aoede").map {
+        is TTSProviderSetting.Gemini -> GeminiTtsCatalog.voices.map {
             TTSVoice(name = it, providerVoiceId = it, model = provider.model)
         }
         is TTSProviderSetting.MiniMax -> listOf("female-shaonv", "female-yujie", "male-qn-qingse", "audiobook_male_1").map {
@@ -1134,12 +1141,15 @@ private fun voicesReferToSameProviderVoice(a: TTSVoice, b: TTSVoice): Boolean {
         (a.model ?: "").equals(b.model ?: "", ignoreCase = true)
 }
 
-private suspend fun fetchProviderVoices(
+internal suspend fun fetchProviderVoices(
     context: android.content.Context,
     httpClient: PlatformHttpClient,
     provider: TTSProviderSetting,
 ): List<TTSVoice> = withContext(Dispatchers.IO) {
     when (provider) {
+        is TTSProviderSetting.Gemini ->
+            me.rerere.tts.provider.providers.GeminiTTSProvider(httpClient).listVoices(provider)
+
         is TTSProviderSetting.SystemTTS -> discoverLocalTtsEngines(context).flatMap { engine ->
             discoverLocalTtsVoices(context, engine.packageName).map { voice ->
                 TTSVoice(

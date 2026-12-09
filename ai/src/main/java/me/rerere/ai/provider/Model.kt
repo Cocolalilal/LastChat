@@ -21,7 +21,7 @@ data class Model(
     val customBodies: List<CustomBody> = emptyList(),
     val inputModalities: List<Modality> = listOf(Modality.TEXT),
     val outputModalities: List<Modality> = listOf(Modality.TEXT),
-    val abilities: List<ModelAbility> = emptyList(),
+    val abilities: List<ModelAbility> = if (type == ModelType.CHAT) listOf(ModelAbility.TOOL) else emptyList(),
     val tools: Set<BuiltInTools> = emptySet(),
     val providerOverwrite: ProviderSetting? = null,
     val iconUrl: String? = null,
@@ -48,6 +48,8 @@ data class Model(
     // subagent, suggestions, translate, OCR). Non-chat models are always selected from their
     // feature-specific settings, so this flag is intentionally ignored for them.
     val backend: Boolean = false,
+    /** Provider-reported security/privacy tier (e.g., Venice E2EE, TEE, Private, Anonymized). */
+    val privacyTier: ModelPrivacyTier? = null,
 )
 
 /** Best raw provider/runtime-backed capacity available for context management and display. */

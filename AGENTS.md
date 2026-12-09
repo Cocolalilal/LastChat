@@ -2,13 +2,22 @@
 
 Guidance for AI coding agents (Claude Code, Codex, Cursor, etc.) working in this repo.
 
+## Workspace branch and commits
+
+- Always work on the existing `LastChat_dev` branch (case-sensitive). Switch to it before making changes.
+- Always commit your completed changes to `LastChat_dev` before finishing a task.
+- Always use commit author and committer `Cocolalilal <109036699+Cocolalilal@users.noreply.github.com>`.
+- For APK deliveries, build stable releases only (`:app:assembleStableRelease`)
+  and upload the stable ARM64 APK to the shared Google Drive **LC** folder
+  (`1lWsajwHNVhnLhiCcA-ALeS1IMsQDHwPQ`). Verify folder membership and file size before reporting delivery.
+
 ## Project
 
 **LastChat** — Android AI assistant app, fork of RikkaHub. Kotlin + Jetpack Compose + Koin + Room. Single-activity architecture with type-safe Compose Navigation. Packages an embedded Ktor web server that serves a React Router 7 SPA (`web-ui/`) for browser/remote access.
 
 - `applicationId`: `lastchat.rikkafork.cocolal`
 - Kotlin namespace: `me.rerere.rikkahub` (DO NOT rename — would break Room migrations, DataStore keys, catalog UUIDs, schema paths)
-- Version: 1.4.6 / versionCode 34
+- Version: 1.4.9 / versionCode 42
 - SDK: compile=36, target=36, min=28, JVM=17
 - ABIs: `arm64-v8a`, `armeabi-v7a`, `x86_64`, universal APK (splits auto-disabled when building AAB)
 
@@ -35,8 +44,9 @@ Dependency graph: `:app` → all other modules. `:common` →(`api`)→ `:shared
 ## Build
 
 - **Node.js + npm required** — `:app:preBuild` triggers `buildWebUi` which runs `npm run build` in `web-ui/`.
+- LiteRT-LM 0.18 JVM dependencies require **Java 21 for host tests**. Use a full JDK 21, or a Java 21 test launcher with the existing JDK 17 compiler. Android source/bytecode targets remain 17.
 - Signing: release config reads from `local.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`); falls back to debug signing if absent.
-- Firebase: `google-services.json` must be in `app/` for release builds. Plugin no-ops if missing. Crashlytics + RemoteConfig only (Analytics removed for privacy — don't re-add).
+- Firebase is optional: put `google-services.json` in `app/` to enable it. Builds without it use bundled Remote Config defaults and must pass the release startup smoke check. Crashlytics + RemoteConfig only (Analytics removed for privacy — don't re-add).
 - `lastchat.release.minify` Gradle property (default `true`) — pass `-Plastchat.release.minify=false` to disable R8/resource shrinking.
 - Build types: `debug`, `release` (minify per flag), `baseline` (profileable, debug-signed, `.debug` suffix — used to generate baseline profile).
 - APK output naming: `LastChat_${versionName}_${variantName}.apk`.
@@ -66,7 +76,7 @@ ViewModels live in `ui/pages/<feature>/<Feature>VM.kt`. Expose `StateFlow`/`Shar
 
 ### Package layout (`me.rerere.rikkahub.*`)
 - `data/ai/` — `GenerationHandler` (orchestrator, ~1768 lines), `MemorySearchService`, `AILogging`, `AIRequestInterceptor`, `BuiltInToolResolution.kt` (top-level functions, NOT a class), transformers (`transformers/`), tools (`tools/`), MCP (`mcp/`), RAG (`rag/`), model catalog (`models/`). (`ChatService` lives in `service/`, NOT here.)
-- `data/db/` — Room v35, 10 entities, 10 DAOs, schemas at `app/schemas/me.rerere.rikkahub.data.db.AppDatabase/{1..35}.json`
+- `data/db/` — Room v41; schema history at `app/schemas/me.rerere.rikkahub.data.db.AppDatabase/`.
 - `data/datastore/` — `PreferencesStore.kt` (canonical `SettingsStore.update { ... }` API), `SecureStore.kt` (EncryptedSharedPreferences), `QuickSettingsCache.kt`, `SecretKeyManager.kt`, `DefaultProviders.kt`, `migration/PreferenceStoreV1Migration.kt`
 - `data/repository/` — 7 repos (Conversation with paging3, ChatAttachment with sha256-dedup + OCR, Memory with RAG, GenMedia, AppStorage, Workspace, ChatAttachmentManager)
 - `data/sync/` — `WebdavSync.kt` (dav4jvm + zip), `BackupArchiveFormat.kt`, `DatabaseSanitizer.kt`, importer (`ChatboxImporter`, `CherryStudioProviderImporter`)
@@ -156,7 +166,7 @@ ViewModels live in `ui/pages/<feature>/<Feature>VM.kt`. Expose `StateFlow`/`Shar
 
 ## Database
 
-- Room v35. KSP (not kapt). `room.schemaLocation = "$projectDir/schemas"`. 10 entities, 10 DAOs.
+- Room v41. KSP (not kapt). `room.schemaLocation = "$projectDir/schemas"`.
 - **Adding a migration**:
   1. Bump `version = N` in `@Database`.
   2. Prefer `AutoMigration(from=N-1, to=N)` (no spec) → `AutoMigration(..., spec=...)` (@DeleteColumn/@RenameColumn/@RenameTable/@DeleteTable) → manual `val MIGRATION_X_Y = object : Migration(X, Y) { ... }` in companion object of `AppDatabase`.

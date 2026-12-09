@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.ui.components.settings.CollapseSpacingColumn
 import me.rerere.rikkahub.ui.motion.ExpandableContent
 import me.rerere.rikkahub.data.datastore.FontConfig
 import me.rerere.rikkahub.data.datastore.FontSettings
@@ -86,7 +87,7 @@ internal const val PhoneSystemFontToggleTag = "phone_system_font_toggle"
 @Composable
 fun SettingFontsPage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
-    var localFontSettings by remember(settings) {
+    var localFontSettings by remember(settings.displaySetting.fontSettings) {
         mutableStateOf(settings.displaySetting.fontSettings.normalize())
     }
     val context = LocalContext.current
@@ -96,8 +97,9 @@ fun SettingFontsPage(vm: SettingVM = koinViewModel()) {
 
     fun persistFontSettings(fontSettings: FontSettings) {
         val normalizedFontSettings = fontSettings.normalize()
-        val newDisplaySetting = settings.displaySetting.copy(fontSettings = normalizedFontSettings)
-        vm.updateSettings(settings.copy(displaySetting = newDisplaySetting))
+        vm.updateSettings { current -> current.copy(
+            displaySetting = current.displaySetting.copy(fontSettings = normalizedFontSettings),
+        ) }
     }
 
     fun updateLocalFontSettings(fontSettings: FontSettings, persist: Boolean = false) {
@@ -319,17 +321,14 @@ private fun FontConfigSection(
         // Main item (expandable)
         Card(
             colors = CardDefaults.cardColors(
-                containerColor = if (LocalDarkMode.current) 
-                    MaterialTheme.colorScheme.surfaceContainerLow 
-                else 
-                    MaterialTheme.colorScheme.surfaceContainerHigh
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
             ),
             shape = AppShapes.CardLarge,
             onClick = { expanded = !expanded }
         ) {
-            Column(
+            CollapseSpacingColumn(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                spacing = 12.dp,
             ) {
                 // Header row
                 Row(
@@ -694,10 +693,7 @@ private fun FontPreviewCard(fontSettings: FontSettings) {
 
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = if (LocalDarkMode.current) 
-                MaterialTheme.colorScheme.surfaceContainerLow 
-            else 
-                MaterialTheme.colorScheme.surfaceContainerHigh
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
         shape = AppShapes.CardLarge
     ) {

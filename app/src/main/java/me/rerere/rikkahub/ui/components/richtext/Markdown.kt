@@ -42,6 +42,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -54,7 +56,18 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.platform.LocalGraphicsContext
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -91,32 +104,39 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.isActive
 import me.rerere.rikkahub.data.datastore.RpStyleRule
 import me.rerere.rikkahub.ui.components.table.DataTable
+import me.rerere.rikkahub.ui.theme.AppShapes
+import me.rerere.rikkahub.ui.components.chat.chatImageOutline
+import me.rerere.rikkahub.ui.theme.LocalOpticalFrame
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.utils.BidiDirection
 import me.rerere.rikkahub.utils.appLocale
 import me.rerere.rikkahub.utils.resolveBidiDirection
 import me.rerere.rikkahub.utils.toDp
-import me.rerere.rikkahub.utils.saveToDownloads
+import me.rerere.rikkahub.ui.components.ui.FileActionBottomSheet
+import me.rerere.rikkahub.ui.components.ui.LocalRequestFileAction
+import me.rerere.rikkahub.utils.looksLikeLocalFileTarget
+import me.rerere.rikkahub.utils.resolveLocalFileTarget
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
+import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.max
 import org.intellij.markdown.IElementType
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.ast.LeafASTNode
 import org.intellij.markdown.flavours.gfm.GFMElementTypes
-import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 import org.intellij.markdown.parser.MarkdownParser
 
 private val flavour by lazy {
-    GFMFlavourDescriptor(
-        makeHttpsAutoLinks = true, useSafeLinks = true
-    )
+    ChatMarkdownFlavour()
 }
 
 private val parser by lazy {
@@ -132,31 +152,169 @@ private val parser by lazy {
 private const val SYNC_PARSE_MAX_LENGTH = 200_000
 
 private const val MARKDOWN_AST_CACHE_SIZE = 64
+// Bound both source and preprocessed strings when expansion creates multiple prefixes.
+private const val MARKDOWN_AST_CACHE_CHAR_BUDGET = 512_000
+private const val MARKDOWN_AST_CACHE_MAX_ENTRY_LENGTH = 64_000
+private var markdownAstCacheChars = 0
 
 /**
  * Process-wide LRU cache of parsed markdown ASTs keyed by the raw (pre-`preProcess`) content.
  *
  * This lets [MarkdownBlock] parse a complete message synchronously on first composition (so the
- * item has its correct height immediately, avoiding a scroll-anchor "jump") while paying the parse
- * cost at most once per unique message — repeated compositions (e.g. scrolling a turn off screen
- * and back) reuse the cached AST instantly.
+ * item has its correct height immediately, avoiding a scroll-anchor "jump"). Repeated compositions
+ * reuse cached ASTs for bounded message content; very large expanded messages are excluded to keep
+ * them from displacing the previews of the rest of the conversation.
  */
-private val markdownAstCache = object : LinkedHashMap<String, Pair<String, ASTNode>>(
+private val markdownAstCache = LinkedHashMap<String, Pair<String, ASTNode>>(
     16, 0.75f, /* accessOrder = */ true
-) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, ASTNode>>): Boolean {
-        return size > MARKDOWN_AST_CACHE_SIZE
+)
+
+private fun parseMarkdownCached(content: String): Pair<String, ASTNode> {
+    synchronized(markdownAstCache) { markdownAstCache[content] }?.let { return it }
+    // Parsing a large edited message must not hold the cache lock while another
+    // message animates on the UI thread. Each parse owns its parser state.
+    val preprocessed = preProcess(content)
+    val astTree = MarkdownParser(ChatMarkdownFlavour())
+        .buildMarkdownTreeFromString(preprocessed)
+    val result = preprocessed to astTree
+    if (content.length > MARKDOWN_AST_CACHE_MAX_ENTRY_LENGTH) return result
+    return synchronized(markdownAstCache) {
+        markdownAstCache[content] ?: result.also {
+            markdownAstCache[content] = it
+            markdownAstCacheChars += content.length + preprocessed.length
+            val entries = markdownAstCache.entries.iterator()
+            while (entries.hasNext() &&
+                (markdownAstCache.size > MARKDOWN_AST_CACHE_SIZE ||
+                    markdownAstCacheChars > MARKDOWN_AST_CACHE_CHAR_BUDGET)
+            ) {
+                val entry = entries.next()
+                markdownAstCacheChars -= entry.key.length + entry.value.first.length
+                entries.remove()
+            }
+        }
     }
 }
 
-@Synchronized
-private fun parseMarkdownCached(content: String): Pair<String, ASTNode> {
-    markdownAstCache[content]?.let { return it }
-    val preprocessed = preProcess(content)
-    val astTree = parser.buildMarkdownTreeFromString(preprocessed)
-    val result = preprocessed to astTree
-    markdownAstCache[content] = result
-    return result
+private fun isIgnorableMarkdownNode(node: ASTNode): Boolean =
+    node.type == MarkdownTokenTypes.EOL || node.type == MarkdownTokenTypes.WHITE_SPACE
+
+/** Code, images, tables, and display math that should read as their own message bubble. */
+internal fun isStandaloneRichMarkdownNode(node: ASTNode, content: String = ""): Boolean {
+    return when (node.type) {
+        MarkdownElementTypes.CODE_BLOCK,
+        MarkdownElementTypes.CODE_FENCE,
+        GFMElementTypes.TABLE,
+        GFMElementTypes.BLOCK_MATH,
+        MarkdownElementTypes.IMAGE -> true
+        MarkdownElementTypes.HTML_BLOCK -> isHtmlImageBlock(node, content)
+        MarkdownElementTypes.PARAGRAPH -> {
+            val meaningful = node.children.filterNot(::isIgnorableMarkdownNode)
+            meaningful.size == 1 && meaningful[0].type == MarkdownElementTypes.IMAGE
+        }
+        else -> false
+    }
+}
+
+/** One draw unit inside a grouped bubble: a whole block, or a prose slice around an image. */
+internal sealed interface MarkdownBubblePiece {
+    val anchor: ASTNode
+    fun isStandalone(content: String): Boolean
+}
+
+internal data class MarkdownWholePiece(val node: ASTNode) : MarkdownBubblePiece {
+    override val anchor: ASTNode get() = node
+    override fun isStandalone(content: String): Boolean = isStandaloneRichMarkdownNode(node, content)
+}
+
+/** Inline children of one paragraph, kept together so bold and links still flow. */
+internal data class MarkdownInlineSlice(
+    val paragraph: ASTNode,
+    val children: List<ASTNode>,
+) : MarkdownBubblePiece {
+    override val anchor: ASTNode get() = paragraph
+    override fun isStandalone(content: String): Boolean = false
+}
+
+private val HTML_IMAGE_BLOCK = Regex("""(?is)\A\s*(?:<img\b[^>]*>\s*)+\z""")
+
+private fun isHtmlImageBlock(node: ASTNode, content: String): Boolean {
+    if (content.isEmpty()) return false
+    val end = node.endOffset.coerceAtMost(content.length)
+    val start = node.startOffset.coerceIn(0, end)
+    if (start >= end) return false
+    return HTML_IMAGE_BLOCK.matches(content.substring(start, end))
+}
+
+/**
+ * A paragraph that mixes text with an image is not a single rich block, so the
+ * image used to stay in the prose bubble. Break those images out. Image-only
+ * paragraphs stay whole.
+ */
+private fun expandMarkdownBubblePiece(node: ASTNode, content: String): List<MarkdownBubblePiece> {
+    if (node.type != MarkdownElementTypes.PARAGRAPH || isStandaloneRichMarkdownNode(node, content)) {
+        return listOf(MarkdownWholePiece(node))
+    }
+    if (node.children.none { it.type == MarkdownElementTypes.IMAGE }) {
+        return listOf(MarkdownWholePiece(node))
+    }
+    val pieces = mutableListOf<MarkdownBubblePiece>()
+    val buffer = mutableListOf<ASTNode>()
+    fun flush() {
+        val start = buffer.indexOfFirst { !isIgnorableMarkdownNode(it) }
+        if (start >= 0) {
+            val end = buffer.indexOfLast { !isIgnorableMarkdownNode(it) }
+            pieces += MarkdownInlineSlice(node, buffer.subList(start, end + 1).toList())
+        }
+        buffer.clear()
+    }
+    node.children.forEach { child ->
+        if (child.type == MarkdownElementTypes.IMAGE) {
+            flush()
+            pieces += MarkdownWholePiece(child)
+        } else {
+            buffer += child
+        }
+    }
+    flush()
+    return pieces
+}
+
+/** Consecutive prose stays one bubble. Each rich block is its own bubble, in order. */
+internal fun groupMarkdownBubbleRuns(children: List<ASTNode>, content: String): List<List<MarkdownBubblePiece>> {
+    val pieces = children.flatMap { child ->
+        if (isIgnorableMarkdownNode(child)) emptyList() else expandMarkdownBubblePiece(child, content)
+    }
+    val runs = mutableListOf<MutableList<MarkdownBubblePiece>>()
+    pieces.forEach { piece ->
+        if (piece.isStandalone(content) || runs.isEmpty() || runs.last().any { it.isStandalone(content) }) {
+            runs.add(mutableListOf(piece))
+        } else {
+            runs.last().add(piece)
+        }
+    }
+    return runs
+}
+
+/**
+ * Set while a grouped bubble run is drawing. Padding that looks at the AST
+ * sibling must not add a gap when that sibling was moved into the next bubble.
+ */
+private val LocalBubbleRunAnchor = staticCompositionLocalOf<ASTNode?> { null }
+private val LocalBubbleRunFollowed = staticCompositionLocalOf<Boolean?> { null }
+
+@Composable
+private fun ASTNode.hasFollowingContentInBubble(): Boolean {
+    val anchor = LocalBubbleRunAnchor.current
+    val followed = LocalBubbleRunFollowed.current
+    if (anchor != null && followed != null && this === anchor) return followed
+    return nextRenderableSibling() != null
+}
+
+/** How many grouped bubbles [content] becomes. Blank content is zero. */
+internal fun markdownBubbleRunCount(content: String): Int {
+    if (content.isBlank()) return 0
+    val (preprocessed, ast) = parseMarkdownCached(content)
+    return groupMarkdownBubbleRuns(ast.children, preprocessed).size.coerceAtLeast(1)
 }
 
 /** Intrinsic pixel dimensions of an image, used to reserve its layout box before it decodes. */
@@ -438,7 +596,7 @@ private const val POP_DIRECTIONAL_ISOLATE = '\u2069'
  */
 val LocalRpStyleRules = compositionLocalOf<List<RpStyleRule>> { emptyList() }
 
-private data class StreamingTextReveal(
+internal data class StreamingTextReveal(
     val ranges: List<StreamingSettleRange>,
     val nowMillis: Long,
     val color: Color,
@@ -454,10 +612,27 @@ internal data class StreamingRevealVisuals(
 internal data class StreamingSettleRange(
     val startOffset: Int,
     val endOffset: Int,
-    val revealedAtMillis: Long
-)
+    /** When the first character of the run was revealed. */
+    val revealedAtMillis: Long,
+    /**
+     * When the last character was revealed. Characters in between are timed
+     * linearly, so a run settles as a gradient: the newest end is the most
+     * blurred / transparent and it eases toward the older, sharp start.
+     */
+    val revealedEndMillis: Long = revealedAtMillis,
+) {
+    /** Reveal time of the character at [offset] (linear across the run). */
+    fun revealedAt(offset: Int): Long {
+        val len = endOffset - startOffset
+        if (len <= 1 || revealedEndMillis <= revealedAtMillis) return revealedEndMillis.coerceAtLeast(revealedAtMillis)
+        val f = ((offset - startOffset).toFloat() / (len - 1)).coerceIn(0f, 1f)
+        return revealedAtMillis + ((revealedEndMillis - revealedAtMillis) * f).toLong()
+    }
+}
 
-private val LocalStreamingTextReveal = compositionLocalOf<StreamingTextReveal?> { null }
+/** Content offset where a still-streaming code fence's text ends (null outside one). */
+internal val LocalCodeRevealAnchor = compositionLocalOf<Int?> { null }
+internal val LocalStreamingTextReveal = compositionLocalOf<StreamingTextReveal?> { null }
 val LocalMarkdownParagraphSpacing = compositionLocalOf { 4.dp }
 val LocalMarkdownWorkspaceId = compositionLocalOf<String?> { null }
 
@@ -468,7 +643,8 @@ val LocalMarkdownWorkspaceId = compositionLocalOf<String?> { null }
  * edge top/bottom than to the sides. Boxes absorb that difference themselves so every
  * nested element keeps an even optical inset on all sides.
  */
-private val BubbleEdgeCompensation = 4.dp
+private val BubbleEdgeCompensation =
+    AppShapes.MessageBubblePaddingHorizontal - AppShapes.MessageBubblePaddingVertical
 
 /**
  * Safely get color from RP style rule for a given pattern.
@@ -718,7 +894,11 @@ fun MarkdownBlock(
     streamingTextReveal: Boolean = false,
     workspaceId: String? = null,
     onExpandedStreamingCodeBlockChanged: (() -> Unit)? = null,
-    onClickCitation: (String) -> Unit = {}
+    onClickCitation: (String) -> Unit = {},
+    splitIntoMessageBubbles: Boolean = false,
+    bubbleLeadingCount: Int = 0,
+    bubbleTotalCount: Int = 0,
+    onBubbleClick: (() -> Unit)? = null,
 ) {
     // Read rpStyleRules from settings
     val settings = LocalSettings.current
@@ -781,41 +961,34 @@ fun MarkdownBlock(
 
     val (preprocessed, astTree) = data
     val blockDirection = rememberContentDirection(preprocessed)
-    LaunchedEffect(content, streamingTextReveal) {
-        if (!streamingTextReveal) {
-            streamingPresentation.snapTo(content)
-            displayContent = streamingPresentation.displayContent
-            settleRanges = emptyList()
-            return@LaunchedEffect
-        }
-
-        val now = withFrameMillis { it }
-        streamingPresentation.acceptRawContent(content, now)
-        displayContent = streamingPresentation.displayContent
-        settleRanges = streamingPresentation.settleRanges
-        streamingFrameMillis = now
-        onExpandedStreamingCodeBlockChanged?.invoke()
-    }
-    LaunchedEffect(streamingTextReveal) {
-        if (!streamingTextReveal) return@LaunchedEffect
-
+    val streamingContent by rememberUpdatedState(content)
+    val streamingActive by rememberUpdatedState(streamingTextReveal)
+    val onStreamingLayoutChanged by rememberUpdatedState(onExpandedStreamingCodeBlockChanged)
+    LaunchedEffect(Unit) {
         var previousFrameMillis = withFrameMillis { it }
-        while (true) {
+        while (isActive) {
             val now = withFrameMillis { it }
-            val changed = streamingPresentation.step(
-                nowMillis = now,
-                elapsedMillis = (now - previousFrameMillis).coerceAtLeast(0L)
-            )
+            val elapsed = (now - previousFrameMillis).coerceAtLeast(0L)
             previousFrameMillis = now
-            streamingFrameMillis = now
-            if (changed) {
+            val raw = streamingContent
+            val streaming = streamingActive
+            val edited = streamingPresentation.updateContent(raw, now, streaming)
+            val advanced = streamingPresentation.step(nowMillis = now, elapsedMillis = elapsed)
+            if (edited || advanced) {
                 displayContent = streamingPresentation.displayContent
-                onExpandedStreamingCodeBlockChanged?.invoke()
+                if (streaming) onStreamingLayoutChanged?.invoke()
             }
             settleRanges = streamingPresentation.settleRanges
+            // No text is settling during an API pause: don't recompose the entire
+            // markdown tree at display refresh rate just to advance an unused clock.
+            if (settleRanges.isNotEmpty()) streamingFrameMillis = now
+            if (!streaming && streamingPresentation.displayContent == streamingPresentation.rawContent && settleRanges.isEmpty()) {
+                snapshotFlow { streamingActive || streamingContent != streamingPresentation.rawContent }.first { it }
+                previousFrameMillis = withFrameMillis { it }
+            }
         }
     }
-    val streamingReveal = if (streamingTextReveal && settleRanges.isNotEmpty()) {
+    val streamingReveal = if (settleRanges.isNotEmpty()) {
         StreamingTextReveal(
             ranges = settleRanges,
             nowMillis = streamingFrameMillis,
@@ -827,15 +1000,71 @@ fun MarkdownBlock(
         null
     }
 
+    // Host file-action sheet for workspace/local markdown links
+    var pendingLocalFile by remember { mutableStateOf<me.rerere.rikkahub.utils.ResolvedLocalFile?>(null) }
+    val requestFileAction: (me.rerere.rikkahub.utils.ResolvedLocalFile) -> Unit = remember {
+        { pendingLocalFile = it }
+    }
+
     // Provide rpStyleRules to entire tree via CompositionLocal
     CompositionLocalProvider(
         LocalRpStyleRules provides rpStyleRules,
         LocalStreamingTextReveal provides streamingReveal,
         LocalMarkdownParagraphSpacing provides paragraphSpacing,
         LocalMarkdownWorkspaceId provides workspaceId,
+        LocalRequestFileAction provides requestFileAction,
         LocalLayoutDirection provides blockDirection.toLayoutDirection(),
     ) {
         ProvideTextStyle(style) {
+            val bubbleRuns = remember(astTree, preprocessed, splitIntoMessageBubbles) {
+                if (splitIntoMessageBubbles) groupMarkdownBubbleRuns(astTree.children, preprocessed) else emptyList()
+            }
+            if (splitIntoMessageBubbles && bubbleRuns.isNotEmpty()) {
+                val total = if (bubbleTotalCount > 0) bubbleTotalCount else bubbleRuns.size
+                Column(
+                    modifier = modifier,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    bubbleRuns.forEachIndexed { index, run ->
+                        val rich = run.size == 1 && run.first().isStandalone(preprocessed)
+                        me.rerere.rikkahub.ui.components.chat.GroupedMessageBubble(
+                            position = me.rerere.rikkahub.ui.components.chat.getBubblePosition(
+                                index = bubbleLeadingCount + index,
+                                total = total,
+                            ),
+                            role = me.rerere.rikkahub.ui.components.chat.BubbleRole.ASSISTANT,
+                            onClick = onBubbleClick,
+                            contentPaddingHorizontal = if (rich) 0.dp else me.rerere.rikkahub.ui.theme.AppShapes.MessageBubblePaddingHorizontal,
+                            contentPaddingVertical = if (rich) 0.dp else me.rerere.rikkahub.ui.theme.AppShapes.MessageBubblePaddingVertical,
+                            modifier = if (rich) Modifier.fillMaxWidth() else Modifier,
+                        ) {
+                            run.forEachIndexed { pieceIndex, piece ->
+                                CompositionLocalProvider(
+                                    LocalBubbleRunAnchor provides piece.anchor,
+                                    LocalBubbleRunFollowed provides (pieceIndex < run.lastIndex),
+                                ) {
+                                    when (piece) {
+                                        is MarkdownWholePiece -> MarkdownNode(
+                                            node = piece.node,
+                                            content = preprocessed,
+                                            onExpandedStreamingCodeBlockChanged = onExpandedStreamingCodeBlockChanged,
+                                            onClickCitation = onClickCitation,
+                                        )
+                                        is MarkdownInlineSlice -> Paragraph(
+                                            node = piece.paragraph,
+                                            content = preprocessed,
+                                            inlineNodes = piece.children,
+                                            onExpandedStreamingCodeBlockChanged = onExpandedStreamingCodeBlockChanged,
+                                            onClickCitation = onClickCitation,
+                                            modifier = Modifier,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
             Column(
                 modifier = modifier
                     .then(
@@ -860,8 +1089,17 @@ fun MarkdownBlock(
                     )
                 }
             }
+            }
         }
     }
+
+    pendingLocalFile?.let { localFile ->
+        FileActionBottomSheet(
+            file = localFile,
+            onDismissRequest = { pendingLocalFile = null },
+        )
+    }
+
 }
 
 internal class StreamingTextPresentationState(
@@ -882,6 +1120,21 @@ internal class StreamingTextPresentationState(
     private var revealCarry = 0f
     private var lastRevealMillis = nowMillis
     private var currentRevealCharsPerSecond = STREAMING_DEFAULT_CHARS_PER_SECOND
+
+    private var drainingStream = false
+
+    /** User edits are immediate; only a real generation is allowed to leave a draining tail. */
+    fun updateContent(content: String, nowMillis: Long, streaming: Boolean): Boolean {
+        if (streaming) drainingStream = true
+        if (!streaming && !drainingStream) {
+            if (content == rawContent) return false
+            snapTo(content)
+            return true
+        }
+        val snapped = acceptRawContent(content, nowMillis)
+        if (!streaming && displayContent == rawContent && settleRanges.isEmpty()) drainingStream = false
+        return snapped
+    }
 
     fun acceptRawContent(nextRawContent: String, nowMillis: Long): Boolean {
         if (nextRawContent == rawContent) {
@@ -944,18 +1197,18 @@ internal class StreamingTextPresentationState(
             return false
         }
 
-        val backlogMillis = pendingLength * 1000f / smoothedCharsPerSecond.coerceAtLeast(1f)
-        val catchUpMultiplier = when {
-            backlogMillis <= STREAMING_CATCH_UP_AFTER_MILLIS -> 1f
-            else -> (backlogMillis / STREAMING_SMOOTHING_WINDOW_MILLIS).coerceIn(1f, STREAMING_MAX_CATCH_UP_MULTIPLIER)
-        }
-        val baseRevealChars = smoothedCharsPerSecond
-            .coerceIn(STREAMING_MIN_CHARS_PER_SECOND, STREAMING_MAX_CHARS_PER_SECOND) * catchUpMultiplier
-
+        // One controller. The reveal rate is the backlog drained over a short
+        // horizon, and at least the measured arrival rate, so a steady stream
+        // stays with the tokens and a burst ripples through instead of cutting
+        // to the finished reply. A pause slows that same rate; it is not a
+        // second mode.
+        val proportionalCharsPerSecond = pendingLength * 1000f / STREAMING_DRAIN_HORIZON_MILLIS
         val stalledMillis = (nowMillis - lastRawUpdateMillis - STREAMING_STALL_GRACE_MILLIS).coerceAtLeast(0L)
         val stallProgress = (stalledMillis / STREAMING_STALL_DECEL_MILLIS.toFloat()).coerceIn(0f, 1f)
         val stallEase = stallProgress * stallProgress * (3f - 2f * stallProgress)
-        val targetRevealChars = baseRevealChars * (1f - (1f - STREAMING_STALL_MIN_MULTIPLIER) * stallEase)
+        val targetRevealChars = max(proportionalCharsPerSecond, smoothedCharsPerSecond)
+            .coerceIn(STREAMING_MIN_CHARS_PER_SECOND, STREAMING_MAX_CHARS_PER_SECOND) *
+            (1f - (1f - STREAMING_STALL_MIN_MULTIPLIER) * stallEase)
         currentRevealCharsPerSecond = approachStreamingRate(
             current = currentRevealCharsPerSecond,
             target = targetRevealChars,
@@ -967,7 +1220,10 @@ internal class StreamingTextPresentationState(
             }
         ).coerceIn(STREAMING_MIN_CHARS_PER_SECOND * STREAMING_STALL_MIN_MULTIPLIER, STREAMING_MAX_CHARS_PER_SECOND)
 
-        revealCarry += currentRevealCharsPerSecond * elapsedMillis.coerceAtLeast(1L) / 1000f
+        // A late frame must not spend the whole hitch at once. That jump is
+        // the hard cut. The next frames keep draining.
+        val budgetMillis = elapsedMillis.coerceIn(1L, STREAMING_MAX_REVEAL_FRAME_MILLIS)
+        revealCarry += currentRevealCharsPerSecond * budgetMillis / 1000f
         val revealBudget = floor(revealCarry).toInt().coerceAtMost(pendingLength)
         val starved = nowMillis - lastRevealMillis >= STREAMING_STARVED_REVEAL_MILLIS
         if (revealBudget <= 0 && !starved) {
@@ -990,13 +1246,16 @@ internal class StreamingTextPresentationState(
         if (displayContent == rawContent) {
             firstPendingSinceMillis = 0L
         }
-        val settledRanges = streamingSettleRangesForReveal(
-            content = displayContent,
+        // The characters revealed while this run is still settling join it.
+        // They share one clock, so the run fades and focuses as one piece
+        // instead of a scatter of glyphs.
+        settleRanges = joinStreamingSettleRun(
+            ranges = settleRanges,
             revealStart = start,
             revealEnd = displayContent.length,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            settleMillis = streamingSettleMillis(currentRevealCharsPerSecond),
         )
-        settleRanges = (settleRanges + settledRanges)
             .mergeAdjacentStreamingSettleRanges()
             .pruneStreamingSettleRanges(nowMillis)
             .takeLast(STREAMING_MAX_SETTLE_RANGES)
@@ -1038,33 +1297,18 @@ internal fun chooseStreamingRevealCount(
     budget: Int,
     starved: Boolean
 ): Int {
-    if (pending.isEmpty() || budget <= 0) return 0
+    if (pending.isEmpty()) return 0
+    if (budget <= 0) return if (starved) 1.coerceAtMost(pending.length) else 0
     if (budget >= pending.length) return pending.length
 
-    val cappedBudget = budget.coerceIn(1, pending.length)
-    if (pending[cappedBudget - 1].isWhitespace()) {
-        return cappedBudget
+    // Reveal whatever the smoother has buffered. Holding a whole word and then
+    // dropping it in one step is what made tokens pop.
+    var count = budget.coerceIn(1, pending.length)
+    if (count < pending.length && pending[count - 1].isHighSurrogate()) {
+        count -= 1
     }
-
-    val previousBoundary = pending.streamingBoundaryAtOrBefore(cappedBudget)
-    if (previousBoundary > 0 && previousBoundary >= cappedBudget - STREAMING_BOUNDARY_BACKTRACK) {
-        return previousBoundary
-    }
-
-    val nextBoundary = pending.streamingBoundaryAfter(cappedBudget)
-    if (nextBoundary in 1..(cappedBudget + STREAMING_BOUNDARY_LOOKAHEAD) && nextBoundary <= pending.length) {
-        return nextBoundary
-    }
-
-    val firstWordEnd = pending.indexOfFirst { !it.isStreamingWordCharacter() }.let { if (it == -1) pending.length else it }
-    return when {
-        firstWordEnd <= STREAMING_SHORT_WORD_LENGTH && !starved -> 0
-        firstWordEnd <= STREAMING_MEDIUM_WORD_LENGTH &&
-            cappedBudget >= firstWordEnd - STREAMING_BOUNDARY_LOOKAHEAD -> firstWordEnd
-        firstWordEnd > STREAMING_LONG_WORD_LENGTH -> cappedBudget
-        starved -> cappedBudget
-        else -> 0
-    }
+    if (count <= 0) return 1.coerceAtMost(pending.length)
+    return count
 }
 
 internal fun streamingSettleRangesForReveal(
@@ -1076,47 +1320,46 @@ internal fun streamingSettleRangesForReveal(
     if (revealEnd <= revealStart) return emptyList()
     val safeStart = revealStart.coerceIn(0, content.length)
     val safeEnd = revealEnd.coerceIn(safeStart, content.length)
-    val ranges = mutableListOf<StreamingSettleRange>()
-    var index = safeStart
-
-    while (index < safeEnd) {
-        while (index < safeEnd && content[index].isWhitespace()) {
-            index++
-        }
-        if (index >= safeEnd) break
-
-        val start = index
-        while (index < safeEnd && !content[index].isWhitespace()) {
-            index++
-        }
-        ranges.add(StreamingSettleRange(start, index, nowMillis))
-    }
-
-    return ranges
+    if (safeEnd <= safeStart) return emptyList()
+    // One span, one clock. FlowToken's blurAndSharpen fades a whole run
+    // (filter + opacity on the same element), not each glyph on its own.
+    return listOf(
+        StreamingSettleRange(
+            startOffset = safeStart,
+            endOffset = safeEnd,
+            revealedAtMillis = nowMillis,
+        )
+    )
 }
 
-private fun String.streamingBoundaryAtOrBefore(limit: Int): Int {
-    val cappedLimit = limit.coerceIn(1, length)
-    for (index in cappedLimit downTo 1) {
-        if (this[index - 1].isStreamingBoundaryCharacter()) {
-            return index
-        }
+internal fun joinStreamingSettleRun(
+    ranges: List<StreamingSettleRange>,
+    revealStart: Int,
+    revealEnd: Int,
+    nowMillis: Long,
+    settleMillis: Long,
+): List<StreamingSettleRange> {
+    if (revealEnd <= revealStart) return ranges
+    val previous = ranges.lastOrNull()
+    if (
+        previous != null &&
+        previous.endOffset == revealStart &&
+        settleMillis > 0L &&
+        nowMillis >= previous.revealedAtMillis &&
+        nowMillis - previous.revealedAtMillis < settleMillis
+    ) {
+        return ranges.dropLast(1) + previous.copy(endOffset = revealEnd, revealedEndMillis = nowMillis)
     }
-    return 0
-}
-
-private fun String.streamingBoundaryAfter(offset: Int): Int {
-    val start = offset.coerceIn(1, length)
-    for (index in start..length) {
-        if (this[index - 1].isStreamingBoundaryCharacter()) {
-            return index
-        }
-    }
-    return 0
+    return ranges + StreamingSettleRange(
+        startOffset = revealStart,
+        endOffset = revealEnd,
+        revealedAtMillis = nowMillis,
+    )
 }
 
 private fun List<StreamingSettleRange>.pruneStreamingSettleRanges(nowMillis: Long): List<StreamingSettleRange> {
-    return filter { range -> nowMillis - range.revealedAtMillis < STREAMING_SETTLE_MAX_MILLIS }
+    // Keep a run until its newest character has settled.
+    return filter { range -> nowMillis - range.revealedEndMillis < STREAMING_SETTLE_MAX_MILLIS }
 }
 
 private fun List<StreamingSettleRange>.mergeAdjacentStreamingSettleRanges(): List<StreamingSettleRange> {
@@ -1126,6 +1369,7 @@ private fun List<StreamingSettleRange>.mergeAdjacentStreamingSettleRanges(): Lis
             val previous = merged.lastOrNull()
             if (previous != null &&
                 previous.revealedAtMillis == range.revealedAtMillis &&
+                previous.revealedEndMillis == range.revealedEndMillis &&
                 previous.endOffset == range.startOffset
             ) {
                 merged[merged.lastIndex] = previous.copy(endOffset = range.endOffset)
@@ -1136,42 +1380,55 @@ private fun List<StreamingSettleRange>.mergeAdjacentStreamingSettleRanges(): Lis
         }
 }
 
-private fun Char.isStreamingWordCharacter(): Boolean {
-    return isLetterOrDigit() || this == '_' || this == '-' || this == '\''
-}
-
-private fun Char.isStreamingBoundaryCharacter(): Boolean {
-    return isWhitespace() || this in ".,;:!?)]}\"'"
-}
-
 private const val STREAMING_INITIAL_BUFFER_MILLIS = 64L
-private const val STREAMING_SMOOTHING_WINDOW_MILLIS = 220f
-private const val STREAMING_CATCH_UP_AFTER_MILLIS = 420f
-private const val STREAMING_SETTLE_MIN_MILLIS = 180L
-private const val STREAMING_SETTLE_MAX_MILLIS = 360L
-private const val STREAMING_SETTLE_ALPHA_FAST = 0.42f
-private const val STREAMING_SETTLE_ALPHA_SLOW = 0.65f
-private const val STREAMING_SETTLE_MAX_BLUR_RADIUS = 5f
+private const val STREAMING_DRAIN_HORIZON_MILLIS = 200f
+private const val STREAMING_MAX_REVEAL_FRAME_MILLIS = 20L
+private const val STREAMING_SETTLE_MIN_MILLIS = 170L
+private const val STREAMING_SETTLE_MAX_MILLIS = 340L
+private const val STREAMING_SETTLE_ALPHA_FAST = 0f
+private const val STREAMING_SETTLE_ALPHA_SLOW = 0f
+internal const val STREAMING_SETTLE_MAX_BLUR_RADIUS = 18f
 private const val STREAMING_SPEED_SLOW_THRESHOLD = 30f
 private const val STREAMING_SPEED_FAST_THRESHOLD = 150f
 private const val STREAMING_STARVED_REVEAL_MILLIS = 180L
-private const val STREAMING_MIN_CHARS_PER_SECOND = 18f
-private const val STREAMING_DEFAULT_CHARS_PER_SECOND = 44f
-private const val STREAMING_MAX_CHARS_PER_SECOND = 220f
-private const val STREAMING_MAX_CATCH_UP_MULTIPLIER = 3.2f
-private const val STREAMING_RATE_KEEP_WEIGHT = 0.82f
-private const val STREAMING_ACCEL_TIME_CONSTANT_MILLIS = 140L
-private const val STREAMING_DECEL_TIME_CONSTANT_MILLIS = 620L
+private const val STREAMING_MIN_CHARS_PER_SECOND = 8f
+private const val STREAMING_DEFAULT_CHARS_PER_SECOND = 48f
+private const val STREAMING_MAX_CHARS_PER_SECOND = 960f
+private const val STREAMING_RATE_KEEP_WEIGHT = 0.45f
+private const val STREAMING_ACCEL_TIME_CONSTANT_MILLIS = 70L
+private const val STREAMING_DECEL_TIME_CONSTANT_MILLIS = 260L
 private const val STREAMING_STALL_GRACE_MILLIS = 140L
 private const val STREAMING_STALL_DECEL_MILLIS = 900L
 private const val STREAMING_STALL_MIN_MULTIPLIER = 0.18f
 private const val STREAMING_TINY_PENDING_LENGTH = 4
-private const val STREAMING_SHORT_WORD_LENGTH = 7
-private const val STREAMING_MEDIUM_WORD_LENGTH = 10
-private const val STREAMING_LONG_WORD_LENGTH = 12
-private const val STREAMING_BOUNDARY_LOOKAHEAD = 3
-private const val STREAMING_BOUNDARY_BACKTRACK = 2
-private const val STREAMING_MAX_SETTLE_RANGES = 12
+private const val STREAMING_MAX_SETTLE_RANGES = 96
+
+/**
+ * One settle for every speed. Slow tokens play the full fade and focus.
+ * Faster tokens compress that same curve, so a burst ripples instead of cutting
+ * to the finished reply.
+ */
+internal fun streamingSettleMillis(charsPerSecond: Float): Long {
+    val span = STREAMING_SPEED_FAST_THRESHOLD - STREAMING_SPEED_SLOW_THRESHOLD
+    val speedProgress = if (span <= 0f) {
+        0f
+    } else {
+        ((charsPerSecond - STREAMING_SPEED_SLOW_THRESHOLD) / span).coerceIn(0f, 1f)
+    }
+    return ((STREAMING_SETTLE_MAX_MILLIS +
+        (STREAMING_SETTLE_MIN_MILLIS - STREAMING_SETTLE_MAX_MILLIS) * speedProgress) * STREAMING_ALPHA_STRETCH).toLong()
+}
+
+/**
+ * Opacity settles over this much longer than the blur: the settle time above is the
+ * opacity span; the blur clears after 1/STREAMING_ALPHA_STRETCH of it (its old timing),
+ * while the glyph is still finishing its fade-in.
+ */
+internal const val STREAMING_ALPHA_STRETCH = 1.4f
+/** > 1 = new glyphs start fainter and stay faint a little longer (stronger fade-in). */
+private const val STREAMING_ALPHA_EASE_POWER = 1.6f
+
+internal const val STREAMING_BLUR_ANNOTATION = "lastchat-stream-blur"
 
 // for debug
 private fun dumpAst(node: ASTNode, text: String, indent: String = "") {
@@ -1274,7 +1531,7 @@ private fun MarkdownNode(
         // 列表
         MarkdownElementTypes.UNORDERED_LIST -> {
             val paragraphSpacing = LocalMarkdownParagraphSpacing.current
-            val bottomPadding = if (node.nextRenderableSibling() != null && paragraphSpacing > 0.dp) paragraphSpacing else 0.dp
+            val bottomPadding = if (node.hasFollowingContentInBubble() && paragraphSpacing > 0.dp) paragraphSpacing else 0.dp
             UnorderedListNode(
                 node = node,
                 content = content,
@@ -1287,7 +1544,7 @@ private fun MarkdownNode(
 
         MarkdownElementTypes.ORDERED_LIST -> {
             val paragraphSpacing = LocalMarkdownParagraphSpacing.current
-            val bottomPadding = if (node.nextRenderableSibling() != null && paragraphSpacing > 0.dp) paragraphSpacing else 0.dp
+            val bottomPadding = if (node.hasFollowingContentInBubble() && paragraphSpacing > 0.dp) paragraphSpacing else 0.dp
             OrderedListNode(
                 node = node,
                 content = content,
@@ -1334,17 +1591,19 @@ private fun MarkdownNode(
                 color = rpColor ?: Color.Unspecified
             )
             val paragraphSpacing = LocalMarkdownParagraphSpacing.current
-            val bottomPadding = if (node.nextRenderableSibling() != null && paragraphSpacing > 0.dp) paragraphSpacing else 0.dp
+            val bottomPadding = if (node.hasFollowingContentInBubble() && paragraphSpacing > 0.dp) paragraphSpacing else 0.dp
             ProvideTextStyle(textStyle) {
                 val borderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
                 val bgColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
                 CompositionLocalProvider(LocalLayoutDirection provides quoteLayoutDirection) {
+                    val frame = LocalOpticalFrame.current
                     Column(
                         modifier = modifier
                             .padding(bottom = bottomPadding)
+                            .then(if (frame.nested) Modifier.clip(frame.innerShape) else Modifier)
                             .drawWithContent {
-                                drawContent()
                                 drawRect(color = bgColor, size = size)
+                                drawContent()
                                 val borderOffset = if (quoteLayoutDirection == LayoutDirection.Rtl) {
                                     Offset(size.width - 10f, 0f)
                                 } else {
@@ -1379,7 +1638,8 @@ private fun MarkdownNode(
             val linkDest =
                 node.findChildOfTypeRecursive(MarkdownElementTypes.LINK_DESTINATION)?.getTextInNode(content) ?: ""
             val context = LocalContext.current
-            val scope = rememberCoroutineScope()
+            val workspaceId = LocalMarkdownWorkspaceId.current
+            val requestFileAction = LocalRequestFileAction.current
             Text(
                 text = linkText,
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
@@ -1387,25 +1647,36 @@ private fun MarkdownNode(
                 fontWeight = FontWeight.Medium,
                 modifier = modifier.clickable {
                     Log.d("Markdown", "Link clicked: text='$linkText', dest='$linkDest'")
-                    val uri = linkDest.toUri()
-                    Log.d("Markdown", "Parsed URI: scheme=${uri.scheme}, authority=${uri.authority}, packageName=${context.packageName}")
-                    // Handle content:// URIs as downloads (files from sandbox/fileprovider)
-                    if (uri.scheme == "content") {
-                        val fileName = if (linkText.isNotEmpty() && !linkText.contains("/")) linkText else uri.lastPathSegment ?: "downloaded_file"
-                        Log.d("Markdown", "Content URI detected, saving to downloads: $fileName")
-                        scope.launch {
-                            context.saveToDownloads(uri, fileName)
+                    if (looksLikeLocalFileTarget(linkDest)) {
+                        val displayName = if (linkText.isNotEmpty() && !linkText.contains("/")) {
+                            linkText
+                        } else {
+                            null
                         }
-                    } else if (uri.scheme in listOf("http", "https", "mailto")) {
-                        val intent = Intent(Intent.ACTION_VIEW, uri)
-                        context.startActivity(intent)
+                        val resolved = context.resolveLocalFileTarget(
+                            target = linkDest,
+                            workspaceId = workspaceId,
+                            displayNameHint = displayName,
+                        )
+                        if (resolved != null) {
+                            requestFileAction(resolved)
+                            return@clickable
+                        }
+                        Log.w("Markdown", "Local file link could not be resolved: $linkDest")
+                        return@clickable
+                    }
+                    val uri = linkDest.toUri()
+                    if (uri.scheme in listOf("http", "https", "mailto")) {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        }.onFailure { e ->
+                            Log.e("Markdown", "Failed to open link: $linkDest", e)
+                        }
                     } else {
-                        // Try to open with ACTION_VIEW for other schemes (file://, etc)
-                        Log.d("Markdown", "Non-content scheme '${uri.scheme}', trying ACTION_VIEW")
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW, uri)
-                            context.startActivity(intent)
-                        } catch (e: Exception) {
+                        Log.d("Markdown", "Non-local scheme '${uri.scheme}', trying ACTION_VIEW")
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        }.onFailure { e ->
                             Log.e("Markdown", "Failed to open link: $linkDest", e)
                         }
                     }
@@ -1454,7 +1725,7 @@ private fun MarkdownNode(
 
         MarkdownTokenTypes.HORIZONTAL_RULE -> {
             val topPadding = if (node.parent?.children?.firstOrNull { it.type != MarkdownTokenTypes.EOL } == node) 0.dp else 12.dp
-            val bottomPadding = if (node.nextRenderableSibling() != null) 12.dp else 0.dp
+            val bottomPadding = if (node.hasFollowingContentInBubble()) 12.dp else 0.dp
             HorizontalDivider(
                 modifier = modifier.padding(top = topPadding, bottom = bottomPadding),
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
@@ -1487,6 +1758,13 @@ private fun MarkdownNode(
             var reservedInfo by remember(imageModel) {
                 mutableStateOf(resolveImageDisplayInfo(imageContext, imageModel))
             }
+            val isRemoteImage = imageModel.startsWith("http://", ignoreCase = true) ||
+                imageModel.startsWith("https://", ignoreCase = true)
+            var remoteLoadFailed by remember(imageModel) { mutableStateOf(false) }
+
+            if (isRemoteImage && remoteLoadFailed) {
+                return
+            }
 
             val paragraphSpacing = LocalMarkdownParagraphSpacing.current
             // Block-level images only: an inline image inside a paragraph must not gain gaps.
@@ -1496,8 +1774,19 @@ private fun MarkdownNode(
                 modifier = modifier.mediaEdgePadding(node, paragraphSpacing, blockLevel = isBlockImage),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                val frame = LocalOpticalFrame.current
+                val bubbleShape = me.rerere.rikkahub.ui.components.chat.LocalMessageBubbleShape.current
+                val bubbleColor = me.rerere.rikkahub.ui.components.chat.LocalMessageBubbleColor.current
+                val imageShape = bubbleShape ?: if (frame.nested) frame.innerShape else RoundedCornerShape(8.dp)
                 val info = reservedInfo
-                val reservedModifier = if (info != null && info.widthPx > 0 && info.heightPx > 0) {
+                val reservedModifier = if (bubbleShape != null) {
+                    // The photo is the bubble, so it takes the bubble width and the grouped radius.
+                    if (info != null && info.widthPx > 0 && info.heightPx > 0) {
+                        Modifier.fillMaxWidth().aspectRatio(info.aspectRatio)
+                    } else {
+                        Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp)
+                    }
+                } else if (info != null && info.widthPx > 0 && info.heightPx > 0) {
                     val intrinsicWidthDp = with(density) { info.widthPx.toDp() }
                     Modifier
                         .widthIn(min = 120.dp, max = intrinsicWidthDp)
@@ -1513,12 +1802,17 @@ private fun MarkdownNode(
                         .fillMaxWidth()
                         .heightIn(min = 120.dp)
                 }
-                // 这里可以使用Coil等图片加载库加载图片
                 ZoomableAsyncImage(
                     model = imageModel,
                     contentDescription = altText,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .then(
+                            if (bubbleShape != null && bubbleColor != null) {
+                                Modifier.chatImageOutline(imageShape, bubbleColor)
+                            } else {
+                                Modifier.clip(imageShape)
+                            }
+                        )
                         .then(reservedModifier),
                     onSizeResolved = { resolved ->
                         if (reservedInfo == null) {
@@ -1528,6 +1822,11 @@ private fun MarkdownNode(
                             )
                             imageDisplayInfoCache[imageModel] = newInfo
                             reservedInfo = newInfo
+                        }
+                    },
+                    onError = {
+                        if (isRemoteImage) {
+                            remoteLoadFailed = true
                         }
                     },
                 )
@@ -1544,7 +1843,7 @@ private fun MarkdownNode(
         GFMElementTypes.BLOCK_MATH -> {
             val formula = node.getTextInNode(content)
             val paragraphSpacing = LocalMarkdownParagraphSpacing.current
-            val bottomPadding = if (node.nextRenderableSibling() != null && paragraphSpacing > 0.dp) paragraphSpacing else 0.dp
+            val bottomPadding = if (node.hasFollowingContentInBubble() && paragraphSpacing > 0.dp) paragraphSpacing else 0.dp
             MathBlock(
                 formula, modifier = modifier
                     .fillMaxWidth()
@@ -1584,10 +1883,27 @@ private fun MarkdownNode(
 
         // 代码块
         MarkdownElementTypes.CODE_FENCE -> {
+            val language =
+                node.findChildOfTypeRecursive(MarkdownTokenTypes.FENCE_LANG)?.getTextInNode(content) ?: "plaintext"
+            val isInlineUiFence = me.rerere.rikkahub.data.ai.a2ui.isInlineA2uiFenceLanguage(language)
+            val hasEnd = node.findChildOfTypeRecursive(MarkdownTokenTypes.CODE_FENCE_END) != null
+            val paragraphSpacing = LocalMarkdownParagraphSpacing.current
+
             // 这里不能直接取CODE_FENCE_CONTENT的内容，因为首行indent没有包含在内
             // 因此，需要往上找到最后一个EOL元素，用它来作为代码块的起始offset
             val contentStartIndex = node.children.indexOfFirst { it.type == MarkdownTokenTypes.CODE_FENCE_CONTENT }
-            if (contentStartIndex == -1) return
+            if (contentStartIndex == -1) {
+                if (isInlineUiFence && !hasEnd) {
+                    me.rerere.rikkahub.ui.components.a2ui.A2uiStreamingPlaceholderCard(
+                        title = null,
+                        subtitle = null,
+                        modifier = modifier
+                            .mediaEdgePadding(node, paragraphSpacing)
+                            .fillMaxWidth(),
+                    )
+                }
+                return
+            }
             val eolElement =
                 node.children.subList(0, contentStartIndex).findLast { it.type == MarkdownTokenTypes.EOL } ?: return
             val codeContentStartOffset = eolElement.endOffset
@@ -1597,22 +1913,72 @@ private fun MarkdownNode(
                 codeContentStartOffset, codeContentEndOffset
             ).trimIndent()
 
-            val language =
-                node.findChildOfTypeRecursive(MarkdownTokenTypes.FENCE_LANG)?.getTextInNode(content) ?: "plaintext"
             val normalizedLanguage = normalizeCodeBlockLanguage(language)
-            val hasEnd = node.findChildOfTypeRecursive(MarkdownTokenTypes.CODE_FENCE_END) != null
-            val paragraphSpacing = LocalMarkdownParagraphSpacing.current
 
-            // Mermaid diagrams: render directly without HighlightCodeBlock wrapper
+            // Inline LastChat A2UI blocks & Mermaid diagrams: render directly without HighlightCodeBlock wrapper
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                if (hasEnd && normalizedLanguage == "mermaid") {
+                if (isInlineUiFence) {
+                    var lastStreamingSurface by remember {
+                        mutableStateOf<me.rerere.rikkahub.data.ai.a2ui.A2uiSurfaceState?>(null)
+                    }
+                    val parsedNow = remember(code, hasEnd) {
+                        if (hasEnd) {
+                            me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.parseRawText(code)
+                        } else {
+                            me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.parseStreamingText(code)
+                        }
+                    }
+                    val activeSurface = if (hasEnd) {
+                        parsedNow
+                    } else {
+                        parsedNow ?: lastStreamingSurface
+                    }
+                    if (!hasEnd && parsedNow != null && parsedNow.isRenderable) {
+                        androidx.compose.runtime.SideEffect {
+                            lastStreamingSurface = parsedNow
+                        }
+                    }
+
+                    if (activeSurface != null && activeSurface.isRenderable) {
+                        me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
+                            initialSurface = activeSurface,
+                            isStreaming = !hasEnd,
+                            modifier = modifier
+                                .mediaEdgePadding(node, paragraphSpacing)
+                                .fillMaxWidth(),
+                        )
+                    } else if (!hasEnd) {
+                        val (streamTitle, streamSubtitle) = remember(code) {
+                            me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.extractStreamingHeader(code)
+                        }
+                        me.rerere.rikkahub.ui.components.a2ui.A2uiStreamingPlaceholderCard(
+                            title = streamTitle,
+                            subtitle = streamSubtitle,
+                            modifier = modifier
+                                .mediaEdgePadding(node, paragraphSpacing)
+                                .fillMaxWidth(),
+                        )
+                    } else {
+                        HighlightCodeBlock(
+                            code = code,
+                            language = "json",
+                            modifier = modifier
+                                .mediaEdgePadding(node, paragraphSpacing)
+                                .fillMaxWidth(),
+                            onExpandedStreamingContentChanged = onExpandedStreamingCodeBlockChanged,
+                            completeCodeBlock = true,
+                        )
+                    }
+                } else if (hasEnd && normalizedLanguage == "mermaid") {
                     Mermaid(
                         code = code,
                         modifier = modifier
                             .mediaEdgePadding(node, paragraphSpacing)
                             .fillMaxWidth(),
                     )
-                } else {
+                } else CompositionLocalProvider(
+                    LocalCodeRevealAnchor provides if (hasEnd) null else codeContentEndOffset
+                ) {
                     HighlightCodeBlock(
                         code = code,
                         language = normalizedLanguage,
@@ -1644,7 +2010,7 @@ private fun MarkdownNode(
                 }
             }
             CompositionLocalProvider(LocalLayoutDirection provides direction.toLayoutDirection()) {
-                Text(
+                RevealText(
                     text = revealText,
                     modifier = modifier,
                     style = LocalTextStyle.current.copy(
@@ -1657,7 +2023,7 @@ private fun MarkdownNode(
         MarkdownElementTypes.HTML_BLOCK -> {
             val text = node.getTextInNode(content)
             val paragraphSpacing = LocalMarkdownParagraphSpacing.current
-            val bottomPadding = if (node.nextRenderableSibling() != null && paragraphSpacing > 0.dp) paragraphSpacing else 0.dp
+            val bottomPadding = if (node.hasFollowingContentInBubble() && paragraphSpacing > 0.dp) paragraphSpacing else 0.dp
             SimpleHtmlBlock(
                 html = text, modifier = modifier.padding(bottom = bottomPadding)
             )
@@ -1862,13 +2228,15 @@ private fun Paragraph(
     node: ASTNode,
     content: String,
     trim: Boolean = false,
+    inlineNodes: List<ASTNode>? = null,
     onExpandedStreamingCodeBlockChanged: (() -> Unit)? = null,
     onClickCitation: (String) -> Unit = {},
     modifier: Modifier,
 ) {
+    val nodes = inlineNodes ?: node.children
     // dumpAst(node, content)
     val paragraphDirection = rememberContentDirection(node.getTextInNode(content))
-    if (node.findChildOfTypeRecursive(MarkdownElementTypes.IMAGE, GFMElementTypes.BLOCK_MATH) != null) {
+    if (nodes.any { it.findChildOfTypeRecursive(MarkdownElementTypes.IMAGE, GFMElementTypes.BLOCK_MATH) != null }) {
         val paragraphSpacing = LocalMarkdownParagraphSpacing.current
         // This row usually holds an opaque image: absorb the bubble edge difference here
         // (see BubbleEdgeCompensation) so a leading/trailing image keeps an even optical
@@ -1880,7 +2248,7 @@ private fun Paragraph(
                 verticalArrangement = Arrangement.spacedBy(paragraphSpacing),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                node.children.fastForEach { child ->
+                nodes.fastForEach { child ->
                     if (child.type != MarkdownTokenTypes.EOL) {
                         MarkdownNode(
                             node = child,
@@ -1910,7 +2278,7 @@ private fun Paragraph(
     val annotatedString = remember(content, rpStyleRules, streamingReveal) {
         buildAnnotatedString {
             val htmlContext = InlineHtmlStyleContext()
-            node.children.fastForEach { child ->
+            nodes.fastForEach { child ->
                 appendMarkdownNodeContent(
                     node = child,
                     content = content,
@@ -1932,10 +2300,10 @@ private fun Paragraph(
     }
     CompositionLocalProvider(LocalLayoutDirection provides paragraphDirection.toLayoutDirection()) {
         val paragraphSpacing = LocalMarkdownParagraphSpacing.current
-        Text(
+        RevealText(
             text = annotatedString,
             modifier = modifier.then(
-                if (node.nextRenderableSibling() != null && paragraphSpacing > 0.dp) {
+                if (node.hasFollowingContentInBubble() && paragraphSpacing > 0.dp) {
                     Modifier.padding(bottom = paragraphSpacing)
                 } else {
                     Modifier
@@ -2211,29 +2579,39 @@ private fun AnnotatedString.Builder.appendMarkdownNodeContent(
                     )
                     appendInlineContent("citation:$linkDest")
                 }
-            } else if (linkDest.startsWith("content://")) {
-                // Handle content:// URIs as downloadable files - looks like regular link
-                val displayName = if (linkText.isNotEmpty() && !linkText.contains("/")) linkText else linkDest.substringAfterLast("/")
-                val inlineKey = "download:$linkDest"
+            } else if (looksLikeLocalFileTarget(linkDest)) {
+                // Local / workspace / content URIs → in-app file action sheet
+                val displayName = if (linkText.isNotEmpty() && !linkText.contains("/")) {
+                    linkText
+                } else {
+                    linkDest.substringAfterLast('/').ifBlank { linkText }
+                }
+                val inlineKey = "localfile:$linkDest"
                 inlineContents.putIfAbsent(
                     inlineKey, InlineTextContent(
                         placeholder = Placeholder(
-                            width = (displayName.length * 12 + 32).sp, // Extra width to avoid clipping long download link text
-                            height = (style.fontSize.value * 1.3f).sp, // Extra height for descenders (p, g, y)
+                            width = (displayName.length * 12 + 32).sp,
+                            height = (style.fontSize.value * 1.3f).sp,
                             placeholderVerticalAlign = PlaceholderVerticalAlign.TextBottom,
                         ), children = {
                             val context = LocalContext.current
-                            val scope = rememberCoroutineScope()
+                            val workspaceId = LocalMarkdownWorkspaceId.current
+                            val requestFileAction = LocalRequestFileAction.current
                             Text(
                                 text = displayName,
-                                modifier = Modifier
-                                    .clickable {
-                                        Log.d("Markdown", "Download clicked: $displayName from $linkDest")
-                                        val uri = linkDest.toUri()
-                                        scope.launch {
-                                            context.saveToDownloads(uri, displayName)
-                                        }
-                                    },
+                                modifier = Modifier.clickable {
+                                    Log.d("Markdown", "Local file clicked: $displayName from $linkDest")
+                                    val resolved = context.resolveLocalFileTarget(
+                                        target = linkDest,
+                                        workspaceId = workspaceId,
+                                        displayNameHint = displayName,
+                                    )
+                                    if (resolved != null) {
+                                        requestFileAction(resolved)
+                                    } else {
+                                        Log.w("Markdown", "Local file link could not be resolved: $linkDest")
+                                    }
+                                },
                                 style = TextStyle(
                                     fontSize = style.fontSize,
                                     color = colorScheme.primary.copy(alpha = 0.9f),
@@ -2354,70 +2732,267 @@ private fun AnnotatedString.Builder.applyStreamingRevealStyle(
     val sourceLength = sourceEnd - sourceStart
     val outputLength = outputEnd - outputStart
     
-    // Compute speed-adaptive constants
-    val speedProgress = ((reveal.smoothedCharsPerSecond - STREAMING_SPEED_SLOW_THRESHOLD) / 
+    // Same fade at every speed. A fast burst only shortens it.
+    val settleDurationMillis = streamingSettleMillis(reveal.smoothedCharsPerSecond).toFloat()
+    val speedProgress = ((reveal.smoothedCharsPerSecond - STREAMING_SPEED_SLOW_THRESHOLD) /
         (STREAMING_SPEED_FAST_THRESHOLD - STREAMING_SPEED_SLOW_THRESHOLD)).coerceIn(0f, 1f)
-    
-    // Faster speed = longer settle duration (for softer fade during bursts)
-    val settleDurationMillis = STREAMING_SETTLE_MIN_MILLIS + 
-        (STREAMING_SETTLE_MAX_MILLIS - STREAMING_SETTLE_MIN_MILLIS) * speedProgress
-        
-    // Faster speed = lower start alpha (for more visible "wave" effect)
-    val startAlpha = STREAMING_SETTLE_ALPHA_SLOW + 
+    val startAlpha = STREAMING_SETTLE_ALPHA_SLOW +
         (STREAMING_SETTLE_ALPHA_FAST - STREAMING_SETTLE_ALPHA_SLOW) * speedProgress
 
     reveal.ranges.fastForEach { settleRange ->
-        val ageMillis = reveal.nowMillis - settleRange.revealedAtMillis
-        if (ageMillis < 0 || ageMillis >= settleDurationMillis) return@fastForEach
-
+        // Fully settled already (its newest character is old enough)?
+        if (reveal.nowMillis - settleRange.revealedEndMillis >= settleDurationMillis) return@fastForEach
         val overlapStart = maxOf(sourceStart, settleRange.startOffset)
         val overlapEnd = minOf(sourceEnd, settleRange.endOffset)
         if (overlapEnd <= overlapStart) return@fastForEach
 
-        val progress = (ageMillis / settleDurationMillis).coerceIn(0f, 1f)
-        // Smooth-step curve: 3t^2 - 2t^3
-        val easedProgress = progress * progress * (3f - 2f * progress)
-        val visuals = streamingRevealVisuals(
-            progress = easedProgress,
-            startAlpha = startAlpha,
-            blurEnabled = reveal.blurEnabled,
-        )
-        if (visuals.alpha >= 0.995f && visuals.blurRadius <= 0.01f) return@fastForEach
-
-        val rangeStart = outputStart + ((overlapStart - sourceStart) * outputLength / sourceLength)
-        val rangeEnd = outputStart + ((overlapEnd - sourceStart) * outputLength / sourceLength)
-        if (rangeEnd <= rangeStart) return@fastForEach
-
-        addStyle(
-            style = SpanStyle(
-                color = reveal.color.copy(alpha = visuals.alpha),
-                shadow = if (visuals.blurRadius > 0.01f) {
-                    Shadow(
-                        color = reveal.color.copy(alpha = visuals.alpha),
-                        offset = Offset.Zero,
-                        blurRadius = visuals.blurRadius,
+        // Age-based gradient across the run: split it into short segments, each
+        // with the age of its own characters (newest = most blurred / faint).
+        val overlapLength = overlapEnd - overlapStart
+        val segment = maxOf(1, (overlapLength + STREAMING_MAX_SEGMENTS_PER_RUN - 1) / STREAMING_MAX_SEGMENTS_PER_RUN)
+        var segStart = overlapStart
+        while (segStart < overlapEnd) {
+            val segEnd = minOf(overlapEnd, segStart + segment)
+            val mid = (segStart + segEnd - 1) / 2
+            val ageMillis = reveal.nowMillis - settleRange.revealedAt(mid)
+            val progress = (ageMillis / settleDurationMillis).coerceIn(0f, 1f)
+            val visuals = streamingRevealVisuals(
+                progress = progress,
+                startAlpha = startAlpha,
+                blurEnabled = reveal.blurEnabled,
+            )
+            if (!(visuals.alpha >= 0.995f && visuals.blurRadius <= 0.01f)) {
+                val rangeStart = outputStart + ((segStart - sourceStart) * outputLength / sourceLength)
+                val rangeEnd = outputStart + ((segEnd - sourceStart) * outputLength / sourceLength)
+                val styleStart = rangeStart.coerceIn(outputStart, outputEnd)
+                val styleEnd = rangeEnd.coerceIn(outputStart, outputEnd)
+                if (styleEnd > styleStart) {
+                    // Blur is drawn per level (a few shared layers), so every
+                    // segment gets drawn however many there are; the sharp copy
+                    // stays hidden while its blurred level is shown.
+                    val level = streamingBlurLevel(visuals.blurRadius)
+                    val renderBlur = reveal.blurEnabled &&
+                        android.os.Build.VERSION.SDK_INT >= 31 &&
+                        level >= 0
+                    if (renderBlur) {
+                        addStringAnnotation(
+                            tag = STREAMING_BLUR_ANNOTATION,
+                            annotation = "$level,${visuals.alpha}",
+                            start = styleStart,
+                            end = styleEnd,
+                        )
+                    }
+                    addStyle(
+                        style = SpanStyle(
+                            color = reveal.color.copy(alpha = if (renderBlur) 0f else visuals.alpha),
+                        ),
+                        start = styleStart,
+                        end = styleEnd,
                     )
-                } else {
-                    null
-                },
-            ),
-            start = rangeStart.coerceIn(outputStart, outputEnd),
-            end = rangeEnd.coerceIn(outputStart, outputEnd)
-        )
+                }
+            }
+            segStart = segEnd
+        }
     }
 }
+
+/** Blur radius → shared level index, or −1 when it's sharp enough to draw plainly. */
+internal fun streamingBlurLevel(blurRadius: Float): Int {
+    if (blurRadius <= STREAMING_BLUR_MIN_RADIUS) return -1
+    val f = (blurRadius / STREAMING_SETTLE_MAX_BLUR_RADIUS).coerceIn(0f, 1f)
+    return (f * STREAMING_BLUR_LAYER_COUNT).toInt().coerceIn(0, STREAMING_BLUR_LAYER_COUNT - 1)
+}
+
+private const val STREAMING_MAX_SEGMENTS_PER_RUN = 32
+private const val STREAMING_BLUR_MIN_RADIUS = 1.0f
+
+
+@Composable
+internal fun RevealText(
+    text: AnnotatedString,
+    modifier: Modifier,
+    style: TextStyle,
+    inlineContent: Map<String, InlineTextContent> = emptyMap(),
+    softWrap: Boolean = true,
+    overflow: TextOverflow = TextOverflow.Clip,
+) {
+    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val reveal = LocalStreamingTextReveal.current
+    val blurModifier = if (reveal?.blurEnabled == true) {
+        Modifier.incomingTokenBlur(text = text, layout = layoutResult, color = reveal.color)
+    } else {
+        Modifier
+    }
+    Text(
+        text = text,
+        modifier = modifier.then(blurModifier),
+        inlineContent = inlineContent,
+        softWrap = softWrap,
+        overflow = overflow,
+        style = style,
+        onTextLayout = { layoutResult = it },
+    )
+}
+
+@Composable
+private fun Modifier.incomingTokenBlur(
+    text: AnnotatedString,
+    layout: TextLayoutResult?,
+    color: Color,
+): Modifier {
+    val graphicsContext = LocalGraphicsContext.current
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val layers = remember {
+        List(STREAMING_BLUR_LAYER_COUNT) { graphicsContext.createGraphicsLayer() }
+    }
+    val solidCache = remember { StreamingSolidLayoutCache() }
+    DisposableEffect(graphicsContext, layers) {
+        onDispose {
+            layers.forEach { graphicsContext.releaseGraphicsLayer(it) }
+        }
+    }
+    val hasBlurMarks = text.getStringAnnotations(STREAMING_BLUR_ANNOTATION, 0, text.length).isNotEmpty()
+    val solidLayout = if (
+        layout != null &&
+        hasBlurMarks &&
+        android.os.Build.VERSION.SDK_INT >= 31 &&
+        layout.size.width > 0 &&
+        layout.size.height > 0
+    ) {
+        val solidText = text.withoutStreamingFadeSpans()
+        val cached = solidCache.entry
+        val input = layout.layoutInput
+        if (
+            cached != null &&
+            cached.first == solidText &&
+            cached.second.layoutInput.constraints == input.constraints &&
+            cached.second.layoutInput.style == input.style &&
+            cached.second.layoutInput.density == input.density &&
+            cached.second.layoutInput.layoutDirection == input.layoutDirection &&
+            cached.second.layoutInput.fontFamilyResolver == input.fontFamilyResolver &&
+            cached.second.layoutInput.maxLines == input.maxLines &&
+            cached.second.layoutInput.softWrap == input.softWrap &&
+            cached.second.layoutInput.overflow == input.overflow &&
+            cached.second.size == layout.size
+        ) {
+            cached.second
+        } else {
+            measurer.measure(
+                text = solidText,
+                style = input.style,
+                overflow = input.overflow,
+                softWrap = input.softWrap,
+                maxLines = input.maxLines,
+                constraints = input.constraints,
+                layoutDirection = input.layoutDirection,
+                density = input.density,
+                fontFamilyResolver = input.fontFamilyResolver,
+            ).also { solidCache.entry = solidText to it }
+        }
+    } else {
+        null
+    }
+    if (layout == null || solidLayout == null || android.os.Build.VERSION.SDK_INT < 31) return this
+    // FlowToken blurAndSharpen is filter: blur(5px) plus opacity on the whole
+    // run. One layer, one radius. Per-glyph copies are what smeared the line.
+    val blurMaxPx = with(density) { 6.dp.toPx() }
+    return this.graphicsLayer { clip = false }.drawWithContent {
+        drawContent()
+        val maxLength = solidLayout.layoutInput.text.length
+        // Decode annotations and construct selection paths once, rather than once
+        // per blur level. Keep the same five blur levels and fade timing.
+        val marks = text.getStringAnnotations(STREAMING_BLUR_ANNOTATION, 0, text.length).mapNotNull { mark ->
+            val parts = mark.item.split(',')
+            val level = parts.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
+            val alpha = parts.getOrNull(1)?.toFloatOrNull() ?: return@mapNotNull null
+            val start = mark.start.coerceIn(0, maxLength)
+            val end = mark.end.coerceIn(start, maxLength)
+            if (end <= start || alpha <= 0.01f) return@mapNotNull null
+            val path = solidLayout.getPathForRange(start, end)
+            if (path.isEmpty) null else StreamingBlurGlyph(level, alpha, path)
+        }
+        for (level in 0 until STREAMING_BLUR_LAYER_COUNT) {
+            val inLevel = marks.filter { it.level == level }
+            if (inLevel.isEmpty()) continue
+            val bounds = inLevel.map { it.path.getBounds() }
+            val left = floor(bounds.minOf { it.left })
+            val top = floor(bounds.minOf { it.top })
+            val right = ceil(bounds.maxOf { it.right })
+            val bottom = ceil(bounds.maxOf { it.bottom })
+            val layer = layers[level]
+            val fraction = (level + 0.5f) / STREAMING_BLUR_LAYER_COUNT
+            val radiusPx = (fraction * blurMaxPx).coerceAtLeast(0.35f)
+            val pad = ceil(radiusPx * 2f).toInt() + 2
+            layer.alpha = color.alpha.coerceIn(0.02f, 1f)
+            layer.renderEffect = BlurEffect(radiusPx, radiusPx, TileMode.Decal)
+            // Allocate only the settling glyphs, never five full-height copies of
+            // a long paragraph. Padding retains the complete blur at its edges.
+            layer.record(density = this, layoutDirection = layoutDirection,
+                size = IntSize((right - left).toInt() + pad * 2, (bottom - top).toInt() + pad * 2)) {
+                translate(pad - left, pad - top) {
+                    inLevel.forEach { glyph ->
+                        clipPath(glyph.path) { drawText(textLayoutResult = solidLayout, alpha = glyph.alpha) }
+                    }
+                }
+            }
+            translate(left = left - pad, top = top - pad) { drawLayer(layer) }
+        }
+    }
+}
+
+private class StreamingSolidLayoutCache {
+    var entry: Pair<AnnotatedString, TextLayoutResult>? = null
+}
+
+private data class StreamingBlurGlyph(val level: Int, val alpha: Float, val path: androidx.compose.ui.graphics.Path)
+
+private fun AnnotatedString.withoutStreamingFadeSpans(): AnnotatedString {
+    val kept = spanStyles.filterNot { range -> range.item.isStreamingFadeSpan() }
+    if (kept.size == spanStyles.size) return this
+    return AnnotatedString(
+        text = text,
+        spanStyles = kept,
+        paragraphStyles = paragraphStyles,
+    )
+}
+
+private fun SpanStyle.isStreamingFadeSpan(): Boolean {
+    if (color == Color.Unspecified || color.alpha >= 0.98f) return false
+    return copy(color = Color.Unspecified) == SpanStyle()
+}
+
+private data class IncomingBlurRun(
+    val start: Int,
+    val end: Int,
+    val radius: Float,
+    val alpha: Float,
+)
+
+private const val STREAMING_BLUR_LAYER_COUNT = 5
 
 internal fun streamingRevealVisuals(
     progress: Float,
     startAlpha: Float,
     blurEnabled: Boolean,
 ): StreamingRevealVisuals {
-    val safeProgress = progress.coerceIn(0f, 1f)
+    // Smoothstep, not an ease-out. Ease-out spent the blur while the glyph was
+    // still invisible, so the fade showed up and the blur never did. Halfway
+    // through, the glyph is half opaque and still half blurred.
+    val t = progress.coerceIn(0f, 1f)
+    // Blur runs on the first 1/STRETCH of the settle (unchanged timing) …
+    val tb = (t * STREAMING_ALPHA_STRETCH).coerceIn(0f, 1f)
+    val eased = tb * tb * (3f - 2f * tb)
+    // … opacity on all of it, with a stronger ease-in: the newest glyphs are clearly
+    // fainter, and the fade is still finishing just after the blur has cleared.
+    val ea = t * t * (3f - 2f * t)
+    val easedAlpha = Math.pow(ea.toDouble(), STREAMING_ALPHA_EASE_POWER.toDouble()).toFloat()
+    val alpha = startAlpha.coerceIn(0f, 1f) +
+        (1f - startAlpha.coerceIn(0f, 1f)) * easedAlpha
     return StreamingRevealVisuals(
-        alpha = startAlpha.coerceIn(0f, 1f) +
-            (1f - startAlpha.coerceIn(0f, 1f)) * safeProgress,
+        alpha = alpha,
         blurRadius = if (blurEnabled) {
-            STREAMING_SETTLE_MAX_BLUR_RADIUS * (1f - safeProgress)
+            STREAMING_SETTLE_MAX_BLUR_RADIUS * (1f - eased)
         } else {
             0f
         },
@@ -2467,15 +3042,20 @@ private fun ASTNode.previousRenderableSibling(): ASTNode? {
  * [BubbleEdgeCompensation] at a leading/trailing edge. Inline content
  * ([blockLevel] = false, e.g. an image inside a paragraph) is left untouched.
  */
+@Composable
 private fun Modifier.mediaEdgePadding(
     node: ASTNode,
     paragraphSpacing: Dp,
     blockLevel: Boolean = true,
 ): Modifier {
+    if (me.rerere.rikkahub.ui.components.chat.LocalMessageBubbleShape.current != null) return this
     if (!blockLevel) return this
     val next = node.nextRenderableSibling()
+    // Paragraph spacing belongs between blocks that share a bubble. A sibling
+    // that became the next bubble is not a reason to pad the end of this one.
+    val followedInBubble = node.hasFollowingContentInBubble()
     val top = if (node.previousRenderableSibling() == null) BubbleEdgeCompensation else 0.dp
-    val bottom = (if (next != null && paragraphSpacing > 0.dp) paragraphSpacing else 0.dp) +
+    val bottom = (if (followedInBubble && paragraphSpacing > 0.dp) paragraphSpacing else 0.dp) +
         if (next == null) BubbleEdgeCompensation else 0.dp
     return this.padding(top = top, bottom = bottom)
 }
@@ -2515,4 +3095,104 @@ private fun List<ASTNode>.trim(type: IElementType, size: Int): List<ASTNode> {
         trimmed++
     }
     return this.subList(start, end)
+}
+
+/** Harness hook: one paragraph drawn exactly like streaming text at [nowMillis]. */
+@Composable
+internal fun StreamingRevealPreview(
+    text: String,
+    ranges: List<StreamingSettleRange>,
+    nowMillis: Long,
+    charsPerSecond: Float,
+    color: Color,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    val reveal = StreamingTextReveal(ranges, nowMillis, color, charsPerSecond, blurEnabled = true)
+    val annotated = androidx.compose.ui.text.buildAnnotatedString {
+        append(text)
+        applyStreamingRevealStyle(reveal, 0, text.length, 0, text.length)
+    }
+    CompositionLocalProvider(LocalStreamingTextReveal provides reveal) {
+        RevealText(text = annotated, modifier = modifier, style = style.copy(color = color))
+    }
+}
+
+
+/**
+ * Streaming reveal for a code block: the same opacity + blur settle as prose, per new
+ * chunk, keeping the syntax colours. Offsets are mapped from the end of the fence
+ * ([anchorEnd] in content), since new code only ever arrives at the tail.
+ */
+internal fun AnnotatedString.withCodeStreamingReveal(
+    reveal: StreamingTextReveal?,
+    anchorEnd: Int,
+): AnnotatedString {
+    if (reveal == null || reveal.ranges.isEmpty() || isEmpty()) return this
+    val base = this
+    val codeLen = length
+    val settleDurationMillis = streamingSettleMillis(reveal.smoothedCharsPerSecond).toFloat()
+    var builder: AnnotatedString.Builder? = null
+    fun b() = builder ?: AnnotatedString.Builder(base).also { builder = it }
+    val sourceStart = anchorEnd - codeLen
+    reveal.ranges.fastForEach { range ->
+        if (reveal.nowMillis - range.revealedEndMillis >= settleDurationMillis) return@fastForEach
+        val ovStart = maxOf(sourceStart, range.startOffset)
+        val ovEnd = minOf(anchorEnd, range.endOffset)
+        if (ovEnd <= ovStart) return@fastForEach
+        val segment = maxOf(1, (ovEnd - ovStart + STREAMING_MAX_SEGMENTS_PER_RUN - 1) / STREAMING_MAX_SEGMENTS_PER_RUN)
+        var seg = ovStart
+        while (seg < ovEnd) {
+            val segEnd = minOf(ovEnd, seg + segment)
+            val mid = (seg + segEnd - 1) / 2
+            val progress = ((reveal.nowMillis - range.revealedAt(mid)) / settleDurationMillis).coerceIn(0f, 1f)
+            val visuals = streamingRevealVisuals(progress, 0f, reveal.blurEnabled)
+            val start = (seg - sourceStart).coerceIn(0, codeLen)
+            val end = (segEnd - sourceStart).coerceIn(start, codeLen)
+            if (end > start && !(visuals.alpha >= 0.995f && visuals.blurRadius <= 0.01f)) {
+                val level = streamingBlurLevel(visuals.blurRadius)
+                val renderBlur = reveal.blurEnabled && android.os.Build.VERSION.SDK_INT >= 31 && level >= 0
+                if (renderBlur) {
+                    b().addStringAnnotation(STREAMING_BLUR_ANNOTATION, "$level,${visuals.alpha}", start, end)
+                    b().addStyle(SpanStyle(color = Color.Transparent), start, end)
+                } else {
+                    // Fade without losing the token colours: plain text first, then each
+                    // token colour over its own overlap, all at this segment's opacity.
+                    b().addStyle(SpanStyle(color = reveal.color.copy(alpha = reveal.color.alpha * visuals.alpha)), start, end)
+                    base.spanStyles.fastForEach { sp ->
+                        val c = sp.item.color
+                        val s0 = maxOf(start, sp.start); val e0 = minOf(end, sp.end)
+                        if (e0 > s0 && c != Color.Unspecified) {
+                            b().addStyle(SpanStyle(color = c.copy(alpha = c.alpha * visuals.alpha)), s0, e0)
+                        }
+                    }
+                }
+            }
+            seg = segEnd
+        }
+    }
+    return builder?.toAnnotatedString() ?: this
+}
+
+/** Render-harness entry: a code tail streaming with token colours, as in a live fence. */
+@Composable
+internal fun CodeStreamingRevealPreview(
+    code: AnnotatedString,
+    ranges: List<StreamingSettleRange>,
+    nowMillis: Long,
+    charsPerSecond: Float,
+    color: Color,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    val reveal = StreamingTextReveal(ranges, nowMillis, color, charsPerSecond, blurEnabled = true)
+    CompositionLocalProvider(LocalStreamingTextReveal provides reveal) {
+        RevealText(
+            text = code.withCodeStreamingReveal(reveal, code.length),
+            modifier = modifier,
+            style = style.copy(color = color),
+            softWrap = false,
+            overflow = TextOverflow.Visible,
+        )
+    }
 }

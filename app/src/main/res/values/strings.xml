@@ -147,6 +147,17 @@
     <string name="audio">Audio</string>
     <string name="avatar_cancel">Cancel</string>
     <string name="avatar_change_avatar">Change Avatar</string>
+    <string name="avatar_create_animated">Create animated avatar</string>
+    <string name="avatar_edit_animated">Edit animated avatar</string>
+    <string name="avatar_animated_shape">Shape</string>
+    <string name="avatar_animated_eyes">Eyes</string>
+    <string name="avatar_animated_eye_grok">Grok</string>
+    <string name="avatar_animated_eye_generical">Generical</string>
+    <string name="avatar_animated_color">Color</string>
+    <string name="avatar_animated_eye_color">Eye color</string>
+    <string name="avatar_animated_eye_shade">Eye shade</string>
+    <string name="avatar_animated_eye_color_default">Default</string>
+    <string name="avatar_animated_save">Save</string>
     <string name="avatar_input_url">Input URL</string>
     <string name="avatar_pick_emoji">Pick Emoji</string>
     <string name="avatar_pick_image">Pick Image</string>
@@ -531,6 +542,8 @@
     <string name="setting_display_page_auto_collapse_thinking_title">Auto Collapse Thinking</string>
     <string name="setting_display_page_reasoning_preview_desc">Expand the activity pill to show live reasoning while generating</string>
     <string name="setting_display_page_reasoning_preview_title">Reasoning Preview</string>
+    <string name="setting_ui_show_search_site_icons_title">Search Site Icons</string>
+    <string name="setting_ui_show_search_site_icons_desc">Show visited website icons in the web search activity pill and timeline titles</string>
     <string name="setting_display_page_chat_list_model_icon_desc">Show model icon in chat list</string>
     <string name="setting_display_page_chat_list_model_icon_title">Chat List Model Icon</string>
     <string name="setting_display_page_code_block_auto_collapse_desc">Automatically collapse code blocks by default</string>
@@ -566,6 +579,11 @@
     <string name="setting_display_page_title">Advanced Settings</string>
     <string name="setting_mcp_page_add_header">Add Header</string>
     <string name="setting_mcp_page_add_one_to_get_started">Add one to get started</string>
+    <string name="setting_mcp_page_auth_headers">Headers</string>
+    <string name="setting_mcp_page_auth_mode">Authentication</string>
+    <string name="setting_mcp_page_auth_mode_desc">Choose how LastChat authenticates with this server</string>
+    <string name="setting_mcp_page_auth_none">None</string>
+    <string name="setting_mcp_page_auth_oauth">OAuth</string>
     <string name="setting_mcp_page_basic_settings">Basic Settings</string>
     <string name="setting_mcp_page_custom_headers">Custom Headers</string>
     <string name="setting_mcp_page_custom_headers_desc">Add custom HTTP headers for MCP server requests</string>
@@ -580,6 +598,12 @@
     <string name="setting_mcp_page_name_desc">Display name for MCP server</string>
     <string name="setting_mcp_page_name_placeholder">e.g. My MCP Server</string>
     <string name="setting_mcp_page_no_mcp_servers_found">No MCP servers found</string>
+    <string name="setting_mcp_page_oauth_desc">Sign in via browser using MCP OAuth 2.1 with automatic discovery and PKCE.</string>
+    <string name="setting_mcp_page_oauth_not_signed_in">Not signed in</string>
+    <string name="setting_mcp_page_oauth_reconnect">Reconnect</string>
+    <string name="setting_mcp_page_oauth_sign_in">Save &amp; Sign in</string>
+    <string name="setting_mcp_page_oauth_sign_out">Sign out</string>
+    <string name="setting_mcp_page_oauth_signed_in">Signed in</string>
     <string name="setting_mcp_page_import_title">Import MCP Servers</string>
     <string name="setting_mcp_page_import_desc">Paste an `mcpServers` JSON config to add servers quickly.</string>
     <string name="setting_mcp_page_import_confirm">Import Servers</string>
@@ -1206,7 +1230,7 @@
     <string name="banner_dismiss">Dismiss</string>
     <string name="previous">Previous</string>
     <string name="next">Next</string>
-    <string name="minimal_chat_input_placeholder">Ask %1$s</string>
+    <string name="minimal_chat_input_placeholder">%1$s</string>
     <string name="character_questions_progress">%1$d of %2$d</string>
     <string name="character_questions_custom_answer_placeholder">Write your own answer...</string>
 
@@ -1476,6 +1500,10 @@
   <string name="local_llm_spec_decoding_engaged_short">MTP on</string>
   <string name="local_llm_delete_confirm_title">Delete model?</string>
   <string name="local_llm_delete_confirm_message">Remove \"%1$s\" from your device? This deletes the file (you\'ll need to download it again to use it).</string>
+  <string name="local_llm_incompatible_model">This model isn\'t compatible with LastChat\'s on-device engine (format/version or backend). Try a model from the list, or a .litertlm built for LiteRT-LM 0.18 or newer.</string>
+  <string name="local_llm_invalid_model_file">This file isn\'t a valid .litertlm model (wrong format or an incomplete download). Delete it and try a model from the list, or a .litertlm built for LiteRT-LM.</string>
+  <string name="local_llm_technical_detail_format">Technical detail: %1$s</string>
+  <string name="local_llm_bad_download">The download isn\'t a .litertlm model (%1$s). It was deleted. Check that the link points to a .litertlm file you have access to.</string>
   <string name="local_llm_invalid_url">Invalid URL: must be a Hugging Face link to a .litertlm file</string>
   <string name="local_llm_download_progress">Downloading… %1$d%%</string>
   <string name="local_llm_catalog_title">Available models</string>
@@ -1620,4 +1648,8 @@
   <string name="context_meter_exact">Exact</string>
   <string name="setting_ui_context_token_summary_title">Display context token summary</string>
   <string name="setting_ui_context_token_summary_desc">Show the context usage meter and its token breakdown in chat</string>
+  <string name="additional_context_title">Additional context</string>
+  <string name="additional_context_backup_desc">Always-on prompt snippets and character assignments</string>
+  <string name="developer_overlay_blur">Overlay blur</string>
+  <string name="developer_overlay_blur_empty">No overlay session yet</string>
 </resources>

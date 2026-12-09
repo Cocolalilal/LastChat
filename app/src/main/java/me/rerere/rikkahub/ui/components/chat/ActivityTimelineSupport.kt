@@ -7,6 +7,7 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Public
@@ -24,11 +25,14 @@ import me.rerere.rikkahub.data.ai.tools.AskUserAnswerPayload
 import me.rerere.rikkahub.data.ai.tools.AskUserQuestionnaire
 import me.rerere.rikkahub.data.ai.tools.normalizeAskUserAnswerPayload
 import me.rerere.rikkahub.data.ai.tools.parseAskUserQuestionnaire
+import me.rerere.rikkahub.data.ai.tools.parseJsonElementWithRecovery
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.ui.components.ui.MAX_SEARCH_FAVICON_COUNT
+import me.rerere.rikkahub.ui.components.ui.distinctFaviconUrls
 import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
 
 sealed interface TimelineEntry {
@@ -225,6 +229,99 @@ internal fun parseAskUserTimelineState(entry: TimelineEntry.ToolCall): AskUserTi
     )
 }
 
+internal fun isWebSearchToolName(toolName: String): Boolean {
+    return toolName == "search_web" || toolName == "scrape_web"
+}
+
+private fun isStreamingUrlHostComplete(url: String, rawArgumentsText: String): Boolean {
+    val schemeEnd = url.indexOf("://")
+    val afterHostStart = if (schemeEnd >= 0) schemeEnd + 3 else 0
+    if (afterHostStart < url.length) {
+        val tail = url.substring(afterHostStart)
+        if (tail.contains('/') || tail.contains('?') || tail.contains('#')) {
+            return true
+        }
+    }
+    val urlIdx = rawArgumentsText.indexOf(url)
+    if (urlIdx < 0) return true
+    val nextIdx = urlIdx + url.length
+    if (nextIdx >= rawArgumentsText.length) return false
+    val nextChar = rawArgumentsText[nextIdx]
+    return nextChar == '"' ||
+        nextChar == '\'' ||
+        nextChar == '/' ||
+        nextChar == '?' ||
+        nextChar == '#' ||
+        nextChar == ',' ||
+        nextChar == '}' ||
+        nextChar == ']' ||
+        nextChar.isWhitespace()
+}
+
+internal fun extractSearchUrlsFromJson(
+    toolName: String,
+    argumentsJson: JsonElement?,
+    resultJson: JsonElement?,
+    argumentsText: String = "",
+    limit: Int = MAX_SEARCH_FAVICON_COUNT,
+): List<String> {
+    if (!isWebSearchToolName(toolName) || limit <= 0) return emptyList()
+    val isStreamingRawArgs = argumentsJson == null && resultJson == null && argumentsText.isNotBlank()
+    val argsObj = (argumentsJson as? JsonObject)
+        ?: argumentsText.takeIf { it.isNotBlank() }?.let { parseJsonElementWithRecovery(it) as? JsonObject }
+    val resultObj = resultJson as? JsonObject
+    val candidates = mutableListOf<String>()
+
+    fun collectUrlField(obj: JsonObject?, checkStreamingHost: Boolean = false) {
+        obj?.get("url")?.jsonPrimitiveOrNull?.contentOrNull
+            ?.takeIf { it.isNotBlank() && (!checkStreamingHost || isStreamingUrlHostComplete(it, argumentsText)) }
+            ?.let(candidates::add)
+        (obj?.get("urls") as? JsonArray)?.forEach { elem ->
+            elem.jsonPrimitiveOrNull?.contentOrNull
+                ?.takeIf { it.isNotBlank() && (!checkStreamingHost || isStreamingUrlHostComplete(it, argumentsText)) }
+                ?.let(candidates::add)
+        }
+    }
+
+    fun collectResultItems(obj: JsonObject?) {
+        (obj?.get("items") as? JsonArray)?.forEach { item ->
+            (item as? JsonObject)?.get("url")?.jsonPrimitiveOrNull?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?.let(candidates::add)
+        }
+    }
+
+    if (toolName == "scrape_web") {
+        collectUrlField(argsObj, checkStreamingHost = isStreamingRawArgs)
+        collectUrlField(resultObj)
+        collectResultItems(resultObj)
+    } else {
+        collectResultItems(resultObj)
+        if (candidates.isEmpty()) {
+            (resultObj?.get("images") as? JsonArray)?.forEach { item ->
+                val imageObj = item as? JsonObject ?: return@forEach
+                val url = imageObj["source_url"]?.jsonPrimitiveOrNull?.contentOrNull
+                    ?: imageObj["url"]?.jsonPrimitiveOrNull?.contentOrNull
+                url?.takeIf { it.isNotBlank() }?.let(candidates::add)
+            }
+        }
+        collectUrlField(argsObj, checkStreamingHost = isStreamingRawArgs)
+    }
+
+    return distinctFaviconUrls(candidates, limit = limit)
+}
+
+internal fun TimelineEntry.searchFaviconUrls(limit: Int = MAX_SEARCH_FAVICON_COUNT): List<String> {
+    val toolCall = this as? TimelineEntry.ToolCall ?: return emptyList()
+    return extractSearchUrlsFromJson(
+        toolName = toolCall.toolName,
+        argumentsJson = toolCall.argumentsJson,
+        resultJson = toolCall.resultJson,
+        argumentsText = toolCall.argumentsText,
+        limit = limit,
+    )
+}
+
 internal fun getTimelineIcon(entry: TimelineEntry): ImageVector {
     return when (entry) {
         is TimelineEntry.Reasoning -> if (entry.title != null) Icons.Rounded.Memory else Icons.Rounded.Lightbulb
@@ -237,6 +334,7 @@ internal fun getTimelineIcon(entry: TimelineEntry): ImageVector {
             "workspace_read_file", "workspace_write_file", "workspace_edit_file" -> Icons.Rounded.Description
             "workspace_view_image" -> Icons.Rounded.Image
             "manage_skills" -> Icons.Rounded.Category
+            "render_ui" -> Icons.Rounded.DashboardCustomize
             else -> if (entry.toolName.startsWith("workspace_")) Icons.Rounded.Computer else Icons.Rounded.Build
         }
 
@@ -270,6 +368,7 @@ private fun getLocalizedToolLabel(toolName: String, fallback: String): String {
         "workspace_view_image" -> stringResource(R.string.activity_timeline_tool_workspace_view_image)
         "ask_user" -> stringResource(R.string.activity_timeline_tool_ask_user)
         "manage_skills" -> stringResource(R.string.activity_timeline_tool_manage_skills)
+        "render_ui" -> stringResource(R.string.activity_timeline_tool_render_ui)
         else -> fallback
     }
 }
@@ -316,6 +415,17 @@ internal fun getTimelineAccentColor(entry: TimelineEntry): Color {
         is TimelineEntry.MemoryAction -> MaterialTheme.colorScheme.primary
         is TimelineEntry.Ocr -> MaterialTheme.colorScheme.secondary
         is TimelineEntry.Reply -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+}
+
+/** Web search uses the same muted color as its label, not the tool accent. */
+@Composable
+internal fun getTimelineIconTint(entry: TimelineEntry, accentColor: Color): Color {
+    val toolName = (entry as? TimelineEntry.ToolCall)?.toolName
+    return if (toolName == "search_web" || toolName == "scrape_web") {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        accentColor
     }
 }
 

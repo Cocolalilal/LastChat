@@ -1,5 +1,12 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import me.rerere.rikkahub.utils.plus
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import me.rerere.rikkahub.ui.hooks.rememberSwipeNeighborState
+import me.rerere.rikkahub.ui.hooks.rememberReorderableItems
+import me.rerere.rikkahub.ui.hooks.reorderedByKeys
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -30,19 +37,14 @@ import androidx.compose.material.icons.automirrored.rounded.Input
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Book
-import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.DragIndicator
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.People
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingToolbarDefaults.ScreenOffset
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -52,23 +54,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,8 +83,6 @@ import me.rerere.rikkahub.data.model.collectMediaFileRefs
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.nav.OneUITopAppBar
 import me.rerere.rikkahub.ui.components.ui.FormItem
-import me.rerere.rikkahub.ui.components.ui.UIAvatar
-import me.rerere.rikkahub.ui.components.ui.HapticSwitch
 import me.rerere.rikkahub.ui.components.ui.ItemPosition
 import me.rerere.rikkahub.ui.components.ui.PhysicsSwipeToDelete
 import me.rerere.rikkahub.ui.components.ui.ToastAction
@@ -99,179 +96,14 @@ import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import me.rerere.rikkahub.utils.LorebookExportImport
 import me.rerere.rikkahub.utils.OwnedFileDirectory
 import me.rerere.rikkahub.utils.importOwnedFile
-import me.rerere.rikkahub.utils.plus
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
-import sh.calvin.reorderable.ReorderableItem
-import sh.calvin.reorderable.rememberReorderableLazyListState
+import me.rerere.rikkahub.ui.hooks.AppReorderableItem
+import me.rerere.rikkahub.ui.hooks.rememberAppReorderableLazyListState
 
 @Composable
 fun SettingLorebooksPage(vm: SettingVM = koinViewModel()) {
-    val navController = LocalNavController.current
-    val settings by vm.settings.collectAsStateWithLifecycle()
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val lazyListState = rememberLazyListState()
-    val haptics = rememberPremiumHaptics()
-    val toaster = LocalToaster.current
-    val context = LocalContext.current
-    val useWideLayout = LocalSettingsWideLayout.current
-    
-    var showAddDialog by remember { mutableStateOf(false) }
-    
-    // File picker for import
-    val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            when (val result = LorebookExportImport.importFromUri(context, uri)) {
-                is LorebookExportImport.ImportResult.Success -> {
-                    vm.updateSettings(settings.copy(lorebooks = settings.lorebooks + result.lorebook))
-                    haptics.perform(HapticPattern.Success)
-                    toaster.show(
-                        message = context.getString(R.string.lorebook_import_success, result.lorebook.name),
-                    )
-                }
-                is LorebookExportImport.ImportResult.Error -> {
-                    haptics.perform(HapticPattern.Error)
-                    toaster.show(
-                        message = result.message,
-                    )
-                }
-            }
-        }
-    }
-
-    Scaffold(
-        topBar = {
-            OneUITopAppBar(
-                title = stringResource(R.string.prompt_injections_page_lorebooks),
-                scrollBehavior = scrollBehavior,
-                navigationIcon = {
-                    BackButton()
-                }
-            )
-        },
-        bottomBar = {
-            // Both FAB and tab bar at same height
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 16.dp)
-            ) {
-                // Centered floating tab bar
-                if (!useWideLayout) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .offset(y = -ScreenOffset),
-                        shape = RoundedCornerShape(28.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        tonalElevation = 6.dp,
-                        shadowElevation = 8.dp
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            // Skills tab
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        haptics.perform(HapticPattern.Tick)
-                                        navController.navigate(Screen.SettingSkills()) {
-                                            popUpTo(Screen.SettingLorebooks) { inclusive = true }
-                                            launchSingleTop = true
-                                        }
-                                    }
-                                    .padding(12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Category,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-
-                            // Lorebooks tab (selected)
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .padding(12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Book,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .then(if (useWideLayout) Modifier else Modifier.offset(y = -ScreenOffset)),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    FloatingActionButton(
-                        onClick = {
-                            haptics.perform(HapticPattern.Tick)
-                            importLauncher.launch(arrayOf("application/json", "*/*"))
-                        },
-                        shape = AppShapes.CardLarge,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Input,
-                            contentDescription = stringResource(R.string.import_label)
-                        )
-                    }
-
-                    FloatingActionButton(
-                        onClick = {
-                            showAddDialog = true
-                            haptics.perform(HapticPattern.Pop)
-                        },
-                        shape = AppShapes.CardLarge
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.add))
-                    }
-                }
-            }
-        },
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
-    ) { contentPadding ->
-        LorebooksPageContent(
-            settings = settings,
-            vm = vm,
-            haptics = haptics,
-            listState = lazyListState,
-            contentPadding = contentPadding
-        )
-    }
-
-    // Add Lorebook Dialog
-    if (showAddDialog) {
-        LorebookCreatorSheet(
-            onDismiss = { showAddDialog = false },
-            onSave = { lorebook ->
-                vm.updateSettings(settings.copy(lorebooks = settings.lorebooks + lorebook))
-                showAddDialog = false
-                // Navigate to detail page to add entries
-                navController.navigate(Screen.SettingLorebookDetail(lorebook.id.toString()))
-            }
-        )
-    }
+    SettingPromptInjectionsPage(initialPage = 2, vm = vm)
 }
 
 @Composable
@@ -285,41 +117,19 @@ fun LorebooksPageContent(
     val navController = LocalNavController.current
     val context = LocalContext.current
     val toaster = LocalToaster.current
-    val density = LocalDensity.current
 
-    var draggingIndex by remember { mutableStateOf(-1) }
-    var dragOffset by remember { mutableFloatStateOf(0f) }
-    var isUnlocked by remember { mutableStateOf(false) }
-    var neighborsUnlocked by remember { mutableStateOf(false) }
-    var orderedLorebooks by remember { mutableStateOf(settings.lorebooks) }
-    var isReordering by remember { mutableStateOf(false) }
-    var awaitingPersistedOrder by remember { mutableStateOf(false) }
+    val swipeNeighbors = rememberSwipeNeighborState()
+    val itemOrder = rememberReorderableItems(settings.lorebooks, key = { it.id }) { order ->
+        vm.updateSettings { latest -> latest.copy(lorebooks = latest.lorebooks.reorderedByKeys(order) { it.id }) }
+    }
+    val orderedLorebooks = itemOrder.items
     val canDelete = true
 
-    LaunchedEffect(settings.lorebooks, isReordering) {
-        if (!isReordering) {
-            if (awaitingPersistedOrder && settings.lorebooks.map { it.id } != orderedLorebooks.map { it.id }) {
-                return@LaunchedEffect
-            }
-            awaitingPersistedOrder = false
-            orderedLorebooks = settings.lorebooks
-        }
-    }
 
-    if (dragOffset == 0f && neighborsUnlocked) {
-        neighborsUnlocked = false
-    }
-
-    val reorderableState = rememberReorderableLazyListState(listState) { from, to ->
-        val fromIndex = from.index
-        val toIndex = to.index
-        if (fromIndex !in orderedLorebooks.indices || toIndex !in 0..orderedLorebooks.size) {
-            return@rememberReorderableLazyListState
-        }
-        orderedLorebooks = orderedLorebooks.toMutableList().apply {
-            add(toIndex, removeAt(fromIndex))
-        }
-    }
+    val reorderableState = rememberAppReorderableLazyListState(
+        listState, itemOrder,
+        scrollThresholdPadding = contentPadding + PaddingValues(bottom = 40.dp),
+    )
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -379,113 +189,77 @@ fun LorebooksPageContent(
                         else -> ItemPosition.MIDDLE
                     }
 
-                    val thresholdPx = with(density) { 35.dp.toPx() }
-                    if (draggingIndex >= 0 && !neighborsUnlocked && kotlin.math.abs(dragOffset) >= thresholdPx) {
-                        neighborsUnlocked = true
-                    }
+                    val neighborOffset = swipeNeighbors.offsetFor(index, orderedLorebooks) { it.id }
 
-                    val shouldNeighborFollow = draggingIndex >= 0 &&
-                        draggingIndex != index &&
-                        !isUnlocked &&
-                        !neighborsUnlocked
-
-                    val neighborOffset = if (shouldNeighborFollow) {
-                        when (kotlin.math.abs(index - draggingIndex)) {
-                            1 -> dragOffset * 0.35f
-                            2 -> dragOffset * 0.12f
-                            else -> 0f
-                        }
-                    } else {
-                        0f
-                    }
-
-                    ReorderableItem(
+                    AppReorderableItem(
                         state = reorderableState,
                         key = lorebook.id
                     ) { isDragging ->
-                        androidx.compose.runtime.key(canDelete) {
-                            PhysicsSwipeToDelete(
-                                position = position,
-                                deleteEnabled = canDelete,
-                                neighborOffset = neighborOffset,
-                                onDragProgress = { offset, unlocked ->
-                                    draggingIndex = index
-                                    dragOffset = offset
-                                    isUnlocked = unlocked
-                                },
-                                onDragEnd = {
-                                    if (draggingIndex == index) {
-                                        draggingIndex = -1
-                                        dragOffset = 0f
-                                    }
-                                },
-                                onDelete = {
-                                    val deletedLorebook = lorebook
-                                    val cleanupKey = "lorebook:${deletedLorebook.id}"
-                                    vm.updateSettings(
-                                        settings.copy(lorebooks = settings.lorebooks.filter { it.id != lorebook.id })
-                                    )
-                                    vm.cleanupFilesIfUnreferenced(
-                                        fileRefs = deletedLorebook.collectMediaFileRefs(),
-                                        delayMs = me.rerere.rikkahub.data.deletion.DESTRUCTIVE_UNDO_WINDOW_MS,
-                                        cleanupKey = cleanupKey,
-                                    )
-                                    toaster.show(
-                                        message = context.getString(
-                                            R.string.lorebooks_page_deleted,
-                                            lorebook.name.ifEmpty { context.getString(R.string.lorebooks_page_unnamed) }
-                                        ),
-                                        duration = me.rerere.rikkahub.data.deletion.DESTRUCTIVE_UNDO_WINDOW_MS,
-                                        action = ToastAction(
-                                            label = context.getString(R.string.undo),
-                                            onClick = {
-                                                vm.cancelUnreferencedFileCleanup(cleanupKey)
-                                                vm.updateSettings(
-                                                    settings.copy(lorebooks = settings.lorebooks.toMutableList().apply {
-                                                        add(index.coerceAtMost(size), deletedLorebook)
-                                                    })
+                        PhysicsSwipeToDelete(
+                            position = position,
+                            deleteEnabled = canDelete,
+                            neighborOffset = neighborOffset,
+                            onDragProgress = { offset, unlocked -> swipeNeighbors.update(lorebook.id, offset, unlocked) },
+                            onDragEnd = { swipeNeighbors.end(lorebook.id) },
+                            onDelete = {
+                                val deletedLorebook = lorebook
+                                val cleanupKey = "lorebook:${deletedLorebook.id}"
+                                vm.updateSettings { settings -> settings.copy(lorebooks = settings.lorebooks.filter { it.id != lorebook.id }) }
+                                vm.cleanupFilesIfUnreferenced(
+                                    fileRefs = deletedLorebook.collectMediaFileRefs(),
+                                    delayMs = me.rerere.rikkahub.data.deletion.DESTRUCTIVE_UNDO_WINDOW_MS,
+                                    cleanupKey = cleanupKey,
+                                )
+                                toaster.show(
+                                    message = context.getString(
+                                        R.string.lorebooks_page_deleted,
+                                        lorebook.name.ifEmpty { context.getString(R.string.lorebooks_page_unnamed) }
+                                    ),
+                                    duration = me.rerere.rikkahub.data.deletion.DESTRUCTIVE_UNDO_WINDOW_MS,
+                                    action = ToastAction(
+                                        label = context.getString(R.string.undo),
+                                        onClick = {
+                                            vm.cancelUnreferencedFileCleanup(cleanupKey)
+                                            vm.updateSettings { latest ->
+                                                if (latest.lorebooks.any { it.id == deletedLorebook.id }) latest else latest.copy(
+                                                    lorebooks = latest.lorebooks.toMutableList().apply {
+                                                        add(index.coerceIn(0, size), deletedLorebook)
+                                                    }
                                                 )
                                             }
-                                        )
-                                    )
-                                },
-                                modifier = Modifier
-                                    .scale(if (isDragging) 0.95f else 1f)
-                                    .fillMaxWidth()
-                            ) { _ ->
-                                LorebookCard(
-                                    lorebook = lorebook,
-                                    position = position,
-                                    onClick = {
-                                        haptics.perform(HapticPattern.Tick)
-                                        navController.navigate(Screen.SettingLorebookDetail(lorebook.id.toString()))
-                                    },
-                                    dragHandle = {
-                                        IconButton(
-                                            onClick = {},
-                                            modifier = Modifier.longPressDraggableHandle(
-                                                onDragStarted = {
-                                                    isReordering = true
-                                                    haptics.perform(HapticPattern.Pop)
-                                                },
-                                                onDragStopped = {
-                                                    isReordering = false
-                                                    if (orderedLorebooks.map { it.id } != settings.lorebooks.map { it.id }) {
-                                                        awaitingPersistedOrder = true
-                                                        vm.updateSettings(settings.copy(lorebooks = orderedLorebooks))
-                                                    }
-                                                    haptics.perform(HapticPattern.Thud)
-                                                }
-                                            )
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DragIndicator,
-                                                contentDescription = stringResource(R.string.drag_to_reorder)
-                                            )
                                         }
-                                    }
+                                    )
                                 )
-                            }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                        ) { _ ->
+                            LorebookCard(
+                                lorebook = lorebook,
+                                position = position,
+                                onClick = {
+                                    haptics.perform(HapticPattern.Tick)
+                                    navController.navigate(Screen.SettingLorebookDetail(lorebook.id.toString()))
+                                },
+                                dragHandle = {
+                                    IconButton(
+                                        onClick = {},
+                                        modifier = Modifier.longPressDraggableHandle(
+                                            onDragStarted = {
+                                                haptics.perform(HapticPattern.Pop)
+                                            },
+                                            onDragStopped = {
+                                                haptics.perform(HapticPattern.Thud)
+                                            }
+                                        )
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DragIndicator,
+                                            contentDescription = stringResource(R.string.drag_to_reorder)
+                                        )
+                                    }
+                                }
+                            )
                         }
                     }
                 }
@@ -519,7 +293,7 @@ private fun LorebookCard(
     Card(
         onClick = onClick,
         colors = CardDefaults.cardColors(
-            containerColor = if (LocalDarkMode.current) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
         shape = AppShapes.CardLarge
     ) {
@@ -592,8 +366,8 @@ private fun LorebookCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = lorebook.description.ifEmpty { 
-                        stringResource(R.string.lorebooks_page_no_description) 
+                    text = lorebook.description.ifEmpty {
+                        stringResource(R.string.lorebooks_page_no_description)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -615,35 +389,58 @@ private fun LorebookCard(
 @Composable
 internal fun LorebookCreatorSheet(
     onDismiss: () -> Unit,
-    onSave: (Lorebook) -> Unit
+    onSave: (Lorebook) -> Unit,
+    saving: Boolean = false,
+    onDiscardFiles: (List<String>) -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    
+
+    val initialLorebook = remember { Lorebook() }
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var cover by remember { mutableStateOf<Avatar?>(null) }
     var showCoverPicker by remember { mutableStateOf(false) }
-    
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val toaster = LocalToaster.current
+    var activeEditor by remember { mutableStateOf(true) }
+    var importingCover by remember { mutableStateOf(false) }
+    val importedCoverUrls = remember { mutableSetOf<String>() }
+    DisposableEffect(Unit) {
+        onDispose {
+            activeEditor = false
+            onDiscardFiles(importedCoverUrls.toList())
+        }
+    }
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: android.net.Uri? ->
-        uri?.let {
+        if (uri != null && !saving && !importingCover) {
+            importingCover = true
             scope.launch {
-                context.importOwnedFile(
-                    sourceUri = it,
-                    directory = OwnedFileDirectory.LOREBOOK_COVER,
-                )?.let { localUri ->
-                    cover = Avatar.Image(localUri.toString())
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    try {
+                        context.importOwnedFile(uri, OwnedFileDirectory.LOREBOOK_COVER)?.let { localUri ->
+                            if (!activeEditor) onDiscardFiles(listOf(localUri.toString())) else {
+                                importedCoverUrls += localUri.toString()
+                                cover = Avatar.Image(localUri.toString())
+                            }
+                        }
+                    } catch (error: Exception) {
+                        if (activeEditor) toaster.show(error.message ?: "Could not import cover",
+                            me.rerere.rikkahub.ui.components.ui.ToastType.Error)
+                    } finally {
+                        if (activeEditor) importingCover = false
+                    }
                 }
             }
         }
     }
-    
+
     ModalBottomSheet(
 containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerLow,
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState
     ) {
         Column(
@@ -669,7 +466,7 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.size(width = 56.dp, height = 78.dp),
-                    onClick = { imagePickerLauncher.launch("image/*") }
+                    onClick = { if (!saving && !importingCover) imagePickerLauncher.launch("image/*") }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         when (val c = cover) {
@@ -695,7 +492,7 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                         }
                     }
                 }
-                
+
                 // Name input
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -705,8 +502,11 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                     )
                     OutlinedTextField(
                         value = name,
+                        enabled = !saving,
                         onValueChange = { name = it },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = context.getString(R.string.lorebooks_page_name)
+                        },
                         singleLine = true,
                         placeholder = { Text(stringResource(R.string.lorebooks_page_name_placeholder)) },
                         shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
@@ -715,14 +515,17 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
             }
 
             FormItem(
-                label = { Text(stringResource(R.string.lorebooks_page_description)) }
+                label = { Text(stringResource(R.string.lorebooks_page_description), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             ) {
                 OutlinedTextField(
                     value = description,
+                    enabled = !saving,
                     onValueChange = { description = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(100.dp),
+                        .height(100.dp).semantics {
+                            contentDescription = context.getString(R.string.lorebooks_page_description)
+                        },
                     placeholder = { Text(stringResource(R.string.lorebooks_page_description_placeholder)) },
                     shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
                 )
@@ -733,20 +536,20 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onDismiss) {
+                TextButton(enabled = !saving, onClick = onDismiss) {
                     Text(stringResource(R.string.cancel))
                 }
                 Spacer(Modifier.width(8.dp))
                 TextButton(
                     onClick = {
-                        val lorebook = Lorebook(
+                        val lorebook = initialLorebook.copy(
                             name = name,
                             description = description,
                             cover = cover
                         )
                         onSave(lorebook)
                     },
-                    enabled = name.isNotBlank()
+                    enabled = name.isNotBlank() && !saving && !importingCover
                 ) {
                     Text(stringResource(R.string.create))
                 }

@@ -72,7 +72,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalScrollCaptureInProgress
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -92,9 +92,15 @@ import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowUp
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import kotlin.math.exp
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.R
@@ -159,14 +165,18 @@ private fun List<MessageNode>.messageNodesSignature(): Long {
             for (part in msg.parts) {
                 hash = when (part) {
                     is me.rerere.ai.ui.UIMessagePart.Text ->
-                        (hash xor 1L xor part.text.length.toLong()) * 1099511628211L
+                        // Content hash, not just length: an edit that keeps the length
+                        // (a typo fix) must still refresh the turn. String caches its hash.
+                        (hash xor 1L xor part.text.length.toLong() xor (part.text.hashCode().toLong() shl 20)) * 1099511628211L
                     is me.rerere.ai.ui.UIMessagePart.ToolCall ->
                         (hash xor 2L xor part.toolCallId.hashCode().toLong()
                             xor part.arguments.length.toLong()) * 1099511628211L
-                    is me.rerere.ai.ui.UIMessagePart.ToolResult ->
-                        // Use toolCallId + toolName only; never compare content/arguments JsonElement.
+                    is me.rerere.ai.ui.UIMessagePart.ToolResult -> {
+                        // Use toolCallId + toolName + O(1) A2UI metadata presence flag; never deep-compare JsonElement.
+                        val hasA2ui = if (part.metadata?.containsKey(me.rerere.rikkahub.data.ai.a2ui.A2UI_SURFACE_METADATA_KEY) == true) 1L else 0L
                         (hash xor 3L xor part.toolCallId.hashCode().toLong()
-                            xor part.toolName.hashCode().toLong()) * 1099511628211L
+                            xor part.toolName.hashCode().toLong() xor (hasA2ui shl 31)) * 1099511628211L
+                    }
                     is me.rerere.ai.ui.UIMessagePart.Reasoning ->
                         (hash xor 4L xor part.reasoning.length.toLong()) * 1099511628211L
                     else ->
@@ -202,34 +212,75 @@ internal fun chatListTurnKey(
     }
 }
 
-private fun buildChatStreamingFollowSignature(
-    conversation: Conversation,
-    loading: Boolean
-): String {
-    if (!loading) return "idle:${conversation.messageNodes.size}"
-    val latestAssistant = conversation.messageNodes
-        .asReversed()
-        .asSequence()
-        .map { it.currentMessage }
-        .firstOrNull { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }
-    val textLength = latestAssistant
-        ?.parts
-        ?.filterIsInstance<UIMessagePart.Text>()
-        ?.sumOf { it.text.length }
-        ?: 0
-    val activityLength = latestAssistant
-        ?.parts
-        ?.sumOf { part ->
-            when (part) {
-                is UIMessagePart.Text -> part.text.length
-                is UIMessagePart.Reasoning -> part.reasoning.length
-                is UIMessagePart.ToolCall -> part.arguments.length
-                else -> 0
-            }
+/**
+ * How far the list still is from its real resting bottom, the spot where
+ * [LazyListState.canScrollForward] turns false. [itemEnd] is the end of the
+ * last list item. The bottom content padding counts: measuring against the
+ * raw viewport edge left the newest lines under the input bar.
+ */
+internal fun streamingBottomDistance(
+    itemEnd: Int,
+    viewportEnd: Int,
+    afterContentPadding: Int,
+): Int = (itemEnd + afterContentPadding - viewportEnd).coerceAtLeast(0)
+
+/**
+ * The one motion that keeps a pinned chat on the growing reply.
+ *
+ * A critically damped follow that keeps its velocity from frame to frame. A
+ * new line only moves the target, so the list eases into it and a run of
+ * lines blends into one glide. It never snaps, never restarts per token, and
+ * never moves up.
+ */
+internal class StreamingFollowMotion {
+    var velocity: Float = 0f
+        private set
+
+    fun reset() {
+        velocity = 0f
+    }
+
+    /** Returns how far to scroll down this frame. */
+    fun step(distance: Float, frameSeconds: Float, omega: Float): Float {
+        if (distance <= 0f || frameSeconds <= 0f) {
+            velocity = 0f
+            return 0f
         }
-        ?: 0
-    return "${conversation.messageNodes.size}:$textLength:$activityLength"
+        // Exact solution of x'' = -omega^2 x - 2 omega x' over this frame,
+        // where x is the signed gap to the bottom. Frame rate independent.
+        val error = -distance
+        val k = velocity + omega * error
+        val decay = exp(-omega * frameSeconds)
+        val nextError = (error + k * frameSeconds) * decay
+        var nextVelocity = (velocity - omega * k * frameSeconds) * decay
+        var delta = nextError - error
+        if (delta <= 0f) {
+            delta = 0f
+            nextVelocity = nextVelocity.coerceAtLeast(0f)
+        } else if (delta >= distance) {
+            delta = distance
+            nextVelocity = 0f
+        }
+        velocity = nextVelocity.coerceAtLeast(0f)
+        return delta
+    }
 }
+
+/**
+ * Line-sized gaps glide gently. A tall block that lands at once (a code
+ * block, an image) is caught up faster, still without a jump.
+ */
+internal fun streamingFollowOmega(distancePx: Float, linePx: Float): Float {
+    val lines = if (linePx > 0f) distancePx / linePx else 0f
+    val boost = ((lines - 3f) / 6f).coerceIn(0f, 1f)
+    return STREAMING_FOLLOW_OMEGA * (1f + boost)
+}
+
+private const val STREAMING_FOLLOW_OMEGA = 10f
+private const val STREAMING_FOLLOW_SETTLE_NANOS = 700_000_000L
+private const val STREAMING_FOLLOW_GROWTH_HOLD_NANOS = 250_000_000L
+private const val STREAMING_FOLLOW_MAX_TAIL_NANOS = 3_500_000_000L
+private val ScrollBottomSpacerHeight = 5.dp
 
 internal fun isChatListAtStreamingBottom(
     visibleItems: List<LazyListItemInfo>,
@@ -272,6 +323,8 @@ fun ChatList(
     onDelete: (UIMessage) -> Unit = {},
     onUpdateMessage: (MessageNode) -> Unit = {},
     onJumpToMessage: (Int) -> Unit = {},
+    onGenerativeUiAction: (String) -> Unit = {},
+    onRequestGenerativeUiTurn: (suspend (surfaceId: String, prompt: String, stateJson: kotlinx.serialization.json.JsonElement?) -> Result<kotlinx.serialization.json.JsonElement>)? = null,
 ) {
     SharedTransitionLayout {
         AnimatedContent(
@@ -309,6 +362,8 @@ fun ChatList(
                     onForkMessage = onForkMessage,
                     onDelete = onDelete,
                     onUpdateMessage = onUpdateMessage,
+                    onGenerativeUiAction = onGenerativeUiAction,
+                    onRequestGenerativeUiTurn = onRequestGenerativeUiTurn,
                     animatedVisibilityScope = this@AnimatedContent,
                 )
             }
@@ -333,6 +388,8 @@ private fun SharedTransitionScope.ChatListNormal(
     onForkMessage: (UIMessage) -> Unit,
     onDelete: (UIMessage) -> Unit,
     onUpdateMessage: (MessageNode) -> Unit,
+    onGenerativeUiAction: (String) -> Unit,
+    onRequestGenerativeUiTurn: (suspend (surfaceId: String, prompt: String, stateJson: kotlinx.serialization.json.JsonElement?) -> Result<kotlinx.serialization.json.JsonElement>)?,
     animatedVisibilityScope: AnimatedVisibilityScope,
 ) {
     val scope = rememberCoroutineScope()
@@ -344,31 +401,32 @@ private fun SharedTransitionScope.ChatListNormal(
     val context = LocalContext.current
     val navController = LocalNavController.current
 
-    var scrollJob: Job? by remember { mutableStateOf(null) }
-    var hasPendingStreamingSnap by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
 
     suspend fun snapToStreamingBottom() {
+        if (!loadingState) return
         val totalCount = state.layoutInfo.totalItemsCount
         if (totalCount <= 0) return
         val targetIndex = totalCount - 1
         try {
-            state.scrollToItem(targetIndex)
+            if (state.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
+                // The last item is the short bottom spacer, so this clamps to the
+                // real end. It never pins the top of a tall turn.
+                state.scrollToItem(targetIndex)
+                if (!loadingState) return
+            }
+            val info = state.layoutInfo
+            val tail = info.visibleItemsInfo.lastOrNull { it.index == targetIndex } ?: return
+            val distance = streamingBottomDistance(
+                itemEnd = tail.offset + tail.size,
+                viewportEnd = info.viewportEndOffset,
+                afterContentPadding = info.afterContentPadding,
+            )
+            if (distance > 0) state.scroll { scrollBy(distance.toFloat()) }
+        } catch (e: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw e
         } catch (_: Exception) {
             // The lazy list can be between measure passes while a streaming turn morphs.
-        }
-    }
-
-    fun requestSnapToStreamingBottom() {
-        if (scrollJob?.isActive == true) {
-            hasPendingStreamingSnap = true
-            return
-        }
-        scrollJob = scope.launch {
-            do {
-                hasPendingStreamingSnap = false
-                snapToStreamingBottom()
-                delay(64)
-            } while (hasPendingStreamingSnap)
         }
     }
 
@@ -445,6 +503,9 @@ private fun SharedTransitionScope.ChatListNormal(
             snapshotFlow {
                 Triple(state.isScrollInProgress, state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
             }.collect { (isScrolling, firstIndex, firstOffset) ->
+                // The follow below scrolls with dispatchRawDelta, which never sets
+                // isScrollInProgress, so only the user's own drag or fling (or an
+                // explicit jump) reaches this.
                 if (isScrolling && loadingState) {
                     val scrolledUp = firstIndex < previousFirstIndex ||
                         (firstIndex == previousFirstIndex && firstOffset < previousFirstOffset)
@@ -471,6 +532,7 @@ private fun SharedTransitionScope.ChatListNormal(
                 followStreamingBottom = true
                 forceBottomAttachPending = true
             } else {
+                // The follow loop settles the tail on its own. No snap here.
                 forceBottomAttachPending = false
             }
         }
@@ -488,15 +550,96 @@ private fun SharedTransitionScope.ChatListNormal(
             }
         }
 
-        LaunchedEffect(state) {
-            snapshotFlow {
-                buildChatStreamingFollowSignature(
-                    conversation = conversationUpdated,
-                    loading = loadingState
-                )
-            }.collect {
-                if (loadingState && followStreamingBottom && !state.isScrollInProgress) {
-                    requestSnapToStreamingBottom()
+        // The only thing that scrolls while a reply streams. One frame loop,
+        // one motion. The turn still grows a whole line at a time when text
+        // wraps; a pinned list now eases into each new line with velocity
+        // carried over, so steady streaming reads as one continuous glide
+        // instead of a jump per line. Scrolling uses raw deltas so it never
+        // looks like a user scroll, and it pauses the moment the user touches
+        // the list. After generation ends it keeps going until the tail has
+        // settled, then stops without a final snap.
+        LaunchedEffect(state, density) {
+            val linePx = with(density) { 24.dp.toPx() }
+            val spacerPx = with(density) { ScrollBottomSpacerHeight.toPx() }
+            val motion = StreamingFollowMotion()
+            while (isActive) {
+                // Re-read every time, so a quick unpin and re-pin cannot be missed.
+                snapshotFlow {
+                    followStreamingBottom && !forceBottomAttachPending && loadingState
+                }.first { it }
+                motion.reset()
+                var lastNanos = withFrameNanos { it }
+                var endedAtNanos = 0L
+                var settleUntilNanos = 0L
+                while (isActive && followStreamingBottom && !forceBottomAttachPending) {
+                    val now = withFrameNanos { it }
+                    val frameSeconds = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.064f)
+                    lastNanos = now
+                    if (state.isScrollInProgress) {
+                        // The user (or a jump) owns the list right now.
+                        motion.reset()
+                        if (!loadingState) break
+                        continue
+                    }
+                    val info = state.layoutInfo
+                    val total = info.totalItemsCount
+                    if (total <= 0) {
+                        if (!loadingState) break
+                        continue
+                    }
+                    val tail = info.visibleItemsInfo.lastOrNull { it.index == total - 1 }
+                    val tailEnd = when {
+                        tail != null -> tail.offset + tail.size
+                        else -> info.visibleItemsInfo.lastOrNull { it.index == total - 2 }?.let {
+                            // The spacer is just past the screen edge after a tall jump.
+                            it.offset + it.size + info.mainAxisItemSpacing + spacerPx.roundToInt()
+                        }
+                    }
+                    if (tailEnd == null) {
+                        // Far from the bottom (a whole new turn landed). Rare. The
+                        // bottom spacer is short, so this lands on the real end.
+                        motion.reset()
+                        try {
+                            state.scrollToItem(total - 1)
+                        } catch (e: CancellationException) {
+                            if (!isActive) throw e
+                        } catch (_: Exception) {
+                        }
+                        if (!loadingState) break
+                        continue
+                    }
+                    val distance = streamingBottomDistance(
+                        itemEnd = tailEnd,
+                        viewportEnd = info.viewportEndOffset,
+                        afterContentPadding = info.afterContentPadding,
+                    ).toFloat()
+                    if (loadingState) {
+                        endedAtNanos = 0L
+                    } else {
+                        if (endedAtNanos == 0L) {
+                            endedAtNanos = now
+                            settleUntilNanos = now + STREAMING_FOLLOW_SETTLE_NANOS
+                        }
+                        // The reveal can still be draining the last run.
+                        if (distance > 0.5f) {
+                            settleUntilNanos = maxOf(settleUntilNanos, now + STREAMING_FOLLOW_GROWTH_HOLD_NANOS)
+                        }
+                        val settled = distance <= 0.5f && motion.velocity < 4f
+                        if ((settled && now >= settleUntilNanos) ||
+                            now - endedAtNanos > STREAMING_FOLLOW_MAX_TAIL_NANOS
+                        ) {
+                            break
+                        }
+                    }
+                    val delta = motion.step(
+                        distance = distance,
+                        frameSeconds = frameSeconds,
+                        omega = streamingFollowOmega(distance, linePx),
+                    )
+                    if (delta > 0f) {
+                        val consumed = state.dispatchRawDelta(delta)
+                        if (consumed + 0.5f < delta) motion.reset()
+                    }
                 }
             }
         }
@@ -551,14 +694,51 @@ private fun SharedTransitionScope.ChatListNormal(
 
         LaunchedEffect(loading, displayGroups.size, state) {
             if (!loading || !forceBottomAttachPending) return@LaunchedEffect
-
-            withFrameNanos { }
-            snapToStreamingBottom()
-            withFrameNanos { }
-            snapToStreamingBottom()
+            // A new reply joins the list with the same eased follow as the stream itself,
+            // so the start of a generation glides down instead of snapping.
+            val linePx = with(density) { 24.dp.toPx() }
+            val motion = StreamingFollowMotion()
+            var lastNanos = withFrameNanos { it }
+            var stillFrames = 0
+            while (isActive && forceBottomAttachPending && loadingState) {
+                val now = withFrameNanos { it }
+                val frameSeconds = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.064f)
+                lastNanos = now
+                if (state.isScrollInProgress) {
+                    // The user took the list: hand over to the normal follow / detach logic.
+                    forceBottomAttachPending = false
+                    return@LaunchedEffect
+                }
+                val info = state.layoutInfo
+                val total = info.totalItemsCount
+                val tail = info.visibleItemsInfo.lastOrNull { it.index == total - 1 }
+                if (total <= 0 || tail == null) {
+                    // The new turn is still off screen. One jump gets it in view;
+                    // the glide below finishes the rest.
+                    motion.reset()
+                    try { state.scrollToItem(total - 1) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                    continue
+                }
+                val distance = streamingBottomDistance(
+                    itemEnd = tail.offset + tail.size,
+                    viewportEnd = info.viewportEndOffset,
+                    afterContentPadding = info.afterContentPadding,
+                ).toFloat()
+                if (distance <= 0.5f) {
+                    if (++stillFrames >= 2) break
+                } else {
+                    stillFrames = 0
+                    val delta = motion.step(distance, frameSeconds, streamingFollowOmega(distance, linePx))
+                    if (delta > 0f) state.dispatchRawDelta(delta)
+                }
+            }
             followStreamingBottom = true
             forceBottomAttachPending = false
         }
+
+        // Only the newest message of each role keeps a moving avatar; older ones rest.
+        val newestAssistantGroup = displayGroups.indexOfLast { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }
+        val newestUserGroup = displayGroups.indexOfLast { it.role == me.rerere.ai.core.MessageRole.USER }
 
         val assistant = remember(settings.assistants, conversation.assistantId) {
             settings.getAssistantById(conversation.assistantId)
@@ -591,7 +771,7 @@ private fun SharedTransitionScope.ChatListNormal(
         }
         val onModeClick = remember(navController) {
             { mode: me.rerere.ai.ui.UsedMode ->
-                navController.navigate(Screen.SettingSkills(scrollToSkillId = mode.modeId))
+                navController.navigate(Screen.SettingSkillDetail(mode.modeId))
             }
         }
         val onMemoryClick = remember(navController, conversation.assistantId) {
@@ -606,14 +786,6 @@ private fun SharedTransitionScope.ChatListNormal(
                 )
             }
         }
-        val onStreamingCodeBlockExpanded = remember {
-            {
-                if (followStreamingBottom && !state.isScrollInProgress) {
-                    requestSnapToStreamingBottom()
-                }
-            }
-        }
-        
         val truncateTargetNodeId = remember(conversation.messageNodes, conversation.truncateIndex) {
             conversation.messageNodes.getOrNull(conversation.truncateIndex - 1)?.id
         }
@@ -623,7 +795,7 @@ private fun SharedTransitionScope.ChatListNormal(
                 state = state,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 16.dp) + PaddingValues(bottom = 32.dp) + innerPadding + androidx.compose.foundation.layout.WindowInsets.ime.asPaddingValues(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
                     modifier = Modifier
                     .lastChatBlurSource()
                     .sharedBounds(
@@ -652,15 +824,15 @@ private fun SharedTransitionScope.ChatListNormal(
                             isPendingAssistantTurn = needsPhantomLoadingTurn && index == displayGroups.lastIndex,
                         )
                     },
-                    contentType = { _, group ->
-                        // Distinguish tool-bearing assistant turns (heavy composition subtrees)
-                        // from text-only turns so Compose reuses the most appropriate slot.
-                        if (group.role == me.rerere.ai.core.MessageRole.USER) {
-                            "user"
-                        } else if (group.nodes.any { it.role == me.rerere.ai.core.MessageRole.TOOL }) {
-                            "assistant_tools"
-                        } else {
-                            "assistant_text"
+                    contentType = { index, group ->
+                        // Keep the latest assistant turn on a stable contentType so adding tool
+                        // nodes mid-turn (e.g. reasoning -> first tool call) never disposes and
+                        // remounts the active turn's pill/avatar/animations.
+                        when {
+                            group.role == me.rerere.ai.core.MessageRole.USER -> "user"
+                            index == displayGroups.lastIndex -> "assistant_last"
+                            group.nodes.any { it.role == me.rerere.ai.core.MessageRole.TOOL } -> "assistant_tools"
+                            else -> "assistant_text"
                         }
                     },
                 ) { index, group ->
@@ -693,11 +865,16 @@ private fun SharedTransitionScope.ChatListNormal(
                                     previousGroup = previousGroup,
                                 )
                             }
+                            CompositionLocalProvider(
+                                me.rerere.rikkahub.ui.components.avatar.animated.LocalAvatarAnimate provides
+                                    (index == newestAssistantGroup || index == newestUserGroup),
+                            ) {
                             ChatMessageTurn(
                                 group = group,
                                 isLastTurn = isLastTurn,
                                 onCitationClick = onCitationClick,
-                                model = group.lastNode.currentMessage.modelId?.let(modelById::get),
+                                model = (group.filteredNodes.lastOrNull { it.currentMessage.modelId != null }
+                                    ?: group.actionTargetNode).currentMessage.modelId?.let(modelById::get),
                                 assistant = assistant,
                                 loading = loading && isLastTurn,
                                 onRegenerate = onRegenerateNode,
@@ -709,17 +886,12 @@ private fun SharedTransitionScope.ChatListNormal(
                                 onModeClick = onModeClick,
                                 onMemoryClick = onMemoryClick,
                                 showRegenerate = showRegenerate,
-                                onExpandedStreamingCodeBlockChanged = if (loading && isLastTurn) onStreamingCodeBlockExpanded else null,
-                                modifier = if (loading && isLastTurn) {
-                                    Modifier.onSizeChanged {
-                                        if (followStreamingBottom && !state.isScrollInProgress) {
-                                            requestSnapToStreamingBottom()
-                                        }
-                                    }
-                                } else {
-                                    Modifier
-                                },
+                                onExpandedStreamingCodeBlockChanged = null,
+                                onGenerativeUiAction = onGenerativeUiAction,
+                                onRequestGenerativeUiTurn = onRequestGenerativeUiTurn,
+                                modifier = Modifier,
                             )
+                            }
                         }
                         // Show truncate indicator if any node in this group is at the truncate point
                         val hasTruncateNode = truncateTargetNodeId != null && group.nodes.any { it.id == truncateTargetNodeId }
@@ -749,7 +921,7 @@ private fun SharedTransitionScope.ChatListNormal(
                     Spacer(
                         Modifier
                             .fillMaxWidth()
-                            .height(5.dp)
+                            .height(ScrollBottomSpacerHeight)
                     )
                 }
             }
@@ -1122,76 +1294,25 @@ private fun PhantomLoadingTurn(
     val showAssistantBubbles = effectiveDisplay.showAssistantBubbles
     val avatarName = assistant?.name?.ifEmpty { null } ?: "Assistant"
     val avatarValue = assistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy
-    val elementSpacing = if (showAssistantBubbles) 4.dp else 3.dp
-    
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(elementSpacing)
-    ) {
-        if (showAssistantBubbles) {
-            // Name above pills (only if enabled)
-            if (showModelName) {
-                Text(
-                    text = avatarName,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.alpha(0f)
-                )
-            }
-
-            // Avatar + Waiting pill row
-            Row(
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(elementSpacing)
-            ) {
-                if (showIcon) {
-                    me.rerere.rikkahub.ui.components.ui.UIAvatar(
-                        name = avatarName,
-                        modifier = Modifier.size(36.dp),
-                        value = avatarValue,
-                        loading = true,
-                    )
-                }
-
+    // Same header as a real turn ([avatar] [name / pill]) in every layout mode,
+    // so the hand-over to the first tokens doesn't move anything.
+    Column(modifier = modifier.fillMaxWidth()) {
+        me.rerere.rikkahub.ui.components.chat.AssistantTurnHeader(
+            showIcon = showIcon,
+            avatarVisible = true,
+            avatarName = avatarName,
+            avatarValue = avatarValue,
+            loading = true,
+            showModelName = showModelName,
+            nameAlpha = if (showAssistantBubbles) 0f else 1f,
+            pill = {
                 me.rerere.rikkahub.ui.components.chat.ActivityPillRow(
                     state = me.rerere.rikkahub.ui.components.chat.ActivityState.Waiting,
                     onClick = { _ -> },
                     connectsToBubbleBelow = false,
                     modifier = Modifier.height(36.dp)
                 )
-            }
-        } else {
-            // No assistant bubbles layout
-            if (showIcon || showModelName) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (showIcon) {
-                        me.rerere.rikkahub.ui.components.ui.UIAvatar(
-                            name = avatarName,
-                            modifier = Modifier.size(36.dp),
-                            value = avatarValue,
-                            loading = true,
-                        )
-                    }
-                    if (showModelName) {
-                        Text(
-                            text = avatarName,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.alpha(0f)
-                        )
-                    }
-                }
-            }
-
-            me.rerere.rikkahub.ui.components.chat.ActivityPillRow(
-                state = me.rerere.rikkahub.ui.components.chat.ActivityState.Waiting,
-                onClick = { _ -> },
-                connectsToBubbleBelow = false,
-                modifier = Modifier.height(36.dp)
-            )
-        }
+            },
+        )
     }
 }

@@ -1,11 +1,12 @@
 package me.rerere.ai.provider.providers.openai
 
+import me.rerere.ai.util.toProviderError
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import me.rerere.common.platform.PlatformLog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -42,6 +43,10 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessageChoice
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.KeyOutcome
+import me.rerere.ai.util.withProviderKeyFailover
+import me.rerere.ai.util.streamWithProviderKeyFailover
+import me.rerere.ai.util.reportHttpStatusFailure
+import me.rerere.ai.util.KeyRequestException
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.PooledKey
 import me.rerere.ai.util.json
@@ -95,81 +100,67 @@ class ChatCompletionsAPI(
 
         PlatformLog.i(TAG, "generateText: $encodedRequestBody")
 
-        val selectedKey = selectKey(providerSetting)
-        val response = httpClient.execute(
-            PlatformHttpRequest(
-                method = "POST",
-                url = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}",
-                headers = params.customHeaders.toHeaderMap()
-                    .withReferHeaders(providerSetting.baseUrl, params.sessionId)
-                    .withAuthAndJson(selectedKey.value),
-                body = encodedRequestBody.encodeToByteArray(),
-                mediaType = "application/json",
-                proxy = providerSetting.proxy.toPlatformProxy()
+        withProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
+            val response = httpClient.execute(
+                PlatformHttpRequest(
+                    method = "POST",
+                    url = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}",
+                    headers = params.customHeaders.toHeaderMap()
+                        .withReferHeaders(providerSetting.baseUrl, params.sessionId)
+                        .withAuthAndJson(selectedKey.value),
+                    body = encodedRequestBody.encodeToByteArray(),
+                    mediaType = "application/json",
+                    proxy = providerSetting.proxy.toPlatformProxy()
+                )
             )
-        )
-        if (response.statusCode !in 200..299) {
-            when (response.statusCode) {
-                401, 403 -> keyRoulette.reportOutcome(
-                    selectedKey.id,
-                    KeyOutcome.AuthFailure(
-                        statusCode = response.statusCode,
-                        keyName = selectedKey.name,
-                        providerId = providerSetting.id,
-                        providerName = providerSetting.name,
-                        errorMessage = response.body.decodeToString()
-                    )
+            if (response.statusCode !in 200..299) {
+                val errorBody = response.body.decodeToString()
+                keyRoulette.reportHttpStatusFailure(
+                    key = selectedKey,
+                    providerSetting = providerSetting,
+                    statusCode = response.statusCode,
+                    errorBody = errorBody,
                 )
-                402 -> keyRoulette.reportOutcome(
-                    selectedKey.id,
-                    KeyOutcome.QuotaExhausted(
-                        keyName = selectedKey.name,
-                        providerId = providerSetting.id,
-                        providerName = providerSetting.name,
-                        errorMessage = response.body.decodeToString()
-                    )
-                )
-                429 -> keyRoulette.reportOutcome(
-                    selectedKey.id,
-                    KeyOutcome.RateLimited()
-                )
-                in 500..599 -> keyRoulette.reportOutcome(
-                    selectedKey.id,
-                    KeyOutcome.Error(response.statusCode, temporary = true)
+                throw KeyRequestException(
+                    statusCode = response.statusCode,
+                    message = "Failed to get response: ${response.statusCode} $errorBody",
                 )
             }
-            throw Exception("Failed to get response: ${response.statusCode} ${response.body.decodeToString()}")
+            keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
+
+            val bodyStr = response.body.decodeToString()
+            val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+
+            // 从 JsonObject 中提取必要的信息
+            val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
+            val model = bodyJson["model"]?.jsonPrimitive?.contentOrNull ?: ""
+            val choice = bodyJson["choices"]?.jsonArray?.get(0)?.jsonObject ?: error("choices is null")
+
+            val message = choice["message"]?.jsonObject ?: throw Exception("message is null")
+            val finishReason = choice["finish_reason"]
+                ?.jsonPrimitive
+                ?.content
+                ?: "unknown"
+            val usage = parseTokenUsage(bodyJson["usage"] as? JsonObject)
+            val veniceCitations = parseVeniceCitations(bodyJson)
+            val parsedMessage = parseMessage(message).let { msg ->
+                if (veniceCitations.isEmpty()) msg else msg.copy(annotations = (msg.annotations + veniceCitations).distinct())
+            }
+
+            MessageChunk(
+                id = id,
+                model = model,
+                choices = listOf(
+                    UIMessageChoice(
+                        index = 0,
+                        delta = null,
+                        message = parsedMessage,
+                        finishReason = finishReason
+                    )
+                ),
+                usage = usage
+            )
         }
-        keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
-
-        val bodyStr = response.body.decodeToString()
-        val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-
-        // 从 JsonObject 中提取必要的信息
-        val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
-        val model = bodyJson["model"]?.jsonPrimitive?.contentOrNull ?: ""
-        val choice = bodyJson["choices"]?.jsonArray?.get(0)?.jsonObject ?: error("choices is null")
-
-        val message = choice["message"]?.jsonObject ?: throw Exception("message is null")
-        val finishReason = choice["finish_reason"]
-            ?.jsonPrimitive
-            ?.content
-            ?: "unknown"
-        val usage = parseTokenUsage(bodyJson["usage"] as? JsonObject)
-
-        MessageChunk(
-            id = id,
-            model = model,
-            choices = listOf(
-                UIMessageChoice(
-                    index = 0,
-                    delta = null,
-                    message = parseMessage(message),
-                    finishReason = finishReason
-                )
-            ),
-            usage = usage
-        )
     }
 
     override suspend fun streamText(
@@ -177,8 +168,9 @@ class ChatCompletionsAPI(
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): Flow<MessageChunk> {
-        val selectedKey = selectKey(providerSetting)
-        return streamTextWithKey(providerSetting, messages, params, selectedKey)
+        return streamWithProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
+            streamTextWithKey(providerSetting, messages, params, selectedKey)
+        }
     }
 
     private fun streamTextWithKey(
@@ -219,38 +211,31 @@ class ChatCompletionsAPI(
                         close()
                     }
                     is PlatformServerEvent.Failure -> {
-                        when (event.statusCode) {
-                            401, 403 -> keyRoulette.reportOutcome(
-                                selectedKey.id,
-                                KeyOutcome.AuthFailure(
-                                    statusCode = event.statusCode ?: 401,
-                                    keyName = selectedKey.name,
-                                    providerId = providerSetting.id,
-                                    providerName = providerSetting.name,
-                                    errorMessage = event.body ?: event.message
+                        val statusCode = event.statusCode ?: 0
+                        val cause = parseStreamFailure(event)
+                        if (statusCode != 0) {
+                            keyRoulette.reportHttpStatusFailure(
+                                key = selectedKey,
+                                providerSetting = providerSetting,
+                                statusCode = statusCode,
+                                errorBody = event.body ?: event.message,
+                            )
+                            close(
+                                KeyRequestException(
+                                    statusCode = statusCode,
+                                    message = cause.message ?: "Stream failed #$statusCode",
+                                    cause = cause,
                                 )
                             )
-                            402 -> keyRoulette.reportOutcome(
-                                selectedKey.id,
-                                KeyOutcome.QuotaExhausted(
-                                    keyName = selectedKey.name,
-                                    providerId = providerSetting.id,
-                                    providerName = providerSetting.name,
-                                    errorMessage = event.body ?: event.message
-                                )
-                            )
-                            429 -> keyRoulette.reportOutcome(
-                                selectedKey.id,
-                                KeyOutcome.RateLimited()
-                            )
-                            in 500..599 -> keyRoulette.reportOutcome(
-                                selectedKey.id,
-                                KeyOutcome.Error(event.statusCode ?: 500, temporary = true)
-                            )
+                        } else {
+                            close(cause)
                         }
-                        close(parseStreamFailure(event))
                     }
                     is PlatformServerEvent.Event -> {
+                        if (event.event == "error") {
+                            close(me.rerere.ai.util.providerHttpError(null, event.data))
+                            return@collect
+                        }
                         if (event.data == "[DONE]") {
                             keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
                             close()
@@ -260,7 +245,7 @@ class ChatCompletionsAPI(
                         try {
                             parseStreamData(event.data).forEach { chunk ->
                                 hasEmittedChunk = true
-                                trySend(chunk)
+                                send(chunk)
                             }
                         } catch (e: Throwable) {
                             close(e)
@@ -272,14 +257,6 @@ class ChatCompletionsAPI(
 
         awaitClose {
             job.cancel()
-        }
-    }.retryWhen { cause, attempt ->
-        if (attempt < 3 && cause.message?.contains("429") == true) {
-            PlatformLog.w(TAG, "streamText: Rate limit (429) hit. Retrying attempt ${attempt + 1}...")
-            kotlinx.coroutines.delay(1000L * (attempt + 1))
-            true
-        } else {
-            false
         }
     }
 
@@ -298,6 +275,7 @@ class ChatCompletionsAPI(
                 val model = jsonObject["model"]?.jsonPrimitive?.contentOrNull ?: ""
 
                 val choices = jsonObject["choices"]?.jsonArray ?: JsonArray(emptyList())
+                val veniceCitations = parseVeniceCitations(jsonObject)
                 val choiceList = buildList {
                     if (choices.isNotEmpty()) {
                         val choice = choices[0].jsonObject
@@ -305,12 +283,29 @@ class ChatCompletionsAPI(
                             ?: throw Exception("delta/message is null")
                         val finishReason = choice["finish_reason"]?.jsonPrimitive?.contentOrNull
                             ?: "unknown"
+                        val parsedDelta = parseMessage(message).let { msg ->
+                            if (veniceCitations.isEmpty()) msg
+                            else msg.copy(annotations = (msg.annotations + veniceCitations).distinct())
+                        }
                         add(
                             UIMessageChoice(
                                 index = 0,
-                                delta = parseMessage(message),
+                                delta = parsedDelta,
                                 message = null,
                                 finishReason = finishReason,
+                            )
+                        )
+                    } else if (veniceCitations.isNotEmpty()) {
+                        add(
+                            UIMessageChoice(
+                                index = 0,
+                                delta = UIMessage(
+                                    role = MessageRole.ASSISTANT,
+                                    parts = listOf(UIMessagePart.Text("")),
+                                    annotations = veniceCitations,
+                                ),
+                                message = null,
+                                finishReason = "unknown",
                             )
                         )
                     }
@@ -326,27 +321,16 @@ class ChatCompletionsAPI(
             }
     }
 
-    private fun parseStreamFailure(event: PlatformServerEvent.Failure): Throwable {
-        val bodySnippet = event.body?.takeIf { it.isNotBlank() }?.take(500)
-        val fallback = RuntimeException(
-            "Stream failed${event.statusCode?.let { " #$it" }.orEmpty()}: ${event.message.orEmpty()}" +
-                (bodySnippet?.let { " (body: $it)" } ?: "")
-        )
-        val bodyRaw = event.body
-        return try {
-            if (!bodyRaw.isNullOrBlank()) {
-                val bodyElement = Json.parseToJsonElement(bodyRaw)
-                bodyElement.parseErrorDetail()
-            } else {
-                fallback
-            }
-        } catch (e: Throwable) {
-            PlatformLog.w(TAG, "onFailure: failed to parse from $bodyRaw")
-            fallback
-        }
-    }
+    private fun parseStreamFailure(event: PlatformServerEvent.Failure): Throwable = event.toProviderError()
 
 
+
+    internal fun buildRequestPayload(
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        providerSetting: ProviderSetting.OpenAI,
+        stream: Boolean = false,
+    ): JsonObject = buildChatCompletionRequest(messages, params, providerSetting, stream)
 
     private fun buildChatCompletionRequest(
         messages: List<UIMessage>,
@@ -355,6 +339,7 @@ class ChatCompletionsAPI(
         stream: Boolean = false,
     ): JsonObject {
         val host = providerSetting.baseUrl.urlHostOrNull().orEmpty()
+        val isVenice = me.rerere.ai.provider.providers.venice.VeniceEndpoint.matches(providerSetting.baseUrl)
         return buildJsonObject {
             put("model", params.model.modelId)
             if (host == "openrouter.ai" && !params.sessionId.isNullOrBlank()) {
@@ -363,7 +348,8 @@ class ChatCompletionsAPI(
             if (providerSetting.shouldIncludePromptCacheKey(host) && !params.sessionId.isNullOrBlank()) {
                 put("prompt_cache_key", params.sessionId)
             }
-            val processedMessages = if (params.model.abilities.contains(ModelAbility.REASONING) && 
+            val processedMessages = if (!isVenice &&
+                params.model.abilities.contains(ModelAbility.REASONING) &&
                 ReasoningLevel.fromBudgetTokens(params.thinkingBudget) == ReasoningLevel.OFF) {
                 // If reasoning is OFF but it's a reasoning model, inject an empty think tag as an assistant prefill
                 // This tricks models like Qwen 3.5 into believing they have already completed their reasoning phase
@@ -500,6 +486,21 @@ class ChatCompletionsAPI(
                         })
                     }
 
+                    "api.venice.ai" -> {
+                        // https://docs.venice.ai/guides/features/reasoning-models
+                        if (level == ReasoningLevel.OFF) {
+                            put("reasoning", buildJsonObject {
+                                put("enabled", false)
+                            })
+                        } else if (level != ReasoningLevel.AUTO) {
+                            val effort = level.effort
+                            put("reasoning_effort", effort)
+                            put("reasoning", buildJsonObject {
+                                put("effort", effort)
+                            })
+                        }
+                    }
+
                     else -> {
                         // OpenAI 官方
                         // 支持 "none", "low", "medium", "high", "max"
@@ -542,7 +543,8 @@ class ChatCompletionsAPI(
     }
 
     private fun isModelAllowTemperature(model: Model): Boolean {
-        return !ModelRegistry.OPENAI_O_MODELS.match(model.modelId) && !ModelRegistry.GPT_5.match(model.modelId)
+        return !ModelRegistry.OPENAI_O_MODELS.match(model.modelId) && !ModelRegistry.GPT_5.match(model.modelId) &&
+        !ModelRegistry.GPT_6.match(model.modelId) && !ModelRegistry.GPT_5_6.match(model.modelId)
     }
 
     private fun buildMessages(
@@ -799,6 +801,7 @@ class ChatCompletionsAPI(
             normalizedHost == "api.mistral.ai" ||
             normalizedHost == "api.deepseek.com" ||
             normalizedHost == "open.bigmodel.cn" ||
+            normalizedHost == "api.venice.ai" ||
             normalizedHost == "opencode.ai" ||
             normalizedHost.endsWith(".opencode.ai")
     }
@@ -943,6 +946,18 @@ class ChatCompletionsAPI(
 
                 else -> error("unknown annotation type: $type")
             }
+        }
+    }
+
+    private fun parseVeniceCitations(root: JsonObject): List<UIMessageAnnotation> {
+        val veniceParams = root["venice_parameters"]?.jsonObjectOrNull ?: return emptyList()
+        val citations = veniceParams["web_search_citations"]?.jsonArrayOrNull ?: return emptyList()
+        return citations.mapNotNull { element ->
+            val obj = element.jsonObjectOrNull ?: return@mapNotNull null
+            val url = (obj["url"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            val title = (obj["title"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            UIMessageAnnotation.UrlCitation(title = title, url = url)
         }
     }
 

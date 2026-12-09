@@ -33,50 +33,64 @@ fun ZoomableAsyncImage(
     contentScale: ContentScale = ContentScale.Fit,
     alpha: Float = DefaultAlpha,
     onSizeResolved: ((Size) -> Unit)? = null,
+    onSuccess: (() -> Unit)? = null,
+    onError: (() -> Unit)? = null,
 ) {
     var showImageViewer by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val placeholder = if(LocalDarkMode.current) R.drawable.placeholder_dark else R.drawable.placeholder
+    val placeholder = if (LocalDarkMode.current) R.drawable.placeholder_dark else R.drawable.placeholder
     val export = LocalExportContext.current
-    val coilModel = ImageRequest.Builder(context)
-        .data(model)
-        .placeholder(placeholder)
-        .crossfade(false)
-        .allowHardware(!export)
-        .apply {
-            if (model != null && model.startsWith("data:")) {
-                // Avoid hashing massive base64 strings on the main thread
-                memoryCacheKey(model.take(200))
+    val coilModel = remember(context, model, placeholder, export) {
+        ImageRequest.Builder(context)
+            .data(model)
+            .placeholder(placeholder)
+            .crossfade(false)
+            .allowHardware(!export)
+            .apply {
+                if (model != null && model.startsWith("data:")) {
+                    // Avoid hashing massive base64 strings on the main thread
+                    memoryCacheKey(model.take(200))
+                }
             }
-        }
-        .build()
+            .build()
+    }
     var loading by remember(model) { mutableStateOf(!model.isNullOrBlank()) }
+    var failed by remember(model) { mutableStateOf(false) }
     AsyncImage(
         model = coilModel,
         contentDescription = contentDescription,
         modifier = modifier
             .shimmer(isLoading = loading)
-            .clickable {
-                showImageViewer = true
-            },
+            .then(
+                if (!failed && !model.isNullOrBlank()) {
+                    Modifier.clickable { showImageViewer = true }
+                } else {
+                    Modifier
+                }
+            ),
         contentScale = contentScale,
         alpha = alpha,
         alignment = alignment,
         onLoading = {
             loading = true
+            failed = false
         },
         onSuccess = { state ->
             loading = false
+            failed = false
             val size = state.painter.intrinsicSize
             if (onSizeResolved != null && size.isSpecified && size.height > 0f && size.width > 0f) {
                 onSizeResolved(size)
             }
+            onSuccess?.invoke()
         },
         onError = {
             loading = false
+            failed = true
+            onError?.invoke()
         },
     )
-    if (showImageViewer) {
+    if (showImageViewer && !failed) {
         ImagePreviewDialog(
             images = listOf(model ?: ""),
             onDismissRequest = { showImageViewer = false }

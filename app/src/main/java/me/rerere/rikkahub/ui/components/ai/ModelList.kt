@@ -1,6 +1,10 @@
 package me.rerere.rikkahub.ui.components.ai
 
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import me.rerere.rikkahub.ui.hooks.rememberReorderableItems
+import me.rerere.rikkahub.ui.hooks.reorderedByKeys
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.LocalIndication
@@ -9,7 +13,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +34,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -40,11 +42,8 @@ import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lightbulb
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
@@ -55,22 +54,18 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
 import androidx.compose.ui.res.stringResource
@@ -85,11 +80,14 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Title
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.ViewModule
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Mic
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -97,15 +95,15 @@ import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.ModelPrivacyTier
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.rikkahub.ui.activity.PrepareAssistantDialog
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
-import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
-import me.rerere.rikkahub.ui.components.ui.AutoAIIconWithUrl
 import me.rerere.rikkahub.ui.components.ui.EmptyStateCard
 import me.rerere.rikkahub.ui.components.ui.ProviderIcon
 import me.rerere.rikkahub.ui.components.ui.ModelIcon
@@ -113,21 +111,33 @@ import me.rerere.rikkahub.ui.components.ui.Tag
 import me.rerere.rikkahub.ui.components.ui.TagType
 import me.rerere.rikkahub.ui.components.ui.icons.HeartIcon
 import me.rerere.rikkahub.ui.context.LocalNavController
-import me.rerere.rikkahub.ui.theme.LocalDarkMode
-import me.rerere.rikkahub.ui.theme.extendColors
 import me.rerere.rikkahub.ui.components.settings.LastChatGroupedModelRow
 import me.rerere.rikkahub.ui.components.settings.LastChatModelGroupPosition
 import me.rerere.rikkahub.utils.toDp
 import org.koin.compose.koinInject
-import sh.calvin.reorderable.ReorderableItem
-import sh.calvin.reorderable.rememberReorderableLazyListState
-import kotlin.math.roundToInt
+import me.rerere.rikkahub.ui.hooks.AppReorderableItem
+import me.rerere.rikkahub.ui.hooks.rememberAppReorderableLazyListState
 import kotlin.uuid.Uuid
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.height
 
+
+/**
+ * Determines whether a model should be shown in a model selector/picker.
+ *
+ * Backend models (marked as [Model.backend]) are background/helper models and must be hidden
+ * from chat model pickers unless explicitly allowed via [allowBackendModels].
+ * Non-chat models (such as STT, image, embedding) are not subject to the backend filter because
+ * they are chosen from their respective dedicated feature settings.
+ */
+fun isModelSelectable(
+    model: Model,
+    targetType: ModelType,
+    allowBackendModels: Boolean = false,
+    modelFilter: (Model) -> Boolean = { true }
+): Boolean = (targetType != ModelType.CHAT || allowBackendModels || !model.backend) && modelFilter(model)
 
 @Composable
 fun ModelSelector(
@@ -148,7 +158,7 @@ fun ModelSelector(
     // Backend visibility only applies to chat models. Embedding, STT, and image models are chosen
     // from feature-specific settings rather than the chat picker.
     val effectiveModelFilter: (Model) -> Boolean = { m ->
-        (type != ModelType.CHAT || allowBackendModels || !m.backend) && modelFilter(m)
+        isModelSelectable(m, type, allowBackendModels, modelFilter)
     }
 
     if (!onlyIcon) {
@@ -238,6 +248,7 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                 }
             }
         ) {
+            PrepareAssistantDialog()
             Column(
                 modifier = Modifier
                     .fillMaxHeight(0.8f)
@@ -260,7 +271,8 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                     currentModel = modelId,
                     providers = filteredProviderSettings,
                     modelType = type,
-                    modelFilter = effectiveModelFilter,
+                    allowBackendModels = allowBackendModels,
+                    modelFilter = modelFilter,
                     onSelect = {
                         onSelect(it)
                         scope.launch {
@@ -286,6 +298,7 @@ internal fun ColumnScope.ModelList(
     currentModel: Uuid? = null,
     providers: List<ProviderSetting>,
     modelType: ModelType,
+    allowBackendModels: Boolean = false,
     modelFilter: (Model) -> Boolean = { true },
     onSelect: (Model) -> Unit,
     onDismiss: () -> Unit
@@ -300,18 +313,31 @@ internal fun ColumnScope.ModelList(
     
     // activeProviderId is null initially and is set upon explicit user click
 
-    val favoriteModels = settings.value.favoriteModels.mapNotNull { modelId ->
-        val model = providers.findModelById(modelId) ?: return@mapNotNull null
-        val provider = model.findProvider(providers = providers, checkOverwrite = false) ?: return@mapNotNull null
-        val isTypeMatch = if (modelType == ModelType.STT) {
-            val resolvedModel = modelMetadataResolver.applyToModel(model, provider)
-            resolvedModel.type == ModelType.STT
-        } else {
-            model.type == modelType
-        }
-        if (!isTypeMatch || !modelFilter(model)) return@mapNotNull null
-        model to provider
+    val effectiveModelFilter: (Model) -> Boolean = remember(modelType, allowBackendModels, modelFilter) {
+        { m -> isModelSelectable(m, modelType, allowBackendModels, modelFilter) }
     }
+
+    // Resolve/filter once, then reorder the visible rows. Hidden model types retain their
+    // positions in the stored favorites and catalog lookups stay out of the drag loop.
+    val availableFavorites = remember(settings.value.favoriteModels, providers, modelType, effectiveModelFilter) {
+        settings.value.favoriteModels.mapNotNull { modelId ->
+            val model = providers.findModelById(modelId) ?: return@mapNotNull null
+            val provider = model.findProvider(providers = providers, checkOverwrite = false) ?: return@mapNotNull null
+            val isTypeMatch = if (modelType == ModelType.STT) {
+                val resolvedModel = modelMetadataResolver.applyToModel(model, provider)
+                resolvedModel.type == ModelType.STT
+            } else {
+                model.type == modelType
+            }
+            if (!isTypeMatch || !effectiveModelFilter(model)) return@mapNotNull null
+            model to provider
+        }
+    }
+    val favoriteOrder = rememberReorderableItems(availableFavorites, key = { "favorite:${it.first.id}" }) { order ->
+        val ids = order.mapNotNull { runCatching { Uuid.parse(it.toString().removePrefix("favorite:")) }.getOrNull() }
+        settingsStore.enqueueUpdate { latest -> latest.copy(favoriteModels = latest.favoriteModels.reorderedByKeys(ids) { it }) }
+    }
+    val favoriteModels = favoriteOrder.items
     val favoriteListItems = remember(favoriteModels) {
         favoriteModels.mapIndexed { index, (model, provider) ->
             FavoriteListItem(
@@ -327,7 +353,7 @@ internal fun ColumnScope.ModelList(
     // Build a flat list of items for the LazyColumn - this enables precise scrolling to any model
     // Structure: [provider header, model, model, ...] for each provider
     
-    val providerListItems = remember(providers, modelType, searchKeywords, settings.value.favoriteModels, modelFilter) {
+    val providerListItems = remember(providers, modelType, searchKeywords, settings.value.favoriteModels, effectiveModelFilter) {
         buildList {
             providers.forEach { providerSetting ->
                 val filteredModels = providerSetting.models.fastFilter { model ->
@@ -338,21 +364,28 @@ internal fun ColumnScope.ModelList(
                         model.type == modelType
                     }
                     isTypeMatch &&
-                        modelFilter(model) &&
-                        model.displayName.contains(searchKeywords, true)
+                        effectiveModelFilter(model) &&
+                        (
+                            searchKeywords.isBlank() ||
+                                model.displayName.contains(searchKeywords, true) ||
+                                model.modelId.contains(searchKeywords, true) ||
+                                model.privacyTier?.name?.contains(searchKeywords, true) == true
+                        )
                 }
                 
-                // Add provider header
-                add(ProviderListItem.Header(providerSetting))
-                
-                // Add each model as individual item
-                filteredModels.forEachIndexed { index, model ->
-                    add(ProviderListItem.ModelEntry(
-                        model = model,
-                        provider = providerSetting,
-                        position = groupItemPosition(index = index, groupSize = filteredModels.size),
-                        isFavorite = settings.value.favoriteModels.contains(model.id)
-                    ))
+                // Add provider header and its model entries only if it contains visible models
+                if (filteredModels.isNotEmpty()) {
+                    add(ProviderListItem.Header(providerSetting))
+                    
+                    // Add each model as individual item
+                    filteredModels.forEachIndexed { index, model ->
+                        add(ProviderListItem.ModelEntry(
+                            model = model,
+                            provider = providerSetting,
+                            position = groupItemPosition(index = index, groupSize = filteredModels.size),
+                            isFavorite = settings.value.favoriteModels.contains(model.id)
+                        ))
+                    }
                 }
             }
         }
@@ -365,7 +398,7 @@ internal fun ColumnScope.ModelList(
         var position = 0
 
         // Skip no-providers placeholder
-        if (providers.isEmpty()) {
+        if (providers.isEmpty() || (favoriteModels.isEmpty() && providerListItems.isEmpty())) {
             position += 1
         }
 
@@ -414,39 +447,13 @@ internal fun ColumnScope.ModelList(
             lazyListState.animateScrollToItem(selectedModelPosition, centerOffset)
         }
     }
-    val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        // 计算favorite models在列表中的位置偏移
-        var favoriteStartIndex = 0
-        if (providers.isEmpty()) {
-            favoriteStartIndex = 1 // no providers item
-        }
-        if (favoriteModels.isNotEmpty()) {
-            favoriteStartIndex += 1 // favorite header
-        }
-
-        val fromIndex = from.index - favoriteStartIndex
-        val toIndex = to.index - favoriteStartIndex
-
-        // 只处理favorite models范围内的拖拽
-        if (fromIndex >= 0 && toIndex >= 0 &&
-            fromIndex < favoriteModels.size && toIndex < favoriteModels.size
-        ) {
-            val newFavoriteModels = settings.value.favoriteModels.toMutableList().apply {
-                add(toIndex, removeAt(fromIndex))
-            }
-            coroutineScope.launch {
-                settingsStore.update { oldSettings ->
-                    oldSettings.copy(favoriteModels = newFavoriteModels)
-                }
-            }
-        }
-    }
+    val reorderableState = rememberAppReorderableLazyListState(lazyListState, favoriteOrder)
     val haptics = rememberPremiumHaptics(enabled = settings.value.displaySetting.enableUIHaptics)
 
     // Calculate the LazyColumn item index for each provider header
     val providerPositions = remember(providers, favoriteModels, providerListItems) {
         var baseIndex = 0
-        if (providers.isEmpty()) {
+        if (providers.isEmpty() || (favoriteModels.isEmpty() && providerListItems.isEmpty())) {
             baseIndex = 1 // no providers item takes index 0
         }
         if (favoriteModels.isNotEmpty()) {
@@ -465,6 +472,10 @@ internal fun ColumnScope.ModelList(
         }.toMap()
     }
 
+    val visibleProviders = remember(providers, providerPositions) {
+        providers.fastFilter { it.id in providerPositions }
+    }
+
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     
     // 供应商Badge行
@@ -481,7 +492,7 @@ internal fun ColumnScope.ModelList(
                     }
                     val currentProviderId = currentProvider?.key
                     
-                    val badgeIndex = providers.indexOfFirst { it.id == currentProviderId }
+                    val badgeIndex = visibleProviders.indexOfFirst { it.id == currentProviderId }
                     if (badgeIndex >= 0) {
                         providerBadgeListState.animateScrollToItem(badgeIndex)
                     } else {
@@ -514,7 +525,7 @@ internal fun ColumnScope.ModelList(
                         viewportHeight = coordinates.size.height
                     },
             ) {
-                if (providers.isEmpty()) {
+                if (providers.isEmpty() || (favoriteModels.isEmpty() && providerListItems.isEmpty())) {
                     item {
                         EmptyStateCard(
                             icon = Icons.Rounded.Cloud,
@@ -535,21 +546,14 @@ internal fun ColumnScope.ModelList(
                         items = favoriteListItems,
                         key = { "favorite:" + it.model.id.toString() }
                     ) { favoriteItem ->
-                        ReorderableItem(
+                        AppReorderableItem(
                             state = reorderableState,
                             key = "favorite:" + favoriteItem.model.id.toString()
                         ) { isDragging ->
-                            val dragScale by animateFloatAsState(
-                                targetValue = if (isDragging) 0.95f else 1f,
-                                animationSpec = spring(dampingRatio = 0.6f, stiffness = 300f),
-                                label = "favorite_drag_scale"
-                            )
                             ModelItem(
                                 model = favoriteItem.model,
                                 onSelect = onSelect,
-                                modifier = Modifier
-                                    .scale(dragScale)
-                                    .animateItem(),
+                                modifier = Modifier,
                                 providerSetting = favoriteItem.provider,
                                 select = favoriteItem.model.id == currentModel,
                                 inGroup = true,
@@ -608,14 +612,24 @@ internal fun ColumnScope.ModelList(
                 ) { item ->
                     when (item) {
                         is ProviderListItem.Header -> {
-                            ModelSectionHeader(
-                                title = item.provider.name
-                            ) {
-                                ProviderBalanceText(
-                                    providerSetting = item.provider,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
+                            val accountProvider = item.provider as? ProviderSetting.OpenAI
+                            val showUsage = accountProvider != null && (accountProvider.subscriptionAccount != null ||
+                                me.rerere.ai.provider.providers.opencode.OpenCodeEndpoint.from(accountProvider.baseUrl)?.go == true)
+                            Column {
+                                ModelSectionHeader(title = item.provider.name) {
+                                    if (!showUsage) ProviderBalanceText(
+                                        providerSetting = item.provider,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                if (showUsage && accountProvider != null) {
+                                    val navController = LocalNavController.current
+                                    ProviderUsageSummary(accountProvider, onManage = {
+                                        onDismiss()
+                                        navController.navigate(Screen.SettingProviderDetail(accountProvider.id.toString()))
+                                    })
+                                }
                             }
                         }
                         is ProviderListItem.ModelEntry -> {
@@ -800,7 +814,7 @@ internal fun ColumnScope.ModelList(
             }
 
             // 4. Bottom floating provider options row
-            if (providers.isNotEmpty()) {
+            if (visibleProviders.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -813,7 +827,7 @@ internal fun ColumnScope.ModelList(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         state = providerBadgeListState
                     ) {
-                        items(providers) { provider ->
+                        items(visibleProviders) { provider ->
                             val interactionSource = remember { MutableInteractionSource() }
                             val isPressed by interactionSource.collectIsPressedAsState()
                             val scale by animateFloatAsState(
@@ -932,9 +946,9 @@ private fun ModelSectionHeader(
             text = title,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
-
-        Spacer(modifier = Modifier.weight(1f))
 
         trailingContent()
     }
@@ -988,6 +1002,7 @@ private fun ModelItem(
                 ) {
                     ModelModalityTag(model = model)
                     ModelAbilityTag(model = model)
+                    ModelPrivacyTag(model = model)
                 }
             },
             tail = tail,
@@ -1058,6 +1073,8 @@ private fun ModelItem(
                             ModelModalityTag(model = model)
 
                             ModelAbilityTag(model = model)
+
+                            ModelPrivacyTag(model = model)
                         }
                     }
                     tail()
@@ -1163,6 +1180,32 @@ fun ModelAbilityTag(model: Model) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun ModelPrivacyTag(model: Model) {
+    val tier = model.privacyTier ?: return
+    val (tagType, icon, labelRes) = when (tier) {
+        ModelPrivacyTier.E2EE -> Triple(TagType.SUCCESS, Icons.Rounded.EnhancedEncryption, R.string.model_privacy_e2ee)
+        ModelPrivacyTier.TEE -> Triple(TagType.INFO, Icons.Rounded.VerifiedUser, R.string.model_privacy_tee)
+        ModelPrivacyTier.PRIVATE -> Triple(TagType.DEFAULT, Icons.Rounded.Lock, R.string.model_privacy_private)
+        ModelPrivacyTier.ANONYMIZED -> Triple(TagType.WARNING, Icons.Rounded.VisibilityOff, R.string.model_privacy_anonymized)
+    }
+    Tag(type = tagType) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier
+                    .size(LocalTextStyle.current.lineHeight.toDp())
+                    .padding(1.dp),
+            )
+            Text(text = stringResource(labelRes))
         }
     }
 }

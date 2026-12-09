@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.ai.tools.LocalToolOptionListSerializer
 import kotlin.uuid.Uuid
@@ -22,6 +23,7 @@ data class AssistantUISettings(
     val showAssistantBubbles: Boolean? = null,
     val showTokenUsage: Boolean? = null,
     val autoCloseThinking: Boolean? = null,
+    val showSearchSiteIcons: Boolean? = null,
     val showMessageJumper: Boolean? = null,
     val messageJumperOnLeft: Boolean? = null,
     val fontSizeRatio: Float? = null,
@@ -88,6 +90,7 @@ data class Assistant(
     val mcpServers: Set<Uuid> = emptySet(),
     @Serializable(with = LocalToolOptionListSerializer::class)
     val localTools: List<LocalToolOption> = emptyList(),
+    val enableGenerativeUi: Boolean = false,
     val background: String? = null,
     val backgroundDim: Float = 0.6f,
     val useAssistantMaterialYouColors: Boolean = false,
@@ -95,11 +98,16 @@ data class Assistant(
     val customMaterialYouColor: String? = null, // Hex seed used when materialYouColorIndex == -1
     val learningMode: Boolean = false,
     val enabledLorebookIds: Set<Uuid> = emptySet(), // Lorebooks enabled for this assistant
-    val enabledSkillIds: Set<Uuid> = emptySet(), // Skills enabled for this assistant
-    val enableAutomaticSkillInvocation: Boolean = true, // Let the model discover and activate otherwise unselected skills
+    val enabledSkillIds: Set<Uuid> = emptySet(), // Legacy default selections; access is stored on each Skill
+    val enableAutomaticSkillInvocation: Boolean = true, // Let the model discover and invoke accessible skills
 
     // Context Management Settings
     val smartContextManagement: Boolean = true,
+    val contextManagementMode: ContextManagementMode? = null, // null migrates legacy switches on read
+    val contextCompressionStyle: me.rerere.ai.context.ContextCompressionStyle =
+        me.rerere.ai.context.ContextCompressionStyle.BALANCED,
+    val contextRecentTurns: Int? = null, // null = adapt to the model
+    val contextSummaryInstructions: String = "",
     val maxHistoryMessages: Int? = null, // null = unlimited (use token budgeting only)
     val enableHistorySummarization: Boolean = false, // Generate summaries of pruned messages
     val maxSearchResultsRetained: Int? = null, // null = keep all, e.g. 2 = keep last 2 search results
@@ -118,7 +126,17 @@ data class Assistant(
     val uiSettings: AssistantUISettings = AssistantUISettings(),
 )
 
-fun Assistant.getInitialMessageNodes(): List<me.rerere.ai.ui.MessageNode> {
+private val initialGreetingMetadata = kotlinx.serialization.json.buildJsonObject {
+    put("__lastchat_intro", kotlinx.serialization.json.JsonPrimitive(true))
+}
+
+internal fun me.rerere.ai.ui.UIMessage.isInitialGreeting(): Boolean =
+    role == me.rerere.ai.core.MessageRole.ASSISTANT && parts.any {
+        it is me.rerere.ai.ui.UIMessagePart.Text &&
+            it.metadata?.get("__lastchat_intro") == kotlinx.serialization.json.JsonPrimitive(true)
+    }
+
+fun Assistant.getInitialMessageNodes(resolveTemplate: (String) -> String = { it }): List<me.rerere.ai.ui.MessageNode> {
     val allIntros = mutableListOf<String>()
     
     // Port old preset messages (gather all ASSISTANT ones). Skip blank intros so a new chat
@@ -133,13 +151,15 @@ fun Assistant.getInitialMessageNodes(): List<me.rerere.ai.ui.MessageNode> {
     
     val originalMsg = me.rerere.ai.ui.UIMessage(
         role = me.rerere.ai.core.MessageRole.ASSISTANT,
-        parts = listOf(me.rerere.ai.ui.UIMessagePart.Text(text = allIntros.first())),
+        parts = listOf(UIMessagePart.Text(
+            text = resolveTemplate(allIntros.first()), metadata = initialGreetingMetadata,
+        )),
         versionTag = kotlin.uuid.Uuid.random().toString()
     )
     val alternates = allIntros.drop(1).map { text ->
         originalMsg.copy(
             id = kotlin.uuid.Uuid.random(),
-            parts = listOf(me.rerere.ai.ui.UIMessagePart.Text(text = text)),
+            parts = listOf(UIMessagePart.Text(text = resolveTemplate(text), metadata = initialGreetingMetadata)),
             versionTag = kotlin.uuid.Uuid.random().toString()
         )
     }
@@ -147,6 +167,27 @@ fun Assistant.getInitialMessageNodes(): List<me.rerere.ai.ui.MessageNode> {
 }
 
 internal const val DEFAULT_AUTO_SUMMARY_HISTORY_LIMIT = 10
+
+@Serializable
+enum class ContextManagementMode { AUTOMATIC, MANUAL }
+
+val Assistant.effectiveContextManagementMode: ContextManagementMode
+    get() = contextManagementMode ?: if (smartContextManagement || autoRegenerateSummary) {
+        ContextManagementMode.AUTOMATIC
+    } else ContextManagementMode.MANUAL
+
+val Assistant.contextCompressionPolicy: me.rerere.ai.context.ContextCompressionPolicy
+    get() = me.rerere.ai.context.ContextCompressionPolicy(contextCompressionStyle, contextRecentTurns)
+
+fun Assistant.withContextManagementMode(mode: ContextManagementMode): Assistant = copy(
+    contextManagementMode = mode,
+    smartContextManagement = true, // Budget protection applies in both modes.
+    autoRegenerateSummary = mode == ContextManagementMode.AUTOMATIC,
+    enableHistorySummarization = mode == ContextManagementMode.AUTOMATIC,
+    maxHistoryMessages = null, // Replaced by token pressure and recent-exchange protection.
+    maxSearchResultsRetained = null,
+    archiveImagesAfterMessageAge = null,
+)
 
 internal fun Assistant.canManuallySummarizeConversation(messageCount: Int): Boolean {
     return messageCount > 2
@@ -287,19 +328,6 @@ fun String.replaceRegexes(
             acc
         }
     }
-}
-
-fun String.replacePersonaPlaceholders(
-    assistant: Assistant?,
-    userNickname: String,
-): String {
-    val charName = assistant?.name?.ifBlank { null } ?: "assistant"
-    val userName = userNickname.ifBlank { "user" }
-    return this
-        .replace(oldValue = "{{char}}", newValue = charName, ignoreCase = true)
-        .replace(oldValue = "{char}", newValue = charName, ignoreCase = true)
-        .replace(oldValue = "{{user}}", newValue = userName, ignoreCase = true)
-        .replace(oldValue = "{user}", newValue = userName, ignoreCase = true)
 }
 
 @Serializable

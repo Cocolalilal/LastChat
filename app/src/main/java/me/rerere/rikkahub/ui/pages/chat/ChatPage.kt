@@ -20,6 +20,9 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
 import androidx.core.net.toUri
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Canvas
@@ -89,6 +92,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -147,8 +152,10 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.baseCapacityTokens
 import me.rerere.ai.provider.contextCapacityTokens
+import me.rerere.ai.ui.MessageNode
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.currentVersionMessages
 import kotlin.math.roundToInt
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -162,11 +169,11 @@ import me.rerere.rikkahub.data.datastore.getEffectiveTTSProvider
 import me.rerere.rikkahub.data.datastore.getEffectiveTtsAutoplayMode
 import me.rerere.rikkahub.data.ai.contextUsageSourceKey
 import me.rerere.rikkahub.data.ai.buildTimeAwarenessBlock
-import me.rerere.rikkahub.data.ai.resolveActiveSkillIds
 import me.rerere.rikkahub.data.ai.tools.toDefinitionPreviews
 import me.rerere.rikkahub.data.ai.selectSmartMemoryContext
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_LEARNING_MODE_PROMPT
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.isInitialGreeting
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.LorebookActivationType
@@ -175,6 +182,11 @@ import me.rerere.rikkahub.navigation.CHAT_ROUTE_TARGET_KEY
 import me.rerere.rikkahub.navigation.ChatRouteTarget
 import me.rerere.rikkahub.data.repository.ChatAttachmentManager
 import me.rerere.rikkahub.ui.components.ai.MinimalChatInput
+import me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage
+import me.rerere.rikkahub.ui.components.avatar.animated.LocalAvatarStage
+import me.rerere.rikkahub.ui.components.avatar.animated.avatarTarget
+import me.rerere.rikkahub.ui.components.avatar.animated.ProvideAvatarMotionHints
+import me.rerere.rikkahub.ui.components.avatar.animated.AvatarMotionHints
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalTTSState
 import me.rerere.rikkahub.ui.context.LocalToaster
@@ -185,7 +197,7 @@ import me.rerere.rikkahub.ui.hooks.rememberChatInputState
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
 import me.rerere.rikkahub.ui.hooks.useEditState
 import me.rerere.rikkahub.service.ChatPersistenceMode
-import me.rerere.rikkahub.service.ContextManagementActivity
+import me.rerere.rikkahub.ui.components.ai.ContextOptimizationGlyph
 import me.rerere.rikkahub.ui.theme.AssistantChatTheme
 import me.rerere.rikkahub.utils.base64Decode
 import me.rerere.rikkahub.utils.getFileNameFromUri
@@ -216,6 +228,7 @@ internal fun hasConversationMessages(conversation: Conversation): Boolean {
 }
 
 internal fun hasConversationPresetMessages(conversation: Conversation, assistant: Assistant): Boolean {
+    if (conversation.currentMessages.any { it.isInitialGreeting() }) return true
     if (assistant.presetMessages.isEmpty() && assistant.alternateGreetings.isEmpty()) return false
     val presetIds = assistant.presetMessages.map { it.id }.toSet()
     if (conversation.currentMessages.any { it.id in presetIds }) return true
@@ -516,15 +529,58 @@ private fun chatToolbarPopupTransformOrigin(placement: ChatToolbarPlacement): Tr
 private val chatTopToolbarFadeHeight = 96.dp
 private val chatBottomToolbarTopFadeHeight = 36.dp
 
-private fun latestAssistantSpeechMessage(conversation: Conversation): UIMessage? {
-    return conversation.messageNodes.asReversed().asSequence()
-        .map { it.currentMessage }
-        .firstOrNull { message ->
-            message.role == MessageRole.ASSISTANT && message.toContentText().isNotBlank()
-        }
+internal data class AssistantSpeechIdentity(
+    val turnAnchorNodeId: Uuid,
+    val versionTag: String?,
+    val firstMessageId: Uuid,
+)
+
+internal data class AssistantSpeechTarget(
+    val identity: AssistantSpeechIdentity,
+    val text: String,
+)
+
+internal data class TtsAutoplayCommand(
+    val text: String,
+    val flush: Boolean,
+)
+
+internal fun latestAssistantTurnNodes(nodes: List<MessageNode>): List<MessageNode> {
+    if (nodes.isEmpty()) return emptyList()
+    if (nodes.last().role == MessageRole.USER) return emptyList()
+
+    var startIndex = nodes.lastIndex
+    while (startIndex > 0) {
+        if (nodes[startIndex].forceTurnBreakBefore) break
+        if (nodes[startIndex - 1].role == MessageRole.USER) break
+        startIndex--
+    }
+    return nodes.subList(startIndex, nodes.size)
 }
 
-private fun speakablePrefixLength(text: String, final: Boolean): Int {
+internal fun latestAssistantSpeechTarget(conversation: Conversation): AssistantSpeechTarget? {
+    val turnNodes = latestAssistantTurnNodes(conversation.messageNodes)
+    if (turnNodes.isEmpty()) return null
+
+    val activeMessages = turnNodes.currentVersionMessages()
+    val assistantMessages = activeMessages.filter { it.role == MessageRole.ASSISTANT }
+    val firstMessage = assistantMessages.firstOrNull() ?: return null
+    val text = assistantMessages
+        .map { it.toContentText() }
+        .filter { it.isNotBlank() }
+        .joinToString(separator = "\n\n")
+
+    return AssistantSpeechTarget(
+        identity = AssistantSpeechIdentity(
+            turnAnchorNodeId = turnNodes.first().id,
+            versionTag = turnNodes.first().currentMessage.versionTag,
+            firstMessageId = firstMessage.id,
+        ),
+        text = text,
+    )
+}
+
+internal fun speakablePrefixLength(text: String, final: Boolean): Int {
     val trimmedEnd = text.indexOfLast { !it.isWhitespace() }
     if (trimmedEnd < 0) return 0
 
@@ -557,6 +613,93 @@ private fun speakablePrefixLength(text: String, final: Boolean): Int {
     return if (final) trimmedEnd + 1 else 0
 }
 
+internal class ChatTtsAutoplayState {
+    private var completedIdentity: AssistantSpeechIdentity? = null
+    private var streamingIdentity: AssistantSpeechIdentity? = null
+    private var generationBaselineIdentity: AssistantSpeechIdentity? = null
+    private var generationBaselineText: String = ""
+    private var spokenLength: Int = 0
+    private var hasSpokenForCurrentTarget: Boolean = false
+    private var wasGenerating: Boolean = false
+
+    fun onUpdate(
+        mode: TtsAutoplayMode,
+        isGenerating: Boolean,
+        target: AssistantSpeechTarget?,
+    ): List<TtsAutoplayCommand> {
+        if (mode == TtsAutoplayMode.OFF) {
+            wasGenerating = false
+            return emptyList()
+        }
+
+        if (!isGenerating) {
+            if (!wasGenerating) return emptyList()
+            wasGenerating = false
+
+            if (target == null || target.text.isBlank()) return emptyList()
+            if (target.identity == generationBaselineIdentity && target.text == generationBaselineText) {
+                return emptyList()
+            }
+            if (completedIdentity == target.identity && spokenLength >= target.text.length) {
+                return emptyList()
+            }
+            if (streamingIdentity != target.identity) {
+                streamingIdentity = target.identity
+                spokenLength = 0
+                hasSpokenForCurrentTarget = false
+            } else if (spokenLength > target.text.length) {
+                spokenLength = target.text.length
+            }
+
+            val remaining = target.text.drop(spokenLength).trim()
+            spokenLength = target.text.length
+            completedIdentity = target.identity
+            if (remaining.isBlank()) return emptyList()
+
+            val shouldFlush = !hasSpokenForCurrentTarget
+            hasSpokenForCurrentTarget = true
+            return listOf(TtsAutoplayCommand(text = remaining, flush = shouldFlush))
+        }
+
+        if (!wasGenerating) {
+            generationBaselineIdentity = target?.identity
+            generationBaselineText = target?.text.orEmpty()
+            wasGenerating = true
+        }
+
+        if (mode != TtsAutoplayMode.WHILE_GENERATING) return emptyList()
+        if (target == null || target.text.isBlank()) return emptyList()
+        if (target.identity == generationBaselineIdentity && target.text == generationBaselineText) {
+            return emptyList()
+        }
+
+        if (streamingIdentity != target.identity) {
+            streamingIdentity = target.identity
+            spokenLength = 0
+            hasSpokenForCurrentTarget = false
+        } else if (spokenLength > target.text.length) {
+            spokenLength = target.text.length
+        }
+
+        val commands = mutableListOf<TtsAutoplayCommand>()
+        var cursor = spokenLength
+        while (cursor < target.text.length) {
+            val remaining = target.text.drop(cursor)
+            val length = speakablePrefixLength(remaining, final = false)
+            if (length <= 0) break
+            val segment = remaining.take(length).trim()
+            cursor += length
+            if (segment.isNotBlank()) {
+                val shouldFlush = !hasSpokenForCurrentTarget
+                hasSpokenForCurrentTarget = true
+                commands += TtsAutoplayCommand(text = segment, flush = shouldFlush)
+            }
+        }
+        spokenLength = cursor
+        return commands
+    }
+}
+
 @Composable
 private fun ChatTtsAutoplayEffect(
     settings: Settings,
@@ -574,82 +717,31 @@ private fun ChatTtsAutoplayEffect(
     ) {
         settings.getEffectiveTTSProvider(assistant)
     }
-    var completedMessageId by remember(conversation.id) { mutableStateOf<Uuid?>(null) }
-    var streamingMessageId by remember(conversation.id) { mutableStateOf<Uuid?>(null) }
-    var generationBaselineMessageId by remember(conversation.id) { mutableStateOf<Uuid?>(null) }
-    var generationBaselineText by remember(conversation.id) { mutableStateOf("") }
-    var spokenLength by remember(conversation.id) { mutableStateOf(0) }
-    var wasGenerating by remember(conversation.id) { mutableStateOf(false) }
+    val autoplayState = remember(conversation.id) { ChatTtsAutoplayState() }
 
     // Avoid passing the full conversation.currentMessages list to LaunchedEffect,
     // which triggers a deep O(N) List.equals comparison across 200k tokens on every chunk.
-    val ttsEnabled = mode != TtsAutoplayMode.OFF && provider != null
-    val speechTriggerKey = if (!ttsEnabled) {
+    val activeProvider = provider?.takeIf { mode != TtsAutoplayMode.OFF }
+    val isGenerating = loadingJob != null
+    val speechTriggerKey = if (activeProvider == null || mode == TtsAutoplayMode.AFTER_GENERATION) {
         null
-    } else if (mode == TtsAutoplayMode.AFTER_GENERATION) {
-        loadingJob == null
     } else {
-        latestAssistantSpeechMessage(conversation)?.let { it.id to it.toContentText().length }
+        latestAssistantSpeechTarget(conversation)?.let { it.identity to it.text.length }
     }
 
-    LaunchedEffect(conversation.id, speechTriggerKey, mode, provider) {
-        if (!ttsEnabled) return@LaunchedEffect
-        if (loadingJob == null) {
-            if (!wasGenerating) return@LaunchedEffect
-            wasGenerating = false
-            val latestMessage = latestAssistantSpeechMessage(conversation) ?: return@LaunchedEffect
-            val text = latestMessage.toContentText()
-            if (latestMessage.id == generationBaselineMessageId && text == generationBaselineText) {
-                return@LaunchedEffect
-            }
-            if (completedMessageId == latestMessage.id && spokenLength >= text.length) {
-                return@LaunchedEffect
-            }
-            if (streamingMessageId != latestMessage.id || spokenLength > text.length) {
-                streamingMessageId = latestMessage.id
-                spokenLength = 0
-            }
-            val remaining = text.drop(spokenLength)
-            val length = speakablePrefixLength(remaining, final = true)
-            val segment = remaining.take(length).trim()
-            if (segment.isNotBlank()) {
-                tts.speak(
-                    text = segment,
-                    flushCalled = spokenLength == 0,
-                    overrideSetting = provider,
-                )
-                spokenLength += length
-            }
-            completedMessageId = latestMessage.id
-            return@LaunchedEffect
-        }
-
-        if (mode != TtsAutoplayMode.WHILE_GENERATING) return@LaunchedEffect
-
-        if (!wasGenerating) {
-            val baselineMessage = latestAssistantSpeechMessage(conversation)
-            generationBaselineMessageId = baselineMessage?.id
-            generationBaselineText = baselineMessage?.toContentText().orEmpty()
-            wasGenerating = true
-        }
-        val latestMessage = latestAssistantSpeechMessage(conversation) ?: return@LaunchedEffect
-        if (latestMessage.id == generationBaselineMessageId && latestMessage.toContentText() == generationBaselineText) {
-            return@LaunchedEffect
-        }
-        val text = latestMessage.toContentText()
-        if (streamingMessageId != latestMessage.id) {
-            streamingMessageId = latestMessage.id
-            spokenLength = 0
-        }
-        if (spokenLength > text.length) {
-            spokenLength = 0
-        }
-        val remaining = text.drop(spokenLength)
-        val length = speakablePrefixLength(remaining, final = false)
-        val segment = remaining.take(length).trim()
-        if (segment.isNotBlank()) {
-            spokenLength += length
-            tts.speak(segment, flushCalled = false, overrideSetting = provider)
+    LaunchedEffect(conversation.id, isGenerating, speechTriggerKey, mode, activeProvider) {
+        val commands = autoplayState.onUpdate(
+            mode = if (activeProvider != null) mode else TtsAutoplayMode.OFF,
+            isGenerating = isGenerating,
+            target = if (activeProvider != null) latestAssistantSpeechTarget(conversation) else null,
+        )
+        if (activeProvider == null) return@LaunchedEffect
+        commands.forEach { command ->
+            tts.speak(
+                text = command.text,
+                flushCalled = command.flush,
+                overrideSetting = activeProvider,
+            )
         }
     }
 }
@@ -692,6 +784,7 @@ fun ChatPage(
     LaunchedEffect(vm) {
         vm.errorFlow.collect { error ->
             toaster.show(error.toLocalInferenceUserMessage(context) ?: genericErrorMessage, type = ToastType.Error)
+            AvatarStage.Global.emit(AvatarStage.EventKind.Error)
         }
     }
 
@@ -1189,6 +1282,7 @@ fun ChatPage(
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ChatPageContent(
     inputState: ChatInputState,
@@ -1241,6 +1335,103 @@ private fun ChatPageContent(
     val toolbarPlacement = chatTopBarPlacement(setting)
     val reduceMotion = LocalMotionPolicy.current.reduceMotion
     val isGenerating = loadingJob != null
+    var inputFocused by remember(conversation.id) { mutableStateOf(false) }
+    val composerText = inputState.textContent.text
+    val isTyping = inputFocused && composerText.isNotBlank()
+    val latestAssistantMessage = remember(conversation.messageNodes) {
+        conversation.currentMessages.lastOrNull { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }
+    }
+    val hasStreamedTokens = latestAssistantMessage?.toText()?.isNotBlank() == true
+    val isUsingTools = latestAssistantMessage?.getToolCalls()?.isNotEmpty() == true
+    val avatarMotionHints = remember(
+        isGenerating,
+        hasStreamedTokens,
+        isUsingTools,
+        inputFocused,
+        isTyping,
+    ) {
+        AvatarMotionHints(
+            isGenerating = isGenerating,
+            hasStreamedTokens = hasStreamedTokens,
+            isUsingTools = isUsingTools,
+            inputFocused = inputFocused,
+            isTyping = isTyping,
+            hasError = false,
+            idleMs = 0L,
+        )
+    }
+    // Tell on-screen avatars what just happened so they can (rarely) glance at it.
+    val avatarStage = LocalAvatarStage.current
+    val messageCount = conversation.messageNodes.size
+    var lastSeenMessageCount by remember(conversation.id) { mutableStateOf(messageCount) }
+    val userMessageCount = remember(conversation.messageNodes) {
+        conversation.currentMessages.count { it.role == me.rerere.ai.core.MessageRole.USER }
+    }
+    var lastSeenUserCount by remember(conversation.id) { mutableStateOf(userMessageCount) }
+    LaunchedEffect(messageCount) {
+        if (messageCount > lastSeenMessageCount) {
+            // A send can land together with the reply's first node: count user turns.
+            val sentByUser = userMessageCount > lastSeenUserCount
+            avatarStage.emit(
+                if (sentByUser) AvatarStage.EventKind.MessageSent else AvatarStage.EventKind.MessageArrived
+            )
+        }
+        lastSeenMessageCount = messageCount
+        lastSeenUserCount = userMessageCount
+    }
+    // Keyboard and app foreground changes, for the avatars.
+    val imeOpen = WindowInsets.isImeVisible
+    LaunchedEffect(imeOpen) {
+        avatarStage.emit(if (imeOpen) AvatarStage.EventKind.KeyboardOpened else AvatarStage.EventKind.KeyboardClosed)
+    }
+    val avatarLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(avatarLifecycleOwner) {
+        var wasStopped = false
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> wasStopped = true
+                androidx.lifecycle.Lifecycle.Event.ON_START -> if (wasStopped) {
+                    wasStopped = false
+                    avatarStage.emit(AvatarStage.EventKind.AppResumed)
+                }
+                else -> Unit
+            }
+        }
+        avatarLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { avatarLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // What's in the composer (length, current line) — avatars may read along, rarely.
+    LaunchedEffect(composerText) { avatarStage.updateComposer(composerText) }
+    // Engine21 UI hooks: attachments and the message editor.
+    val attachCount = inputState.pendingAttachments.size
+    var lastAttachCount by remember(conversation.id) { mutableStateOf(attachCount) }
+    LaunchedEffect(attachCount) {
+        if (attachCount > lastAttachCount) avatarStage.emit(AvatarStage.EventKind.AttachmentAdded, extra = attachCount - lastAttachCount)
+        lastAttachCount = attachCount
+    }
+    val editingNow = inputState.isEditing()
+    LaunchedEffect(editingNow) { if (editingNow) avatarStage.emit(AvatarStage.EventKind.EditorOpened) }
+    LaunchedEffect(chatListState) {
+        snapshotFlow { chatListState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (!scrolling) return@collect
+                val startIndex = chatListState.firstVisibleItemIndex
+                val startOffset = chatListState.firstVisibleItemScrollOffset
+                delay(160)
+                val dIndex = chatListState.firstVisibleItemIndex - startIndex
+                val dOffset = chatListState.firstVisibleItemScrollOffset - startOffset
+                val direction = when {
+                    dIndex != 0 -> dIndex.coerceIn(-1, 1)
+                    else -> dOffset.coerceIn(-1, 1)
+                }
+                if (direction != 0) avatarStage.emit(AvatarStage.EventKind.Scroll, direction = direction)
+                // Several turns flew by in 160 ms: a fling (items per second).
+                if (kotlin.math.abs(dIndex) >= 3) {
+                    avatarStage.emit(AvatarStage.EventKind.Fling, direction = direction, magnitude = kotlin.math.abs(dIndex) / 0.16f)
+                }
+            }
+    }
     val density = LocalDensity.current
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val hazeState = rememberHazeState()
@@ -1252,7 +1443,7 @@ private fun ChatPageContent(
     }
     val blur = inheritedBlur ?: localBlur
     val requestContextUsage by vm.contextUsage.collectAsStateWithLifecycle()
-    val contextManagementActivity by vm.contextManagementActivity.collectAsStateWithLifecycle()
+    val contextCompressionStatus by vm.contextCompressionStatus.collectAsStateWithLifecycle()
     val assistantMemories by vm.assistantMemories.collectAsStateWithLifecycle()
     val contextMeterUsage = rememberContextMeterUsage(
         enabled = setting.displaySetting.showContextTokenSummary,
@@ -1364,7 +1555,8 @@ private fun ChatPageContent(
     }
 
     AssistantChatTheme(assistant = currentAssistant) {
-        CompositionLocalProvider(LocalLastChatBlur provides blur) {
+        ProvideAvatarMotionHints(hints = avatarMotionHints) {
+            CompositionLocalProvider(LocalLastChatBlur provides blur) {
             Surface(
                 color = if (renderBackground) {
                     MaterialTheme.colorScheme.background
@@ -1420,7 +1612,7 @@ private fun ChatPageContent(
                                 }
                             },
                             onUpdateSettings = { newSettings ->
-                                vm.updateSettings(newSettings)
+                                vm.updateSettings(newSettings, base = setting)
                             },
                             onSwitchAssistant = { assistant ->
                                 navigateToAssistantConversation(assistant)
@@ -1530,6 +1722,12 @@ private fun ChatPageContent(
                                         inputState.editingMessage = it.id
                                         inputState.setContents(it.parts)
                                     },
+                                    onGenerativeUiAction = { actionText ->
+                                        vm.handleMessageSend(
+                                            listOf(me.rerere.ai.ui.UIMessagePart.Text(actionText))
+                                        )
+                                    },
+                                    onRequestGenerativeUiTurn = vm::executeGenerativeUiTurn,
                                     onDelete = { message ->
                                         scope.launch {
                                             val backup = frameConversation
@@ -1539,7 +1737,7 @@ private fun ChatPageContent(
                                                 action = me.rerere.rikkahub.ui.components.ui.ToastAction(
                                                     label = context.getString(R.string.undo),
                                                     onClick = {
-                                                        vm.updateConversation(backup)
+                                                        vm.restoreConversationHistory(backup)
                                                         vm.markNodesAsRestored(removedIds)
                                                     }
                                                 )
@@ -1552,7 +1750,7 @@ private fun ChatPageContent(
                                             if (oldNode.selectIndex != newNode.selectIndex) {
                                                 vm.selectMessageNode(newNode.id, newNode.selectIndex)
                                             } else {
-                                                vm.updateConversation(
+                                                vm.restoreConversationHistory(
                                                     frameConversation.copy(
                                                         messageNodes = frameConversation.messageNodes.map { node ->
                                                             if (node.id == newNode.id) {
@@ -1643,7 +1841,7 @@ private fun ChatPageContent(
                         Text(
                             text = stringResource(R.string.temporary_chat_description),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
                     }
@@ -1821,7 +2019,7 @@ private fun ChatPageContent(
                                 }
                             },
                             onUpdateSettings = { newSettings ->
-                                vm.updateSettings(newSettings)
+                                vm.updateSettings(newSettings, base = setting)
                             },
                             onSwitchAssistant = { assistant ->
                                 navigateToAssistantConversation(assistant)
@@ -1869,6 +2067,7 @@ private fun ChatPageContent(
                     MinimalChatInput(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .avatarTarget(AvatarStage.Target.Composer)
                         .then(
                             if (inputMaxWidth != Dp.Unspecified) {
                                 Modifier.widthIn(max = inputMaxWidth)
@@ -1877,6 +2076,7 @@ private fun ChatPageContent(
                             }
                         ),
                     state = inputState,
+                    onInputFocusChanged = { focused -> inputFocused = focused },
                     settings = setting,
                     conversation = conversation,
                     mcpManager = vm.mcpManager,
@@ -1966,10 +2166,16 @@ private fun ChatPageContent(
                             answer = answer,
                         )
                     },
+                    onNavigateToAdditionalContext = { contextId ->
+                        navController.navigate(Screen.SettingAdditionalContextDetail(contextId))
+                    },
                     onNavigateToLorebook = { lorebookId ->
                         navController.navigate(Screen.SettingLorebookDetail(lorebookId))
                     },
-                    onRefreshContext = { vm.refreshContext() },
+                    onRefreshContext = vm::optimizeContext,
+                    contextCompressionStatus = contextCompressionStatus,
+                    contextUsage = contextMeterUsage,
+                    onCancelContextCompression = vm::cancelContextOptimization,
                     onDeleteFile = { vm.deleteFile(it) },
                     bottomAccessory = bottomToolbarContent,
                     showScrollToBottomButton = showScrollToBottomButton,
@@ -1987,60 +2193,17 @@ private fun ChatPageContent(
                 }
             }
 
-            // Popups are siblings placed after Scaffold so its top fade can never draw over them.
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showContextUsagePopup && contextMeterUsage != null,
-                enter = if (reduceMotion) {
-                    fadeIn(tween(90))
-                } else fadeIn(
-                    animationSpec = androidx.compose.animation.core.spring(
-                        dampingRatio = 0.75f,
-                        stiffness = 360f,
-                    )
-                ),
-                exit = if (reduceMotion) {
-                    fadeOut(tween(80))
-                } else fadeOut(
-                    animationSpec = androidx.compose.animation.core.spring(
-                        dampingRatio = 0.85f,
-                        stiffness = 420f,
-                    )
-                ),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                val popupScale by transition.animateFloat(
-                    transitionSpec = {
-                        if (targetState == EnterExitState.Visible) {
-                            androidx.compose.animation.core.spring(
-                                dampingRatio = 0.75f,
-                                stiffness = 360f,
-                            )
-                        } else {
-                            androidx.compose.animation.core.spring(
-                                dampingRatio = 0.85f,
-                                stiffness = 420f,
-                            )
-                        }
+            contextMeterUsage?.let { usage ->
+                ContextUsageMenu(
+                    visible = showContextUsagePopup,
+                    usage = usage,
+                    model = currentChatModel,
+                    placement = toolbarPlacement,
+                    onUpdateModelLimit = { limit ->
+                        currentChatModel?.let { vm.updateModelContextLimit(it.id, limit) }
                     },
-                    label = "chat_context_usage_popup_scale",
-                ) { state ->
-                    if (reduceMotion || state == EnterExitState.Visible) 1f else 0.96f
-                }
-                contextMeterUsage?.let { usage ->
-                    ContextUsageOverlay(
-                        usage = usage,
-                        activity = contextManagementActivity,
-                        placement = toolbarPlacement,
-                        popupScale = popupScale,
-                        model = currentChatModel,
-                        onUpdateModelLimit = { newLimit ->
-                            currentChatModel?.let { model ->
-                                vm.updateModelContextLimit(model.id, newLimit)
-                            }
-                        },
-                        onDismissRequest = { showContextUsagePopup = false },
-                    )
-                }
+                    onDismissRequest = { showContextUsagePopup = false },
+                )
             }
 
             androidx.compose.animation.AnimatedVisibility(
@@ -2090,6 +2253,7 @@ private fun ChatPageContent(
                     },
                     onShareClick = { startChatShareSelection() },
                 )
+            }
             }
         }
         }
@@ -2557,6 +2721,7 @@ private fun ChatToolbarActionPill(
     buttonShape: RoundedCornerShape,
     containerColor: Color,
     border: BorderStroke,
+    isGenerating: Boolean = false,
     onNewChat: () -> Unit,
     onOpenOverflowMenu: () -> Unit,
     onCloseAction: () -> Unit,
@@ -2636,6 +2801,7 @@ private fun ChatToolbarActionPill(
                     fullPillWidth = fullPillWidth,
                     currentAssistant = currentAssistant,
                     temporary = false,
+                    isGenerating = isGenerating,
                     onToggleTemporaryChat = onToggleTemporaryChat,
                     onOpenAssistantPicker = onOpenAssistantPicker
                 )
@@ -2648,6 +2814,7 @@ private fun ChatToolbarActionPill(
                     fullPillWidth = fullPillWidth,
                     currentAssistant = currentAssistant,
                     temporary = true,
+                    isGenerating = isGenerating,
                     onToggleTemporaryChat = onToggleTemporaryChat,
                     onOpenAssistantPicker = onOpenAssistantPicker
                 )
@@ -2705,6 +2872,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatToolbarNewChatLayer(
     fullPillWidth: Dp,
     currentAssistant: Assistant,
     temporary: Boolean,
+    isGenerating: Boolean = false,
     onToggleTemporaryChat: () -> Unit,
     onOpenAssistantPicker: () -> Unit,
 ) {
@@ -2735,6 +2903,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatToolbarNewChatLayer(
                 name = currentAssistant.name.ifBlank { "Character" },
                 value = currentAssistant.avatar,
                 modifier = Modifier.size(30.dp),
+                loading = isGenerating,
                 onClick = if (enabled) onOpenAssistantPicker else null
             )
         }
@@ -2806,7 +2975,7 @@ fun UpdatePill(
         shape = pillShape,
         color = blurredContainerColor(containerColor),
         contentColor = contentColor,
-        border = lastChatSoftEdgeBorder(),
+        border = lastChatSoftEdgeBorder(containerColor),
         modifier = Modifier
             .height(height)
             .lastChatBlurEffect(containerColor, pillShape)
@@ -2952,8 +3121,10 @@ private fun ChatToolbar(
                 )
             }
 
+            val compressionStatus by vm.contextCompressionStatus.collectAsStateWithLifecycle()
             ContextMeterAnchor(
                 usage = contextUsage,
+                status = compressionStatus,
                 onClick = onContextMeterClick,
                 modifier = Modifier.padding(start = if (bigScreen) 0.dp else 8.dp),
             )
@@ -3030,6 +3201,7 @@ private fun ChatToolbar(
                 buttonShape = buttonShape,
                 containerColor = topContainerColor,
                 border = topContainerBorder,
+                isGenerating = isGenerating,
                 onNewChat = onNewChat,
                 onOpenOverflowMenu = onOpenOverflowMenu,
                 onCloseAction = onCloseAction,
@@ -3081,7 +3253,7 @@ private fun rememberContextMeterUsage(
         if (requestUsage != null) return requestUsage
         if (lastStableUsage != null) return lastStableUsage
     }
-    val smartActive = assistant.smartContextManagement && (activeModel.contextCapacityTokens ?: 0) > 0
+    val smartActive = (activeModel.contextCapacityTokens ?: 0) > 0
     val rawMessages = conversation.currentMessages
     val messages = effectiveHistoryForContext(
         messages = rawMessages,
@@ -3125,24 +3297,16 @@ private fun rememberContextMeterUsage(
             .takeIf { it > 0 }
     }.take(6)
     val availableSkills = settings.skills.filter { skill ->
-        skill.enabled && skill.instructions.isNotBlank()
+        skill.instructions.isNotBlank()
     }
-    val allSkillIds = availableSkills.map { skill -> skill.id }.toSet()
-    val assistantAvailableSkillIds = availableSkills
-        .filter { skill -> skill.isAvailableForAssistant(assistant.id) }
-        .map { skill -> skill.id }
-        .toSet()
-    val activeSkillIds = resolveActiveSkillIds(
-        assistantDefaultSkillIds = assistant.enabledSkillIds.intersect(assistantAvailableSkillIds),
-        conversationSkillIds = conversation.enabledModeIds,
-        turnScopedSkillIds = emptySet(),
-        allSkillIds = allSkillIds,
-        alwaysEnabledSkillIds = availableSkills
-            .filter { skill -> skill.alwaysEnabled && skill.id in assistantAvailableSkillIds }
-            .map { skill -> skill.id }
-            .toSet(),
+    val activeSkillIds = setOfNotNull(
+        me.rerere.rikkahub.data.model.resolveSkillCommand(
+            pendingParts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }, settings.skills, assistant.id,
+        )?.id
     )
-    val activeLorebookIds = conversation.enabledLorebookIds ?: assistant.enabledLorebookIds
+    val activeLorebookIds = me.rerere.rikkahub.data.model.resolveLorebooks(
+        settings.lorebooks, assistant, conversation.enabledLorebookIds,
+    ).map { it.id }.toSet()
     val activeLoreEntries = remember(settings.lorebooks, activeLorebookIds) {
         settings.lorebooks
             .filter { lorebook -> lorebook.enabled && lorebook.id in activeLorebookIds }
@@ -3314,6 +3478,8 @@ private fun rememberContextMeterUsage(
     val toolDefinitionTokens = matchingRequestUsage?.toolDefinitionTokens ?: toolAccounting.second
     val systemPromptText = buildString {
         append(assistant.systemPrompt)
+        me.rerere.rikkahub.data.model.resolveAdditionalContexts(
+            settings.additionalContexts, assistant.id, conversation.enabledAdditionalContextIds).forEach { appendLine(it.prompt) }
         if (assistant.learningMode) {
             appendLine()
             append(settings.learningModePrompt.ifEmpty { DEFAULT_LEARNING_MODE_PROMPT })
@@ -3486,15 +3652,48 @@ private fun rememberContextMeterUsage(
     return computedBreakdown
 }
 
+/** The original token-usage panel, including its context-limit editor. */
+@Composable
+internal fun ContextUsageMenu(
+    visible: Boolean,
+    usage: ContextUsageBreakdown,
+    model: Model?,
+    placement: ChatToolbarPlacement,
+    onUpdateModelLimit: (Int?) -> Unit,
+    onDismissRequest: () -> Unit,
+    haptics: me.rerere.rikkahub.ui.hooks.PremiumHaptics = rememberPremiumHaptics(),
+) {
+    val reduceMotion = LocalMotionPolicy.current.reduceMotion
+    val visibility = remember {
+        androidx.compose.animation.core.MutableTransitionState(false)
+    }.apply { targetState = visible }
+    androidx.compose.animation.AnimatedVisibility(
+        visibleState = visibility,
+        enter = if (reduceMotion) fadeIn(tween(90)) else fadeIn(spring(dampingRatio = 0.75f, stiffness = 360f)),
+        exit = if (reduceMotion) fadeOut(tween(80)) else fadeOut(spring(dampingRatio = 0.85f, stiffness = 420f)),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        val popupScale by transition.animateFloat(
+            transitionSpec = { spring(dampingRatio = 0.85f, stiffness = 420f) },
+            label = "chat_context_usage_popup_scale",
+        ) { state -> if (reduceMotion || state == EnterExitState.Visible) 1f else 0.96f }
+        ContextUsageOverlay(
+            usage = usage, placement = placement, popupScale = popupScale, model = model,
+            onUpdateModelLimit = onUpdateModelLimit, onDismissRequest = onDismissRequest,
+            haptics = haptics,
+        )
+    }
+}
+
 @Composable
 private fun ContextUsageOverlay(
     usage: ContextUsageBreakdown,
-    activity: ContextManagementActivity?,
     placement: ChatToolbarPlacement,
     popupScale: Float,
     model: Model? = null,
     onUpdateModelLimit: ((Int?) -> Unit)? = null,
     onDismissRequest: () -> Unit,
+    haptics: me.rerere.rikkahub.ui.hooks.PremiumHaptics,
 ) {
     BackHandler(onBack = onDismissRequest)
     val interactionSource = remember { MutableInteractionSource() }
@@ -3514,6 +3713,7 @@ private fun ContextUsageOverlay(
         Surface(
             shape = shape,
             color = blurredContainerColor(containerColor),
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = border,
             modifier = Modifier
                 .align(
@@ -3543,12 +3743,16 @@ private fun ContextUsageOverlay(
                     onClick = {},
                 )
         ) {
-            ContextUsagePopupContent(
-                usage = usage,
-                activity = activity,
-                model = model,
-                onUpdateModelLimit = onUpdateModelLimit,
-            )
+            val maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp - 160.dp)
+                .coerceAtLeast(160.dp)
+            Column(
+                modifier = Modifier.heightIn(max = maxHeight)
+                    .verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ContextUsagePopupContent(usage, model, onUpdateModelLimit, haptics)
+
+            }
         }
     }
 }
@@ -3556,6 +3760,7 @@ private fun ContextUsageOverlay(
 @Composable
 private fun ContextMeterAnchor(
     usage: ContextUsageBreakdown?,
+    status: me.rerere.rikkahub.service.ContextCompressionStatus?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -3587,6 +3792,7 @@ private fun ContextMeterAnchor(
         displayedUsage?.let { animatedUsage ->
             ContextMeterButton(
                 usage = animatedUsage,
+                status = status,
                 onClick = {
                     haptics.perform(HapticPattern.Pop)
                     onClick()
@@ -3599,6 +3805,7 @@ private fun ContextMeterAnchor(
 @Composable
 private fun ContextMeterButton(
     usage: ContextUsageBreakdown,
+    status: me.rerere.rikkahub.service.ContextCompressionStatus?,
     onClick: () -> Unit,
 ) {
     val animatedPressure by animateFloatAsState(
@@ -3642,37 +3849,12 @@ private fun ContextMeterButton(
         border = lastChatSoftEdgeBorder(),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-            val reserveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-            Canvas(modifier = Modifier.size(27.dp)) {
-                val strokeWidth = 3.5.dp.toPx()
-                val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-                drawArc(
-                    color = trackColor,
-                    startAngle = -90f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    style = stroke,
-                )
-                if (animatedReservedProgress > 0f) {
-                    drawArc(
-                        color = reserveColor,
-                        startAngle = -90f + (1f - animatedReservedProgress) * 360f,
-                        sweepAngle = animatedReservedProgress * 360f,
-                        useCenter = false,
-                        style = stroke,
-                    )
-                }
-                if (animatedWindowProgress > 0f) {
-                    drawArc(
-                        color = progressColor,
-                        startAngle = -90f,
-                        sweepAngle = animatedWindowProgress * 360f,
-                        useCenter = false,
-                        style = stroke,
-                    )
-                }
-            }
+            ContextOptimizationGlyph(
+                status = status,
+                windowFraction = animatedWindowProgress,
+                reservedFraction = animatedReservedProgress,
+                progressColor = progressColor,
+            )
         }
     }
 }
@@ -3680,9 +3862,9 @@ private fun ContextMeterButton(
 @Composable
 private fun ContextUsagePopupContent(
     usage: ContextUsageBreakdown,
-    activity: ContextManagementActivity?,
     model: Model? = null,
     onUpdateModelLimit: ((Int?) -> Unit)? = null,
+    haptics: me.rerere.rikkahub.ui.hooks.PremiumHaptics,
 ) {
     val tokenAnimation = spring<Int>(dampingRatio = 0.82f, stiffness = 260f)
     val animatedUsed by animateIntAsState(usage.usedTokens, tokenAnimation, label = "context_used_tokens")
@@ -3699,11 +3881,10 @@ private fun ContextUsagePopupContent(
     val animatedMedia by animateIntAsState(usage.mediaTokens, tokenAnimation, label = "context_media")
     val animatedImages by animateIntAsState(usage.imageCount, tokenAnimation, label = "context_images")
 
-    val haptics = rememberPremiumHaptics()
     var isEditingLimit by remember { mutableStateOf(false) }
     val maxCapacityTokens = model?.baseCapacityTokens ?: maxOf(usage.totalTokens, model?.contextCapacityTokens ?: 0)
-    val isCustomLimitActive = model?.customContextLimitTokens != null ||
-        model?.contextLimitSource == me.rerere.ai.provider.ContextLimitSource.MANUAL
+    val customLimit = model?.customContextLimitTokens?.takeIf { it > 0 }
+    val isCustomLimitActive = customLimit != null && customLimit != model.baseCapacityTokens
 
     val minSafeFloorTokens = remember(model, usage) {
         if (model != null) {
@@ -3769,7 +3950,7 @@ private fun ContextUsagePopupContent(
         ((effectiveAvailable.toFloat() / activeBudgetCeiling) * 100).toInt().coerceIn(0, 100)
 
     Column(
-        modifier = Modifier.padding(20.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3781,7 +3962,7 @@ private fun ContextUsagePopupContent(
             ) { editing ->
                 if (editing) {
                     Text(
-                        text = "Target Limit: ${compactTokenCount(draggedTokens)}",
+                        text = "Context limit: ${compactTokenCount(draggedTokens)}",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -3803,7 +3984,7 @@ private fun ContextUsagePopupContent(
             ) { editing ->
                 if (editing) {
                     Text(
-                        text = "Floor: ${compactTokenCount(safeFloor)}",
+                        text = "Minimum: ${compactTokenCount(safeFloor)}",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -3947,6 +4128,7 @@ private fun ContextUsagePopupContent(
             // The Pencil / Close button sized to 24dp to optically balance against the bar height, with long-press reset
             Box(
                 modifier = Modifier
+                    .semantics { selected = isCustomLimitActive }
                     .size(24.dp)
                     .clip(androidx.compose.foundation.shape.CircleShape)
                     .background(
@@ -4020,22 +4202,6 @@ private fun ContextUsagePopupContent(
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            AnimatedContent(
-                targetState = activity,
-                transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(110)) },
-                label = "context_management_activity",
-            ) { currentActivity ->
-                if (currentActivity == ContextManagementActivity.SUMMARIZING) {
-                    Text(
-                        stringResource(R.string.context_meter_summarizing),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                } else {
-                    Spacer(Modifier.width(0.dp))
-                }
-            }
-            if (activity != null && usage.maxImages != null) Spacer(Modifier.width(12.dp))
             usage.maxImages?.let { maxImages ->
                 Text(
                     stringResource(R.string.context_meter_images, animatedImages, maxImages),

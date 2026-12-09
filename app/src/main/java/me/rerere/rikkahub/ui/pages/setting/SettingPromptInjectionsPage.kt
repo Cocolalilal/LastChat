@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.Input
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.Notes
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +51,7 @@ import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.model.Skill
+import me.rerere.rikkahub.data.model.AdditionalContext
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.nav.OneUITopAppBar
 import me.rerere.rikkahub.ui.context.LocalNavController
@@ -61,6 +65,8 @@ import org.koin.androidx.compose.koinViewModel
 
 @Composable
 fun SettingPromptInjectionsPage(
+    initialPage: Int = 0,
+    scrollToSkillId: String? = null,
     vm: SettingVM = koinViewModel(),
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -71,13 +77,18 @@ fun SettingPromptInjectionsPage(
     val toaster = LocalToaster.current
     val scope = rememberCoroutineScope()
     val useWideLayout = LocalSettingsWideLayout.current
-    val pagerState = rememberPagerState { 2 }
+    val pagerState = rememberPagerState(initialPage = initialPage) { 3 }
     val skillsListState = rememberLazyListState()
     val lorebooksListState = rememberLazyListState()
+    val contextListState = rememberLazyListState()
+    var showAddLorebook by remember { mutableStateOf(false) }
+    var creatingLorebook by remember { mutableStateOf(false) }
+    LaunchedEffect(scrollToSkillId, settings.skills) {
+        val index = settings.skills.indexOfFirst { it.id.toString() == scrollToSkillId }
+        if (index >= 0) skillsListState.scrollToItem(index)
+    }
 
-    var showAddSkillDialog by remember { mutableStateOf(false) }
-    var showAddLorebookDialog by remember { mutableStateOf(false) }
-    var editingSkill by remember { mutableStateOf<Skill?>(null) }
+
 
     val skillImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -87,7 +98,7 @@ fun SettingPromptInjectionsPage(
             is SkillExportImport.ImportResult.Success -> {
                 runCatching { SkillExportImport.installPackage(context, result) }
                     .onSuccess { installedSkill ->
-                        vm.updateSettings(settings.copy(skills = settings.skills + installedSkill))
+                        vm.updateSettings { settings -> settings.copy(skills = settings.skills + installedSkill) }
                         haptics.perform(HapticPattern.Success)
                         toaster.show(context.getString(R.string.skill_import_success, installedSkill.name))
                     }
@@ -110,7 +121,7 @@ fun SettingPromptInjectionsPage(
         if (uri == null) return@rememberLauncherForActivityResult
         when (val result = LorebookExportImport.importFromUri(context, uri)) {
             is LorebookExportImport.ImportResult.Success -> {
-                vm.updateSettings(settings.copy(lorebooks = settings.lorebooks + result.lorebook))
+                vm.updateSettings { settings -> settings.copy(lorebooks = settings.lorebooks + result.lorebook) }
                 haptics.perform(HapticPattern.Success)
                 toaster.show(
                     message = context.getString(R.string.lorebook_import_success, result.lorebook.name),
@@ -127,10 +138,10 @@ fun SettingPromptInjectionsPage(
     Scaffold(
         topBar = {
             OneUITopAppBar(
-                title = if (pagerState.currentPage == 0) {
-                    stringResource(R.string.prompt_injections_page_skills)
-                } else {
-                    stringResource(R.string.prompt_injections_page_lorebooks)
+                title = when (pagerState.currentPage) {
+                    0 -> stringResource(R.string.prompt_injections_page_skills)
+                    1 -> "Additional context"
+                    else -> stringResource(R.string.prompt_injections_page_lorebooks)
                 },
                 scrollBehavior = scrollBehavior,
                 navigationIcon = { BackButton() }
@@ -156,60 +167,23 @@ fun SettingPromptInjectionsPage(
                             modifier = Modifier.padding(4.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .then(
-                                        if (pagerState.currentPage == 0) {
-                                            Modifier.background(MaterialTheme.colorScheme.primaryContainer)
-                                        } else {
-                                            Modifier.clickable {
-                                                haptics.perform(HapticPattern.Tick)
-                                                scope.launch { pagerState.animateScrollToPage(0) }
-                                            }
-                                        }
-                                    )
-                                    .padding(12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Category,
-                                    contentDescription = null,
-                                    tint = if (pagerState.currentPage == 0) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .then(
-                                        if (pagerState.currentPage == 1) {
-                                            Modifier.background(MaterialTheme.colorScheme.primaryContainer)
-                                        } else {
-                                            Modifier.clickable {
-                                                haptics.perform(HapticPattern.Tick)
-                                                scope.launch { pagerState.animateScrollToPage(1) }
-                                            }
-                                        }
-                                    )
-                                    .padding(12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Book,
-                                    contentDescription = null,
-                                    tint = if (pagerState.currentPage == 1) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(24.dp)
-                                )
+                            listOf(
+                                Icons.Rounded.Category to "Skills",
+                                Icons.Rounded.Notes to "Additional context",
+                                Icons.Rounded.Book to "Lorebooks",
+                            ).forEachIndexed { index, (icon, label) ->
+                                val selected = pagerState.currentPage == index
+                                Box(
+                                    modifier = Modifier.clip(CircleShape)
+                                        .background(if (selected) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
+                                        .clickable {
+                                            haptics.perform(HapticPattern.Tick)
+                                            scope.launch { pagerState.animateScrollToPage(index) }
+                                        }.padding(12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(icon, contentDescription = label, modifier = Modifier.size(24.dp))
+                                }
                             }
                         }
                     }
@@ -221,7 +195,7 @@ fun SettingPromptInjectionsPage(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    FloatingActionButton(
+                    if (pagerState.currentPage != 1) FloatingActionButton(
                         onClick = {
                             haptics.perform(HapticPattern.Tick)
                             if (pagerState.currentPage == 0) {
@@ -244,9 +218,11 @@ fun SettingPromptInjectionsPage(
                         onClick = {
                             haptics.perform(HapticPattern.Pop)
                             if (pagerState.currentPage == 0) {
-                                showAddSkillDialog = true
+                                navController.navigate(Screen.SettingSkillDetail())
+                            } else if (pagerState.currentPage == 1) {
+                                navController.navigate(Screen.SettingAdditionalContextCreate)
                             } else {
-                                showAddLorebookDialog = true
+                                showAddLorebook = true
                             }
                         },
                         shape = AppShapes.CardLarge
@@ -258,11 +234,7 @@ fun SettingPromptInjectionsPage(
         },
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
     ) { contentPadding ->
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxSize(),
-            userScrollEnabled = !useWideLayout,
-        ) { page ->
+        AddonPager(state = pagerState, useWideLayout = useWideLayout) { page ->
             when (page) {
                 0 -> {
                     SkillsPageContent(
@@ -271,10 +243,17 @@ fun SettingPromptInjectionsPage(
                         haptics = haptics,
                         listState = skillsListState,
                         contentPadding = contentPadding,
-                        onEditSkill = { editingSkill = it }
+                        onEditSkill = { navController.navigate(Screen.SettingSkillDetail(it.id.toString())) }
                     )
                 }
 
+                1 -> AdditionalContextContent(
+                    settings = settings,
+                    contentPadding = contentPadding,
+                    onEdit = { navController.navigate(Screen.SettingAdditionalContextDetail(it.id.toString())) },
+                    listState = contextListState,
+                    onUpdateSettings = { vm.updateSettings(transform = it) },
+                )
                 else -> {
                     LorebooksPageContent(
                         settings = settings,
@@ -288,71 +267,35 @@ fun SettingPromptInjectionsPage(
         }
     }
 
-    if (showAddSkillDialog || editingSkill != null) {
-        SkillEditorSheet(
-            skill = editingSkill,
-            assistants = settings.assistants,
-            onDismiss = {
-                showAddSkillDialog = false
-                editingSkill = null
-            },
-            onSave = { savedSkill ->
-                val persistedSkill = SkillExportImport.syncManagedSkill(context, savedSkill)
-                if (editingSkill == null) {
-                    vm.updateSettings(settings.copy(skills = settings.skills + persistedSkill))
-                } else {
-                    vm.updateSettings(
-                        settings.copy(
-                            skills = settings.skills.map {
-                                if (it.id == persistedSkill.id) persistedSkill else it
-                            }
-                        )
-                    )
-                }
-                showAddSkillDialog = false
-                editingSkill = null
-            },
-            onSavePreservingPackage = { savedSkill ->
-                vm.updateSettings(
-                    settings.copy(
-                        skills = settings.skills.map {
-                            if (it.id == savedSkill.id) savedSkill else it
-                        }
-                    )
-                )
-                showAddSkillDialog = false
-                editingSkill = null
-            },
-            onPackageMetadataChanged = { savedSkill ->
-                vm.updateSettings(
-                    settings.copy(
-                        skills = settings.skills.map {
-                            if (it.id == savedSkill.id) savedSkill else it
-                        }
-                    )
-                )
-            },
-            onAutoSave = { savedSkill ->
-                val persistedSkill = SkillExportImport.syncManagedSkill(context, savedSkill)
-                vm.updateSettings(
-                    settings.copy(
-                        skills = settings.skills.map {
-                            if (it.id == persistedSkill.id) persistedSkill else it
-                        }
-                    )
-                )
+    if (showAddLorebook) LorebookCreatorSheet(
+        saving = creatingLorebook,
+        onDismiss = { if (!creatingLorebook) showAddLorebook = false },
+        onDiscardFiles = { vm.cleanupFilesIfUnreferenced(it) },
+        onSave = { created ->
+            if (!creatingLorebook) {
+                creatingLorebook = true
+                vm.updateSettings(afterPersist = {
+                    creatingLorebook = false
+                    showAddLorebook = false
+                    navController.navigate(Screen.SettingLorebookDetail(created.id.toString()))
+                }, onError = { error ->
+                    creatingLorebook = false
+                    toaster.show(error.message ?: "Could not create lorebook")
+                }) { latest -> latest.copy(lorebooks = latest.lorebooks.filterNot { it.id == created.id } + created) }
             }
-        )
-    }
+        },
+    )
 
-    if (showAddLorebookDialog) {
-        LorebookCreatorSheet(
-            onDismiss = { showAddLorebookDialog = false },
-            onSave = { lorebook ->
-                vm.updateSettings(settings.copy(lorebooks = settings.lorebooks + lorebook))
-                showAddLorebookDialog = false
-                navController.navigate(Screen.SettingLorebookDetail(lorebook.id.toString()))
-            }
-        )
-    }
+}
+
+@Composable
+internal fun AddonPager(
+    state: PagerState,
+    useWideLayout: Boolean,
+    content: @Composable (Int) -> Unit,
+) {
+    HorizontalPager(
+        state = state, modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.Top,
+        userScrollEnabled = !useWideLayout,
+    ) { page -> content(page) }
 }

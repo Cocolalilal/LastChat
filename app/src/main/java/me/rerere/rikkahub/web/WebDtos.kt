@@ -40,6 +40,7 @@ import me.rerere.ai.ui.MessageNode
 import me.rerere.rikkahub.data.model.withoutSkillSelectionOverride
 import me.rerere.rikkahub.data.model.QuickMessage
 import me.rerere.rikkahub.data.model.Skill
+import me.rerere.rikkahub.data.model.isAssignedTo
 import me.rerere.common.http.urlEncode
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.JsonInstantPretty
@@ -335,6 +336,10 @@ data class WebAvatarDto(
     val type: String? = null,
     val content: String? = null,
     val url: String? = null,
+    val shape: String? = null,
+    val eyeType: String? = null,
+    val colorHex: String? = null,
+    val eyeColorHex: String? = null,
 )
 
 @Serializable
@@ -399,6 +404,9 @@ data class WebQuickMessageDto(
 
 @Serializable
 data class WebModeInjectionDto(
+    val userInvocable: Boolean,
+    val availableForAllAssistants: Boolean,
+    val availableAssistantIds: List<String>,
     val id: String,
     val name: String,
     val description: String = "",
@@ -434,7 +442,13 @@ data class WebAssistantDto(
     val enableMemoryConsolidation: Boolean = false,
     val enableHistorySummarization: Boolean = false,
     val autoRegenerateSummary: Boolean = false,
+    val contextManagementMode: me.rerere.rikkahub.data.model.ContextManagementMode? = null,
+    val contextCompressionStyle: me.rerere.ai.context.ContextCompressionStyle =
+        me.rerere.ai.context.ContextCompressionStyle.BALANCED,
+    val contextRecentTurns: Int? = null,
+    val contextSummaryInstructions: String = "",
     val maxHistoryMessages: Int? = null,
+    val enableGenerativeUi: Boolean = false,
 )
 
 @Serializable
@@ -637,9 +651,10 @@ fun Settings.toWebSettingsDto(context: Context): WebSettingsDto {
                 } == true,
             )
         },
-        assistants = assistants.map { it.toWebAssistantDto(context) },
+        assistants = assistants.map { it.toWebAssistantDto(context, lorebooks, skills) },
         assistantTags = assistantTags.map { WebAssistantTagDto(id = it.id.toString(), name = it.name) },
-        modeInjections = skills.map { it.toWebModeInjectionDto() },
+        modeInjections = skills.filter { it.name.isNotBlank() && it.instructions.isNotBlank() }
+            .map { it.toWebModeInjectionDto() },
         lorebooks = lorebooks.map { it.toWebLorebookDto() },
         mcpServers = mcpServers.map { it.toWebMcpServerDto() },
         searchServices = searchServices.map { it.toWebSearchServiceDto() },
@@ -833,14 +848,18 @@ private fun RpStyleRule.toWebRpStyleRuleDto(): WebRpStyleRuleDto {
     )
 }
 
-internal fun Assistant.toWebAssistantDto(context: Context): WebAssistantDto {
+internal fun Assistant.toWebAssistantDto(
+    context: Context,
+    lorebooks: List<me.rerere.rikkahub.data.model.Lorebook>,
+    skills: List<Skill>,
+): WebAssistantDto {
     return WebAssistantDto(
         id = id.toString(),
         chatModelId = chatModelId?.toString(),
         thinkingBudget = thinkingBudget,
         mcpServers = mcpServers.map(Uuid::toString),
-        modeInjectionIds = enabledSkillIds.map(Uuid::toString),
-        lorebookIds = enabledLorebookIds.map(Uuid::toString),
+        modeInjectionIds = skills.filter { it.canActivateAutonomously(id) }.map { it.id.toString() },
+        lorebookIds = lorebooks.filter { it.isAssignedTo(this) }.map { it.id.toString() },
         name = name.ifBlank { "Assistant" },
         avatar = avatar.toWebAvatarDto(context),
         useAssistantAvatar = useAssistantAvatar,
@@ -852,7 +871,12 @@ internal fun Assistant.toWebAssistantDto(context: Context): WebAssistantDto {
         enableMemoryConsolidation = enableMemoryConsolidation,
         enableHistorySummarization = enableHistorySummarization,
         autoRegenerateSummary = autoRegenerateSummary,
+        contextManagementMode = contextManagementMode,
+        contextCompressionStyle = contextCompressionStyle,
+        contextRecentTurns = contextRecentTurns,
+        contextSummaryInstructions = contextSummaryInstructions,
         maxHistoryMessages = maxHistoryMessages,
+        enableGenerativeUi = enableGenerativeUi,
     )
 }
 
@@ -884,11 +908,14 @@ private fun QuickMessage.toWebQuickMessageDto(): WebQuickMessageDto {
 
 private fun Skill.toWebModeInjectionDto(): WebModeInjectionDto {
     return WebModeInjectionDto(
+        userInvocable = true,
+        availableForAllAssistants = true,
+        availableAssistantIds = emptyList(),
         id = id.toString(),
         name = name.ifBlank { description.ifBlank { "Skill" } },
         description = description,
-        enabled = enabled,
-        alwaysEnabled = alwaysEnabled,
+        enabled = true,
+        alwaysEnabled = false,
         icon = icon,
     )
 }
@@ -942,6 +969,7 @@ private fun me.rerere.search.SearchServiceOptions.toWebSearchServiceDto(): WebSe
         is me.rerere.search.SearchServiceOptions.BochaOptions -> "bocha"
         is me.rerere.search.SearchServiceOptions.NanoGPTOptions -> "nanogpt"
         is me.rerere.search.SearchServiceOptions.GrokOptions -> "grok"
+        is me.rerere.search.SearchServiceOptions.VeniceOptions -> "venice"
     }
     return WebSearchServiceDto(
         id = id.toString(),
@@ -1032,6 +1060,14 @@ private fun Avatar.toWebAvatarDto(context: Context): WebAvatarDto? {
             type = "image",
             url = "android.resource://${context.packageName}/${id}".toWebAssetUrl(context),
         )
+        is Avatar.Animated -> WebAvatarDto(
+            type = "animated",
+            shape = shape,
+            eyeType = eyeType,
+            colorHex = colorHex,
+            eyeColorHex = eyeColorHex,
+            content = colorPreset,
+        )
     }
 }
 
@@ -1099,7 +1135,7 @@ private fun List<UIMessagePart>.toWebMessageParts(context: Context): List<WebMes
                     } else {
                         part.approvalState.toDto()
                     },
-                    metadata = (part.metadata ?: results.firstOrNull()?.metadata).stripFileId(),
+                    metadata = mergeWebToolMetadata(part.metadata, results.firstOrNull()?.metadata).stripFileId(),
                 )
             }
 
@@ -1122,6 +1158,15 @@ private fun List<UIMessagePart>.toWebMessageParts(context: Context): List<WebMes
             UIMessagePart.Search -> null
         }
     }
+}
+
+private fun mergeWebToolMetadata(
+    callMeta: kotlinx.serialization.json.JsonObject?,
+    resultMeta: kotlinx.serialization.json.JsonObject?,
+): kotlinx.serialization.json.JsonObject? {
+    if (callMeta == null) return resultMeta
+    if (resultMeta == null) return callMeta
+    return kotlinx.serialization.json.JsonObject(callMeta + resultMeta)
 }
 
 private fun UIMessage.finishedAtString(): String? {

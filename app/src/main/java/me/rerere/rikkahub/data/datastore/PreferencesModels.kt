@@ -44,6 +44,9 @@ val DISABLED_MODEL_ID: Uuid = Uuid.parse("00000000-0000-0000-0000-000000000000")
 data class Settings(
     @Transient
     val init: Boolean = false,
+    /** Write counter persisted next to the settings; lets the store tell stale re-reads from new ones. */
+    @Transient
+    val storeRevision: Long = 0L,
     val setupCompleted: Boolean = false,
     val dynamicColor: Boolean = true,
     val themeId: String = PresetThemes[0].id,
@@ -97,6 +100,7 @@ data class Settings(
     val modes: List<Mode> = emptyList(),
     val lorebooks: List<Lorebook> = emptyList(),
     val skills: List<Skill> = emptyList(),
+    val additionalContexts: List<me.rerere.rikkahub.data.model.AdditionalContext> = emptyList(),
     val chatStorage: ChatStorageSettings = ChatStorageSettings(),
     val textSelectionConfig: TextSelectionConfig = TextSelectionConfig(),
     val assistantOverlayConfig: AssistantOverlayConfig = AssistantOverlayConfig(),
@@ -225,6 +229,18 @@ internal fun FontSettings.normalize(): FontSettings {
 }
 
 @Serializable
+enum class LongTextPasteMode {
+    ASK, TEXT, ATTACHMENT;
+
+    val label: String
+        get() = when (this) {
+            ASK -> "Ask every time"
+            TEXT -> "Paste as text"
+            ATTACHMENT -> "Attach as file"
+        }
+}
+
+@Serializable
 data class DisplaySetting(
     val userAvatar: Avatar = Avatar.Dummy,
     val userNickname: String = "",
@@ -236,6 +252,7 @@ data class DisplaySetting(
     val showContextTokenSummary: Boolean = true,
     val autoCloseThinking: Boolean = true,
     val reasoningPreviewEnabled: Boolean = false,
+    val showSearchSiteIcons: Boolean = true,
     val checkForUpdates: Boolean = true,
     val showMessageJumper: Boolean = false,
     val messageJumperOnLeft: Boolean = false,
@@ -256,6 +273,7 @@ data class DisplaySetting(
     val newChatShowAvatar: Boolean = true,
     val chatToolbarAtBottom: Boolean = false,
     val sttReplaceModelIcon: Boolean = false,
+    val longTextPasteMode: LongTextPasteMode = LongTextPasteMode.ASK,
 )
 
 internal fun DisplaySetting.normalizeFontSettings(): DisplaySetting {
@@ -326,6 +344,17 @@ internal fun Settings.normalizeThemeId(): Settings {
         copy(themeId = normalizedThemeId)
     }
 }
+
+/** Rename only our old preset names; user-created labels remain untouched. */
+internal fun Settings.normalizeAccountProviderNames(): Settings = copy(providers = providers.map { provider ->
+    if (provider !is ProviderSetting.OpenAI) return@map provider
+    val oldName = when (provider.subscriptionAccount) {
+        me.rerere.ai.provider.SubscriptionAccountType.CHATGPT -> "ChatGPT subscription"
+        me.rerere.ai.provider.SubscriptionAccountType.GROK -> "Grok subscription"
+        null -> return@map provider
+    }
+    if (provider.name == oldName) provider.copy(name = provider.subscriptionAccount?.displayName ?: provider.name) else provider
+})
 
 /**
  * The on-device ([ProviderSetting.LiteRtLocal]) provider is an ordinary, user-managed provider: it is
@@ -432,6 +461,39 @@ internal fun Settings.migrateAssistantSummarizerToGlobal(): Settings {
     }
 }
 
+/**
+ * Generical's old default picture → its animated mark. Only touches the default
+ * Generical character while it still has the untouched stock picture or an older stock
+ * animated mark; any avatar the user picked stays as it is.
+ */
+internal fun Settings.migrateGenericalDefaultAvatar(): Settings {
+    val stock = Avatar.Resource(R.drawable.default_generical_pfp)
+    val oldMark = Avatar.Animated(colorHex = "#7C5CFF", colorPreset = "indigo")
+    val oldStockBlue = Avatar.Animated(
+        colorHex = Avatar.Animated.GENERICAL_BLUE_HEX,
+        colorPreset = Avatar.Animated.GENERICAL_BLUE_PRESET,
+        stockColorVersion = 1,
+    )
+    val oldBlueMark = Avatar.Animated(
+        colorHex = Avatar.Animated.GENERICAL_BLUE_HEX,
+        colorPreset = Avatar.Animated.GENERICAL_BLUE_PRESET,
+    )
+    var changed = false
+    val updated = assistants.map { assistant ->
+        val isGenerical = assistant.id == DEFAULT_ASSISTANT_ID || assistant.name == "Generical"
+        val isOldStockMark = (assistant.id == DEFAULT_ASSISTANT_ID && assistant.avatar == oldMark) ||
+            assistant.avatar == oldStockBlue ||
+            assistant.avatar == oldBlueMark
+        if (isGenerical && (assistant.avatar == stock || isOldStockMark)) {
+            changed = true
+            assistant.copy(avatar = Avatar.Animated.defaultGenerical())
+        } else {
+            assistant
+        }
+    }
+    return if (changed) copy(assistants = updated) else this
+}
+
 fun Settings.isNotConfigured() = providers.all { it.models.isEmpty() }
 
 fun Settings.findModelById(uuid: Uuid): Model? {
@@ -517,6 +579,7 @@ fun Settings.getEffectiveDisplaySetting(assistant: Assistant? = null): DisplaySe
         showAssistantBubbles = ui.showAssistantBubbles ?: displaySetting.showAssistantBubbles,
         showTokenUsage = ui.showTokenUsage ?: displaySetting.showTokenUsage,
         autoCloseThinking = ui.autoCloseThinking ?: displaySetting.autoCloseThinking,
+        showSearchSiteIcons = ui.showSearchSiteIcons ?: displaySetting.showSearchSiteIcons,
         showMessageJumper = ui.showMessageJumper ?: displaySetting.showMessageJumper,
         messageJumperOnLeft = ui.messageJumperOnLeft ?: displaySetting.messageJumperOnLeft,
         fontSizeRatio = ui.fontSizeRatio ?: displaySetting.fontSizeRatio,
@@ -714,10 +777,11 @@ internal val DEFAULT_ASSISTANTS = listOf(
     Assistant(
         id = DEFAULT_ASSISTANT_ID,
         name = "Generical",
-        avatar = Avatar.Resource(R.drawable.default_generical_pfp),
+        avatar = Avatar.Animated.defaultGenerical(),
         temperature = 0.6f,
         uiSettings = me.rerere.rikkahub.data.model.AssistantUISettings(newChatShowAvatar = false),
         enableTimeAwareness = true,
+        enableGenerativeUi = true,
         searchMode = AssistantSearchMode.Provider(0),
         systemPrompt = """
             You are the best generic assistant, called {{char}}. {{char}} is a really nice guy. He doesn't use emojis though. Use the search tool when looking for factual info. You can have opinions if the user asks you for one. 

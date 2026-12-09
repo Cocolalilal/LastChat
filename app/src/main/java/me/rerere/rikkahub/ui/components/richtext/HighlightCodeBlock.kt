@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -95,6 +97,7 @@ import me.rerere.rikkahub.ui.modifier.fadeEdges
 import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
 import me.rerere.rikkahub.ui.theme.AppShapes
+import me.rerere.rikkahub.ui.theme.LocalOpticalFrame
 import me.rerere.rikkahub.ui.theme.AtomOneDarkPalette
 import me.rerere.rikkahub.ui.theme.AtomOneLightPalette
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
@@ -203,6 +206,8 @@ fun HighlightCodeBlock(
     var programmaticScrollInProgress by remember { mutableStateOf(false) }
     var previousScrollValue by remember(completeCodeBlock, expandState) { mutableIntStateOf(0) }
     var previousCodeLength by remember { mutableIntStateOf(0) }
+    // One follow motion for the whole stream, so velocity carries across chunks.
+    val previewFollowMotion = remember { me.rerere.rikkahub.ui.pages.chat.StreamingFollowMotion() }
     val autoWrap = effectiveDisplay.codeBlockAutoWrap
     val footerAction = codeBlockFooterAction(expandState)
     val footerText = if (footerAction == CodeBlockFooterAction.Collapse) {
@@ -252,9 +257,6 @@ fun HighlightCodeBlock(
 
     LaunchedEffect(code, completeCodeBlock, expandState, previewAutoFollowPaused) {
         val codeGrew = code.length > previousCodeLength
-        if (codeGrew && !completeCodeBlock) {
-            pulseTrigger = 1
-        }
         previousCodeLength = code.length
         if (!codeGrew || completeCodeBlock) {
             return@LaunchedEffect
@@ -263,9 +265,22 @@ fun HighlightCodeBlock(
         when (expandState) {
             CodeBlockState.Preview -> {
                 if (!previewAutoFollowPaused) {
+                    // Ease toward the bottom with velocity carried across chunks, so a burst
+                    // of lines is one glide instead of a scroll animation restarted per chunk.
                     programmaticScrollInProgress = true
                     try {
-                        verticalScrollState.animateScrollTo(verticalScrollState.maxValue)
+                        var last = withFrameNanos { it }
+                        while (!previewAutoFollowPaused) {
+                            val now = withFrameNanos { it }
+                            val dt = ((now - last) / 1_000_000_000f).coerceIn(0.001f, 0.064f)
+                            last = now
+                            val distance = (verticalScrollState.maxValue - verticalScrollState.value).toFloat()
+                            if (distance <= 0.5f) { previewFollowMotion.reset(); break }
+                            val step = previewFollowMotion.step(
+                                distance, dt, me.rerere.rikkahub.ui.pages.chat.streamingFollowOmega(distance, 48f)
+                            )
+                            if (step > 0f) verticalScrollState.dispatchRawDelta(step)
+                        }
                     } finally {
                         programmaticScrollInProgress = false
                     }
@@ -309,9 +324,14 @@ fun HighlightCodeBlock(
         }
     }
 
+    val frame = LocalOpticalFrame.current
+    val bubbleShape = me.rerere.rikkahub.ui.components.chat.LocalMessageBubbleShape.current
+    // The 1dp border is drawn inside the shape, so it is not extra inset from the bubble.
+    // A flush message bubble uses the grouped message radius instead of the nested one.
+    val blockShape = bubbleShape ?: if (frame.nested) frame.innerShape else AppShapes.InputField
     Surface(
         modifier = modifier,
-        shape = AppShapes.InputField,
+        shape = blockShape,
         color = shellColor,
         contentColor = colorScheme.onSurface,
         border = BorderStroke(1.dp, outlineColor),
@@ -566,6 +586,9 @@ private fun CodeBlockText(
 
     Column(modifier = contentModifier) {
         SelectionContainer {
+            val codeRevealAnchor = LocalCodeRevealAnchor.current
+            val codeStreamingReveal = LocalStreamingTextReveal.current
+            val codeRevealColor = LocalContentColor.current
             HighlightText(
                 code = code,
                 language = language,
@@ -581,7 +604,24 @@ private fun CodeBlockText(
                 colors = colorPalette,
                 overflow = TextOverflow.Visible,
                 softWrap = autoWrap || expandState == CodeBlockState.Collapsed,
-                fontFamily = codeFontFamily ?: FontFamily.Monospace
+                fontFamily = codeFontFamily ?: FontFamily.Monospace,
+                textContent = if (codeRevealAnchor != null && codeStreamingReveal != null) {
+                    { revealed, textModifier ->
+                        val revealedText = remember(revealed, codeStreamingReveal) {
+                            revealed.withCodeStreamingReveal(codeStreamingReveal, codeRevealAnchor)
+                        }
+                        RevealText(
+                            text = revealedText,
+                            modifier = textModifier,
+                            style = textStyle.copy(
+                                fontFamily = codeFontFamily ?: FontFamily.Monospace,
+                                color = codeRevealColor,
+                            ),
+                            softWrap = autoWrap || expandState == CodeBlockState.Collapsed,
+                            overflow = TextOverflow.Visible,
+                        )
+                    }
+                } else null,
             )
         }
     }

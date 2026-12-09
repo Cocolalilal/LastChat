@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -64,6 +65,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -88,6 +91,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Velocity
 import kotlinx.coroutines.Dispatchers
@@ -113,22 +117,70 @@ import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
 import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
 import me.rerere.rikkahub.ui.theme.AppShapes
+import me.rerere.rikkahub.ui.theme.LocalOpticalFrame
+import me.rerere.rikkahub.ui.theme.OpticalFrame
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
+import me.rerere.rikkahub.ui.components.ui.AnimatedSearchFaviconBadge
+import me.rerere.rikkahub.ui.components.ui.StackedFavicons
 import me.rerere.rikkahub.ui.components.ui.ToastType
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.modifier.fadeEdges
 import me.rerere.rikkahub.utils.writeClipboardText
 import org.koin.compose.koinInject
 
-private const val TIMELINE_PANEL_ANIMATION_MS = 220
+private val TimelineSizeSpring = spring<IntSize>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 240f,
+)
 private const val TIMELINE_MAX_HEIGHT_DP = 360
 private const val TIMELINE_GESTURE_IDLE_TIMEOUT_MS = 120L
 private const val TIMELINE_FOLLOW_BOTTOM_KEY = "timeline_follow_bottom"
 
+/** Accordion rows sit inside the 24dp panel with this list padding, so their outer face is 20dp. */
+private val TimelineAccordionInset = 4.dp
+private val TimelineAccordionRowRadius =
+    AppShapes.concentric(AppShapes.MessageBubbleRadius, TimelineAccordionInset)
+private val TimelineAccordionDetailInset = 14.dp
+internal val TimelineLiveInsetHorizontal = 14.dp
+internal val TimelineLiveInsetVertical = 12.dp
+/** Extra side indent on live entries after the first. Added on top of the list padding. */
+private val TimelineLiveFollowUpIndent = 8.dp
+private val TimelineAskUserCardPadding = 10.dp
+
+private val LocalTimelineDetailRadius = compositionLocalOf {
+    AppShapes.concentric(AppShapes.MessageBubbleRadius, TimelineLiveInsetHorizontal)
+}
+
+@Composable
+private fun timelineDetailShape(): RoundedCornerShape =
+    RoundedCornerShape(LocalTimelineDetailRadius.current)
+
 internal enum class TimelineScrollHandoffMode {
+    /** Sheet. Leftover drag stays in the panel. */
     LockedToPanel,
+    /**
+     * Inline chat. Same rule as [LockedToPanel]: a timeline scroll never hands
+     * leftover drag or fling to the parent chat. The name stays so call sites compile.
+     */
     EdgeGatedToParent
 }
+
+/**
+ * Parent nested-scroll connection for a timeline scroller. The child still scrolls.
+ * Anything it does not consume, including the delta past the top or bottom, is
+ * consumed here so the chat list does not move.
+ */
+internal fun timelineLeftoverScrollConnection(): NestedScrollConnection =
+    object : NestedScrollConnection {
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource,
+        ): Offset = if (available.y == 0f) Offset.Zero else Offset(x = 0f, y = available.y)
+
+        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+            if (available.y == 0f) Velocity.Zero else Velocity(x = 0f, y = available.y)
+    }
 
 internal enum class TimelineScrollDirection {
     TowardTop,
@@ -194,18 +246,13 @@ internal fun TimelineScrollHandoffState.onTimelineMoved(): TimelineScrollHandoff
 internal fun TimelineScrollHandoffState.onEdgeReached(
     edge: TimelineScrollEdge
 ): Pair<TimelineScrollHandoffState, TimelineScrollHandoffDecision> {
-    val shouldReleaseToParent = armedEdge == edge &&
-        armedSessionId != null &&
-        armedSessionId != activeGestureSessionId
-    return if (shouldReleaseToParent) {
-        copy(lastDirection = edge.direction) to TimelineScrollHandoffDecision.ReleaseToParent
-    } else {
-        copy(
-            armedEdge = edge,
-            armedSessionId = activeGestureSessionId,
-            lastDirection = edge.direction,
-        ) to TimelineScrollHandoffDecision.ConsumeInsidePanel
-    }
+    // Reaching the top or bottom ends the gesture inside the timeline.
+    // A later drag in the same direction must not be released to the chat.
+    return copy(
+        armedEdge = edge,
+        armedSessionId = activeGestureSessionId,
+        lastDirection = edge.direction,
+    ) to TimelineScrollHandoffDecision.ConsumeInsidePanel
 }
 
 internal fun timelineScrollDirectionFor(deltaY: Float): TimelineScrollDirection? {
@@ -254,6 +301,7 @@ internal fun ActivityTimelineSheet(
     initialOpenRequest: TimelineOpenRequest? = null,
     assistantId: String? = null,
     isLive: Boolean = false,
+    showSearchSiteIcons: Boolean = true,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     ModalBottomSheet(
@@ -271,6 +319,7 @@ internal fun ActivityTimelineSheet(
             initialOpenRequest = initialOpenRequest,
             assistantId = assistantId,
             isLive = isLive,
+            showSearchSiteIcons = showSearchSiteIcons,
             scrollHandoffMode = TimelineScrollHandoffMode.LockedToPanel,
         )
     }
@@ -285,8 +334,23 @@ internal fun ActivityTimelinePanel(
     memoryActions: TimelineMemoryActions? = null,
     scrollHandoffMode: TimelineScrollHandoffMode = TimelineScrollHandoffMode.LockedToPanel,
     isLive: Boolean = false,
+    showSearchSiteIcons: Boolean = true,
     listState: LazyListState = rememberLazyListState(),
     onTimelineClick: () -> Unit = {},
+    animateSize: Boolean = true,
+    pillAnchored: Boolean = false,
+    /**
+     * When set (multi-step pill morph), each accordion row's alpha/settle is derived
+     * from this single 0..1 progress so reverse stays on the same curve. Null keeps
+     * the settled panel fully visible (sheet, single-entry, live).
+     */
+    revealProgress: Float? = null,
+    /**
+     * Single-entry morph draws one moving header on top of the panel.
+     * 0 hides this row's own icon and label so the two strings cannot stack.
+     * Multi-step ignores it and keeps the ripple.
+     */
+    singleEntryHeaderAlpha: Float = 1f,
 ) {
     val scope = rememberCoroutineScope()
     val haptics = rememberPremiumHaptics()
@@ -336,48 +400,30 @@ internal fun ActivityTimelinePanel(
                 if (available.y == 0f) {
                     return Offset.Zero
                 }
-                if (scrollHandoffMode == TimelineScrollHandoffMode.LockedToPanel) {
-                    return Offset(x = 0f, y = available.y)
+                // Track the edge for the gesture session, but always eat the leftover.
+                // Releasing it is what pulled the chat when a timeline hit its end.
+                if (source == NestedScrollSource.UserInput) {
+                    timelineScrollEdgeFor(listState, available.y)?.let { edge ->
+                        val (nextState, _) = handoffState.onEdgeReached(edge)
+                        handoffState = nextState
+                    }
                 }
-                if (source != NestedScrollSource.UserInput) {
-                    return Offset(x = 0f, y = available.y)
-                }
-                val edge = timelineScrollEdgeFor(listState, available.y)
-                    ?: return Offset(x = 0f, y = available.y)
-                val (nextState, decision) = handoffState.onEdgeReached(edge)
-                handoffState = nextState
-                return if (decision == TimelineScrollHandoffDecision.ConsumeInsidePanel) {
-                    Offset(x = 0f, y = available.y)
-                } else {
-                    Offset.Zero
-                }
+                return Offset(x = 0f, y = available.y)
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 if (consumed.y != 0f) {
                     handoffState = handoffState.onTimelineMoved()
                 }
-                val result = when {
-                    available.y == 0f -> Velocity.Zero
-                    scrollHandoffMode == TimelineScrollHandoffMode.LockedToPanel -> Velocity(x = 0f, y = available.y)
-                    else -> {
-                        val edge = timelineScrollEdgeFor(listState, available.y)
-                        if (edge == null) {
-                            Velocity(x = 0f, y = available.y)
-                        } else {
-                            val (nextState, decision) = handoffState.onEdgeReached(edge)
-                            handoffState = nextState
-                            if (decision == TimelineScrollHandoffDecision.ConsumeInsidePanel) {
-                                Velocity(x = 0f, y = available.y)
-                            } else {
-                                Velocity.Zero
-                            }
-                        }
+                if (available.y != 0f) {
+                    timelineScrollEdgeFor(listState, available.y)?.let { edge ->
+                        val (nextState, _) = handoffState.onEdgeReached(edge)
+                        handoffState = nextState
                     }
                 }
                 gestureEndJob?.cancel()
                 handoffState = handoffState.endGesture()
-                return result
+                return if (available.y == 0f) Velocity.Zero else Velocity(x = 0f, y = available.y)
             }
         }
     }
@@ -506,6 +552,11 @@ internal fun ActivityTimelinePanel(
     }
 
     val useAccordionLayout = !isLive && entries.size > 1
+    // Embedded in the pill morph, this panel must not run a second size spring.
+    val panelAnimatesSize = animateSize && !pillAnchored
+    // The first frame is already the open size. Animating it would stack on the pill morph.
+    var rowMorphReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { rowMorphReady = true }
 
     Surface(
         shape = AppShapes.InputField,
@@ -519,11 +570,14 @@ internal fun ActivityTimelinePanel(
                 indication = null,
                 onClick = onTimelineClick
             )
-            .animateContentSize(
-                animationSpec = tween(
-                    durationMillis = TIMELINE_PANEL_ANIMATION_MS,
-                    easing = LinearOutSlowInEasing
-                )
+            .then(
+                if (panelAnimatesSize) {
+                    Modifier.animateContentSize(
+                        animationSpec = TimelineSizeSpring
+                    )
+                } else {
+                    Modifier
+                }
             )
     ) {
         if (entries.isEmpty()) {
@@ -568,23 +622,33 @@ internal fun ActivityTimelinePanel(
                     .nestedScroll(timelineScrollLock),
                 verticalArrangement = Arrangement.spacedBy(if (useAccordionLayout) 3.dp else 8.dp),
                 contentPadding = if (useAccordionLayout) {
-                    androidx.compose.foundation.layout.PaddingValues(4.dp)
+                    androidx.compose.foundation.layout.PaddingValues(TimelineAccordionInset)
                 } else {
-                    androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                    androidx.compose.foundation.layout.PaddingValues(
+                        horizontal = TimelineLiveInsetHorizontal,
+                        vertical = TimelineLiveInsetVertical,
+                    )
                 }
             ) {
+                // Entries + footer share one stagger count so the ripple covers the panel.
+                val revealSlotCount = if (entries.size > 1) entries.size + 1 else entries.size
                 itemsIndexed(
                     items = entries,
                     key = { index, entry -> "${entry.id}:$index" }
                 ) { index, entry ->
                     // Optically nested inside the outer panel (InputField = 24dp) with
                     // 4dp list padding: outer-facing corners step down to 20dp (24 - 4),
-                    // sibling-facing joints stay small at 6dp across the 3dp gaps.
+                    // sibling-facing joints stay at the shared 6dp tuck across the 3dp gaps.
+                    val rowOuter = TimelineAccordionRowRadius
+                    val joint = AppShapes.MessageBubbleJoint
                     val shape = when {
-                        entries.size == 1 -> RoundedCornerShape(20.dp)
-                        index == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
-                        index == entries.lastIndex -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
-                        else -> RoundedCornerShape(6.dp)
+                        entries.size == 1 -> RoundedCornerShape(rowOuter)
+                        index == 0 -> RoundedCornerShape(topStart = rowOuter, topEnd = rowOuter, bottomStart = joint, bottomEnd = joint)
+                        index == entries.lastIndex -> RoundedCornerShape(topStart = joint, topEnd = joint, bottomStart = rowOuter, bottomEnd = rowOuter)
+                        else -> RoundedCornerShape(joint)
+                    }
+                    val entryReveal = revealProgress?.let { progress ->
+                        multiStepEntryAlpha(progress, index, revealSlotCount)
                     }
                     TimelineEntryItem(
                         entry = entry,
@@ -615,10 +679,13 @@ internal fun ActivityTimelinePanel(
                             }
                         },
                         canRestore = assistantId != null,
+                        isLive = isLive,
+                        showSearchSiteIcons = showSearchSiteIcons,
                         followLiveContent = isLive &&
                             autoFollowCurrentEntry &&
                             currentEntryId != null &&
                             currentEntryId == entry.id,
+                        animateRowSize = panelAnimatesSize && rowMorphReady,
                         onClickEntry = onTimelineClick,
                         onToggleExpanded = {
                             haptics.perform(HapticPattern.Pop)
@@ -637,15 +704,31 @@ internal fun ActivityTimelinePanel(
                                 toaster.show(message = message, type = ToastType.Success)
                             }
                         },
-                        shape = shape
+                        shape = shape,
+                        headerAlpha = if (useAccordionLayout) 1f else singleEntryHeaderAlpha,
+                        modifier = if (entryReveal != null) {
+                            Modifier.graphicsLayer {
+                                alpha = entryReveal
+                                translationY = (1f - entryReveal) * MULTI_STEP_ENTRY_SETTLE.toPx()
+                            }
+                        } else {
+                            Modifier
+                        },
                     )
                 }
                 if (entries.size > 1) {
                     item(key = "footer") {
+                        val footerReveal = revealProgress?.let { progress ->
+                            multiStepEntryAlpha(progress, entries.size, revealSlotCount)
+                        } ?: 1f
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 10.dp),
+                                .padding(vertical = 10.dp)
+                                .graphicsLayer {
+                                    alpha = footerReveal
+                                    translationY = (1f - footerReveal) * MULTI_STEP_ENTRY_SETTLE.toPx()
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -753,11 +836,15 @@ private fun TimelineEntryItem(
     onRestoreMemory: (String) -> Unit,
     onRevertMemory: (Int, String) -> Unit,
     canRestore: Boolean,
+    isLive: Boolean = false,
+    showSearchSiteIcons: Boolean = true,
     followLiveContent: Boolean,
+    animateRowSize: Boolean = true,
     onClickEntry: () -> Unit,
     onToggleExpanded: () -> Unit,
     onCopyEntry: () -> Unit,
     shape: Shape = AppShapes.ListItem,
+    headerAlpha: Float = 1f,
     modifier: Modifier = Modifier
 ) {
     val hasContent = when (entry) {
@@ -794,6 +881,8 @@ private fun TimelineEntryItem(
             onRestoreMemory = onRestoreMemory,
             onRevertMemory = onRevertMemory,
             canRestore = canRestore,
+            showSearchSiteIcons = showSearchSiteIcons,
+            animateRowSize = animateRowSize,
             onToggleExpanded = onToggleExpanded,
             onCopyEntry = onCopyEntry,
             shape = shape,
@@ -817,11 +906,18 @@ private fun TimelineEntryItem(
         val durationLabel = if (entry is TimelineEntry.Reasoning) {
             formatTimelineDuration(entry.durationMs)?.let { " · $it" } ?: ""
         } else ""
+        val isWebSearchEntry = showSearchSiteIcons &&
+            entry is TimelineEntry.ToolCall &&
+            isWebSearchToolName(entry.toolName)
+        val searchFaviconUrls = remember(entry, showSearchSiteIcons) {
+            if (showSearchSiteIcons) entry.searchFaviconUrls() else emptyList()
+        }
 
         if (isSingleEntry) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .graphicsLayer { alpha = headerAlpha }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -830,12 +926,26 @@ private fun TimelineEntryItem(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = getTimelineIcon(entry),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = accentColor
-                )
+                if (isWebSearchEntry && (searchFaviconUrls.isNotEmpty() || isLive)) {
+                    AnimatedSearchFaviconBadge(
+                        urls = searchFaviconUrls,
+                        ringColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        fallbackIcon = getTimelineIcon(entry),
+                        fallbackIconSize = 18.dp,
+                        fallbackTint = getTimelineIconTint(entry, accentColor),
+                        iconSize = 20.dp,
+                        ringWidth = 1.5.dp,
+                        overlap = 6.dp,
+                        animate = isLive,
+                    )
+                } else {
+                    Icon(
+                        imageVector = getTimelineIcon(entry),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = getTimelineIconTint(entry, accentColor)
+                    )
+                }
                 Text(
                     text = getTimelineLabel(entry) + durationLabel,
                     style = MaterialTheme.typography.labelMedium,
@@ -848,15 +958,37 @@ private fun TimelineEntryItem(
                 label = getTimelineLabel(entry) + durationLabel,
                 icon = getTimelineIcon(entry),
                 color = accentColor,
+                iconTint = getTimelineIconTint(entry, accentColor),
+                faviconUrls = searchFaviconUrls,
+                isWebSearch = isWebSearchEntry,
+                animateFavicons = isLive,
                 modifier = Modifier.padding(vertical = 4.dp)
             )
         }
 
         if (hasContent) {
+            val horizontalInset = TimelineLiveInsetHorizontal +
+                if (isSingleEntry) 0.dp else TimelineLiveFollowUpIndent
+            val detailRadius = AppShapes.concentric(
+                AppShapes.MessageBubbleRadius,
+                maxOf(horizontalInset, TimelineLiveInsetVertical),
+            )
+            val mediaInset = maxOf(
+                horizontalInset,
+                TimelineLiveInsetVertical +
+                    (AppShapes.MessageBubblePaddingHorizontal - AppShapes.MessageBubblePaddingVertical),
+            )
+            CompositionLocalProvider(
+                LocalTimelineDetailRadius provides detailRadius,
+                LocalOpticalFrame provides OpticalFrame(
+                    outer = AppShapes.MessageBubbleRadius,
+                    inset = mediaInset,
+                ),
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (isSingleEntry) 0.dp else 8.dp),
+                    .padding(horizontal = if (isSingleEntry) 0.dp else TimelineLiveFollowUpIndent),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TimelineExpandedContent(
@@ -875,6 +1007,7 @@ private fun TimelineEntryItem(
                         .height(1.dp)
                         .bringIntoViewRequester(viewRequester)
                 )
+            }
             }
         }
     }
@@ -902,6 +1035,8 @@ private fun TimelineAccordionEntry(
     onRestoreMemory: (String) -> Unit,
     onRevertMemory: (Int, String) -> Unit,
     canRestore: Boolean,
+    showSearchSiteIcons: Boolean = true,
+    animateRowSize: Boolean = true,
     onToggleExpanded: () -> Unit,
     onCopyEntry: () -> Unit,
     shape: Shape = AppShapes.ListItem,
@@ -914,26 +1049,24 @@ private fun TimelineAccordionEntry(
     }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 300f),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 280f),
         label = "timeline_section_chevron",
     )
+    val rowContainerColor = if (expanded) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+    val searchFaviconUrls = remember(entry, showSearchSiteIcons) {
+        if (showSearchSiteIcons) entry.searchFaviconUrls() else emptyList()
+    }
 
     Surface(
         shape = shape,
-        color = if (expanded) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        } else {
-            MaterialTheme.colorScheme.surfaceContainer
-        },
+        color = rowContainerColor,
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .animateContentSize(
-                animationSpec = tween(
-                    durationMillis = TIMELINE_PANEL_ANIMATION_MS,
-                    easing = LinearOutSlowInEasing,
-                )
-            )
             .combinedClickable(
                 onClick = onToggleExpanded,
                 onLongClick = onCopyEntry,
@@ -947,19 +1080,50 @@ private fun TimelineAccordionEntry(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(accentColor.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = getTimelineIcon(entry),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = accentColor,
+                val headerIconTint = getTimelineIconTint(entry, accentColor)
+                if (searchFaviconUrls.isNotEmpty()) {
+                    StackedFavicons(
+                        urls = searchFaviconUrls,
+                        ringColor = rowContainerColor,
+                        iconSize = 24.dp,
+                        ringWidth = 1.5.dp,
+                        overlap = 7.dp,
+                        fallbackIcon = getTimelineIcon(entry),
+                        fallbackIconSize = 30.dp,
+                        fallbackTint = headerIconTint,
+                        minBadgeWidth = 24.dp,
+                        fallbackContent = {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(headerIconTint.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = getTimelineIcon(entry),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = headerIconTint,
+                                )
+                            }
+                        },
                     )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(headerIconTint.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = getTimelineIcon(entry),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = headerIconTint,
+                        )
+                    }
                 }
                 Text(
                     text = getTimelineLabel(entry) + durationLabel,
@@ -1011,11 +1175,31 @@ private fun TimelineAccordionEntry(
                 }
             }
 
-            if (expanded && hasContent) {
+            me.rerere.rikkahub.ui.motion.ExpandableContent(visible = expanded && hasContent, animate = animateRowSize) {
+                val detailRadius = AppShapes.concentric(
+                    TimelineAccordionRowRadius,
+                    TimelineAccordionDetailInset,
+                )
+                val mediaInset = maxOf(
+                    TimelineAccordionDetailInset,
+                    TimelineAccordionDetailInset +
+                        (AppShapes.MessageBubblePaddingHorizontal - AppShapes.MessageBubblePaddingVertical),
+                )
+                CompositionLocalProvider(
+                    LocalTimelineDetailRadius provides detailRadius,
+                    LocalOpticalFrame provides OpticalFrame(
+                        outer = TimelineAccordionRowRadius,
+                        inset = mediaInset,
+                    ),
+                ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                        .padding(
+                            start = TimelineAccordionDetailInset,
+                            end = TimelineAccordionDetailInset,
+                            bottom = TimelineAccordionDetailInset,
+                        ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TimelineExpandedContent(
@@ -1028,6 +1212,7 @@ private fun TimelineAccordionEntry(
                         canRestore = canRestore,
                         followLiveContent = false,
                     )
+                }
                 }
             }
         }
@@ -1180,6 +1365,10 @@ private fun TimelineDivider(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     color: androidx.compose.ui.graphics.Color,
+    iconTint: androidx.compose.ui.graphics.Color = color,
+    faviconUrls: List<String> = emptyList(),
+    isWebSearch: Boolean = false,
+    animateFavicons: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -1197,12 +1386,26 @@ private fun TimelineDivider(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = color
-            )
+            if (faviconUrls.isNotEmpty() || (isWebSearch && animateFavicons)) {
+                AnimatedSearchFaviconBadge(
+                    urls = faviconUrls,
+                    ringColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    fallbackIcon = icon,
+                    fallbackIconSize = 14.dp,
+                    fallbackTint = iconTint,
+                    iconSize = 18.dp,
+                    ringWidth = 1.25.dp,
+                    overlap = 5.dp,
+                    animate = animateFavicons,
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = iconTint
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
@@ -1259,7 +1462,7 @@ private fun MemoryRecallTimelineDetails(entry: TimelineEntry.ToolCall) {
 
         if (!summary.isNullOrBlank()) {
             Surface(
-                shape = AppShapes.CardSmallInner8,
+                shape = timelineDetailShape(),
                 color = MaterialTheme.colorScheme.secondaryContainer,
             ) {
                 Text(
@@ -1288,7 +1491,7 @@ private fun MemoryRecallTimelineDetails(entry: TimelineEntry.ToolCall) {
                     val matchedText = obj["matched_text"]?.jsonPrimitiveOrNull?.contentOrNull
 
                     Surface(
-                        shape = AppShapes.CardSmallInner8,
+                        shape = timelineDetailShape(),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
                         Column(
@@ -1826,7 +2029,7 @@ private fun SearchTimelineDetails(entry: TimelineEntry.ToolCall) {
 
     if (!answer.isNullOrBlank()) {
         Surface(
-            shape = AppShapes.CardSmallInner8,
+            shape = timelineDetailShape(),
             color = MaterialTheme.colorScheme.tertiaryContainer
         ) {
             Text(
@@ -1853,7 +2056,7 @@ private fun SearchTimelineDetails(entry: TimelineEntry.ToolCall) {
                 val host = url?.let { Uri.parse(it).host }
 
                 Surface(
-                    shape = AppShapes.CardSmallInner8,
+                    shape = timelineDetailShape(),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
                     Column(
@@ -1910,7 +2113,7 @@ private fun ScrapeTimelineDetails(entry: TimelineEntry.ToolCall) {
 
     if (!content.isNullOrBlank()) {
         Surface(
-            shape = AppShapes.CardSmallInner8,
+            shape = timelineDetailShape(),
             color = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
             Text(
@@ -2001,13 +2204,20 @@ private fun AskUserQuestionTimelineCard(
     val showCustomAnswer = answerValue != null && (answer.source != "option" ||
         question.options.none { option -> option.label == answerValue })
 
+    val cardRadius = LocalTimelineDetailRadius.current
     Surface(
-        shape = AppShapes.CardSmallInner8,
+        shape = RoundedCornerShape(cardRadius),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier.fillMaxWidth()
     ) {
+        CompositionLocalProvider(
+            LocalTimelineDetailRadius provides AppShapes.concentric(
+                cardRadius,
+                TimelineAskUserCardPadding,
+            )
+        ) {
         Column(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier.padding(TimelineAskUserCardPadding),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
@@ -2027,9 +2237,10 @@ private fun AskUserQuestionTimelineCard(
                     question.options.forEach { option ->
                         val isSelected = selectedOption == option.label
                         Surface(
-                            // Nested inside the 8dp question card with 10dp padding:
-                            // step down to 6dp so corners read as optically nested.
-                            shape = RoundedCornerShape(6.dp),
+                            // Card radius minus the 10dp padding. Clamps to 0 when the
+                            // card is already tighter than its padding. The 1dp border
+                            // is drawn inside this shape, so it is not part of the gap.
+                            shape = timelineDetailShape(),
                             color = if (isSelected) {
                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                             } else {
@@ -2096,6 +2307,7 @@ private fun AskUserQuestionTimelineCard(
                 )
             }
         }
+        }
     }
 }
 
@@ -2132,7 +2344,7 @@ private fun PythonTimelineDetails(entry: TimelineEntry.ToolCall) {
         !summary.stderr.isNullOrBlank()
 
     Surface(
-        shape = AppShapes.CardSmallInner8,
+        shape = timelineDetailShape(),
         color = if (!summary.error.isNullOrBlank()) {
             MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
         } else {
@@ -2403,7 +2615,7 @@ private fun SkillManagementTimelineDetails(entry: TimelineEntry.ToolCall) {
             color = MaterialTheme.colorScheme.secondary
         )
         Surface(
-            shape = AppShapes.CardSmallInner8,
+            shape = timelineDetailShape(),
             color = MaterialTheme.colorScheme.tertiaryContainer
         ) {
             Text(
@@ -2422,7 +2634,7 @@ private fun SkillManagementTimelineDetails(entry: TimelineEntry.ToolCall) {
             color = MaterialTheme.colorScheme.secondary
         )
         Surface(
-            shape = AppShapes.CardSmallInner8,
+            shape = timelineDetailShape(),
             color = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
             Text(
@@ -2457,7 +2669,7 @@ private fun GenericToolDetails(entry: TimelineEntry.ToolCall) {
             color = MaterialTheme.colorScheme.secondary
         )
         Surface(
-            shape = AppShapes.CardSmallInner8,
+            shape = timelineDetailShape(),
             color = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
             Text(
@@ -2476,7 +2688,7 @@ private fun GenericToolDetails(entry: TimelineEntry.ToolCall) {
             color = MaterialTheme.colorScheme.secondary
         )
         Surface(
-            shape = AppShapes.CardSmallInner8,
+            shape = timelineDetailShape(),
             color = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
             Text(
@@ -2501,7 +2713,7 @@ private fun TimelineDetailBlock(
         color = MaterialTheme.colorScheme.secondary
     )
     Surface(
-        shape = AppShapes.CardSmallInner8,
+        shape = timelineDetailShape(),
         color = containerColor,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -2727,7 +2939,7 @@ private fun MemoryContentBlock(
         color = MaterialTheme.colorScheme.secondary
     )
     Surface(
-        shape = AppShapes.CardSmallInner8,
+        shape = timelineDetailShape(),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier.fillMaxWidth()
     ) {

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.DropdownMenuItem
@@ -14,6 +15,7 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,8 +24,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -34,6 +39,7 @@ import me.rerere.rikkahub.ui.components.ui.FormItem
 import me.rerere.rikkahub.ui.components.ui.OutlinedNumberInput
 import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
+import me.rerere.tts.provider.GeminiTtsCatalog
 import me.rerere.tts.provider.TTSProviderSetting
 import me.rerere.tts.provider.android.LocalTtsVoice
 import me.rerere.tts.provider.android.discoverLocalTtsVoices
@@ -47,10 +53,12 @@ import org.koin.compose.koinInject
 import kotlinx.coroutines.launch
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 
 @Composable
 private fun visibilityToggleDescription(isVisible: Boolean): String {
@@ -208,7 +216,29 @@ private fun OpenAITTSConfiguration(
     var modelExpanded by remember { mutableStateOf(false) }
 
     FormItem(
-        label = { Text(stringResource(R.string.setting_tts_page_model)) },
+        label = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.setting_tts_page_model))
+                FetchModelsAction(
+                    fetching = fetchingModels,
+                    onClick = {
+                        scope.launch {
+                            fetchingModels = true
+                            val models = runCatching { ttsManager.listModels(setting) }.getOrNull()
+                            if (models != null) {
+                                availableModels = models.map { it.id }
+                                modelExpanded = true
+                            }
+                            fetchingModels = false
+                        }
+                    },
+                )
+            }
+        },
         description = { Text(stringResource(R.string.setting_tts_page_model_description)) }
     ) {
         ExposedDropdownMenuBox(
@@ -224,30 +254,18 @@ private fun OpenAITTSConfiguration(
                     .fillMaxWidth()
                     .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable),
                 placeholder = { Text(stringResource(R.string.setting_tts_page_model_placeholder_openai)) },
+                singleLine = true,
                 shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
-                trailingIcon = {
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        if (fetchingModels) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        } else {
-                            TextButton(
-                                onClick = {
-                                    scope.launch {
-                                        fetchingModels = true
-                                        val models = runCatching { ttsManager.listModels(setting) }.getOrNull()
-                                        if (models != null) {
-                                            availableModels = models.map { it.id }
-                                            modelExpanded = true
-                                        }
-                                        fetchingModels = false
-                                    }
-                                }
-                            ) {
-                                Text("Fetch")
-                            }
-                        }
+                trailingIcon = if (availableModels != null) {
+                    {
+                        ExposedDropdownMenuDefaults.TrailingIcon(
+                            expanded = modelExpanded,
+                            modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.SecondaryEditable),
+                        )
                     }
-                }
+                } else {
+                    null
+                },
             )
             
             if (availableModels != null) {
@@ -545,37 +563,152 @@ private fun GeminiTTSConfiguration(
         )
     }
 
-    // Model
-    FormItem(
-        label = { Text(stringResource(R.string.setting_tts_page_model)) },
-        description = { Text(stringResource(R.string.setting_tts_page_model_description)) }
-    ) {
-        OutlinedTextField(
-            value = setting.model,
-            onValueChange = { newModel ->
-                onValueChange(setting.copy(model = newModel))
-            },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text(stringResource(R.string.setting_tts_page_model_placeholder_gemini)) },
-            shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
+    var fetchingModels by remember(setting.id, setting.baseUrl, setting.apiKey) { mutableStateOf(false) }
+    var discoveredModels by remember(setting.id, setting.baseUrl, setting.apiKey) { mutableStateOf(emptyList<String>()) }
+    var discoveredVoices by remember(setting.id, setting.baseUrl, setting.apiKey, setting.model) {
+        mutableStateOf(GeminiTtsCatalog.voices)
+    }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val ttsManager = koinInject<TTSManager>()
+    GeminiTtsChoiceField(
+        value = setting.model,
+        options = GeminiTtsCatalog.modelOptions(setting.model, discoveredModels),
+        label = stringResource(R.string.setting_tts_page_model),
+        description = stringResource(R.string.setting_tts_page_model_description),
+        placeholder = stringResource(R.string.setting_tts_page_model_placeholder_gemini),
+        fetching = fetchingModels,
+        onFetch = {
+            scope.launch {
+                fetchingModels = true
+                try {
+                    val models = runCatching { ttsManager.listModels(setting) }.getOrNull()
+                    if (models != null) {
+                        discoveredModels = models.map { it.id }
+                    }
+                } finally {
+                    fetchingModels = false
+                }
+            }
+        },
+        onValueChange = { onValueChange(setting.copy(model = it)) },
+    )
+
+    androidx.compose.runtime.LaunchedEffect(showVoiceFields, setting.id, setting.baseUrl, setting.apiKey, setting.model) {
+        if (showVoiceFields) {
+            try {
+                discoveredVoices = kotlinx.coroutines.withTimeout(20_000) {
+                    ttsManager.listVoices(setting).map { it.providerVoiceId }
+                }
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                // Keep the offline fallback if discovery times out.
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Preserve the fallback for offline/restricted/older endpoints.
+            }
+        }
+    }
+    if (showVoiceFields) {
+        GeminiTtsChoiceField(
+            value = setting.voiceName,
+            options = discoveredVoices,
+            label = stringResource(R.string.setting_tts_page_voice_name),
+            placeholder = stringResource(R.string.setting_tts_page_voice_name_placeholder),
+            onValueChange = { onValueChange(setting.copy(voiceName = it)) },
         )
     }
+}
 
-    if (showVoiceFields) {
-        // Voice Name
-        FormItem(
-            label = { Text(stringResource(R.string.setting_tts_page_voice_name)) },
-            description = { Text(stringResource(R.string.setting_tts_page_voice_name_description)) }
-        ) {
-            OutlinedTextField(
-                value = setting.voiceName,
-                onValueChange = { newVoiceName ->
-                    onValueChange(setting.copy(voiceName = newVoiceName))
-                },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text(stringResource(R.string.setting_tts_page_voice_name_placeholder)) },
-                shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
+@Composable
+private fun FetchModelsAction(
+    fetching: Boolean,
+    onClick: () -> Unit,
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = !fetching,
+        shape = me.rerere.rikkahub.ui.theme.AppShapes.ButtonPill,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+        modifier = Modifier.height(32.dp),
+    ) {
+        if (fetching) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
             )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "Fetching...",
+                style = MaterialTheme.typography.labelMedium,
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = "Fetch",
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+    }
+}
+
+/** Editable dropdown, matching the adjacent OpenAI configuration while keeping custom proxy IDs. */
+@Composable
+internal fun GeminiTtsChoiceField(
+    value: String,
+    options: List<String>,
+    label: String,
+    placeholder: String,
+    description: String? = null,
+    fetching: Boolean = false,
+    onFetch: (() -> Unit)? = null,
+    onValueChange: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    FormItem(
+        label = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(label)
+                if (onFetch != null) {
+                    FetchModelsAction(fetching = fetching, onClick = onFetch)
+                }
+            }
+        },
+        description = description?.let { text -> { Text(text) } },
+    ) {
+        ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+            OutlinedTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.fillMaxWidth()
+                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable)
+                    .semantics { contentDescription = label },
+                placeholder = { Text(placeholder) },
+                singleLine = true,
+                shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
+                trailingIcon = {
+                    ExposedDropdownMenuDefaults.TrailingIcon(
+                        expanded = expanded,
+                        modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.SecondaryEditable),
+                    )
+                },
+            )
+            ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { option ->
+                    DropdownMenuItem(text = { Text(option) }, onClick = {
+                        expanded = false
+                        onValueChange(option)
+                    })
+                }
+            }
         }
     }
 }

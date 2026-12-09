@@ -97,7 +97,7 @@ class EmbeddingService(
 
         val model = settings.findModelById(modelId)
             ?: throw EmbeddingUnavailableException("Embedding model not found: $modelId")
-        
+
         // Check if provider supports embeddings
         val providerSetting = model.findProvider(settings.providers)
             ?: throw EmbeddingUnavailableException("Provider not found for embedding model")
@@ -123,8 +123,7 @@ class EmbeddingService(
         ) {
             throw EmbeddingUnavailableException("Embedding provider returned invalid or inconsistent vectors.")
         }
-        
+
         return EmbeddingResult(embeddingResult, modelId.toString())
     }
 }
-

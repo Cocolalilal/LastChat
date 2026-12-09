@@ -2,6 +2,7 @@ package me.rerere.rikkahub.ui.components.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -51,6 +52,7 @@ fun DebouncedTextField(
     placeholder: String? = null,
     enabled: Boolean = true,
     readOnly: Boolean = false,
+    inputTransformation: InputTransformation? = null,
     singleLine: Boolean = false,
     minLines: Int = 1,
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
@@ -66,16 +68,23 @@ fun DebouncedTextField(
         rememberTextFieldState(initialText = value)
     }
     var isFocused by remember { mutableStateOf(false) }
+    var syncedText by remember(stateKey) { mutableStateOf(value) }
     var visible by remember { mutableStateOf(false) }
     val latestValue by rememberUpdatedState(value)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val latestOnPendingChange by rememberUpdatedState(onPendingChange)
 
-    // Sync from external state ONLY when NOT focused
+    // On blur, publish a local draft before accepting incoming values. A focus
+    // change must never replace the last keystrokes with the pre-debounce value.
     LaunchedEffect(value, stateKey, isFocused) {
-        if (!isFocused && textFieldState.text.toString() != value) {
-            textFieldState.edit {
-                replace(0, length, value)
+        if (!isFocused) {
+            val text = textFieldState.text.toString()
+            if (text == syncedText) {
+                if (text != value) textFieldState.edit { replace(0, length, value) }
+                syncedText = value
+            } else {
+                syncedText = text
+                if (text != latestValue) latestOnValueChange(text)
             }
         }
     }
@@ -86,19 +95,31 @@ fun DebouncedTextField(
             .drop(1) // Skip initial emission
             .debounce(debounceMs)
             .collect {
-                if (it.toString() != latestValue) {
-                    latestOnValueChange(it.toString())
-                }
+                val text = it.toString()
+                syncedText = text
+                if (text != latestValue) latestOnValueChange(text)
             }
     }
 
-    // Immediate commit on losing focus
-    LaunchedEffect(isFocused) {
-        if (!isFocused) {
+    // Leaving the screen inside the debounce window cancels both effects above, which used to
+    // drop the last keystrokes (an API key or prompt that "didn't apply"). Commit them here.
+    // Also commit on ON_PAUSE so backgrounding or killing the app right after typing keeps it.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(stateKey, lifecycleOwner) {
+        fun commitPending() {
             val currentText = textFieldState.text.toString()
-            if (currentText != latestValue) {
-                latestOnValueChange(currentText)
+            if (currentText != syncedText) {
+                syncedText = currentText
+                if (currentText != latestValue) latestOnValueChange(currentText)
             }
+        }
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) commitPending()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            commitPending()
         }
     }
 
@@ -109,6 +130,7 @@ fun DebouncedTextField(
 
     OutlinedTextField(
         state = textFieldState,
+        inputTransformation = inputTransformation,
         modifier = modifier.onFocusChanged {
             isFocused = it.isFocused
         },
