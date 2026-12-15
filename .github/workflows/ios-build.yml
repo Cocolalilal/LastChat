@@ -8,7 +8,10 @@ on:
 
 jobs:
   ios-simulator:
-    runs-on: macos-latest
+    # macos-14 is a separate Apple Silicon image from macos-latest (macos-15).
+    # Hosted arm64 capacity has been dropping macos-latest jobs before a runner
+    # is assigned; this label is the fallback pool.
+    runs-on: macos-14
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -73,14 +76,16 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
           mkdir -p docs/ios-parity-shots
+          failed=0
           for screen in chat menu settings statistics image about avatar; do
             xcrun simctl terminate "$UDID" lastchat.rikkafork.cocolal.ios || true
             SIMCTL_CHILD_LASTCHAT_SCREENSHOT="$screen" \
-              xcrun simctl launch "$UDID" lastchat.rikkafork.cocolal.ios
+              xcrun simctl launch "$UDID" lastchat.rikkafork.cocolal.ios || failed=1
             sleep 20
-            xcrun simctl io "$UDID" screenshot "docs/ios-parity-shots/ios-${screen}.png"
+            xcrun simctl io "$UDID" screenshot "docs/ios-parity-shots/ios-${screen}.png" || failed=1
           done
           xcrun simctl spawn "$UDID" log show --last 3m --style compact > ios-simulator.log || true
+          test "$failed" -eq 0
 
       - name: Upload unsigned simulator app
         uses: actions/upload-artifact@v4
