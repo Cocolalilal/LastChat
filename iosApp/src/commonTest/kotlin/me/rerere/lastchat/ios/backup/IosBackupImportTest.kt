@@ -8,9 +8,13 @@ import kotlin.test.assertNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import me.rerere.lastchat.ios.IosAvatar
 import me.rerere.lastchat.ios.IosLocalToolOption
 import me.rerere.lastchat.ios.IosMemoryMode
+import me.rerere.lastchat.ios.IosNewChatContentStyle
+import me.rerere.lastchat.ios.IosNewChatHeaderStyle
 import me.rerere.lastchat.ios.IosProviderType
+import me.rerere.lastchat.ios.IosProviderViewMode
 import me.rerere.lastchat.ios.IosSearchProviderType
 import me.rerere.lastchat.ios.IosTtsProviderType
 
@@ -58,6 +62,14 @@ class IosBackupImportTest {
     }
 
     @Test
+    fun writeStoreArchiveRoundTripsThroughTheReader() {
+        val payload = """{"ok":true}""".encodeToByteArray()
+        val archive = IosBackupZip.writeStoreArchive(mapOf("settings.json" to payload))
+        val entries = assertNotNull(IosBackupZip.read(archive, wanted = setOf("settings.json")))
+        assertEquals(payload.decodeToString(), assertNotNull(entries.single().data).decodeToString())
+    }
+
+    @Test
     fun importPlanMapsProvidersAssistantsSearchAndTts() {
         val settings = AndroidFixtures.settingsJson()
         val plan = IosBackupImporter.buildImportPlan(settings)
@@ -102,6 +114,37 @@ class IosBackupImportTest {
 
         assertEquals("moonlight", assertNotNull(plan.appearance).themeId)
         assertEquals(1.25f, plan.appearance.fontSizeRatio)
+        assertEquals(true, plan.appearance.enableNotificationOnMessageGeneration)
+        assertEquals(false, plan.appearance.checkForUpdates)
+        assertEquals(true, plan.appearance.ttsAutoplay)
+        assertEquals(false, plan.appearance.showModelIcon)
+        assertEquals(true, plan.appearance.showTokenUsage)
+        assertEquals(true, plan.appearance.showMessageJumper)
+        assertEquals(true, plan.appearance.messageJumperOnLeft)
+        assertEquals(true, plan.appearance.enableBlurEffect)
+        assertEquals(true, plan.appearance.codeBlockAutoWrap)
+        assertEquals(false, plan.appearance.codeBlockAutoCollapse)
+        assertEquals(true, plan.appearance.showContextStacks)
+        assertEquals(IosNewChatHeaderStyle.BIG_ICON, plan.appearance.newChatHeaderStyle)
+        assertEquals(IosNewChatContentStyle.TEMPLATES, plan.appearance.newChatContentStyle)
+        assertEquals(false, plan.appearance.newChatShowAvatar)
+        assertEquals(true, plan.appearance.enableMessageGenerationHapticEffect)
+        assertEquals(true, plan.appearance.chatToolbarAtBottom)
+        assertEquals(true, plan.appearance.sttReplaceModelIcon)
+        assertEquals(true, plan.appearance.reasoningPreviewEnabled)
+        assertEquals("Ada", plan.appearance.userNickname)
+        assertEquals(IosAvatar.Emoji("🦊"), plan.appearance.userAvatar)
+        assertEquals(true, plan.appearance.fontSettings.usePhoneSystemFont)
+        assertEquals(500f, plan.appearance.fontSettings.headerFont.weight)
+        assertEquals(1, plan.appearance.ttsTextFilterRules.size)
+        assertEquals("*", plan.appearance.ttsTextFilterRules.first().pattern)
+        assertEquals(IosProviderViewMode.GRID, plan.appearance.providerViewMode)
+
+        assertEquals(IosAvatar.Emoji("🤖"), nova.avatar)
+        assertEquals(true, nova.useAssistantAvatar)
+        assertEquals(true, nova.uiSettings.showTokenUsage)
+        assertEquals(false, nova.uiSettings.showAssistantBubbles)
+        assertEquals(IosNewChatHeaderStyle.NONE, nova.uiSettings.newChatHeaderStyle)
 
         assertContains(plan.applied.single { "Chat model" in it }, "gpt-4.1-mini")
     }
@@ -173,7 +216,10 @@ private object AndroidFixtures {
               "enableMemory": true, "enableMemorySearchTool": true,
               "embeddingModelId": "$EMBEDDING_MODEL_ID",
               "ragSimilarityThreshold": 0.6, "ragLimit": 7,
-              "localTools": [{"type": "javascript_engine"}, {"type": "tts"}, {"type": "python_engine"}]
+              "localTools": [{"type": "javascript_engine"}, {"type": "tts"}, {"type": "python_engine"}],
+              "avatar": {"type": "Emoji", "content": "🤖"},
+              "useAssistantAvatar": true,
+              "uiSettings": {"showTokenUsage": true, "showAssistantBubbles": false, "newChatHeaderStyle": "NONE"}
             },
             {
               "id": "33333333-3333-3333-3333-333333333334", "name": "Plain", "systemPrompt": "Hi",
@@ -195,7 +241,37 @@ private object AndroidFixtures {
             }
           ],
           "selectedTTSProviderId": "$TTS_PROVIDER_ID",
-          "displaySetting": {"fontSizeRatio": 1.25}
+          "displaySetting": {
+            "fontSizeRatio": 1.25,
+            "enableNotificationOnMessageGeneration": true,
+            "checkForUpdates": false,
+            "showModelIcon": false,
+            "showTokenUsage": true,
+            "showMessageJumper": true,
+            "messageJumperOnLeft": true,
+            "enableBlurEffect": true,
+            "codeBlockAutoWrap": true,
+            "codeBlockAutoCollapse": false,
+            "showContextStacks": true,
+            "newChatHeaderStyle": "BIG_ICON",
+            "newChatContentStyle": "TEMPLATES",
+            "newChatShowAvatar": false,
+            "enableMessageGenerationHapticEffect": true,
+            "chatToolbarAtBottom": true,
+            "sttReplaceModelIcon": true,
+            "userNickname": "Ada",
+            "userAvatar": {"type": "Emoji", "content": "🦊"},
+            "fontSettings": {
+              "usePhoneSystemFont": true,
+              "headerFont": {"fontSource": "System", "weight": 500, "fontSize": 1.1, "lineHeight": 1.2, "letterSpacing": 0.01}
+            },
+            "ttsTextFilterRules": [
+              {"id": "skip-star", "pattern": "*", "mode": "SKIP", "enabled": true}
+            ],
+            "providerViewMode": "GRID",
+            "reasoningPreviewEnabled": true
+          },
+          "ttsAutoplayMode": "WHILE_GENERATING"
         }
         """.trimIndent(),
     ).jsonObject

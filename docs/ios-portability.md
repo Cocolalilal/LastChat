@@ -287,7 +287,7 @@ The current shared boundary should stay green with:
 - `SecureSettingsStore`: hide Android DataStore and encrypted preferences behind a shared settings contract.
 - `DocumentPromptParser`: keep AI prompt construction independent from Android file URIs, MuPDF file paths, DOCX zip streams, render-cache file creation, and JVM hashing. Android currently uses `AndroidDocumentPromptParser`; iOS can provide an equivalent parser/renderer while preserving the exact generated prompt text and OCR fallback annotations.
 - `PlaceholderRuntimeValues`: keep assistant placeholder definitions independent from Android `Build`, battery, location, geocoder, and `java.time` formatting. Android currently collects these values through `AndroidPlaceholderRuntimeValues`; iOS can provide the same strings from native device/time/location APIs without changing placeholder keys, display names, or replacement behavior.
-- `MessageTemplateRenderer`: keep message-template transformation independent from Pebble, JVM `Reader`/`Writer`, and template-cache APIs. Android currently binds `PebbleMessageTemplateRenderer` and `AndroidMessageTemplateContextFactory`; iOS can bind a native renderer while preserving the existing template context keys and generated message text.
+- `MessageTemplateRenderer`: keep message-template transformation independent from Pebble, JVM `Reader`/`Writer`, and template-cache APIs. Both hosts share `renderMessageTemplate` / `PortableTemplateRuntime` (`message`/`role`/`time`/`date`, filters, comments, whitespace control, if/elseif/else). Android binds `PebblePortableTemplateRuntime` as an adapter that evaluates the template string and falls back to the portable engine. Remaining exotic Pebble syntax is Android-only.
 - `TimeAwarenessRuntimeInfo`: keep time-awareness prompt assembly independent from Android/JVM `ZonedDateTime`, timezone display APIs, and locale-specific zone labels. Android currently maps the system clock and zone through `AndroidTimeAwarenessRuntimeInfo`; iOS can provide the same neutral timestamp/zone snapshot while reusing the shared prompt logic.
 - `GenerationRuntimeInfo`: keep generation-time prompt decisions independent from JVM date/time APIs. Android currently maps recent-conversation "today" checks and episodic-memory grouping through `AndroidGenerationRuntimeInfo`; iOS can provide native calendar/clock behavior while preserving the exact generated prompt labels.
 - `LocalToolPlatform`: keep local-tool helper behavior independent from JVM hashing, file existence checks, Android gallery file persistence, Android content URI parsing, notification posting, notification listening, and WorkManager scheduling. Android currently owns SHA-256 sandbox suffixes, generated-image gallery writes, Python sandbox content/file URIs, assistant notifications, recent-notification snapshots, and scheduled follow-up work through `AndroidLocalToolPlatform`, `AndroidGeneratedToolImageSaver`, `AndroidLocalToolPythonSandbox`, and `AndroidLocalToolNotificationPlatform`; iOS can provide native equivalents while preserving tool JSON, sandbox filenames, generated file links, and attachment-import behavior.
@@ -329,8 +329,8 @@ floating prompt surface, aspect/count configuration sheet, cancellation,
 - `ChatDatabase`: keep Room on Android, introduce repository interfaces that an iOS SQLite/SQLDelight implementation can satisfy.
 - `PlatformHaptics`: keep `PremiumHaptics` as the Android implementation and add an iOS implementation that maps `Pop`, `Thud`, and `Success` to native feedback generators.
 - `TtsAudioPlayer`: Media3 remains the Android implementation and AVFoundation
-  is the iOS implementation of the shared TTS playback contract. System
-  `TextToSpeech` remains an Android-only provider rather than a cloud parity requirement.
+  is the iOS implementation of the shared TTS playback contract. System TTS now
+  goes through `PlatformSystemTts` (Android `TextToSpeech`, iOS AVSpeech).
 
 Android adapter seeds currently exist in `me.rerere.common.platform.android` for `PlatformHttpClient`, `PlatformFileStore`, and `PlatformMediaEncoder`. The Android HTTP adapter owns OkHttp, SSE bridging, coroutine request awaiting, and HTTP proxy/proxy-auth wiring. Android DI now registers this adapter as a reusable `PlatformHttpClient`; provider code, model-catalog refreshes, shared-webpage fallback scraping, chat remote-image saving, dynamic shortcut remote-avatar loading, assistant widget remote-avatar loading, assistant Material You remote palette extraction, update-check release metadata fetching, automatic icon-cache downloads, LobeHub icon search, settings-side ElevenLabs voice discovery, Bing search, and the app-wide Coil image loader consume DI-owned platform/network adapters instead of constructing or importing their own HTTP runtime. Downloaded model-catalog persistence now uses `PlatformFileStore`, preserving the same app-private path and refresh timestamp behavior while removing direct `File`/`Files` ownership from `ModelCatalogService`. The Android media encoder owns BitmapFactory, file URI decoding, JPEG conversion, and base64 encoding. New shared-candidate code should use the common contracts and receive these Android adapters through DI rather than importing OkHttp, Android graphics APIs, or `java.io.File` directly.
 
@@ -366,8 +366,10 @@ Current iOS app status:
 
 - Conversations use Android's `MessageNode` branching model. The node
   layer (`MessageNode`, version-tag turn resolution, and the message
-  merge) is source-shared with Android from `:ai`, the iOS state file
-  migrates legacy flat conversations on load, and the chat renders the
+  merge) is source-shared with Android from `:ai`. Edit/fork/delete/select
+  and regenerate seeding go through `PortableChatEngine` /
+  `PortableConversationOps` so iOS no longer keeps a second copy of those
+  mutations. The chat renders the
   same per-message action row as Android: copy, regenerate, edit
   (branching the node like ChatService.editMessage), fork-from-message,
   and delete (user messages truncate, assistant messages remove their
@@ -397,16 +399,45 @@ Current iOS app status:
 - conversations, provider preferences, appearance, assistant name, and system
   prompt persist in the app container, while provider secrets persist in Keychain;
 - production provider networking and streaming chat orchestration are wired;
-- Search settings expose 14 portable providers (all except the advanced
-  SearXNG configuration), keep API keys in Keychain, and feed a real
+- Search settings expose 14 portable providers including SearXNG URL/auth
+  configuration, keep API keys in Keychain, and feed a real
   `search_web` tool into the OpenAI, Google, and Claude generation loop. Tool
   calls and results use the normal message protocol with Android's 256-step
   safety limit rather than a keyword-triggered search mode;
-- all eight cloud TTS providers are configurable on iOS with Keychain-only
-  credentials. Android and iOS now share the same chunking, prefetch, retry,
-  queue, pause/resume, seeking, and playback-state controller; Android retains
-  Media3 and iOS supplies AVFoundation through `TtsAudioPlayer`. Assistant
-  messages consume one source-shared play/stop action on both platforms;
+- Skills, lorebooks, and MCP servers persist on iOS and use shared prompt
+  injection / JSON-RPC engines. iOS settings now create/edit/delete/enable
+  skills and lorebook entries in place (injection position, depth,
+  ALWAYS/KEYWORDS/RAG, keywords) on the shared `PortableSkill` /
+  `PortableLorebook` models. Skill zip packages (`SKILL.md` plus assets) import
+  and export through `PortableSkillPackage` / `PortableZip`. `manage_skills` activates turn-scoped skills
+  with Android's available/active/unmatched payload. MCP add/edit can pick
+  SSE or streamable HTTP; tools are discovered over PlatformHttpClient and
+  enter the same 256-step tool loop. Developer settings show the shared
+  `AILoggingManager` ring (last 10 generation requests) plus
+  `PortableDebugLog`;
+- OpenAI-compatible speech-to-text posts WAV recordings to
+  `/audio/transcriptions`. Microphone capture uses AVAudioRecorder; API keys
+  stay in Keychain;
+- PDF/DOCX/text attachments are converted into Android-shaped document prompts
+  (PDFKit on iOS, portable DOCX zip+xml elsewhere);
+- WebDAV backup uses a portable PROPFIND/PUT/GET/DELETE client. Local restore
+  still imports Android backup archives;
+- A password-gated JSON web API binds on the configured port through
+  `PortableWebApiRouter`. Settings and conversation SSE stay open with
+  heartbeats (15s / 1s, matching Android). SPA mutations include create, edit,
+  fork, regenerate, tool-approval, upload, pin, title, move, skills, settings
+  posts, and file delete. `./gradlew :iosApp:prepareIosWebUi` runs `npm run
+  build` in `web-ui/` and copies `web-ui/build/client` into
+  `iosApp/xcode/LastChatIOS/webui` (gitignored dist). Without that bundle, iOS
+  serves the password-gated HTML fallback that uses the same API;
+- Darwin HTTP now honors per-request `PlatformHttpProxy` via NSURLSession
+  proxy dictionaries plus Proxy-Authorization;
+- all eight cloud TTS providers plus system TTS are configurable on iOS with
+  Keychain-only cloud credentials. Android and iOS share the same chunking,
+  prefetch, retry, queue, pause/resume, seeking, and playback-state controller;
+  Android retains Media3 and iOS supplies AVFoundation through `TtsAudioPlayer`.
+  System speech uses `PlatformSystemTts` (AVSpeech on iOS). Assistant messages
+  consume one source-shared play/stop action on both platforms;
 - generation can be cancelled from the composer without retaining a blank
   assistant message, multiple assistant profiles persist with conversation
   ownership, and endpoint/model preferences persist independently per provider;
@@ -423,9 +454,114 @@ Current iOS app status:
 - the Fonts destination applies its persisted phone-system-font toggle to the
   entire Material theme and previews app and code typography. The bundled
   Google Sans Flex family remains the default, matching Android;
-- inline attachment audio, local models, and the remaining
-  screens still require iOS adapters or portable repositories before the iOS
-  app is feature-complete.
+- inline attachment audio now plays in-chat through `PlatformAttachmentAudioPlayer`
+  (AVAudioPlayer). Conversation share uses `PlatformShareSheet`
+  (UIActivityViewController). Home-screen widgets share `AssistantWidgetSnapshot`
+  plus Xcode targets `LastChatWidget` and `LastChatShareExtension` in
+  `iosApp/xcode/LastChatIOS.xcodeproj`. All three targets include App Group
+  entitlements for `group.lastchat.rikkafork.cocolal`. Kotlin/Native
+  `IosAppGroupDefaults` uses `NSUserDefaults(suiteName:)` and also writes the
+  App Group container file; WidgetKit and the Share Extension read that suite.
+  LiteRT-LM and PRoot are `OnDeviceLlmRuntime` / `OnDeviceWorkspaceRuntime`
+  implementations. Android `GenerationHandler` and `ProviderManager` talk to
+  `OnDeviceLlmProvider` (not `LiteRtProvider` directly); workspace tools use
+  shared `createPortableWorkspaceTools`. Chat generation is no longer a
+  dual engine: `:ai` `PortableChatEngine` owns `PortableGenerationLoop`
+  (stream merge via `handleMessageChunk`, tool execute, approval pending,
+  injected images, 256-step ceiling, 1s checkpoints) plus node mutations
+  (edit/fork/select/delete/regenerate seed) and job/persistence-mode
+  tracking. Android `GenerationHandler.generateText` and
+  `ChatService` (jobs, persistence mode, edit/fork/delete/select) call
+  that class; iOS `IosAppController` is a thin host that prepares
+  tools/memory/MCP/provider messages and calls the same `generate()`.
+  Prepare is no longer dual-code: `:ai` `PortableGenerationPrepare` owns
+  lorebook/skill/RAG activation, smart-context packing, memory injection,
+  image-archive/OCR preprocess, recent-chat memories, and portable input
+  transformers (placeholder, `renderMessageTemplate` / injected Pebble
+  adapter, document, OCR, unsupported, workspace reminder). Android injects
+  `PebblePortableTemplateRuntime`; iOS uses the same
+  `renderMessageTemplate` engine (`{{ message }}`/`role`/`time`/`date`,
+  filters, if/elseif, comments). iOS OCR is Vision `IosPlatformImageOcr`. Tool lists are
+  built by one `assemblePortableTools` call that includes memory and
+  `manage_skills` (hosts pass extra tools; they do not append those
+  runtimes a second time). Android ChatService/UI conversation
+  get/save/delete/undo/pin/title go through
+  `PortableChatEngine` / `PortableConversationStore`
+  (`RoomPortableConversationStore`). Conversation **list/page/search/usage**
+  also go through that store: Room keeps SQL `LIMIT`/`OFFSET` + LIKE search
+  and DAO-backed 12-month usage totals; iOS `JsonFilePortableConversationStore`
+  filters/sorts in memory and bumps `observeListVersion` on save/delete.
+  Daily-activity heatmap days live on the same store (`recordDailyActivity` /
+  `observeDailyActivity`); Android Room keeps `DailyActivityDAO` behind the
+  adapter, iOS JSON persists a sidecar that survives conversation deletion.
+  Displayed 12-month usage totals use one formula on both hosts: live chats
+  supply conversation/token counts, message count is
+  max(heatmap-in-window, selected-messages-in-window). Android ChatVM paging, MenuVM usage stats, Ktor `/api/conversations` plus
+  `/paged`/`/search`/`/stream`, and iOS `PortableWebApiRouter` paged/search
+  callbacks all call the store rather than `ConversationRepository` list
+  APIs. iOS conversation CRUD uses the same
+  store via `JsonFilePortableConversationStore`
+  (`state/conversations.json`); settings/keychain stay in `IosStoredState`.
+  `PortableTaskScheduler` is the shared job API: Android
+  `WorkManagerPortableTaskScheduler` enqueues spontaneous/scheduled/memory/
+  chat-storage-maintenance WorkManager jobs; iOS
+  `InProcessPortableTaskScheduler` runs those jobs with BGAppRefresh plus a
+  foreground timer fallback, including a live spontaneous pass and
+  `PortableChatStorageMaintenance` orphan-file cleanup
+  (`lastchat.rikkafork.cocolal.ios.storage.refresh`). iOS Assistant settings
+  expose `enableSpontaneous` plus hours/frequency/prompt. ComfyUI
+  image-to-image is in `:ai` `ComfyUIProvider`
+  (`ImageGenerationParams.inputImages` → `/upload/image` + LoadImage); iOS
+  can add a ComfyUI provider and import API workflow JSON with prompt/model
+  node mapping. `PortableConversationStore` /
+  `PortableSettingsStore` remain the platform-agnostic persistence
+  contracts; Room and the iOS file store remain the backing implementations. iOS on-device runtimes stay honest
+  unavailable shims, but Workspaces now lists/downloads/deletes LiteRT and
+  Sherpa files through shared `PortableOnDeviceModelManager` +
+  `PlatformHttpClient.downloadTo`. `ModelCatalogService` and
+  `mergeCatalogIntoProviders` live in `:ai`; iOS warms and refreshes
+  `lastchat_catalog.json` the same way Android does. Display persists
+  Android `DisplaySetting` keys including jumper, blur, code wrap/collapse,
+  context stacks, new-chat header/content styles, generation haptics,
+  avatars, token/reasoning chrome, toolbar-at-bottom, STT-replaces-icon,
+  `enableNotificationOnMessageGeneration`, `checkForUpdates`,
+  `createNewConversationOnStart`, and `ttsAutoplay`. `fetchGithubLatestRelease`
+  is the shared GitHub `releases/latest` client (`PlatformHttpClient`);
+  Android keeps APK-only DownloadManager install, iOS offers IPA+APK and
+  opens the asset URL. Generation-done and web-host alerts
+  use UserNotifications categories that match Android channel ids
+  (`chat_completed`, `web_server`, `assistant_spontaneous`,
+  `assistant_scheduled`, `local_model_download`); the web server posts
+  `web_server:status` while Ktor is bound. Sherpa archives unpack through
+  shared `PortableTarBz2` (bzip2 + ustar, required-file prefix match).
+  Shared `applyTtsTextFilters` / `stripMarkdown` now back Android CustomTtsState,
+  Android LocalTools TTS, and iOS `IosAppController.speak`. iOS Display persists
+  `userAvatar`/`userNickname`, per-role `fontSettings`, `ttsTextFilterRules`,
+  `providerViewMode`, and assistant-level `uiSettings` (null = global, same
+  merge as Android `getEffectiveDisplaySetting`). Dark surfaces stay true-black
+  in CMP via `withLastChatAmoledSurface` without Material You, matching
+  Android's always-on OLED canvas. The composer Picker opens the in-chat model
+  sheet instead of dumping to Settings. Custom TTF/OTF files import through
+  shared `PortableCustomFontStore` + `OpenTypeFontTables` (`fvar` axes) and
+  render via `fontFamilyFromBytes` (Android file-backed Font, iOS Skia
+  `Font(identity, data)`). Width/roundness/grade apply with CMP
+  `FontVariation` `wdth`/`ROND`/`GRAD` on Google Sans Flex and imported
+  variable fonts. SillyTavern/Chub character cards (JSON V1/V2 and PNG
+  `tEXt`/`zTXt`/`iTXt` `chara`) import through shared
+  `PortableCharacterCardParser`; compressed chunks reuse the existing
+  `inflateDeflate` inflater (`raw=false` zlib windowBits 15). Skills import and
+  export Claude `SKILL.md` zip packages through shared `PortableSkillPackage`
+  (store zip + the same raw-deflate inflater). Assistant regex find/replace
+  rules persist on iOS and use shared `replacePortableRegexes` for generation
+  and visual scopes. Remaining 1:1
+  gaps: Simulator/Xcode screenshot QA, live LiteRT-LM / PRoot inference,
+  Android Assist activity chrome, and
+  pixel-level drawer/settings screenshot sign-off.
+  The assistant overlay is an in-process Compose
+  sheet plus Siri App Intent `Ask LastChat`, `lastchat://overlay?text=` deep
+  links, and App Group `pending_overlay_prompt`. Overlay settings (assistant,
+  auto-STT, auto-send, auto-read) persist on iOS. Xcode screenshot QA is still required before 1:1
+  visual sign-off. Live LiteRT-LM and PRoot remain Android-only.
 
 On macOS:
 

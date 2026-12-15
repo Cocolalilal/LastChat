@@ -390,6 +390,15 @@ class ConversationRepository(
      * This persists independently of conversations so the activity
      * heatmap can stay useful even when chats are deleted.
      */
+    suspend fun recordDailyActivity(date: String, timestampEpochMs: Long) {
+        dailyActivityDAO.recordActivity(date, timestampEpochMs)
+    }
+
+    suspend fun mergeImportedDailyActivity(date: String, messageCount: Int, lastMessageEpochMs: Long) {
+        dailyActivityDAO.insertBackfilledActivityIfMissing(date, messageCount, lastMessageEpochMs)
+        dailyActivityDAO.mergeBackfilledActivity(date, messageCount, lastMessageEpochMs)
+    }
+
     suspend fun recordDailyActivity() {
         val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
         val timestamp = System.currentTimeMillis()

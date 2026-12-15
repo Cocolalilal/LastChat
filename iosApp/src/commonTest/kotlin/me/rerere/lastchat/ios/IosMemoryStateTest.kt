@@ -2,6 +2,7 @@ package me.rerere.lastchat.ios
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import me.rerere.ai.provider.ImageGenerationMethod
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -183,8 +184,9 @@ class IosMemoryStateTest {
     fun imageGenerationSelectionPersistsWithoutCredentials() {
         val preferences = IosImageGenerationPreferences(
             enabled = true,
-            providerType = IosImageProviderType.GOOGLE,
+            providerId = "google-provider",
             modelId = "imagen-3.0-generate-002",
+            method = ImageGenerationMethod.DIFFUSION,
         )
         val encoded = Json.encodeToString(preferences)
         assertEquals(preferences, Json.decodeFromString<IosImageGenerationPreferences>(encoded))
@@ -196,19 +198,15 @@ class IosMemoryStateTest {
     fun comfyUiImageWorkflowPersistsWithoutCredentials() {
         val preferences = IosImageGenerationPreferences(
             enabled = true,
-            providerType = IosImageProviderType.COMFY_UI,
+            providerId = "comfy-provider",
             modelId = "dreamshaper.safetensors",
-            comfyUi = IosComfyUiPreferences(
-                baseUrl = "http://192.168.1.10:8188",
-                workflowJson = """{"3":{"class_type":"KSampler","inputs":{}}}""",
-                promptNodeId = "6",
-                modelNodeId = "4",
-            ),
+            method = ImageGenerationMethod.DIFFUSION,
         )
         val encoded = Json.encodeToString(preferences)
         assertEquals(preferences, Json.decodeFromString<IosImageGenerationPreferences>(encoded))
         assertFalse(encoded.contains("apiKey", ignoreCase = true))
         assertFalse(encoded.contains("secret", ignoreCase = true))
+        assertFalse(encoded.contains("8188"))
     }
 
     @Test
@@ -233,11 +231,90 @@ class IosMemoryStateTest {
                     colorHex = "#87CEEB",
                 )
             ),
+            enableNotificationOnMessageGeneration = true,
+            checkForUpdates = false,
+            createNewConversationOnStart = false,
+            ttsAutoplay = true,
+            showModelIcon = false,
+            showTokenUsage = true,
+            autoCloseThinking = false,
+            enableUIHaptics = false,
+            showMessageJumper = true,
+            messageJumperOnLeft = true,
+            enableBlurEffect = true,
+            codeBlockAutoWrap = true,
+            codeBlockAutoCollapse = false,
+            showContextStacks = true,
+            newChatHeaderStyle = IosNewChatHeaderStyle.BIG_ICON,
+            newChatContentStyle = IosNewChatContentStyle.TEMPLATES,
+            newChatShowAvatar = false,
+            enableMessageGenerationHapticEffect = true,
+            showUserAvatar = false,
+            showModelName = false,
+            showContextTokenSummary = false,
+            reasoningPreviewEnabled = true,
+            chatToolbarAtBottom = true,
+            sttReplaceModelIcon = true,
         )
         assertEquals(
             appearance,
             Json.decodeFromString<IosAppearancePreferences>(Json.encodeToString(appearance)),
         )
+    }
+
+    @Test
+    fun appearanceAddsUserAvatarFontsTtsFiltersAndProviderView() {
+        val appearance = IosAppearancePreferences(
+            userNickname = "Ada",
+            userAvatar = IosAvatar.Emoji("🦊"),
+            fontSettings = IosFontSettings(
+                usePhoneSystemFont = true,
+                headerFont = IosFontConfig(
+                    fontSource = IosFontSource.CUSTOM,
+                    customFontPath = "custom_fonts/ada.ttf",
+                    customFontName = "Ada",
+                    weight = 500f,
+                    fontSize = 1.1f,
+                    width = 110f,
+                    roundness = 80f,
+                    customAxes = listOf(
+                        me.rerere.common.font.PortableFontAxis(
+                            tag = "opsz",
+                            name = "Optical Size",
+                            minValue = 8f,
+                            maxValue = 144f,
+                            defaultValue = 14f,
+                            currentValue = 18f,
+                        ),
+                    ),
+                ),
+            ).normalize(),
+            ttsTextFilterRules = listOf(
+                me.rerere.rikkahub.utils.TtsTextFilterRule(
+                    id = "skip",
+                    pattern = "*",
+                    mode = me.rerere.rikkahub.utils.TtsFilterMode.SKIP,
+                ),
+            ),
+            providerViewMode = IosProviderViewMode.GRID,
+        )
+        val roundTrip = Json.decodeFromString<IosAppearancePreferences>(Json.encodeToString(appearance))
+        assertEquals(appearance, roundTrip)
+    }
+
+    @Test
+    fun assistantUiSettingsAndAvatarRoundTrip() {
+        val assistant = IosAssistantPreferences(
+            name = "Nova",
+            avatar = IosAvatar.Image("file://avatar.png"),
+            useAssistantAvatar = true,
+            uiSettings = IosAssistantUiSettings(
+                showTokenUsage = true,
+                showAssistantBubbles = false,
+                newChatHeaderStyle = IosNewChatHeaderStyle.NONE,
+            ),
+        )
+        assertEquals(assistant, Json.decodeFromString<IosAssistantPreferences>(Json.encodeToString(assistant)))
     }
 
     @Test

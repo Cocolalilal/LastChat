@@ -396,6 +396,15 @@ class RouteActivity : ComponentActivity() {
                                 navStack.navigate(Screen.SettingWeb)
                             }
                         }
+                        val screenshotScreen = intent?.getStringExtra(EXTRA_SCREENSHOT)
+                        LaunchedEffect(screenshotScreen) {
+                            when (screenshotScreen) {
+                                "menu", "statistics" -> navStack.navigate(Screen.Menu)
+                                "settings" -> navStack.navigate(Screen.Setting)
+                                "image" -> navStack.navigate(Screen.ImageGen)
+                                "about" -> navStack.navigate(Screen.SettingAbout)
+                            }
+                        }
                     }
                 }
             }
@@ -701,6 +710,7 @@ class RouteActivity : ComponentActivity() {
     companion object {
         const val EXTRA_CONVERSATION_ID = "conversationId"
         const val EXTRA_ASSISTANT_ID = "assistantId"
+        const val EXTRA_SCREENSHOT = "lastchat_screenshot"
     }
 
     @Composable
@@ -788,7 +798,9 @@ class RouteActivity : ComponentActivity() {
                 }
                 Box(modifier = Modifier.fillMaxSize()) {
                 TTSController()
-                val shouldShowSetup = !settings.init &&
+                val screenshotScreen = intent?.getStringExtra(EXTRA_SCREENSHOT)
+                val shouldShowSetup = screenshotScreen.isNullOrBlank() &&
+                    !settings.init &&
                     !settings.setupCompleted &&
                     hasSuccessfulReplyBeforeSetup == false
                 LaunchedEffect(shouldShowSetup) {

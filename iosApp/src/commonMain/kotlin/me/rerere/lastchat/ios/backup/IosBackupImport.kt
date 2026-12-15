@@ -14,7 +14,18 @@ import kotlinx.serialization.json.intOrNull
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.lastchat.ios.IosAppearancePreferences
+import me.rerere.lastchat.ios.IosAvatar
+import me.rerere.lastchat.ios.IosAssistantUiSettings
+import me.rerere.lastchat.ios.IosFontConfig
+import me.rerere.lastchat.ios.IosFontSettings
+import me.rerere.lastchat.ios.IosFontSource
+import me.rerere.lastchat.ios.IosProviderViewMode
+import me.rerere.lastchat.ios.normalize
+import me.rerere.lastchat.ios.IosNewChatContentStyle
+import me.rerere.lastchat.ios.IosNewChatHeaderStyle
 import me.rerere.lastchat.ios.IosAssistantPreferences
+import me.rerere.rikkahub.utils.TtsFilterMode
+import me.rerere.rikkahub.utils.TtsTextFilterRule
 import me.rerere.lastchat.ios.IosLocalToolOption
 import me.rerere.lastchat.ios.IosMemoryMode
 import me.rerere.lastchat.ios.IosProviderType
@@ -23,7 +34,18 @@ import me.rerere.lastchat.ios.IosSearchProviderType
 import me.rerere.lastchat.ios.IosTtsPreferences
 import me.rerere.lastchat.ios.IosTtsProviderType
 import me.rerere.lastchat.ios.displayName
+import me.rerere.lastchat.ios.IosSttPreferences
+import me.rerere.lastchat.ios.IosWebDavPreferences
+import me.rerere.lastchat.ios.IosWebPreferences
 import me.rerere.search.SearchServiceOptions
+import me.rerere.rikkahub.data.mcp.PortableMcpServer
+import me.rerere.rikkahub.data.mcp.PortableMcpTool
+import me.rerere.rikkahub.data.mcp.PortableMcpTransport
+import me.rerere.rikkahub.data.prompt.LorebookActivationKind
+import me.rerere.rikkahub.data.prompt.PortableLorebook
+import me.rerere.rikkahub.data.prompt.PortableLorebookEntry
+import me.rerere.rikkahub.data.prompt.PortableSkill
+import me.rerere.rikkahub.data.prompt.PromptInjectionPosition
 import me.rerere.tts.provider.TTSProviderSetting
 
 @Serializable
@@ -47,6 +69,13 @@ internal data class IosBackupImportPlan(
     val searchApiKeys: Map<IosSearchProviderType, String> = emptyMap(),
     val tts: IosTtsPreferences? = null,
     val ttsApiKeys: Map<IosTtsProviderType, String> = emptyMap(),
+    val skills: List<PortableSkill> = emptyList(),
+    val lorebooks: List<PortableLorebook> = emptyList(),
+    val mcpServers: List<PortableMcpServer> = emptyList(),
+    val web: IosWebPreferences? = null,
+    val webPassword: String? = null,
+    val webDav: IosWebDavPreferences? = null,
+    val webDavPassword: String? = null,
     val applied: List<String> = emptyList(),
     val warnings: List<String> = emptyList(),
     val skipped: List<String> = emptyList(),
@@ -117,6 +146,13 @@ internal object IosBackupImporter {
             searchApiKeys = collectSearchApiKeys(searchServices),
             tts = mapTts(settings, ttsProviders, applied, warnings, skipped),
             ttsApiKeys = collectTtsApiKeys(ttsProviders),
+            skills = mapSkills(settings, applied),
+            lorebooks = mapLorebooks(settings, applied),
+            mcpServers = mapMcpServers(settings, applied, skipped),
+            web = mapWeb(settings, applied),
+            webPassword = settings.string("webServerAccessPassword")?.takeIf { it.isNotBlank() },
+            webDav = mapWebDav(settings, applied),
+            webDavPassword = (settings["webDavConfig"] as? JsonObject)?.string("password")?.takeIf { it.isNotBlank() },
             applied = applied,
             warnings = warnings,
             skipped = skipped,
@@ -273,6 +309,16 @@ internal object IosBackupImporter {
             ragSimilarityThreshold = element.float("ragSimilarityThreshold") ?: 0.45f,
             ragLimit = element.int("ragLimit") ?: 10,
             localTools = localTools,
+            enabledSkillIds = uuidSet(element, "enabledSkillIds"),
+            enabledLorebookIds = uuidSet(element, "enabledLorebookIds"),
+            enableSpontaneous = element.boolean("enableSpontaneous") ?: false,
+            spontaneousPrompt = element.string("spontaneousPrompt").orEmpty(),
+            notificationStartHour = element.int("notificationStartHour") ?: 7,
+            notificationEndHour = element.int("notificationEndHour") ?: 22,
+            notificationFrequencyHours = element.int("notificationFrequencyHours") ?: 4,
+            avatar = mapAvatar(element["avatar"]),
+            useAssistantAvatar = element.boolean("useAssistantAvatar") ?: false,
+            uiSettings = mapAssistantUi(element["uiSettings"] as? JsonObject),
         )
     }
 
@@ -280,13 +326,61 @@ internal object IosBackupImporter {
         settings: JsonObject,
         warnings: MutableList<String>,
     ): IosAppearancePreferences? {
+        val display = settings["displaySetting"] as? JsonObject
         val themeId = settings.string("themeId")?.takeIf(String::isNotBlank)
-        val fontSizeRatio = (settings["displaySetting"] as? JsonObject)?.float("fontSizeRatio")
-        if (themeId == null && fontSizeRatio == null) return null
+        val fontSizeRatio = display?.float("fontSizeRatio")
+        val notify = display?.boolean("enableNotificationOnMessageGeneration")
+        val checkUpdates = display?.boolean("checkForUpdates")
+        val ttsAutoplayMode = settings.string("ttsAutoplayMode")
+        if (
+            themeId == null &&
+            fontSizeRatio == null &&
+            notify == null &&
+            checkUpdates == null &&
+            ttsAutoplayMode == null
+        ) {
+            return null
+        }
         warnings += "Appearance: dynamic color is not available on iOS; the Android theme id and font size are applied where supported"
+        val defaults = IosAppearancePreferences()
+        val fonts = mapFontSettings(display?.get("fontSettings") as? JsonObject)
         return IosAppearancePreferences(
-            themeId = themeId ?: IosAppearancePreferences().themeId,
-            fontSizeRatio = fontSizeRatio ?: IosAppearancePreferences().fontSizeRatio,
+            themeId = themeId ?: defaults.themeId,
+            fontSizeRatio = fontSizeRatio ?: defaults.fontSizeRatio,
+            usePhoneSystemFont = fonts.usePhoneSystemFont,
+            showAssistantBubbles = display?.boolean("showAssistantBubbles") ?: defaults.showAssistantBubbles,
+            showModelIcon = display?.boolean("showModelIcon") ?: defaults.showModelIcon,
+            showTokenUsage = display?.boolean("showTokenUsage") ?: defaults.showTokenUsage,
+            autoCloseThinking = display?.boolean("autoCloseThinking") ?: defaults.autoCloseThinking,
+            enableUIHaptics = display?.boolean("enableUIHaptics") ?: defaults.enableUIHaptics,
+            enableNotificationOnMessageGeneration = notify ?: defaults.enableNotificationOnMessageGeneration,
+            checkForUpdates = checkUpdates ?: defaults.checkForUpdates,
+            ttsAutoplay = ttsAutoplayMode != null && ttsAutoplayMode != "OFF",
+            showMessageJumper = display?.boolean("showMessageJumper") ?: defaults.showMessageJumper,
+            messageJumperOnLeft = display?.boolean("messageJumperOnLeft") ?: defaults.messageJumperOnLeft,
+            enableBlurEffect = display?.boolean("enableBlurEffect") ?: defaults.enableBlurEffect,
+            codeBlockAutoWrap = display?.boolean("codeBlockAutoWrap") ?: defaults.codeBlockAutoWrap,
+            codeBlockAutoCollapse = display?.boolean("codeBlockAutoCollapse") ?: defaults.codeBlockAutoCollapse,
+            showContextStacks = display?.boolean("showContextStacks") ?: defaults.showContextStacks,
+            newChatHeaderStyle = enumValueOrNull<IosNewChatHeaderStyle>(display?.string("newChatHeaderStyle"))
+                ?: defaults.newChatHeaderStyle,
+            newChatContentStyle = enumValueOrNull<IosNewChatContentStyle>(display?.string("newChatContentStyle"))
+                ?: defaults.newChatContentStyle,
+            newChatShowAvatar = display?.boolean("newChatShowAvatar") ?: defaults.newChatShowAvatar,
+            enableMessageGenerationHapticEffect = display?.boolean("enableMessageGenerationHapticEffect")
+                ?: defaults.enableMessageGenerationHapticEffect,
+            showUserAvatar = display?.boolean("showUserAvatar") ?: defaults.showUserAvatar,
+            showModelName = display?.boolean("showModelName") ?: defaults.showModelName,
+            showContextTokenSummary = display?.boolean("showContextTokenSummary") ?: defaults.showContextTokenSummary,
+            reasoningPreviewEnabled = display?.boolean("reasoningPreviewEnabled") ?: defaults.reasoningPreviewEnabled,
+            chatToolbarAtBottom = display?.boolean("chatToolbarAtBottom") ?: defaults.chatToolbarAtBottom,
+            sttReplaceModelIcon = display?.boolean("sttReplaceModelIcon") ?: defaults.sttReplaceModelIcon,
+            userNickname = display?.string("userNickname") ?: defaults.userNickname,
+            userAvatar = mapAvatar(display?.get("userAvatar")),
+            fontSettings = fonts,
+            ttsTextFilterRules = mapTtsFilters(display?.get("ttsTextFilterRules") as? JsonArray),
+            providerViewMode = enumValueOrNull<IosProviderViewMode>(display?.string("providerViewMode"))
+                ?: defaults.providerViewMode,
         )
     }
 
@@ -303,7 +397,7 @@ internal object IosBackupImporter {
         val selected = searchServices[selectedIndex]
         val providerType = searchProviderType(selected)
         if (providerType == null) {
-            skipped += "Selected search service (SearXNG) is not available on iOS; kept the current iOS search provider"
+            skipped += "Selected search service is not available on iOS; kept the current iOS search provider"
         } else {
             applied += "Search: selected ${providerType.displayName()}"
         }
@@ -312,10 +406,15 @@ internal object IosBackupImporter {
             warnings += "Search: enabled flag missing in the backup; kept the current iOS value"
         }
         val resultSize = (settings["searchCommonOptions"] as? JsonObject)?.int("resultSize")
+        val searxng = selected as? SearchServiceOptions.SearXNGOptions
         return IosSearchPreferences(
             enabled = enabled ?: false,
             provider = providerType ?: IosSearchProviderType.BING,
             resultSize = resultSize ?: 5,
+            searxngUrl = searxng?.url.orEmpty(),
+            searxngEngines = searxng?.engines.orEmpty(),
+            searxngLanguage = searxng?.language.orEmpty(),
+            searxngUsername = searxng?.username.orEmpty(),
         )
     }
 
@@ -415,7 +514,13 @@ internal object IosBackupImporter {
             secondary = provider.userId,
             speed = provider.speed,
         )
-        is TTSProviderSetting.SystemTTS -> null
+        is TTSProviderSetting.SystemTTS -> IosTtsPreferences(
+            type = IosTtsProviderType.SYSTEM,
+            baseUrl = "system",
+            model = "avspeech",
+            voice = "default",
+            speed = provider.speechRate,
+        )
     }
 
     private fun collectTtsApiKeys(
@@ -442,6 +547,8 @@ internal object IosBackupImporter {
         is ProviderSetting.OpenAI -> IosProviderType.OPENAI
         is ProviderSetting.Google -> IosProviderType.GOOGLE
         is ProviderSetting.Claude -> IosProviderType.CLAUDE
+        is ProviderSetting.LiteRtLocal -> IosProviderType.LOCAL
+        is ProviderSetting.ComfyUI -> IosProviderType.COMFY
         else -> null
     }
 
@@ -481,7 +588,7 @@ internal object IosBackupImporter {
         is SearchServiceOptions.OllamaOptions -> IosSearchProviderType.OLLAMA
         is SearchServiceOptions.GrokOptions -> IosSearchProviderType.GROK
         is SearchServiceOptions.NanoGPTOptions -> IosSearchProviderType.NANOGPT
-        is SearchServiceOptions.SearXNGOptions -> null
+        is SearchServiceOptions.SearXNGOptions -> IosSearchProviderType.SEARXNG
     }
 
     private fun searchApiKey(options: SearchServiceOptions): String? = when (options) {
@@ -498,6 +605,7 @@ internal object IosBackupImporter {
         is SearchServiceOptions.OllamaOptions -> options.apiKey
         is SearchServiceOptions.GrokOptions -> options.apiKey
         is SearchServiceOptions.NanoGPTOptions -> options.apiKey
+        is SearchServiceOptions.SearXNGOptions -> options.password.takeIf { it.isNotBlank() }
         else -> null
     }
 
@@ -513,9 +621,259 @@ internal object IosBackupImporter {
         is TTSProviderSetting.SystemTTS -> null
     }
 
+    private fun mapSkills(settings: JsonObject, applied: MutableList<String>): List<PortableSkill> {
+        val elements = settings["skills"] as? JsonArray ?: return emptyList()
+        val skills = elements.mapNotNull { entry ->
+            val element = entry as? JsonObject ?: return@mapNotNull null
+            val instructions = element.string("instructions").orEmpty()
+            val name = element.string("name").orEmpty()
+            if (instructions.isBlank() && name.isBlank()) return@mapNotNull null
+            PortableSkill(
+                id = element.string("id")?.takeIf { it.isNotBlank() } ?: Uuid.random().toString(),
+                name = name,
+                description = element.string("description").orEmpty(),
+                instructions = instructions,
+                enabled = element.boolean("enabled") ?: true,
+                alwaysEnabled = element.boolean("always_enabled") ?: element.boolean("alwaysEnabled") ?: false,
+                availableForAllAssistants = element.boolean("available_for_all_assistants")
+                    ?: element.boolean("availableForAllAssistants")
+                    ?: true,
+                availableAssistantIds = uuidSet(element, "availableAssistantIds"),
+                injectionPosition = injectionPosition(element.string("injectionPosition")),
+                depth = element.int("depth") ?: 0,
+                disableModelInvocation = element.boolean("disable_model_invocation")
+                    ?: element.boolean("disableModelInvocation")
+                    ?: false,
+            )
+        }
+        if (skills.isNotEmpty()) applied += "Skills: imported ${skills.size}"
+        return skills
+    }
+
+    private fun mapLorebooks(settings: JsonObject, applied: MutableList<String>): List<PortableLorebook> {
+        val elements = settings["lorebooks"] as? JsonArray ?: return emptyList()
+        val books = elements.mapNotNull { entry ->
+            val element = entry as? JsonObject ?: return@mapNotNull null
+            val entries = (element["entries"] as? JsonArray).orEmpty().mapNotNull { item ->
+                val child = item as? JsonObject ?: return@mapNotNull null
+                PortableLorebookEntry(
+                    id = child.string("id")?.takeIf { it.isNotBlank() } ?: Uuid.random().toString(),
+                    name = child.string("name").orEmpty(),
+                    prompt = child.string("prompt").orEmpty(),
+                    enabled = child.boolean("enabled") ?: true,
+                    injectionPosition = injectionPosition(child.string("injectionPosition")),
+                    depth = child.int("depth") ?: 0,
+                    activationType = lorebookActivation(child.string("activationType")),
+                    keywords = (child["keywords"] as? JsonArray)?.mapNotNull { keyword ->
+                        (keyword as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                    }.orEmpty(),
+                    caseSensitive = child.boolean("caseSensitive") ?: false,
+                    useRegex = child.boolean("useRegex") ?: false,
+                    scanDepth = child.int("scanDepth") ?: 10,
+                )
+            }
+            PortableLorebook(
+                id = element.string("id")?.takeIf { it.isNotBlank() } ?: Uuid.random().toString(),
+                name = element.string("name").orEmpty().ifBlank { "Lorebook" },
+                description = element.string("description").orEmpty(),
+                entries = entries,
+                enabled = element.boolean("enabled") ?: true,
+            )
+        }
+        if (books.isNotEmpty()) applied += "Lorebooks: imported ${books.size}"
+        return books
+    }
+
+    private fun mapMcpServers(
+        settings: JsonObject,
+        applied: MutableList<String>,
+        skipped: MutableList<String>,
+    ): List<PortableMcpServer> {
+        val elements = settings["mcpServers"] as? JsonArray ?: return emptyList()
+        val servers = elements.mapNotNull { entry ->
+            val element = entry as? JsonObject ?: return@mapNotNull null
+            val common = element["commonOptions"] as? JsonObject
+            val url = element.string("url").orEmpty()
+            if (url.isBlank()) {
+                skipped += "MCP server skipped: missing URL"
+                return@mapNotNull null
+            }
+            val type = element.string("type")?.lowercase().orEmpty()
+            val transport = when {
+                type.contains("sse") -> PortableMcpTransport.SSE
+                else -> PortableMcpTransport.STREAMABLE_HTTP
+            }
+            val tools = ((common?.get("tools") ?: element["tools"]) as? JsonArray).orEmpty().mapNotNull { toolEntry ->
+                val tool = toolEntry as? JsonObject ?: return@mapNotNull null
+                val name = tool.string("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                PortableMcpTool(
+                    name = name,
+                    description = tool.string("description"),
+                    enable = tool.boolean("enable") ?: true,
+                )
+            }
+            val headers = ((common?.get("headers") ?: element["headers"]) as? JsonArray).orEmpty().mapNotNull { header ->
+                val pair = header as? JsonArray ?: return@mapNotNull null
+                val name = (pair.getOrNull(0) as? JsonPrimitive)?.content ?: return@mapNotNull null
+                val value = (pair.getOrNull(1) as? JsonPrimitive)?.content.orEmpty()
+                name to value
+            }
+            PortableMcpServer(
+                id = element.string("id")?.takeIf { it.isNotBlank() } ?: Uuid.random().toString(),
+                name = common?.string("name") ?: element.string("name").orEmpty(),
+                url = url,
+                enable = common?.boolean("enable") ?: element.boolean("enable") ?: true,
+                transport = transport,
+                headers = headers,
+                tools = tools,
+            )
+        }
+        if (servers.isNotEmpty()) applied += "MCP: imported ${servers.size} servers"
+        return servers
+    }
+
+    private fun mapWeb(settings: JsonObject, applied: MutableList<String>): IosWebPreferences? {
+        val enabled = settings.boolean("webServerEnabled") ?: return null
+        val port = settings.int("webServerPort") ?: 8080
+        applied += "Web server: enabled=$enabled port=$port"
+        return IosWebPreferences(enabled = enabled, port = port)
+    }
+
+    private fun mapWebDav(settings: JsonObject, applied: MutableList<String>): IosWebDavPreferences? {
+        val config = settings["webDavConfig"] as? JsonObject ?: return null
+        val url = config.string("url").orEmpty()
+        if (url.isBlank()) return null
+        applied += "WebDAV: imported remote URL"
+        return IosWebDavPreferences(
+            url = url,
+            username = config.string("username").orEmpty(),
+            path = config.string("path")?.ifBlank { "lastchat_backups" } ?: "lastchat_backups",
+        )
+    }
+
+    private fun uuidSet(element: JsonObject, key: String): Set<String> {
+        val array = element[key] as? JsonArray ?: return emptySet()
+        return array.mapNotNull { item ->
+            (item as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+        }.toSet()
+    }
+
+    private fun injectionPosition(raw: String?): PromptInjectionPosition = when (raw?.lowercase()) {
+        "before_system" -> PromptInjectionPosition.BEFORE_SYSTEM
+        "top_of_chat" -> PromptInjectionPosition.TOP_OF_CHAT
+        "before_latest" -> PromptInjectionPosition.BEFORE_LATEST
+        "at_depth" -> PromptInjectionPosition.AT_DEPTH
+        else -> PromptInjectionPosition.AFTER_SYSTEM
+    }
+
+    private fun lorebookActivation(raw: String?): LorebookActivationKind = when (raw?.lowercase()) {
+        "always" -> LorebookActivationKind.ALWAYS
+        "rag" -> LorebookActivationKind.RAG
+        else -> LorebookActivationKind.KEYWORDS
+    }
+
     private fun parseUuid(value: String?): Uuid? {
         val text = value?.takeIf(String::isNotBlank) ?: return null
         return runCatching { Uuid.parse(text) }.getOrNull()
+    }
+
+    private fun mapAvatar(element: kotlinx.serialization.json.JsonElement?): IosAvatar {
+        val obj = element as? JsonObject ?: return IosAvatar.Dummy
+        val type = obj.string("type").orEmpty()
+        val content = obj.string("content")
+        val url = obj.string("url")
+        return when {
+            type.contains("Emoji", ignoreCase = true) || content != null ->
+                IosAvatar.Emoji(content?.ifBlank { "🙂" } ?: "🙂")
+            type.contains("Image", ignoreCase = true) || !url.isNullOrBlank() ->
+                IosAvatar.Image(url.orEmpty())
+            else -> IosAvatar.Dummy
+        }
+    }
+
+    private fun mapFontSettings(obj: JsonObject?): IosFontSettings {
+        if (obj == null) return IosFontSettings()
+        val header = mapFontConfig(obj["headerFont"] as? JsonObject, IosFontConfig.DEFAULT_EXPRESSIVE)
+        return IosFontSettings(
+            useSameFontForHeadersAndContent = obj.boolean("useSameFontForHeadersAndContent") ?: true,
+            usePhoneSystemFont = obj.boolean("usePhoneSystemFont") ?: false,
+            headerFont = header,
+            contentFont = mapFontConfig(obj["contentFont"] as? JsonObject, header),
+            codeFont = mapFontConfig(obj["codeFont"] as? JsonObject, IosFontConfig.DEFAULT_CODE),
+        ).normalize()
+    }
+
+    private fun mapFontConfig(obj: JsonObject?, fallback: IosFontConfig): IosFontConfig {
+        if (obj == null) return fallback
+        val source = when (obj.string("fontSource")?.uppercase()) {
+            "SYSTEMCODE", "SYSTEM_CODE" -> IosFontSource.SYSTEM_CODE
+            "CUSTOM" -> IosFontSource.CUSTOM
+            else -> IosFontSource.SYSTEM
+        }
+        return IosFontConfig(
+            fontSource = source,
+            customFontPath = obj.string("customFontPath"),
+            customFontName = obj.string("customFontName"),
+            weight = obj.float("weight") ?: fallback.weight,
+            width = obj.float("width") ?: fallback.width,
+            roundness = obj.float("roundness") ?: fallback.roundness,
+            grade = obj.float("grade") ?: fallback.grade,
+            slant = obj.float("slant") ?: fallback.slant,
+            fontSize = obj.float("fontSize") ?: fallback.fontSize,
+            lineHeight = obj.float("lineHeight") ?: fallback.lineHeight,
+            letterSpacing = obj.float("letterSpacing") ?: fallback.letterSpacing,
+            customAxes = (obj["customAxes"] as? JsonArray)?.mapNotNull { element ->
+                val axis = element as? JsonObject ?: return@mapNotNull null
+                val tag = axis.string("tag")?.takeIf { it.length == 4 } ?: return@mapNotNull null
+                me.rerere.common.font.PortableFontAxis(
+                    tag = tag,
+                    name = axis.string("name") ?: tag,
+                    minValue = axis.float("minValue") ?: 0f,
+                    maxValue = axis.float("maxValue") ?: 100f,
+                    defaultValue = axis.float("defaultValue") ?: 0f,
+                    currentValue = axis.float("currentValue") ?: axis.float("defaultValue") ?: 0f,
+                )
+            }.orEmpty(),
+        )
+    }
+
+    private fun mapTtsFilters(array: JsonArray?): List<TtsTextFilterRule> {
+        if (array == null) return emptyList()
+        return array.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            val pattern = obj.string("pattern")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            TtsTextFilterRule(
+                id = obj.string("id") ?: kotlin.uuid.Uuid.random().toString(),
+                pattern = pattern,
+                mode = enumValueOrNull<TtsFilterMode>(obj.string("mode")) ?: TtsFilterMode.SKIP,
+                enabled = obj.boolean("enabled") ?: true,
+            )
+        }
+    }
+
+    private fun mapAssistantUi(obj: JsonObject?): IosAssistantUiSettings {
+        if (obj == null) return IosAssistantUiSettings()
+        return IosAssistantUiSettings(
+            showUserAvatar = obj.boolean("showUserAvatar"),
+            showAssistantAvatar = obj.boolean("showAssistantAvatar"),
+            showAssistantBubbles = obj.boolean("showAssistantBubbles"),
+            showTokenUsage = obj.boolean("showTokenUsage"),
+            autoCloseThinking = obj.boolean("autoCloseThinking"),
+            showMessageJumper = obj.boolean("showMessageJumper"),
+            messageJumperOnLeft = obj.boolean("messageJumperOnLeft"),
+            fontSizeRatio = obj.float("fontSizeRatio"),
+            codeBlockAutoWrap = obj.boolean("codeBlockAutoWrap"),
+            codeBlockAutoCollapse = obj.boolean("codeBlockAutoCollapse"),
+            showContextStacks = obj.boolean("showContextStacks"),
+            newChatHeaderStyle = enumValueOrNull<IosNewChatHeaderStyle>(obj.string("newChatHeaderStyle")),
+            newChatContentStyle = enumValueOrNull<IosNewChatContentStyle>(obj.string("newChatContentStyle")),
+            newChatShowAvatar = obj.boolean("newChatShowAvatar"),
+        )
+    }
+
+    private inline fun <reified T : Enum<T>> enumValueOrNull(raw: String?): T? {
+        val text = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return enumValues<T>().firstOrNull { it.name.equals(text, ignoreCase = true) }
     }
 
     private fun JsonObject.string(key: String): String? =

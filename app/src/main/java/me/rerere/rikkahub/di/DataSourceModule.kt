@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.di
 
+import android.content.Context
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -11,6 +12,8 @@ import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import coil3.svg.SvgDecoder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.ktor.http.HttpHeaders
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -32,6 +35,7 @@ import me.rerere.common.platform.android.OkHttpPlatformHttpClient
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.ai.AIRequestInterceptor
 import me.rerere.rikkahub.data.ai.GenerationHandler
+import me.rerere.rikkahub.data.ai.models.MODEL_CATALOG_ASSET_NAME
 import me.rerere.rikkahub.data.ai.models.ModelCatalogService
 import me.rerere.rikkahub.data.ai.models.ModelMetadataResolver
 import me.rerere.rikkahub.data.ai.transformers.AndroidMessageTemplateContextFactory
@@ -513,10 +517,15 @@ val dataSourceModule = module {
     }
 
     single {
+        val context = get<Context>()
         ModelCatalogService(
-            context = get(),
             httpClient = get(),
             fileStore = get(),
+            bundledCatalogReader = {
+                withContext(Dispatchers.IO) {
+                    context.assets.open(MODEL_CATALOG_ASSET_NAME).bufferedReader().use { it.readText() }
+                }
+            },
         )
     }
 

@@ -1,6 +1,7 @@
 import SwiftUI
 import BackgroundTasks
 import UserNotifications
+import AppIntents
 import LastChatUI
 
 @main
@@ -11,7 +12,45 @@ struct LastChatIOSApp: App {
         WindowGroup {
             LastChatRootView()
                 .ignoresSafeArea()
+                .onOpenURL { url in
+                    guard url.scheme?.lowercased() == "lastchat" else { return }
+                    let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                        .queryItems?
+                        .first(where: { $0.name == "text" })?
+                        .value
+                    MainViewControllerKt.HandleIosAssistantOverlayDeepLink(text: text)
+                }
         }
+    }
+}
+
+struct AskLastChatIntent: AppIntent {
+    static var title: LocalizedStringResource = "Ask LastChat"
+    static var description = IntentDescription("Open LastChat's assistant overlay.")
+    static var openAppWhenRun: Bool = true
+
+    @Parameter(title: "Prompt")
+    var prompt: String?
+
+    func perform() async throws -> some IntentResult {
+        let defaults = UserDefaults(suiteName: "group.lastchat.rikkafork.cocolal")
+        defaults?.set(prompt ?? "", forKey: "pending_overlay_prompt")
+        defaults?.synchronize()
+        return .result()
+    }
+}
+
+struct LastChatShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: AskLastChatIntent(),
+            phrases: [
+                "Ask \(.applicationName)",
+                "Open \(.applicationName) assistant"
+            ],
+            shortTitle: "Ask LastChat",
+            systemImageName: "bubble.left.and.bubble.right"
+        )
     }
 }
 
@@ -23,6 +62,8 @@ private final class LastChatAppDelegate: NSObject, UIApplicationDelegate, UNUser
         UNUserNotificationCenter.current().delegate = self
         AdaptiveMemoryBackgroundTasks.shared.register()
         ScheduledMessageBackgroundTasks.shared.register()
+        SpontaneousMessageBackgroundTasks.shared.register()
+        StorageMaintenanceBackgroundTasks.shared.register()
         return true
     }
 
@@ -94,6 +135,65 @@ private final class ScheduledMessageBackgroundTasks {
     }
 }
 
+private final class SpontaneousMessageBackgroundTasks {
+    static let shared = SpontaneousMessageBackgroundTasks()
+    private let identifier = "lastchat.rikkafork.cocolal.ios.spontaneous.refresh"
+
+    func register() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { [weak self] task in
+            guard let self, let refreshTask = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            self.handle(refreshTask)
+        }
+        MainViewControllerKt.InstallIosSpontaneousBackgroundScheduler(
+            schedule: { [weak self] epochMs in
+                self?.schedule(earliestBeginEpochMs: epochMs.int64Value)
+                return KotlinUnit()
+            },
+            cancel: { [weak self] in
+                self?.cancel()
+                return KotlinUnit()
+            }
+        )
+    }
+
+    private func schedule(earliestBeginEpochMs: Int64) {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+        let request = BGAppRefreshTaskRequest(identifier: identifier)
+        request.earliestBeginDate = Date(
+            timeIntervalSince1970: TimeInterval(earliestBeginEpochMs) / 1_000.0
+        )
+        do {
+            try BGTaskScheduler.shared.submit(request)
+        } catch {
+            // The in-process timer remains active when the OS declines a refresh request.
+        }
+    }
+
+    private func cancel() {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+    }
+
+    private func handle(_ task: BGAppRefreshTask) {
+        let lock = NSLock()
+        var completed = false
+        let finish: (Bool) -> Void = { success in
+            lock.lock()
+            defer { lock.unlock() }
+            guard !completed else { return }
+            completed = true
+            task.setTaskCompleted(success: success)
+        }
+        task.expirationHandler = { finish(false) }
+        MainViewControllerKt.RunIosSpontaneousBackgroundMaintenance { success in
+            finish(success.boolValue)
+            return KotlinUnit()
+        }
+    }
+}
+
 private final class AdaptiveMemoryBackgroundTasks {
     static let shared = AdaptiveMemoryBackgroundTasks()
     private let identifier = "lastchat.rikkafork.cocolal.ios.memory.refresh"
@@ -147,6 +247,65 @@ private final class AdaptiveMemoryBackgroundTasks {
         }
         task.expirationHandler = { finish(false) }
         MainViewControllerKt.RunIosAdaptiveMemoryBackgroundMaintenance { success in
+            finish(success.boolValue)
+            return KotlinUnit()
+        }
+    }
+}
+
+private final class StorageMaintenanceBackgroundTasks {
+    static let shared = StorageMaintenanceBackgroundTasks()
+    private let identifier = "lastchat.rikkafork.cocolal.ios.storage.refresh"
+
+    func register() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { [weak self] task in
+            guard let self, let refreshTask = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            self.handle(refreshTask)
+        }
+        MainViewControllerKt.InstallIosStorageBackgroundScheduler(
+            schedule: { [weak self] epochMs in
+                self?.schedule(earliestBeginEpochMs: epochMs.int64Value)
+                return KotlinUnit()
+            },
+            cancel: { [weak self] in
+                self?.cancel()
+                return KotlinUnit()
+            }
+        )
+    }
+
+    private func schedule(earliestBeginEpochMs: Int64) {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+        let request = BGAppRefreshTaskRequest(identifier: identifier)
+        request.earliestBeginDate = Date(
+            timeIntervalSince1970: TimeInterval(earliestBeginEpochMs) / 1_000.0
+        )
+        do {
+            try BGTaskScheduler.shared.submit(request)
+        } catch {
+            // The in-process timer remains active when the OS declines a refresh request.
+        }
+    }
+
+    private func cancel() {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+    }
+
+    private func handle(_ task: BGAppRefreshTask) {
+        let lock = NSLock()
+        var completed = false
+        let finish: (Bool) -> Void = { success in
+            lock.lock()
+            defer { lock.unlock() }
+            guard !completed else { return }
+            completed = true
+            task.setTaskCompleted(success: success)
+        }
+        task.expirationHandler = { finish(false) }
+        MainViewControllerKt.RunIosStorageBackgroundMaintenance { success in
             finish(success.boolValue)
             return KotlinUnit()
         }

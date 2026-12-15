@@ -37,6 +37,10 @@ model schedules a follow-up:
 e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"lastchat.rikkafork.cocolal.ios.scheduled-message.refresh"]
 ```
 
+Spontaneous messages use the same pattern (`lastchat.rikkafork.cocolal.ios.spontaneous.refresh`) plus a 30-minute in-process fallback. Assistants imported with `enableSpontaneous` run through `PortableTaskScheduler`. The iOS Assistant settings screen now exposes enable, active hours, minimum gap, and optional prompt so the flag is not stuck default-false.
+Chat storage maintenance uses `lastchat.rikkafork.cocolal.ios.storage.refresh` plus a daily in-process fallback and a Data settings "Run storage maintenance" action. It deletes unreferenced `uploads`/`images`/`attachments` files through `PortableChatStorageMaintenance`.
+The digital assistant overlay is the in-process Compose sheet plus Siri App Intent `Ask LastChat`, `lastchat://overlay?text=`, and long-press on the overlay icon. Those paths write App Group `pending_overlay_prompt` or call `IosAppController.openOverlayFromExternal`.
+
 iOS treats `earliestBeginDate` as a lower bound rather than an exact alarm; the
 existing foreground jobs remain active as fallbacks.
 
@@ -82,8 +86,38 @@ Settings now opens on the same compact grouped-card renderer used by Android:
 matching section typography/insets, 24 dp group clipping, 10 dp rows, paint
 tokens, 20 by 18 dp home-row padding, rounded icons, and spring press behavior.
 The compact home exposes Android's full top-level hierarchy. Display,
-Assistant, Providers, and Data navigate to working iOS editors; unported routes
-show an explicit unavailable detail. At Android's same 840 by 600 dp breakpoint
+Assistant, Providers, Search, TTS, STT, MCP, Web, Backup, Overlay, Developer,
+and Data navigate to working iOS editors; Android-only Assist/PRoot details stay
+explicit. Display includes generation notifications (UserNotifications
+categories matching Android channels), new-chat-on-start, update checks, TTS
+autoplay, and a Refresh catalog action that uses shared `ModelCatalogService`.
+UI customization now persists and applies the remaining Android
+`DisplaySetting` keys in the live chat UI: message jumper, chrome blur, code
+wrap/collapse, context stacks, new-chat GREETING/BIG_ICON/TEMPLATES/ACTIONS,
+generation haptics, avatars, token/reasoning chrome, toolbar-at-bottom, and
+STT-replaces-icon. `checkForUpdates` performs a live GitHub
+`releases/latest` fetch through `PlatformHttpClient`. Display also persists
+the user avatar/nickname picker, per-role `fontSettings` (weight/size/
+line-height/tracking plus CMP `FontVariation` width/roundness/grade),
+imported TTF/OTF via `PortableCustomFontStore`,
+`ttsTextFilterRules` on iOS playback, `providerViewMode` LIST/GRID, and
+assistant-level DisplaySetting overrides. Dark mode uses the shared
+`withLastChatAmoledSurface` true-black canvas, matching Android's always-on
+OLED behavior without Material You. The chat composer Picker opens the same
+model sheet used in Settings. Assistants can import SillyTavern/Chub JSON V1/V2 or
+PNG `tEXt`/`zTXt`/`iTXt` character cards through `PortableCharacterCardParser`.
+Skills and lorebooks have in-place create/edit/delete/enable editors (injection
+position, ALWAYS/KEYWORDS/RAG). Skills import/export Claude `SKILL.md` zip
+packages (frontmatter plus assets). Assistant regex find/replace rules persist
+and apply to generation and visual chat text. MCP servers can use SSE or streamable HTTP.
+Developer settings show the shared AI request-log ring (last 10) plus the
+portable debug ring.
+Workspaces lists LiteRT/Sherpa catalogs and can download/delete files through
+`PortableOnDeviceModelManager`; Sherpa `.tar.bz2` archives unpack required
+files through shared `PortableTarBz2`. Inference still reports the shared unavailable
+runtime until LiteRT/PRoot exist on iOS. While the embedded Ktor host is bound,
+iOS posts a `web_server` UserNotifications status (`web_server:status`) and
+cancels it when the host stops. At Android's same 840 by 600 dp breakpoint
 iOS switches to the source-shared 336 dp adaptive pane, including identical
 grouping, expandable children, selected paint, corner morphing, row heights,
 press scale, and animation timing. The working Assistant, Provider,
@@ -104,7 +138,7 @@ portable providers, persist the provider/result limit without secrets, and put
 API keys only in Keychain. Enabled search is offered to OpenAI, Google, and
 Claude as the real `search_web` tool; model tool calls and tool results run
 through the normal message loop with the same 256-step ceiling as Android.
-SearXNG's custom URL/basic-auth editor is still pending.
+SearXNG's custom URL and basic-auth fields persist; the password stays in Keychain.
 The TTS destination is functional for OpenAI, Gemini, MiniMax, ElevenLabs,
 Qwen, Fish Audio, Cartesia, and PlayHT. Provider configuration persists without
 credentials, API keys remain in Keychain, and the production assistant-message
@@ -135,7 +169,7 @@ metadata in LastChat's app-container gallery state, and turns returned
 Imagine action now opens the standalone generator/gallery route with Android's
 generator/gallery switch, floating prompt surface, aspect/count sheet,
 generation cancellation, persistent media grid, preview opening, and deletion.
-The ComfyUI workflow editor remains to be ported.
+The ComfyUI provider editor on iOS can set the server URL, import API-format workflow JSON, and map prompt/checkpoint nodes the same way Android's provider configure screen does.
 
 Assistant memory is now functional on iOS for Off, Basic, Searchable, and Adaptive modes.
 Core memories are persisted per assistant, and the mode cards, settings rows,

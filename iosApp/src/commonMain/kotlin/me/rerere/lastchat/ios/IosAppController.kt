@@ -12,8 +12,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -22,6 +24,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -29,10 +32,51 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.core.ToolApprovalMode
+import me.rerere.ai.generation.InProcessPortableTaskScheduler
+import me.rerere.ai.generation.JsonFilePortableConversationStore
+import me.rerere.ai.generation.PortableBackgroundTask
+import me.rerere.ai.generation.PortableBackgroundWake
+import me.rerere.ai.generation.PortableChatEngine
+import me.rerere.ai.generation.PortableChatStorageMaintenance
+import me.rerere.ai.generation.PortableConversationQuery
+import me.rerere.ai.generation.PortableConversationRecord
+import me.rerere.ai.generation.PortableDailyActivity
+import me.rerere.ai.generation.PortableSpontaneousCandidate
+import me.rerere.ai.generation.PortableSpontaneousMessaging
+import me.rerere.ai.generation.PortableSpontaneousRelation
+import me.rerere.ai.generation.PortableTaskRequest
+import me.rerere.ai.generation.PortableTaskScheduler
+import me.rerere.ai.generation.PortableGenerationLoop
+import me.rerere.ai.generation.PortableGenerationPrepare
+import me.rerere.ai.generation.PortableGenerationSession
+import me.rerere.ai.generation.PortableGenerationUpdate
+import me.rerere.ai.generation.PortableMemoryRecord
+import me.rerere.ai.generation.PortableMemoryToolRuntime
+import me.rerere.ai.generation.PortableMcpToolBinding
+import me.rerere.ai.generation.PortableOcrRuntime
+import me.rerere.ai.generation.PortablePrepareAssistant
+import me.rerere.ai.generation.PortablePrepareRequest
+import me.rerere.ai.generation.PortableRecentChat
+import me.rerere.ai.generation.PortableSkillToolBinding
+import me.rerere.ai.generation.PortableToolAssemblyOptions
+import me.rerere.ai.generation.PortableToolRuntimes
+import me.rerere.ai.generation.PortableTransformerContext
+import me.rerere.ai.generation.PortableTurnRequest
+import me.rerere.ai.generation.PortableUsageTotals
+import me.rerere.ai.generation.PortableWorkspaceReminder
+import me.rerere.ai.generation.assemblePortableTools
+import me.rerere.ai.generation.bytesDocumentRuntime
+import me.rerere.ai.generation.defaultPortableInputTransformers
+import me.rerere.ai.generation.dropTrailingBlankAssistant
+import me.rerere.ai.generation.forkThroughMessage
+import me.rerere.ai.generation.withDeletedMessage
+import me.rerere.ai.generation.withEditedMessage
 import me.rerere.ai.memory.MemoryVectorMath
 import me.rerere.ai.memory.PortableMemoryChunker
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
+import me.rerere.ai.provider.OnDeviceLlmProvider
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
@@ -40,21 +84,77 @@ import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.ImageGenerationMethod
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.withComfyDefaults
-import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.MessageChunk
 import me.rerere.ai.ui.MessageNode
+import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.currentVersionMessages
 import me.rerere.ai.ui.mergeCurrentVersionMessages
 import me.rerere.ai.ui.toMessageNode
 import me.rerere.ai.ui.ImageAspectRatio
 import me.rerere.ai.ui.ImageGenerationItem
+import me.rerere.asr.CloudSpeechTranscription
+import me.rerere.asr.CloudSpeechTranscriptionRequest
+import me.rerere.common.font.PortableCustomFontStore
 import me.rerere.common.platform.PlatformFileStore
 import me.rerere.common.platform.PlatformHttpClient
 import me.rerere.common.platform.PlatformHttpRequest
+import me.rerere.common.platform.PlatformImageOcr
+import me.rerere.common.platform.PlatformLog
 import me.rerere.common.platform.PlatformPickedFile
 import me.rerere.common.platform.PlatformPickedFileKind
+import me.rerere.common.platform.PlatformShareSheet
+import me.rerere.common.platform.PlatformSpeechRecorder
 import me.rerere.common.platform.SecureSettingsStore
+import me.rerere.common.platform.UnavailablePlatformImageOcr
+import me.rerere.common.platform.UnavailableShareSheet
+import me.rerere.common.platform.UnavailableSpeechRecorder
+import me.rerere.common.runtime.OnDeviceLlmRuntime
+import me.rerere.common.runtime.OnDeviceWorkspaceRuntime
+import me.rerere.common.runtime.UnavailableOnDeviceLlmRuntime
+import me.rerere.common.runtime.UnavailableOnDeviceWorkspaceRuntime
+import me.rerere.common.runtime.local.InstalledLocalModel
+import me.rerere.common.runtime.local.InstalledSherpaModel
+import me.rerere.common.runtime.local.LocalModelCatalog
+import me.rerere.common.runtime.local.PortableDownload
+import me.rerere.common.runtime.local.PortableOnDeviceModelManager
+import me.rerere.common.runtime.local.SherpaModelCatalog
+import me.rerere.rikkahub.data.ai.AILogging
+import me.rerere.rikkahub.data.ai.AILoggingManager
+import me.rerere.rikkahub.data.ai.models.MODEL_CATALOG_ASSET_NAME
+import me.rerere.rikkahub.data.ai.models.ModelCatalogService
+import me.rerere.rikkahub.data.ai.models.ModelCatalogStatus
+import me.rerere.rikkahub.data.ai.models.ModelMetadataResolver
+import me.rerere.rikkahub.data.ai.models.mergeCatalogIntoProviders
+import me.rerere.rikkahub.utils.UpdateInfo
+import me.rerere.rikkahub.utils.fetchGithubLatestRelease
+import me.rerere.document.PlatformDocumentParser
+import me.rerere.document.PortableDocumentText
+import me.rerere.rikkahub.data.mcp.PortableMcpClient
+import me.rerere.rikkahub.data.mcp.PortableMcpServer
+import me.rerere.rikkahub.data.mcp.withDiscoveredTools
+import me.rerere.rikkahub.data.model.PortableCharacterCardParser
+import me.rerere.rikkahub.data.prompt.PortableLorebook
+import me.rerere.rikkahub.data.model.PortableAffectScope
+import me.rerere.rikkahub.data.model.PortableAssistantRegex
+import me.rerere.rikkahub.data.model.replacePortableRegexes
+import me.rerere.rikkahub.data.prompt.PortableSkill
+import me.rerere.rikkahub.data.skill.PortableSkillPackage
+import me.rerere.rikkahub.data.sync.PortableWebDavClient
+import me.rerere.rikkahub.data.sync.PortableWebDavConfig
+import me.rerere.rikkahub.data.sync.PortableWebDavItem
+import me.rerere.rikkahub.data.web.PortableMultipartFile
+import me.rerere.rikkahub.data.web.PortableWebApiActions
+import me.rerere.rikkahub.data.web.PortableWebApiResponse
+import me.rerere.rikkahub.data.web.PortableWebApiRouter
+import me.rerere.rikkahub.data.share.PortableSharePayload
+import me.rerere.rikkahub.data.web.PortableWebApiSource
+import me.rerere.rikkahub.data.widget.AssistantWidgetSnapshot
+import me.rerere.rikkahub.data.widget.NoOpWidgetStore
+import me.rerere.rikkahub.data.widget.PlatformWidgetStore
+import me.rerere.tts.provider.PlatformSystemTts
+import me.rerere.tts.provider.UnavailableSystemTts
 import me.rerere.lastchat.ios.backup.IOS_BACKUP_MANIFEST_ENTRY
 import me.rerere.lastchat.ios.backup.IOS_BACKUP_SETTINGS_ENTRY
 import me.rerere.lastchat.ios.backup.IosBackupDataImporter
@@ -80,6 +180,7 @@ import me.rerere.rikkahub.data.memory.TemporalRecallPacket
 import me.rerere.rikkahub.data.memory.buildTemporalMemoryExtractionPrompt
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlin.uuid.Uuid
@@ -87,7 +188,7 @@ import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
 @Serializable
-enum class IosProviderType { OPENAI, GOOGLE, CLAUDE }
+enum class IosProviderType { OPENAI, GOOGLE, CLAUDE, LOCAL, COMFY }
 
 @Serializable
 data class IosProviderPreferences(
@@ -100,6 +201,69 @@ data class IosProviderPreferences(
 enum class IosColorMode { SYSTEM, LIGHT, DARK }
 
 @Serializable
+enum class IosNewChatHeaderStyle { NONE, GREETING, BIG_ICON }
+
+@Serializable
+enum class IosNewChatContentStyle { NONE, TEMPLATES, ACTIONS }
+
+@Serializable
+enum class IosProviderViewMode { LIST, GRID }
+
+@Serializable
+enum class IosFontSource { SYSTEM, SYSTEM_CODE, CUSTOM }
+
+@Serializable
+data class IosFontConfig(
+    val fontSource: IosFontSource = IosFontSource.SYSTEM,
+    val customFontPath: String? = null,
+    val customFontName: String? = null,
+    val weight: Float = 400f,
+    val width: Float = 100f,
+    val roundness: Float = 100f,
+    val grade: Float = 0f,
+    val slant: Float = 0f,
+    val fontSize: Float = 1.0f,
+    val lineHeight: Float = 1.0f,
+    val letterSpacing: Float = 0f,
+    val customAxes: List<me.rerere.common.font.PortableFontAxis> = emptyList(),
+) {
+    companion object {
+        val DEFAULT_EXPRESSIVE = IosFontConfig(fontSource = IosFontSource.SYSTEM, roundness = 100f)
+        val DEFAULT_CODE = IosFontConfig(
+            fontSource = IosFontSource.SYSTEM_CODE,
+            roundness = 0f,
+            weight = 400f,
+        )
+    }
+}
+
+@Serializable
+data class IosFontSettings(
+    val useSameFontForHeadersAndContent: Boolean = true,
+    val usePhoneSystemFont: Boolean = false,
+    val headerFont: IosFontConfig = IosFontConfig.DEFAULT_EXPRESSIVE,
+    val contentFont: IosFontConfig = IosFontConfig.DEFAULT_EXPRESSIVE,
+    val codeFont: IosFontConfig = IosFontConfig.DEFAULT_CODE,
+)
+
+internal fun IosFontSettings.normalize(): IosFontSettings = copy(
+    useSameFontForHeadersAndContent = true,
+    contentFont = headerFont,
+)
+
+@Serializable
+sealed class IosAvatar {
+    @Serializable
+    data object Dummy : IosAvatar()
+
+    @Serializable
+    data class Emoji(val content: String) : IosAvatar()
+
+    @Serializable
+    data class Image(val url: String) : IosAvatar()
+}
+
+@Serializable
 data class IosAppearancePreferences(
     val themeId: String = "seafoam_mint",
     val colorMode: IosColorMode = IosColorMode.SYSTEM,
@@ -107,6 +271,56 @@ data class IosAppearancePreferences(
     val showAssistantBubbles: Boolean = true,
     val fontSizeRatio: Float = 1.0f,
     val rpStyleRules: List<IosRpStyleRule> = emptyList(),
+    val developerMode: Boolean = false,
+    val enableNotificationOnMessageGeneration: Boolean = false,
+    val checkForUpdates: Boolean = true,
+    val createNewConversationOnStart: Boolean = true,
+    val ttsAutoplay: Boolean = false,
+    val showModelIcon: Boolean = true,
+    val showTokenUsage: Boolean = false,
+    val autoCloseThinking: Boolean = true,
+    val enableUIHaptics: Boolean = true,
+    val showMessageJumper: Boolean = false,
+    val messageJumperOnLeft: Boolean = false,
+    val enableBlurEffect: Boolean = false,
+    val codeBlockAutoWrap: Boolean = false,
+    val codeBlockAutoCollapse: Boolean = true,
+    val showContextStacks: Boolean = false,
+    val newChatHeaderStyle: IosNewChatHeaderStyle = IosNewChatHeaderStyle.GREETING,
+    val newChatContentStyle: IosNewChatContentStyle = IosNewChatContentStyle.ACTIONS,
+    val newChatShowAvatar: Boolean = true,
+    val enableMessageGenerationHapticEffect: Boolean = false,
+    val showUserAvatar: Boolean = true,
+    val showModelName: Boolean = true,
+    val showContextTokenSummary: Boolean = true,
+    val reasoningPreviewEnabled: Boolean = false,
+    val chatToolbarAtBottom: Boolean = false,
+    val sttReplaceModelIcon: Boolean = false,
+    val ignoredUpdateVersion: String = "",
+    val ignoredUpdateTimeEpochMs: Long = 0L,
+    val userNickname: String = "",
+    val userAvatar: IosAvatar = IosAvatar.Dummy,
+    val fontSettings: IosFontSettings = IosFontSettings(),
+    val ttsTextFilterRules: List<me.rerere.rikkahub.utils.TtsTextFilterRule> = emptyList(),
+    val providerViewMode: IosProviderViewMode = IosProviderViewMode.LIST,
+)
+
+@Serializable
+data class IosAssistantUiSettings(
+    val showUserAvatar: Boolean? = null,
+    val showAssistantAvatar: Boolean? = null,
+    val showAssistantBubbles: Boolean? = null,
+    val showTokenUsage: Boolean? = null,
+    val autoCloseThinking: Boolean? = null,
+    val showMessageJumper: Boolean? = null,
+    val messageJumperOnLeft: Boolean? = null,
+    val fontSizeRatio: Float? = null,
+    val codeBlockAutoWrap: Boolean? = null,
+    val codeBlockAutoCollapse: Boolean? = null,
+    val showContextStacks: Boolean? = null,
+    val newChatHeaderStyle: IosNewChatHeaderStyle? = null,
+    val newChatContentStyle: IosNewChatContentStyle? = null,
+    val newChatShowAvatar: Boolean? = null,
 )
 
 @Serializable
@@ -128,12 +342,28 @@ data class IosAssistantPreferences(
     val ragSimilarityThreshold: Float = 0.45f,
     val ragLimit: Int = 10,
     val localTools: Set<IosLocalToolOption> = emptySet(),
+    val enabledSkillIds: Set<String> = emptySet(),
+    val enabledLorebookIds: Set<String> = emptySet(),
+    val enabledMcpServerIds: Set<String> = emptySet(),
+    val thinkingBudget: Int = 0,
+    val messageTemplate: String = "{{ message }}",
+    val enableSpontaneous: Boolean = false,
+    val spontaneousPrompt: String = "",
+    val notificationStartHour: Int = 7,
+    val notificationEndHour: Int = 22,
+    val notificationFrequencyHours: Int = 4,
+    val lastNotificationTime: Long = 0L,
+    val lastNotificationContent: String = "",
     /** Legacy per-type embedding provider; migrated into [embeddingProviderId] on load. */
     val embeddingProviderType: IosProviderType? = null,
+    val avatar: IosAvatar = IosAvatar.Dummy,
+    val useAssistantAvatar: Boolean = false,
+    val uiSettings: IosAssistantUiSettings = IosAssistantUiSettings(),
+    val regexes: List<PortableAssistantRegex> = emptyList(),
 )
 
 @Serializable
-enum class IosLocalToolOption { JAVASCRIPT, NOTIFICATIONS, TTS, ASK_USER, IMAGE_GENERATION }
+enum class IosLocalToolOption { JAVASCRIPT, NOTIFICATIONS, TTS, ASK_USER, IMAGE_GENERATION, WORKSPACE }
 
 @Serializable
 enum class IosMemoryMode { OFF, BASIC, SEARCHABLE, ADAPTIVE }
@@ -162,7 +392,7 @@ data class IosMemoryRecord(
 @Serializable
 enum class IosSearchProviderType {
     KEYLESS, BING, TAVILY, EXA, BRAVE, PERPLEXITY, FIRECRAWL, JINA, LINKUP,
-    ZHIPU, METASO, BOCHA, OLLAMA, GROK, NANOGPT,
+    ZHIPU, METASO, BOCHA, OLLAMA, GROK, NANOGPT, SEARXNG,
 }
 
 @Serializable
@@ -170,11 +400,15 @@ data class IosSearchPreferences(
     val enabled: Boolean = false,
     val provider: IosSearchProviderType = IosSearchProviderType.KEYLESS,
     val resultSize: Int = 5,
+    val searxngUrl: String = "",
+    val searxngEngines: String = "",
+    val searxngLanguage: String = "",
+    val searxngUsername: String = "",
 )
 
 @Serializable
 enum class IosTtsProviderType {
-    OPENAI, GEMINI, MINIMAX, ELEVENLABS, QWEN, FISH_AUDIO, CARTESIA, PLAY_HT,
+    OPENAI, GEMINI, MINIMAX, ELEVENLABS, QWEN, FISH_AUDIO, CARTESIA, PLAY_HT, SYSTEM,
 }
 
 /** Persistable TTS configuration. Credentials are deliberately absent and live in Keychain. */
@@ -189,6 +423,7 @@ data class IosTtsPreferences(
     val language: String = "Auto",
     val emotion: String = "neutral",
     val speed: Float = 1.0f,
+    val pitch: Float = 1.0f,
 )
 
 @Serializable
@@ -222,6 +457,18 @@ data class IosConversation(
     val isPinned: Boolean = false,
     val updatedAtEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
     val memoryLastMessageId: String? = null,
+    val enabledSkillIds: Set<String>? = null,
+    val enabledLorebookIds: Set<String>? = null,
+    val truncateIndex: Int = -1,
+    val contextSummary: String? = null,
+    val contextSummaryUpToIndex: Int = -1,
+    val chatSuggestions: List<String> = emptyList(),
+    val createdAtEpochMs: Long = 0L,
+    val isConsolidated: Boolean = false,
+    val lastPruneTime: Long = 0L,
+    val lastPruneMessageCount: Int = 0,
+    val lastRefreshTime: Long = 0L,
+    val isFork: Boolean = false,
 ) {
     /** The visible message path, resolved with the same version-selection semantics as Android. */
     val currentMessages: List<UIMessage>
@@ -317,12 +564,46 @@ data class IosAppState(
     val notificationHistory: List<IosNotificationRecord> = emptyList(),
     val pendingQuestionnaire: IosPendingQuestionnaire? = null,
     val pendingAttachments: List<PlatformPickedFile> = emptyList(),
+    val skills: List<PortableSkill> = emptyList(),
+    val lorebooks: List<PortableLorebook> = emptyList(),
+    val mcpServers: List<PortableMcpServer> = emptyList(),
+    val stt: IosSttPreferences = IosSttPreferences(),
+    val web: IosWebPreferences = IosWebPreferences(),
+    val webDav: IosWebDavPreferences = IosWebDavPreferences(),
+    val workspace: IosWorkspacePreferences = IosWorkspacePreferences(),
+    val favoriteModels: List<String> = emptyList(),
+    val onDeviceLlmAvailable: Boolean = false,
+    val onDeviceLlmUnavailableReason: String = UnavailableOnDeviceLlmRuntime.DEFAULT_UNAVAILABLE_REASON,
+    val onDeviceWorkspaceAvailable: Boolean = false,
+    val onDeviceWorkspaceUnavailableReason: String =
+        UnavailableOnDeviceWorkspaceRuntime.DEFAULT_UNAVAILABLE_REASON,
+    val overlayVisible: Boolean = false,
+    val overlay: IosOverlayPreferences = IosOverlayPreferences(),
+    val catalogStatus: ModelCatalogStatus = ModelCatalogStatus(),
+    val updateInfo: UpdateInfo? = null,
+    val updateCheckError: String? = null,
+    val llmCatalog: LocalModelCatalog = LocalModelCatalog(),
+    val sttCatalog: SherpaModelCatalog = SherpaModelCatalog(),
+    val installedLlm: List<InstalledLocalModel> = emptyList(),
+    val installedStt: List<InstalledSherpaModel> = emptyList(),
+    val localDownloads: Map<String, PortableDownload> = emptyMap(),
+    val dailyActivity: List<PortableDailyActivity> = emptyList(),
+    val usageTotals: PortableUsageTotals = PortableUsageTotals(),
     val hasApiKey: Boolean = false,
     val hasSearchApiKey: Boolean = false,
     val hasTtsApiKey: Boolean = false,
+    val hasSttApiKey: Boolean = false,
+    val hasWebDavPassword: Boolean = false,
+    val webDavItems: List<PortableWebDavItem> = emptyList(),
+    val webDavBusy: Boolean = false,
+    val webApiRunning: Boolean = false,
     val ttsSpeaking: Boolean = false,
+    val sttRecording: Boolean = false,
     val ttsPlaybackState: PlaybackState = PlaybackState(),
+    val spontaneousQuietUntil: Long = 0L,
+    val lastSpontaneousAssistantId: String? = null,
     val error: String? = null,
+    val aiLogs: List<AILogging> = emptyList(),
 ) {
     val selectedConversation: IosConversation?
         get() = conversations.firstOrNull { it.id == selectedConversationId }
@@ -357,6 +638,8 @@ internal fun chatProviderType(provider: ProviderSetting): IosProviderType? = whe
     is ProviderSetting.OpenAI -> IosProviderType.OPENAI
     is ProviderSetting.Google -> IosProviderType.GOOGLE
     is ProviderSetting.Claude -> IosProviderType.CLAUDE
+    is ProviderSetting.LiteRtLocal -> IosProviderType.LOCAL
+    is ProviderSetting.ComfyUI -> IosProviderType.COMFY
     else -> null
 }
 
@@ -365,6 +648,7 @@ internal fun ProviderSetting.withApiKey(apiKey: String, model: Model): ProviderS
     is ProviderSetting.OpenAI -> copy(apiKey = apiKey, models = listOf(model))
     is ProviderSetting.Google -> copy(apiKey = apiKey, models = listOf(model))
     is ProviderSetting.Claude -> copy(apiKey = apiKey, models = listOf(model))
+    is ProviderSetting.LiteRtLocal -> copy(models = listOf(model))
     is ProviderSetting.ComfyUI -> this
     else -> this
 }
@@ -381,6 +665,15 @@ class IosAppController(
     private val providerManager: ProviderManager,
     private val ttsController: TtsController,
     private val notificationPlatform: IosLocalNotificationPlatform,
+    private val speechRecorder: PlatformSpeechRecorder = UnavailableSpeechRecorder(),
+    private val documentParser: PlatformDocumentParser? = null,
+    private val systemTts: PlatformSystemTts = UnavailableSystemTts(),
+    private val shareSheet: PlatformShareSheet = UnavailableShareSheet(),
+    private val widgetStore: PlatformWidgetStore = NoOpWidgetStore(),
+    private val onDeviceLlm: OnDeviceLlmRuntime = UnavailableOnDeviceLlmRuntime(),
+    private val onDeviceWorkspace: OnDeviceWorkspaceRuntime = UnavailableOnDeviceWorkspaceRuntime(),
+    injectedChatEngine: PortableChatEngine? = null,
+    private val imageOcr: PlatformImageOcr = UnavailablePlatformImageOcr,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val json = Json {
@@ -388,6 +681,12 @@ class IosAppController(
         encodeDefaults = true
         explicitNulls = false
     }
+    private val conversationStore = JsonFilePortableConversationStore(
+        loadBytes = { fileStore.readBytes(CONVERSATIONS_PATH) },
+        saveBytes = { bytes -> fileStore.writeBytes(CONVERSATIONS_PATH, bytes) },
+        json = json,
+    )
+    private val chatEngine = injectedChatEngine ?: PortableChatEngine(store = conversationStore)
     private val mutableState = MutableStateFlow(IosAppState())
     private var generationJob: Job? = null
     private var imageGenerationJob: Job? = null
@@ -399,12 +698,75 @@ class IosAppController(
     private var currentExecutingToolCallId: String? = null
     private var scheduleMessageBackground: ((Long) -> Unit)? = null
     private var cancelMessageBackground: (() -> Unit)? = null
+    private var scheduleSpontaneousBackground: ((Long) -> Unit)? = null
+    private var cancelSpontaneousBackground: (() -> Unit)? = null
+    private var scheduleStorageBackground: ((Long) -> Unit)? = null
+    private var cancelStorageBackground: (() -> Unit)? = null
+    private var taskHandlersRegistered = false
+    private val taskScheduler: PortableTaskScheduler = InProcessPortableTaskScheduler(
+        scope = scope,
+        wake = object : PortableBackgroundWake {
+            override fun schedule(task: PortableBackgroundTask, earliestEpochMs: Long) {
+                when (task) {
+                    PortableBackgroundTask.SPONTANEOUS_MESSAGES ->
+                        scheduleSpontaneousBackground?.invoke(earliestEpochMs)
+                    PortableBackgroundTask.SCHEDULED_MESSAGES ->
+                        scheduleMessageBackground?.invoke(earliestEpochMs)
+                    PortableBackgroundTask.MEMORY_CONSOLIDATION ->
+                        scheduleAdaptiveBackground?.invoke(earliestEpochMs)
+                    PortableBackgroundTask.CHAT_STORAGE_MAINTENANCE ->
+                        scheduleStorageBackground?.invoke(earliestEpochMs)
+                }
+            }
+
+            override fun cancel(task: PortableBackgroundTask) {
+                when (task) {
+                    PortableBackgroundTask.SPONTANEOUS_MESSAGES -> cancelSpontaneousBackground?.invoke()
+                    PortableBackgroundTask.SCHEDULED_MESSAGES -> cancelMessageBackground?.invoke()
+                    PortableBackgroundTask.MEMORY_CONSOLIDATION -> cancelAdaptiveBackground?.invoke()
+                    PortableBackgroundTask.CHAT_STORAGE_MAINTENANCE -> cancelStorageBackground?.invoke()
+                }
+            }
+        },
+    )
     private val persistMutex = Mutex()
     private val adaptiveMemoryMutex = Mutex()
     private val scheduledMessageMutex = Mutex()
+    private val mcpClient = PortableMcpClient(httpClient, json)
+    private val webDavClient = PortableWebDavClient(httpClient)
+    private val webServer = IosLocalWebServer()
+    private val aiLoggingManager = AILoggingManager()
+    private val customFonts = PortableCustomFontStore(fileStore)
+    private val catalogService = ModelCatalogService(
+        httpClient = httpClient,
+        fileStore = fileStore,
+        bundledCatalogReader = {
+            IosNativeFiles.loadBundledCatalog(MODEL_CATALOG_ASSET_NAME)
+                ?: EMPTY_LASTCHAT_CATALOG
+        },
+    )
+    private val catalogResolver = ModelMetadataResolver { catalogService.snapshotOrNull() }
+    private val onDeviceModels = PortableOnDeviceModelManager(
+        httpClient = httpClient,
+        fileStore = fileStore,
+        bundledLlmCatalog = {
+            IosNativeFiles.loadBundledCatalog("litert_catalog.json") ?: EMPTY_LLM_CATALOG
+        },
+        bundledSttCatalog = {
+            IosNativeFiles.loadBundledCatalog("sherpa_stt_catalog.json") ?: EMPTY_STT_CATALOG
+        },
+        scope = scope,
+    )
+    private val turnScopedSkillIds = mutableMapOf<String, MutableSet<String>>()
+    private val webUploads = mutableMapOf<String, String>()
+    private var webUploadSeq = 0L
     val state: StateFlow<IosAppState> = mutableState.asStateFlow()
 
     init {
+        providerManager.registerProvider(
+            OnDeviceLlmProvider.NAME,
+            OnDeviceLlmProvider(onDeviceLlm),
+        )
         scope.launch {
             ttsController.isSpeaking.collect { speaking ->
                 mutableState.update { it.copy(ttsSpeaking = speaking) }
@@ -418,6 +780,36 @@ class IosAppController(
         scope.launch {
             ttsController.error.collect { error ->
                 if (!error.isNullOrBlank()) mutableState.update { it.copy(error = error) }
+            }
+        }
+        scope.launch {
+            catalogService.status.collect { status ->
+                mutableState.update { it.copy(catalogStatus = status) }
+            }
+        }
+        scope.launch {
+            onDeviceModels.llmCatalog.collect { catalog ->
+                mutableState.update { it.copy(llmCatalog = catalog) }
+            }
+        }
+        scope.launch {
+            onDeviceModels.sttCatalog.collect { catalog ->
+                mutableState.update { it.copy(sttCatalog = catalog) }
+            }
+        }
+        scope.launch {
+            onDeviceModels.installedLlm.collect { models ->
+                mutableState.update { it.copy(installedLlm = models) }
+            }
+        }
+        scope.launch {
+            onDeviceModels.installedStt.collect { models ->
+                mutableState.update { it.copy(installedStt = models) }
+            }
+        }
+        scope.launch {
+            onDeviceModels.downloads.collect { downloads ->
+                mutableState.update { it.copy(localDownloads = downloads) }
             }
         }
     }
@@ -450,7 +842,9 @@ class IosAppController(
             val selectedAssistantId = stored?.selectedAssistantId
                 ?.takeIf { selected -> assistants.any { it.id == selected } }
                 ?: assistants.first().id
-            val conversations = stored?.conversations.orEmpty()
+            val storedConversations = chatEngine.listConversations().map { it.toIosConversation() }
+            val conversations = storedConversations
+                .ifEmpty { stored?.conversations.orEmpty() }
                 .ifEmpty { listOf(IosConversation(assistantId = selectedAssistantId)) }
                 .map { conversation ->
                     val withAssistant = if (conversation.assistantId == null) {
@@ -470,6 +864,8 @@ class IosAppController(
             val selectedProviderId = selectedModel?.first?.id?.toString()
             val ttsPreferences = stored?.tts ?: IosTtsPreferences()
             val ttsApiKey = secureStore.readString(ttsApiKeyName(ttsPreferences.type)).orEmpty()
+            val sttPreferences = stored?.stt ?: IosSttPreferences()
+            val sttApiKey = secureStore.readString(STT_API_KEY_NAME).orEmpty()
             mutableState.value = IosAppState(
                 loading = false,
                 conversations = conversations,
@@ -499,12 +895,36 @@ class IosAppController(
                         )
                     }
                 },
+                skills = stored?.skills.orEmpty(),
+                lorebooks = stored?.lorebooks.orEmpty(),
+                mcpServers = stored?.mcpServers.orEmpty(),
+                stt = sttPreferences,
+                web = stored?.web ?: IosWebPreferences(),
+                webDav = stored?.webDav ?: IosWebDavPreferences(),
+                workspace = stored?.workspace ?: IosWorkspacePreferences(),
+                favoriteModels = stored?.favoriteModels.orEmpty(),
+                spontaneousQuietUntil = stored?.spontaneousQuietUntil ?: 0L,
+                lastSpontaneousAssistantId = stored?.lastSpontaneousAssistantId,
+                overlay = stored?.overlay ?: IosOverlayPreferences(),
+                onDeviceLlmAvailable = onDeviceLlm.available,
+                onDeviceLlmUnavailableReason = onDeviceLlm.unavailableReason
+                    ?: UnavailableOnDeviceLlmRuntime.DEFAULT_UNAVAILABLE_REASON,
+                onDeviceWorkspaceAvailable = onDeviceWorkspace.available,
+                onDeviceWorkspaceUnavailableReason = onDeviceWorkspace.unavailableReason
+                    ?: UnavailableOnDeviceWorkspaceRuntime.DEFAULT_UNAVAILABLE_REASON,
                 hasApiKey = selectedProviderId?.let { providerId ->
-                    secureStore.readString(apiKeyName(providerId)).isNullOrBlank().not()
+                    val selected = providers.firstOrNull { it.id.toString() == providerId }
+                    selected is ProviderSetting.LiteRtLocal ||
+                        secureStore.readString(apiKeyName(providerId)).isNullOrBlank().not()
                 } ?: false,
                 hasSearchApiKey = hasSearchApiKey(stored?.search ?: IosSearchPreferences()),
                 hasTtsApiKey = ttsApiKey.isNotBlank(),
+                hasSttApiKey = sttApiKey.isNotBlank(),
+                hasWebDavPassword = !secureStore.readString(WEBDAV_PASSWORD_KEY).isNullOrBlank(),
             )
+            if (storedConversations.isEmpty()) {
+                persistConversations(conversations)
+            }
             ttsController.setProvider(
                 ttsPreferences.takeIf { it.enabled && ttsApiKey.isNotBlank() }
                     ?.toProviderSetting(ttsApiKey)
@@ -517,7 +937,57 @@ class IosAppController(
                 .forEach { scheduleAdaptiveMemory(it.id) }
             refreshAdaptiveBackgroundSchedule()
             mutableState.value.scheduledMessages.forEach(::scheduleMessageInProcess)
+            registerPortableTaskHandlers()
+            taskScheduler.enqueue(
+                PortableTaskRequest(
+                    task = PortableBackgroundTask.SPONTANEOUS_MESSAGES,
+                    uniqueName = "spontaneous",
+                    periodic = true,
+                    intervalMs = PortableSpontaneousMessaging.WORK_INTERVAL_MS,
+                ),
+            )
+            taskScheduler.enqueue(
+                PortableTaskRequest(
+                    task = PortableBackgroundTask.CHAT_STORAGE_MAINTENANCE,
+                    uniqueName = PortableChatStorageMaintenance.UNIQUE_NAME,
+                    periodic = true,
+                    intervalMs = PortableChatStorageMaintenance.WORK_INTERVAL_MS,
+                ),
+            )
             refreshScheduledMessageBackgroundSchedule()
+            refreshWebServer()
+            widgetStore.consumePendingShareText()?.takeIf { it.isNotBlank() }?.let { pending ->
+                ingestShareText(pending)
+            }
+            widgetStore.consumePendingOverlayPrompt()?.let { pending ->
+                openOverlayFromExternal(pending)
+            }
+            conversationStore.backfillDailyActivityIfNeeded()
+            refreshAnalytics()
+            runCatching { notificationPlatform.ensureCategories() }
+            runCatching { catalogService.warmUp() }
+                .onFailure { PlatformLog.w(TAG, "Model catalog warm-up failed: ${it.message}") }
+            catalogService.snapshotOrNull()?.let { snapshot ->
+                val currentProviders = mutableState.value.providers
+                val merged = mergeCatalogIntoProviders(
+                    providers = currentProviders,
+                    snapshot = snapshot,
+                    resolver = catalogResolver,
+                )
+                if (merged != currentProviders) {
+                    mutableState.update { it.copy(providers = merged) }
+                    persist()
+                }
+            }
+            runCatching { onDeviceModels.warmUp() }
+                .onFailure { PlatformLog.w(TAG, "On-device catalog warm-up failed: ${it.message}") }
+            refreshUpdateCheck()
+            if (mutableState.value.appearance.createNewConversationOnStart) {
+                val selected = mutableState.value.selectedConversation
+                if (selected != null && selected.currentMessages.isNotEmpty()) {
+                    createConversation(restoredAssistantId)
+                }
+            }
         }
     }
 
@@ -557,6 +1027,14 @@ class IosAppController(
                 baseUrl = config.baseUrl,
                 models = listOf(model),
             )
+            IosProviderType.LOCAL -> ProviderSetting.LiteRtLocal(
+                name = "Local",
+                models = listOf(model),
+            )
+            IosProviderType.COMFY -> ProviderSetting.ComfyUI(
+                name = "ComfyUI",
+                baseUrl = config.baseUrl.ifBlank { "http://127.0.0.1:8188" },
+            )
         }
     }
 
@@ -573,10 +1051,15 @@ class IosAppController(
             var succeeded = true
             conversationIds.forEach { conversationId ->
                 adaptiveMemoryJobs.remove(conversationId)?.cancel()
-                val result = runCatching {
-                    adaptiveMemoryMutex.withLock { consolidateAdaptiveMemory(conversationId) }
-                }
-                if (result.isFailure) succeeded = false
+                val result = taskScheduler.run(
+                    PortableBackgroundTask.MEMORY_CONSOLIDATION,
+                    PortableTaskRequest(
+                        task = PortableBackgroundTask.MEMORY_CONSOLIDATION,
+                        uniqueName = "memory:$conversationId",
+                        extras = mapOf("conversationId" to conversationId),
+                    ),
+                )
+                if (!result) succeeded = false
             }
             refreshAdaptiveBackgroundSchedule()
             completion(succeeded)
@@ -599,14 +1082,68 @@ class IosAppController(
             var succeeded = true
             due.forEach { scheduled ->
                 scheduledMessageJobs.remove(scheduled.id)?.cancel()
-                runCatching { deliverScheduledMessage(scheduled.id) }
-                    .onFailure {
-                        succeeded = false
-                        recordScheduledMessageFailure(scheduled.id)
-                    }
+                val ok = taskScheduler.run(
+                    PortableBackgroundTask.SCHEDULED_MESSAGES,
+                    PortableTaskRequest(
+                        task = PortableBackgroundTask.SCHEDULED_MESSAGES,
+                        uniqueName = "scheduled:${scheduled.id}",
+                        extras = mapOf("id" to scheduled.id),
+                    ),
+                )
+                if (!ok) {
+                    succeeded = false
+                    recordScheduledMessageFailure(scheduled.id)
+                }
             }
             persist()
             refreshScheduledMessageBackgroundSchedule()
+            completion(succeeded)
+        }
+    }
+
+    fun installSpontaneousBackgroundScheduler(
+        schedule: (earliestBeginEpochMs: Long) -> Unit,
+        cancel: () -> Unit,
+    ) {
+        scheduleSpontaneousBackground = schedule
+        cancelSpontaneousBackground = cancel
+        taskScheduler.enqueue(
+            PortableTaskRequest(
+                task = PortableBackgroundTask.SPONTANEOUS_MESSAGES,
+                uniqueName = "spontaneous",
+                periodic = true,
+                intervalMs = PortableSpontaneousMessaging.WORK_INTERVAL_MS,
+            ),
+        )
+    }
+
+    fun runSpontaneousBackgroundMaintenance(completion: (Boolean) -> Unit) {
+        scope.launch {
+            val succeeded = taskScheduler.run(PortableBackgroundTask.SPONTANEOUS_MESSAGES)
+            persist()
+            completion(succeeded)
+        }
+    }
+
+    fun installStorageBackgroundScheduler(
+        schedule: (earliestBeginEpochMs: Long) -> Unit,
+        cancel: () -> Unit,
+    ) {
+        scheduleStorageBackground = schedule
+        cancelStorageBackground = cancel
+        taskScheduler.enqueue(
+            PortableTaskRequest(
+                task = PortableBackgroundTask.CHAT_STORAGE_MAINTENANCE,
+                uniqueName = PortableChatStorageMaintenance.UNIQUE_NAME,
+                periodic = true,
+                intervalMs = PortableChatStorageMaintenance.WORK_INTERVAL_MS,
+            ),
+        )
+    }
+
+    fun runStorageBackgroundMaintenance(completion: (Boolean) -> Unit) {
+        scope.launch {
+            val succeeded = taskScheduler.run(PortableBackgroundTask.CHAT_STORAGE_MAINTENANCE)
             completion(succeeded)
         }
     }
@@ -625,15 +1162,22 @@ class IosAppController(
     }
 
     fun newConversation() {
-        val conversation = IosConversation(assistantId = mutableState.value.assistant.id)
+        createConversation()
+    }
+
+    fun createConversation(assistantId: String? = null): IosConversation {
+        val conversation = IosConversation(assistantId = assistantId ?: mutableState.value.assistant.id)
         mutableState.update {
             it.copy(
                 conversations = listOf(conversation) + it.conversations,
                 selectedConversationId = conversation.id,
+                selectedAssistantId = conversation.assistantId ?: it.selectedAssistantId,
                 error = null,
             )
         }
         persistAsync()
+        publishWidgetSnapshot()
+        return conversation
     }
 
     fun renameConversation(id: String, title: String) {
@@ -674,19 +1218,118 @@ class IosAppController(
         persistAsync()
         refreshAdaptiveBackgroundSchedule()
         refreshScheduledMessageBackgroundSchedule()
+        publishWidgetSnapshot()
+    }
+
+    fun togglePinned(id: String) {
+        updateConversation(id) { conversation -> conversation.copy(isPinned = !conversation.isPinned) }
+        persistAsync()
+    }
+
+    fun moveConversation(id: String, assistantId: String) {
+        if (mutableState.value.assistants.none { it.id == assistantId }) return
+        updateConversation(id) { conversation -> conversation.copy(assistantId = assistantId) }
+        persistAsync()
+    }
+
+    fun updateConversationSkills(id: String, skillIds: Set<String>) {
+        updateConversation(id) { conversation -> conversation.copy(enabledSkillIds = skillIds) }
+        persistAsync()
+    }
+
+    fun shareConversation(id: String? = null) {
+        val conversation = id?.let { target -> mutableState.value.conversations.firstOrNull { it.id == target } }
+            ?: mutableState.value.selectedConversation
+            ?: return
+        shareSheet.shareText(conversation.title, exportConversationText(conversation))
+    }
+
+    fun showAssistantOverlay() {
+        val overlay = mutableState.value.overlay
+        val overlayAssistantId = overlay.assistantId
+        if (overlayAssistantId != null) {
+            selectAssistant(overlayAssistantId)
+        }
+        val current = mutableState.value
+        mutableState.update { it.copy(overlayVisible = true, error = null) }
+        if (overlay.autoStartStt && current.stt.enabled && current.hasSttApiKey) {
+            startSpeechRecognition()
+        }
+    }
+
+    fun hideAssistantOverlay() {
+        mutableState.update { it.copy(overlayVisible = false) }
+    }
+
+    fun openOverlayFromExternal(prompt: String) {
+        showAssistantOverlay()
+        val text = prompt.trim()
+        if (text.isNotBlank()) {
+            send(text)
+        }
+    }
+
+    fun ingestShare(payload: PortableSharePayload) {
+        if (!payload.hasContent()) return
+        createConversation()
+        val prompt = payload.promptText()
+        if (prompt.isNotBlank()) {
+            send(prompt)
+        }
+        hideAssistantOverlay()
+    }
+
+    fun ingestShareText(text: String) {
+        ingestShare(PortableSharePayload(text = text))
+    }
+
+    fun exportConversationText(conversation: IosConversation): String = buildString {
+        appendLine(conversation.title)
+        conversation.currentMessages.forEach { message ->
+            val role = when (message.role) {
+                MessageRole.USER -> "User"
+                MessageRole.ASSISTANT -> "Assistant"
+                MessageRole.SYSTEM -> "System"
+                else -> message.role.name
+            }
+            val text = message.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+            if (text.isNotBlank()) {
+                appendLine()
+                appendLine("$role:")
+                appendLine(text)
+            }
+        }
+    }.trim()
+
+    private fun publishWidgetSnapshot() {
+        val snapshot = mutableState.value
+        val assistant = snapshot.assistant
+        widgetStore.publish(
+            AssistantWidgetSnapshot(
+                assistantId = assistant.id,
+                assistantName = assistant.name,
+                conversationTitle = snapshot.selectedConversation?.title,
+                updatedAtEpochMs = Clock.System.now().toEpochMilliseconds(),
+            ),
+        )
     }
 
     fun saveProvider(providerId: String, name: String, baseUrl: String, apiKey: String) {
         val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
-        if (name.isBlank() || normalizedBaseUrl.isBlank()) {
+        val existing = mutableState.value.providers.firstOrNull { it.id.toString() == providerId }
+        val local = existing is ProviderSetting.LiteRtLocal
+        if (name.isBlank() || (!local && normalizedBaseUrl.isBlank())) {
             mutableState.update { it.copy(error = "Provider name and base URL are required.") }
             return
         }
         scope.launch {
-            if (apiKey.isNotBlank()) secureStore.writeString(apiKeyName(providerId), apiKey.trim())
+            if (!local && apiKey.isNotBlank()) secureStore.writeString(apiKeyName(providerId), apiKey.trim())
             val hasSelectedKey = mutableState.value.selectedChatModel
                 ?.takeIf { (provider, _) -> provider.id.toString() == providerId }
-                ?.let { secureStore.readString(apiKeyName(providerId)).isNullOrBlank().not() }
+                ?.let { selected ->
+                    selected.first is ProviderSetting.LiteRtLocal ||
+                        secureStore.readString(apiKeyName(providerId)).isNullOrBlank().not()
+                }
             mutableState.update { current ->
                 current.copy(
                     providers = current.providers.map { provider ->
@@ -694,6 +1337,11 @@ class IosAppController(
                             is ProviderSetting.OpenAI -> provider.copy(name = name, baseUrl = normalizedBaseUrl)
                             is ProviderSetting.Google -> provider.copy(name = name, baseUrl = normalizedBaseUrl)
                             is ProviderSetting.Claude -> provider.copy(name = name, baseUrl = normalizedBaseUrl)
+                            is ProviderSetting.LiteRtLocal -> provider.copy(name = name)
+                            is ProviderSetting.ComfyUI -> provider.copy(
+                                name = name,
+                                baseUrl = normalizedBaseUrl.ifBlank { provider.baseUrl },
+                            )
                             else -> provider
                         }
                     },
@@ -706,10 +1354,23 @@ class IosAppController(
     }
 
     fun addProvider(name: String, type: IosProviderType) {
+        if (type == IosProviderType.LOCAL &&
+            mutableState.value.providers.any { it is ProviderSetting.LiteRtLocal }
+        ) {
+            mutableState.update { it.copy(error = "On-device LiteRT is already configured as a provider.") }
+            return
+        }
         val provider = when (type) {
             IosProviderType.OPENAI -> ProviderSetting.OpenAI(name = name)
             IosProviderType.GOOGLE -> ProviderSetting.Google(name = name)
             IosProviderType.CLAUDE -> ProviderSetting.Claude(name = name)
+            IosProviderType.LOCAL -> ProviderSetting.LiteRtLocal(
+                name = name.ifBlank { "Local" },
+                models = listOf(
+                    Model(modelId = "on-device", displayName = "On-device LLM", type = ModelType.CHAT),
+                ),
+            )
+            IosProviderType.COMFY -> ProviderSetting.ComfyUI(name = name.ifBlank { "ComfyUI" })
         }
         mutableState.update { current ->
             current.copy(providers = current.providers + provider)
@@ -784,6 +1445,11 @@ class IosAppController(
         enabled: Boolean,
         resultSize: Int,
         apiKey: String,
+        searxngUrl: String = "",
+        searxngEngines: String = "",
+        searxngLanguage: String = "",
+        searxngUsername: String = "",
+        searxngPassword: String = "",
     ) {
         scope.launch {
             val existingKey = secureStore.readString(searchApiKeyName(provider))
@@ -796,10 +1462,17 @@ class IosAppController(
             if (apiKey.isNotBlank()) {
                 secureStore.writeString(searchApiKeyName(provider), apiKey.trim())
             }
+            if (provider == IosSearchProviderType.SEARXNG && searxngPassword.isNotBlank()) {
+                secureStore.writeString(SEARXNG_PASSWORD_KEY, searxngPassword.trim())
+            }
             val preferences = IosSearchPreferences(
                 enabled = enabled,
                 provider = provider,
                 resultSize = resultSize.coerceIn(1, 10),
+                searxngUrl = searxngUrl.trim(),
+                searxngEngines = searxngEngines.trim(),
+                searxngLanguage = searxngLanguage.trim(),
+                searxngUsername = searxngUsername.trim(),
             )
             mutableState.update {
                 it.copy(
@@ -825,24 +1498,36 @@ class IosAppController(
     ) {
         scope.launch {
             runCatching {
-                require(preferences.baseUrl.isNotBlank()) { "TTS base URL is required" }
-                require(preferences.model.isNotBlank()) { "TTS model is required" }
-                require(preferences.voice.isNotBlank()) { "TTS voice is required" }
+                if (preferences.type != IosTtsProviderType.SYSTEM) {
+                    require(preferences.baseUrl.isNotBlank()) { "TTS base URL is required" }
+                    require(preferences.model.isNotBlank()) { "TTS model is required" }
+                    require(preferences.voice.isNotBlank()) { "TTS voice is required" }
+                }
                 require(preferences.speed in 0.5f..2.0f) { "TTS speed must be between 0.5 and 2" }
+                require(preferences.pitch in 0.5f..2.0f) { "TTS pitch must be between 0.5 and 2" }
                 val keyName = ttsApiKeyName(preferences.type)
                 val existingKey = secureStore.readString(keyName).orEmpty()
-                require(!preferences.enabled || apiKey.isNotBlank() || existingKey.isNotBlank()) {
+                require(
+                    !preferences.enabled ||
+                        preferences.type == IosTtsProviderType.SYSTEM ||
+                        apiKey.isNotBlank() ||
+                        existingKey.isNotBlank(),
+                ) {
                     "A Keychain API key is required before enabling TTS"
                 }
                 if (apiKey.isNotBlank()) secureStore.writeString(keyName, apiKey)
                 val effectiveKey = apiKey.ifBlank { existingKey }
-                ttsController.setProvider(
-                    preferences.takeIf { it.enabled }?.toProviderSetting(effectiveKey)
-                )
+                if (preferences.type == IosTtsProviderType.SYSTEM) {
+                    ttsController.setProvider(null)
+                } else {
+                    ttsController.setProvider(
+                        preferences.takeIf { it.enabled }?.toProviderSetting(effectiveKey)
+                    )
+                }
                 mutableState.update {
                     it.copy(
                         tts = preferences,
-                        hasTtsApiKey = effectiveKey.isNotBlank(),
+                        hasTtsApiKey = preferences.type == IosTtsProviderType.SYSTEM || effectiveKey.isNotBlank(),
                         error = null,
                     )
                 }
@@ -930,15 +1615,83 @@ class IosAppController(
     }
 
     fun speak(text: String) {
-        if (text.isBlank()) return
-        if (!mutableState.value.tts.enabled || !mutableState.value.hasTtsApiKey) {
+        val snapshot = mutableState.value
+        val processed = me.rerere.rikkahub.utils.prepareTtsPlaybackText(
+            text,
+            snapshot.appearance.ttsTextFilterRules,
+        )
+        if (processed.isBlank()) return
+        if (snapshot.tts.type == IosTtsProviderType.SYSTEM) {
+            if (!snapshot.tts.enabled || !systemTts.available) {
+                mutableState.update { it.copy(error = "Enable system TTS in Settings first") }
+                return
+            }
+            ttsController.stop()
+            mutableState.update { it.copy(ttsSpeaking = true, error = null) }
+            systemTts.speak(processed, snapshot.tts.speed, snapshot.tts.pitch) {
+                mutableState.update { it.copy(ttsSpeaking = false) }
+            }
+            return
+        }
+        if (!snapshot.tts.enabled || !snapshot.hasTtsApiKey) {
             mutableState.update { it.copy(error = "Enable and configure TTS in Settings first") }
             return
         }
-        ttsController.speak(text)
+        ttsController.speak(processed)
     }
 
-    fun stopTts() = ttsController.stop()
+    fun startSpeechRecognition() {
+        val snapshot = mutableState.value
+        if (snapshot.generating || snapshot.sttRecording) return
+        if (!snapshot.stt.enabled || !snapshot.hasSttApiKey) {
+            mutableState.update { it.copy(error = "Enable and configure speech-to-text in Settings first") }
+            return
+        }
+        scope.launch {
+            val started = runCatching { speechRecorder.start() }.getOrDefault(false)
+            if (!started) {
+                mutableState.update { it.copy(error = "Microphone permission is required for speech-to-text") }
+                return@launch
+            }
+            mutableState.update { it.copy(sttRecording = true, error = null) }
+        }
+    }
+
+    fun stopSpeechRecognition(onTranscript: (String) -> Unit) {
+        if (!mutableState.value.sttRecording) return
+        scope.launch {
+            mutableState.update { it.copy(sttRecording = false) }
+            val wav = runCatching { speechRecorder.stop() }.getOrNull()
+            if (wav == null || wav.isEmpty()) return@launch
+            val snapshot = mutableState.value
+            val apiKey = secureStore.readString(STT_API_KEY_NAME).orEmpty()
+            runCatching {
+                CloudSpeechTranscription.transcribe(
+                    httpClient,
+                    CloudSpeechTranscriptionRequest(
+                        baseUrl = snapshot.stt.baseUrl,
+                        apiKey = apiKey,
+                        model = snapshot.stt.model,
+                        wavBytes = wav,
+                        language = snapshot.stt.language,
+                    ),
+                )
+            }.onSuccess { transcript ->
+                onTranscript(transcript)
+                if (snapshot.overlayVisible && snapshot.overlay.autoSendOnSttFinish && transcript.isNotBlank()) {
+                    send(transcript)
+                }
+            }.onFailure { failure ->
+                mutableState.update { it.copy(error = failure.message ?: "Speech transcription failed") }
+            }
+        }
+    }
+
+    fun stopTts() {
+        systemTts.stop()
+        ttsController.stop()
+        mutableState.update { it.copy(ttsSpeaking = false) }
+    }
     fun pauseTts() = ttsController.pause()
     fun resumeTts() = ttsController.resume()
     fun fastForwardTts(ms: Long = 5_000L) = ttsController.fastForward(ms)
@@ -956,24 +1709,300 @@ class IosAppController(
         persistAsync()
     }
 
-    fun saveUiCustomization(showAssistantBubbles: Boolean, fontSizeRatio: Float) {
-        mutableState.update {
-            it.copy(
-                appearance = it.appearance.copy(
-                    showAssistantBubbles = showAssistantBubbles,
-                    fontSizeRatio = fontSizeRatio.coerceIn(0.5f, 2.0f),
+    fun saveUiCustomization(
+        showAssistantBubbles: Boolean,
+        fontSizeRatio: Float,
+        showModelIcon: Boolean,
+        showTokenUsage: Boolean,
+        autoCloseThinking: Boolean,
+        enableUIHaptics: Boolean,
+    ) {
+        saveAppearancePreferences { current ->
+            current.copy(
+                showAssistantBubbles = showAssistantBubbles,
+                fontSizeRatio = fontSizeRatio.coerceIn(0.5f, 2.0f),
+                showModelIcon = showModelIcon,
+                showTokenUsage = showTokenUsage,
+                autoCloseThinking = autoCloseThinking,
+                enableUIHaptics = enableUIHaptics,
+            )
+        }
+    }
+
+    fun saveDisplayKnobs(
+        enableNotificationOnMessageGeneration: Boolean,
+        checkForUpdates: Boolean,
+        createNewConversationOnStart: Boolean,
+        ttsAutoplay: Boolean,
+    ) {
+        saveAppearancePreferences { current ->
+            current.copy(
+                enableNotificationOnMessageGeneration = enableNotificationOnMessageGeneration,
+                checkForUpdates = checkForUpdates,
+                createNewConversationOnStart = createNewConversationOnStart,
+                ttsAutoplay = ttsAutoplay,
+            )
+        }
+    }
+
+    fun saveAppearancePreferences(appearance: IosAppearancePreferences) {
+        saveAppearancePreferences { appearance }
+    }
+
+    fun saveAppearancePreferences(transform: (IosAppearancePreferences) -> IosAppearancePreferences) {
+        mutableState.update { current ->
+            current.copy(appearance = transform(current.appearance))
+        }
+        persistAsync()
+        val appearance = mutableState.value.appearance
+        if (appearance.enableNotificationOnMessageGeneration) {
+            scope.launch { notificationPlatform.requestAuthorization() }
+        }
+        if (appearance.checkForUpdates) {
+            refreshUpdateCheck()
+        } else {
+            mutableState.update { it.copy(updateInfo = null, updateCheckError = null) }
+        }
+    }
+
+    fun ignoreUpdate(version: String) {
+        saveAppearancePreferences { current ->
+            current.copy(
+                ignoredUpdateVersion = version,
+                ignoredUpdateTimeEpochMs = Clock.System.now().toEpochMilliseconds(),
+            )
+        }
+    }
+
+    fun refreshUpdateCheck(force: Boolean = false) {
+        val snapshot = mutableState.value
+        if (!force && !snapshot.appearance.checkForUpdates) return
+        scope.launch {
+            runCatching {
+                fetchGithubLatestRelease(
+                    client = httpClient,
+                    userAgent = "LastChat $IOS_APP_VERSION iOS",
+                    assetNameFilter = { name ->
+                        name.endsWith(".ipa", ignoreCase = true) || name.endsWith(".apk", ignoreCase = true)
+                    },
+                    preferredArchitecture = currentIosPlatformInfo().architecture,
                 )
+            }.onSuccess { info ->
+                mutableState.update { it.copy(updateInfo = info, updateCheckError = null) }
+            }.onFailure { failure ->
+                mutableState.update {
+                    it.copy(updateCheckError = failure.message ?: "Update check failed")
+                }
+            }
+        }
+    }
+
+    fun refreshModelCatalog() {
+        scope.launch {
+            mutableState.update { it.copy(error = null) }
+            runCatching {
+                catalogService.refreshCatalog()
+                val snapshot = catalogService.snapshotOrNull() ?: return@runCatching
+                val merged = mergeCatalogIntoProviders(
+                    providers = mutableState.value.providers,
+                    snapshot = snapshot,
+                    resolver = catalogResolver,
+                )
+                mutableState.update { it.copy(providers = merged) }
+                persist()
+            }.onFailure { failure ->
+                mutableState.update {
+                    it.copy(error = failure.message ?: "Catalog refresh failed")
+                }
+            }
+        }
+    }
+
+    fun downloadLocalLlm(id: String) {
+        val meta = onDeviceModels.llmCatalog.value.models.firstOrNull { it.id == id } ?: return
+        onDeviceModels.downloadLlm(meta)
+    }
+
+    fun downloadLocalStt(id: String) {
+        val meta = onDeviceModels.sttCatalog.value.models.firstOrNull { it.id == id } ?: return
+        onDeviceModels.downloadStt(meta)
+    }
+
+    fun cancelLocalDownload(id: String) = onDeviceModels.cancel(id)
+
+    fun deleteLocalLlm(id: String) {
+        scope.launch { onDeviceModels.deleteLlm(id) }
+    }
+
+    fun deleteLocalStt(id: String) {
+        scope.launch { onDeviceModels.deleteStt(id) }
+    }
+
+    fun requestNotificationPermission() {
+        scope.launch { notificationPlatform.requestAuthorization() }
+    }
+
+    fun saveFontSettings(usePhoneSystemFont: Boolean) {
+        saveFontSettings(
+            mutableState.value.appearance.fontSettings.copy(usePhoneSystemFont = usePhoneSystemFont),
+        )
+    }
+
+    fun saveFontSettings(settings: IosFontSettings) {
+        val normalized = settings.normalize()
+        saveAppearancePreferences { current ->
+            current.copy(
+                usePhoneSystemFont = normalized.usePhoneSystemFont,
+                fontSettings = normalized,
+            )
+        }
+    }
+
+    fun importCustomFont(storagePath: String, displayName: String, forCode: Boolean = false) {
+        scope.launch {
+            val bytes = fileStore.readBytes(storagePath)
+            if (bytes == null) {
+                mutableState.update { it.copy(error = "The selected font could not be read") }
+                return@launch
+            }
+            val imported = customFonts.import(bytes, displayName)
+            if (imported == null) {
+                mutableState.update { it.copy(error = "That file is not a TTF or OTF font") }
+                return@launch
+            }
+            saveFontSettings(
+                mutableState.value.appearance.fontSettings.let { fonts ->
+                    val next = fonts.headerFont.copy(
+                        fontSource = IosFontSource.CUSTOM,
+                        customFontPath = imported.storagePath,
+                        customFontName = imported.displayName,
+                        customAxes = imported.axes,
+                    )
+                    if (forCode) {
+                        fonts.copy(
+                            codeFont = fonts.codeFont.copy(
+                                fontSource = IosFontSource.CUSTOM,
+                                customFontPath = imported.storagePath,
+                                customFontName = imported.displayName,
+                                customAxes = imported.axes,
+                            ),
+                        )
+                    } else {
+                        fonts.copy(headerFont = next).normalize()
+                    }
+                },
+            )
+        }
+    }
+
+    suspend fun loadCustomFontBytes(path: String?): ByteArray? {
+        if (path.isNullOrBlank()) return null
+        return customFonts.load(path) ?: fileStore.readBytes(path)
+    }
+
+    fun importCharacterCard(storagePath: String, displayName: String = storagePath) {
+        scope.launch {
+            val bytes = fileStore.readBytes(storagePath)
+            if (bytes == null) {
+                mutableState.update { it.copy(error = "The selected character card could not be read") }
+                return@launch
+            }
+            val imported = PortableCharacterCardParser.parse(bytes, displayName)
+            if (imported == null) {
+                mutableState.update { it.copy(error = "Unsupported character card") }
+                return@launch
+            }
+            val assistantId = Uuid.random().toString()
+            var avatar: IosAvatar = IosAvatar.Dummy
+            imported.avatarBytes?.takeIf { it.isNotEmpty() }?.let { avatarBytes ->
+                val path = "avatars/$assistantId.png"
+                fileStore.writeBytes(path, avatarBytes)
+                avatar = IosAvatar.Image(fileStore.localUrl(path) ?: path)
+            } ?: imported.avatarUrl?.let { url ->
+                avatar = IosAvatar.Image(url)
+            }
+            val lorebook = imported.lorebook
+            val greeting = imported.firstMes.trim()
+            val greetingMessage = if (greeting.isNotBlank()) {
+                UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text(greeting)))
+            } else {
+                null
+            }
+            val conversation = IosConversation(
+                assistantId = assistantId,
+                title = imported.name,
+                messages = emptyList(),
+                messageNodes = listOfNotNull(greetingMessage?.toMessageNode()),
+            )
+            val assistant = IosAssistantPreferences(
+                id = assistantId,
+                name = imported.name,
+                systemPrompt = imported.systemPrompt,
+                avatar = avatar,
+                useAssistantAvatar = avatar !is IosAvatar.Dummy,
+                enabledLorebookIds = setOfNotNull(lorebook?.id),
+            )
+            mutableState.update { current ->
+                current.copy(
+                    assistants = current.assistants + assistant,
+                    selectedAssistantId = assistant.id,
+                    lorebooks = current.lorebooks + listOfNotNull(lorebook),
+                    conversations = listOf(conversation) + current.conversations,
+                    selectedConversationId = conversation.id,
+                    error = null,
+                )
+            }
+            persist()
+            refreshAdaptiveBackgroundSchedule()
+        }
+    }
+
+    fun saveUserProfile(nickname: String, avatar: IosAvatar) {
+        saveAppearancePreferences { current ->
+            current.copy(userNickname = nickname.trim(), userAvatar = avatar)
+        }
+    }
+
+    fun saveProviderViewMode(mode: IosProviderViewMode) {
+        saveAppearancePreferences { current -> current.copy(providerViewMode = mode) }
+    }
+
+    fun saveTtsTextFilterRules(rules: List<me.rerere.rikkahub.utils.TtsTextFilterRule>) {
+        saveAppearancePreferences { current ->
+            current.copy(
+                ttsTextFilterRules = rules.mapNotNull { rule ->
+                    rule.copy(pattern = rule.pattern).takeIf { it.pattern.isNotEmpty() }
+                },
+            )
+        }
+    }
+
+    fun saveAssistantAvatar(avatar: IosAvatar, useAssistantAvatar: Boolean? = null) {
+        mutableState.update { current ->
+            val selectedId = current.assistant.id
+            current.copy(
+                assistants = current.assistants.map { assistant ->
+                    if (assistant.id == selectedId) {
+                        assistant.copy(
+                            avatar = avatar,
+                            useAssistantAvatar = useAssistantAvatar ?: assistant.useAssistantAvatar,
+                        )
+                    } else {
+                        assistant
+                    }
+                },
             )
         }
         persistAsync()
     }
 
-    fun saveFontSettings(usePhoneSystemFont: Boolean) {
-        mutableState.update {
-            it.copy(
-                appearance = it.appearance.copy(
-                    usePhoneSystemFont = usePhoneSystemFont,
-                )
+    fun saveAssistantUiSettings(uiSettings: IosAssistantUiSettings) {
+        mutableState.update { current ->
+            val selectedId = current.assistant.id
+            current.copy(
+                assistants = current.assistants.map { assistant ->
+                    if (assistant.id == selectedId) assistant.copy(uiSettings = uiSettings) else assistant
+                },
             )
         }
         persistAsync()
@@ -1013,6 +2042,437 @@ class IosAppController(
             )
         }
         persistAsync()
+    }
+
+    fun saveSpontaneousSettings(
+        enabled: Boolean,
+        startHour: Int,
+        endHour: Int,
+        frequencyHours: Int,
+        prompt: String,
+    ) {
+        mutableState.update { current ->
+            val selectedId = current.assistant.id
+            current.copy(
+                assistants = current.assistants.map { assistant ->
+                    if (assistant.id != selectedId) assistant else assistant.copy(
+                        enableSpontaneous = enabled,
+                        notificationStartHour = startHour.coerceIn(0, 23),
+                        notificationEndHour = endHour.coerceIn(0, 23),
+                        notificationFrequencyHours = frequencyHours.coerceIn(1, 24),
+                        spontaneousPrompt = prompt,
+                    )
+                },
+            )
+        }
+        persistAsync()
+    }
+
+    fun saveOverlaySettings(
+        assistantId: String?,
+        autoStartStt: Boolean,
+        autoSendOnSttFinish: Boolean,
+        autoReadReply: Boolean,
+    ) {
+        mutableState.update { current ->
+            current.copy(
+                overlay = IosOverlayPreferences(
+                    assistantId = assistantId?.takeIf { id -> current.assistants.any { it.id == id } },
+                    autoStartStt = autoStartStt,
+                    autoSendOnSttFinish = autoSendOnSttFinish,
+                    autoReadReply = autoReadReply,
+                ),
+            )
+        }
+        persistAsync()
+    }
+
+    fun saveDeveloperMode(enabled: Boolean) {
+        mutableState.update { current ->
+            current.copy(appearance = current.appearance.copy(developerMode = enabled))
+        }
+        persistAsync()
+    }
+
+    fun clearAiLogs() {
+        aiLoggingManager.clearLogs()
+        mutableState.update { it.copy(aiLogs = emptyList()) }
+    }
+
+    fun saveComfyUiProvider(
+        providerId: String,
+        name: String,
+        baseUrl: String,
+        workflowJson: String,
+        promptNodeId: String,
+        promptInputName: String,
+        modelNodeId: String,
+        modelInputName: String,
+    ) {
+        val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
+        if (name.isBlank() || normalizedBaseUrl.isBlank()) {
+            mutableState.update { it.copy(error = "ComfyUI name and server URL are required.") }
+            return
+        }
+        mutableState.update { current ->
+            current.copy(
+                providers = current.providers.map { provider ->
+                    if (provider.id.toString() != providerId) {
+                        provider
+                    } else if (provider is ProviderSetting.ComfyUI) {
+                        provider.copy(
+                            name = name.trim(),
+                            baseUrl = normalizedBaseUrl,
+                            workflowJson = workflowJson,
+                            promptNodeId = promptNodeId.trim(),
+                            promptInputName = promptInputName.trim().ifBlank { "text" },
+                            modelNodeId = modelNodeId.trim(),
+                            modelInputName = modelInputName.trim().ifBlank { "ckpt_name" },
+                        )
+                    } else {
+                        provider
+                    }
+                },
+                error = null,
+            )
+        }
+        persistAsync()
+    }
+
+    fun importComfyUiWorkflow(providerId: String, storagePath: String) {
+        scope.launch {
+            val bytes = fileStore.readBytes(storagePath) ?: return@launch
+            val workflow = bytes.decodeToString()
+            if (workflow.isBlank()) return@launch
+            mutableState.update { current ->
+                current.copy(
+                    providers = current.providers.map { provider ->
+                        if (provider.id.toString() != providerId) {
+                            provider
+                        } else if (provider is ProviderSetting.ComfyUI) {
+                            provider.copy(workflowJson = workflow)
+                        } else {
+                            provider
+                        }
+                    },
+                    error = null,
+                )
+            }
+            persist()
+        }
+    }
+
+    fun savePromptInjections(
+        skills: List<PortableSkill>,
+        lorebooks: List<PortableLorebook>,
+        enabledSkillIds: Set<String>,
+        enabledLorebookIds: Set<String>,
+    ) {
+        val removed = mutableState.value.skills.filter { existing -> skills.none { it.id == existing.id } }
+        mutableState.update { current ->
+            val assistantId = current.assistant.id
+            current.copy(
+                skills = skills,
+                lorebooks = lorebooks,
+                assistants = current.assistants.map { assistant ->
+                    if (assistant.id == assistantId) {
+                        assistant.copy(
+                            enabledSkillIds = enabledSkillIds,
+                            enabledLorebookIds = enabledLorebookIds,
+                        )
+                    } else assistant
+                },
+            )
+        }
+        persistAsync()
+        if (removed.isNotEmpty()) {
+            scope.launch { removed.forEach { deleteSkillPackageFiles(it) } }
+        }
+    }
+
+    fun importSkillPackage(storagePath: String) {
+        scope.launch {
+            val bytes = fileStore.readBytes(storagePath)
+            if (bytes == null) {
+                mutableState.update { it.copy(error = "Could not read the skill package.") }
+                return@launch
+            }
+            when (val imported = PortableSkillPackage.importFromBytes(bytes)) {
+                is PortableSkillPackage.ImportResult.Error -> {
+                    mutableState.update { it.copy(error = imported.message) }
+                }
+                is PortableSkillPackage.ImportResult.Success -> {
+                    val skill = imported.toPortableSkill()
+                    val root = PortableSkillPackage.safePackageRoot(skill.id, skill.packageRoot)
+                    imported.packageFiles.forEach { (relative, data) ->
+                        fileStore.writeBytes("skills/$root/$relative", data)
+                    }
+                    mutableState.update { current ->
+                        current.copy(
+                            skills = current.skills.upsertSkill(skill),
+                            assistants = current.assistants.map { assistant ->
+                                if (assistant.id == current.assistant.id) {
+                                    assistant.copy(enabledSkillIds = assistant.enabledSkillIds + skill.id)
+                                } else assistant
+                            },
+                            error = null,
+                        )
+                    }
+                    persist()
+                }
+            }
+        }
+    }
+
+    fun exportSkillPackage(skillId: String) {
+        scope.launch {
+            val skill = mutableState.value.skills.firstOrNull { it.id == skillId } ?: return@launch
+            val root = PortableSkillPackage.safePackageRoot(skill.id, skill.packageRoot)
+            val listed = fileStore.listFiles("skills/$root")
+            val files = listed.associate { path ->
+                val relative = path.removePrefix("skills/$root/").trimStart('/')
+                relative to (fileStore.readBytes(path) ?: ByteArray(0))
+            }.filterKeys { it.isNotBlank() }.toMutableMap()
+            if (!files.containsKey("SKILL.md")) {
+                files["SKILL.md"] = PortableSkillPackage.exportToSkillMd(skill).encodeToByteArray()
+            }
+            val zip = PortableSkillPackage.exportZip(skill.name.ifBlank { "skill" }, files)
+            shareSheet.shareFile(
+                title = skill.name.ifBlank { "Skill" },
+                fileName = PortableSkillPackage.suggestedFileName(skill.name, "zip"),
+                mimeType = "application/zip",
+                bytes = zip,
+            )
+        }
+    }
+
+    fun saveAssistantRegexes(regexes: List<PortableAssistantRegex>) {
+        mutableState.update { current ->
+            val selectedId = current.assistant.id
+            current.copy(
+                assistants = current.assistants.map { assistant ->
+                    if (assistant.id == selectedId) assistant.copy(regexes = regexes) else assistant
+                },
+            )
+        }
+        persistAsync()
+    }
+
+    private suspend fun deleteSkillPackageFiles(skill: PortableSkill) {
+        val root = PortableSkillPackage.safePackageRoot(skill.id, skill.packageRoot)
+        fileStore.listFiles("skills/$root").forEach { path -> fileStore.delete(path) }
+        fileStore.delete("skills/$root/SKILL.md")
+    }
+
+    fun saveMcpServers(servers: List<PortableMcpServer>, enabledIds: Set<String>) {
+        mutableState.update { current ->
+            val assistantId = current.assistant.id
+            current.copy(
+                mcpServers = servers,
+                assistants = current.assistants.map { assistant ->
+                    if (assistant.id == assistantId) assistant.copy(enabledMcpServerIds = enabledIds) else assistant
+                },
+            )
+        }
+        persistAsync()
+    }
+
+    fun refreshMcpTools(serverId: String) {
+        scope.launch {
+            val server = mutableState.value.mcpServers.firstOrNull { it.id == serverId } ?: return@launch
+            runCatching { mcpClient.listTools(server) }
+                .onSuccess { tools ->
+                    mutableState.update { current ->
+                        current.copy(
+                            mcpServers = current.mcpServers.map { existing ->
+                                if (existing.id == serverId) existing.withDiscoveredTools(tools) else existing
+                            },
+                            error = null,
+                        )
+                    }
+                    persist()
+                }
+                .onFailure { failure ->
+                    mutableState.update { it.copy(error = failure.message ?: "MCP discovery failed") }
+                }
+        }
+    }
+
+    fun saveStt(preferences: IosSttPreferences, apiKey: String) {
+        scope.launch {
+            if (apiKey.isNotBlank()) {
+                secureStore.writeString(STT_API_KEY_NAME, apiKey.trim())
+            }
+            val existingKey = secureStore.readString(STT_API_KEY_NAME)
+            if (preferences.enabled && existingKey.isNullOrBlank()) {
+                mutableState.update { it.copy(error = "Configure the speech-to-text API key first.") }
+                return@launch
+            }
+            mutableState.update {
+                it.copy(
+                    stt = preferences,
+                    hasSttApiKey = !existingKey.isNullOrBlank(),
+                    error = null,
+                )
+            }
+            persist()
+        }
+    }
+
+    fun clearSttApiKey() {
+        scope.launch {
+            secureStore.remove(STT_API_KEY_NAME)
+            mutableState.update { it.copy(hasSttApiKey = false) }
+        }
+    }
+
+    fun saveWebPreferences(preferences: IosWebPreferences, password: String) {
+        scope.launch {
+            if (password.isNotBlank()) {
+                secureStore.writeString(WEB_PASSWORD_KEY, password.trim())
+            }
+            mutableState.update { it.copy(web = preferences.copy(port = preferences.port.coerceIn(1024, 65535))) }
+            persist()
+            refreshWebServer()
+        }
+    }
+
+    fun saveWebDav(preferences: IosWebDavPreferences, password: String) {
+        scope.launch {
+            if (password.isNotBlank()) {
+                secureStore.writeString(WEBDAV_PASSWORD_KEY, password.trim())
+            }
+            mutableState.update {
+                it.copy(
+                    webDav = preferences.copy(
+                        url = preferences.url.trim(),
+                        username = preferences.username.trim(),
+                        path = preferences.path.trim().ifBlank { "lastchat_backups" },
+                    ),
+                    hasWebDavPassword = !secureStore.readString(WEBDAV_PASSWORD_KEY).isNullOrBlank(),
+                    error = null,
+                )
+            }
+            persist()
+        }
+    }
+
+    fun testWebDav() {
+        runWebDavAction {
+            webDavClient.test(webDavConfig())
+            "WebDAV connection succeeded"
+        }
+    }
+
+    fun listWebDavBackups() {
+        runWebDavAction {
+            val items = webDavClient.list(webDavConfig())
+            mutableState.update { it.copy(webDavItems = items) }
+            "Found ${items.size} backup files"
+        }
+    }
+
+    fun backupToWebDav() {
+        runWebDavAction {
+            val archive = exportBackupArchive()
+            val name = "LastChat_ios_${Clock.System.now().toEpochMilliseconds()}.zip"
+            webDavClient.upload(webDavConfig(), name, archive)
+            val items = webDavClient.list(webDavConfig())
+            mutableState.update { it.copy(webDavItems = items) }
+            "Uploaded $name"
+        }
+    }
+
+    fun restoreFromWebDav(href: String) {
+        runWebDavAction {
+            val archive = webDavClient.download(webDavConfig(), href)
+            restoreAndroidBackupInternal(archive)
+            "Restored backup from WebDAV"
+        }
+    }
+
+    fun deleteWebDavBackup(href: String) {
+        runWebDavAction {
+            webDavClient.delete(webDavConfig(), href)
+            mutableState.update { current ->
+                current.copy(webDavItems = current.webDavItems.filterNot { it.href == href })
+            }
+            "Deleted WebDAV backup"
+        }
+    }
+
+    private fun runWebDavAction(block: suspend () -> String) {
+        scope.launch {
+            mutableState.update { it.copy(webDavBusy = true, error = null) }
+            runCatching { block() }
+                .onSuccess { message ->
+                    mutableState.update { it.copy(webDavBusy = false, error = null) }
+                    PlatformLog.i("IosWebDav", message)
+                }
+                .onFailure { failure ->
+                    mutableState.update {
+                        it.copy(webDavBusy = false, error = failure.message ?: "WebDAV request failed")
+                    }
+                }
+        }
+    }
+
+    private suspend fun webDavConfig(): PortableWebDavConfig {
+        val snapshot = mutableState.value
+        return PortableWebDavConfig(
+            url = snapshot.webDav.url,
+            username = snapshot.webDav.username,
+            password = secureStore.readString(WEBDAV_PASSWORD_KEY).orEmpty(),
+            path = snapshot.webDav.path,
+        )
+    }
+
+    private suspend fun exportBackupArchive(): ByteArray {
+        persist()
+        val snapshot = mutableState.value
+        val settings = json.encodeToString(
+            IosStoredState(
+                conversations = snapshot.conversations,
+                selectedConversationId = snapshot.selectedConversationId,
+                providers = snapshot.providers,
+                selectedChatModelId = snapshot.selectedChatModelId,
+                appearance = snapshot.appearance,
+                assistants = snapshot.assistants,
+                selectedAssistantId = snapshot.selectedAssistantId,
+                search = snapshot.search,
+                memories = snapshot.memories,
+                tts = snapshot.tts,
+                imageGeneration = snapshot.imageGeneration,
+                generatedImages = snapshot.generatedImages,
+                scheduledMessages = snapshot.scheduledMessages,
+                notificationHistory = snapshot.notificationHistory,
+                pendingQuestionnaire = snapshot.pendingQuestionnaire,
+                pendingAttachments = snapshot.pendingAttachments.map { attachment ->
+                    IosStoredPendingAttachment(
+                        storagePath = attachment.storagePath,
+                        displayName = attachment.displayName,
+                        mimeType = attachment.mimeType,
+                        kind = attachment.kind,
+                    )
+                },
+                skills = snapshot.skills,
+                lorebooks = snapshot.lorebooks,
+                mcpServers = snapshot.mcpServers,
+                stt = snapshot.stt,
+                web = snapshot.web,
+                webDav = snapshot.webDav,
+                workspace = snapshot.workspace,
+            ),
+        )
+        val manifest = json.encodeToString(
+            IosBackupManifest(formatVersion = 1, includesDatabase = false, includesFiles = false),
+        )
+        return IosBackupZip.writeStoreArchive(
+            mapOf(
+                IOS_BACKUP_SETTINGS_ENTRY to settings.encodeToByteArray(),
+                IOS_BACKUP_MANIFEST_ENTRY to manifest.encodeToByteArray(),
+            ),
+        )
     }
 
     fun saveLocalTools(tools: Set<IosLocalToolOption>) {
@@ -1250,6 +2710,7 @@ class IosAppController(
     }
 
     fun cancelGeneration() {
+        mutableState.value.selectedConversationId?.let(chatEngine::stop)
         generationJob?.cancel()
     }
 
@@ -1282,6 +2743,15 @@ class IosAppController(
             mutableState.update { it.copy(error = "Select a chat model in Settings first.") }
             return null
         }
+        if (selected.first is ProviderSetting.LiteRtLocal) {
+            if (!onDeviceLlm.available) {
+                mutableState.update {
+                    it.copy(error = onDeviceLlm.unavailableReason ?: LOCAL_LLM_UNAVAILABLE_REASON)
+                }
+                return null
+            }
+            return GenerationTarget(selected.first.withApiKey("", selected.second), selected.second)
+        }
         val apiKey = readApiKey(selected.first.id.toString())
         if (apiKey.isBlank()) {
             mutableState.update {
@@ -1292,19 +2762,34 @@ class IosAppController(
         return GenerationTarget(selected.first.withApiKey(apiKey, selected.second), selected.second)
     }
 
-    fun send(text: String) {
+    fun send(text: String, conversationId: String? = null) {
+        if (conversationId != null) {
+            val exists = mutableState.value.conversations.any { it.id == conversationId }
+            if (!exists) return
+            if (mutableState.value.selectedConversationId != conversationId) {
+                mutableState.update { it.copy(selectedConversationId = conversationId) }
+            }
+        }
         val prompt = text.trim()
         val snapshot = mutableState.value
         val conversation = snapshot.selectedConversation ?: return
-        if ((prompt.isEmpty() && snapshot.pendingAttachments.isEmpty()) || snapshot.generating) return
         generationJob = scope.launch {
+            chatEngine.attachJob(conversation.id, coroutineContext[Job]!!)
+            turnScopedSkillIds.remove(conversation.id)
             val target = resolveChatGeneration()
             if (target == null) {
                 generationJob = null
                 return@launch
             }
+            val regexes = snapshot.assistant.regexes
             val userParts = buildList {
-                if (prompt.isNotEmpty()) add(UIMessagePart.Text(prompt))
+                if (prompt.isNotEmpty()) {
+                    add(
+                        UIMessagePart.Text(
+                            prompt.replacePortableRegexes(regexes, PortableAffectScope.USER, visual = false),
+                        ),
+                    )
+                }
                 snapshot.pendingAttachments.forEach { attachment ->
                     add(when (attachment.kind) {
                         PlatformPickedFileKind.Image -> UIMessagePart.Image(attachment.localUrl)
@@ -1316,6 +2801,21 @@ class IosAppController(
                             mime = attachment.mimeType,
                         )
                     })
+                    if (attachment.kind == PlatformPickedFileKind.Document) {
+                        val bytes = fileStore.readBytes(attachment.storagePath)
+                        if (bytes != null) {
+                            val extracted = documentParser?.parse(
+                                attachment.displayName,
+                                attachment.mimeType,
+                                bytes,
+                            ) ?: PortableDocumentText.parse(
+                                attachment.displayName,
+                                attachment.mimeType,
+                                bytes,
+                            )
+                            add(UIMessagePart.Text(documentPromptText(attachment.displayName, extracted)))
+                        }
+                    }
                 }
             }
             val userMessage = UIMessage(role = MessageRole.USER, parts = userParts)
@@ -1331,6 +2831,8 @@ class IosAppController(
                 it.copy(generating = true, pendingAttachments = emptyList(), error = null)
             }
             persist()
+            conversationStore.recordDailyActivity()
+            refreshAnalytics()
 
             val model = target.model
             val selectedMemories = runCatching {
@@ -1340,40 +2842,15 @@ class IosAppController(
                 memories = selectedMemories,
                 includeToolGuide = snapshot.assistant.memoryMode != IosMemoryMode.OFF,
             )
-            val stableSystemPrompt = buildList {
-                snapshot.assistant.systemPrompt.takeIf(String::isNotBlank)?.let(::add)
-                if (snapshot.assistant.memoryMode == IosMemoryMode.BASIC && memoryPrompt.isNotBlank()) {
-                    add(memoryPrompt)
-                }
-            }.joinToString("\n\n")
-            val systemMessages = stableSystemPrompt.takeIf(String::isNotBlank)
-                ?.let { listOf(UIMessage.system(it)) }.orEmpty()
-            val requestUserMessage = if (
-                snapshot.assistant.memoryMode == IosMemoryMode.SEARCHABLE ||
-                snapshot.assistant.memoryMode == IosMemoryMode.ADAPTIVE
-            ) {
-                userMessage.copy(
-                    parts = if (memoryPrompt.isBlank()) userMessage.parts else {
-                        listOf(UIMessagePart.Text("<system>\n$memoryPrompt\n</system>\n\n")) + userMessage.parts
-                    },
-                )
-            } else userMessage
-            val requestMessages = systemMessages + conversation.currentMessages + requestUserMessage
             var generationSucceeded = false
             try {
-                val tools = listOfNotNull(buildSearchTool(snapshot.search)) +
-                    buildMemoryTools(snapshot.assistant) +
-                    buildLocalTools(snapshot.assistant, conversation.id)
-                val toolGuide = tools.joinToString("\n") { it.systemPrompt(model, requestMessages) }.trim()
-                val providerRequestMessages = systemMessages +
-                    toolGuide.takeIf(String::isNotBlank)?.let { listOf(UIMessage.system(it)) }.orEmpty() +
-                    requestMessages.drop(systemMessages.size)
-                runProviderToolLoop(
-                    target.providerSetting,
-                    model,
-                    conversation.id,
-                    tools,
-                    providerRequestMessages,
+                val tools = buildGenerationTools(snapshot, snapshot.assistant, conversation.id, model)
+                runSharedGeneration(
+                    providerSetting = target.providerSetting,
+                    model = model,
+                    conversationId = conversation.id,
+                    tools = tools,
+                    memoryPrompt = memoryPrompt,
                 )
                 generationSucceeded = true
             } catch (cancellation: CancellationException) {
@@ -1388,8 +2865,33 @@ class IosAppController(
             } finally {
                 mutableState.update { it.copy(generating = false) }
                 persist()
+                refreshAnalytics()
                 if (generationSucceeded && snapshot.assistant.memoryMode == IosMemoryMode.ADAPTIVE) {
                     scheduleAdaptiveMemory(conversation.id)
+                }
+                val reply = mutableState.value.selectedConversation?.currentMessages
+                    ?.lastOrNull { it.role == MessageRole.ASSISTANT }
+                val replyText = reply?.parts?.filterIsInstance<UIMessagePart.Text>()
+                    ?.joinToString("\n") { it.text }
+                    .orEmpty()
+                val shouldSpeak = generationSucceeded && (
+                    snapshot.appearance.ttsAutoplay ||
+                        (snapshot.overlayVisible && snapshot.overlay.autoReadReply)
+                    )
+                if (shouldSpeak && replyText.isNotBlank()) speak(replyText)
+                if (
+                    generationSucceeded &&
+                    snapshot.appearance.enableNotificationOnMessageGeneration &&
+                    !snapshot.overlayVisible
+                ) {
+                    runCatching {
+                        notificationPlatform.post(
+                            identifier = conversation.id,
+                            title = snapshot.assistant.name,
+                            content = replyText.trim().ifBlank { "Reply ready" }.take(180),
+                            category = IosNotificationCategory.CHAT_COMPLETED,
+                        )
+                    }
                 }
                 generationJob = null
             }
@@ -1407,12 +2909,11 @@ class IosAppController(
     }
 
     fun updateNodeSelection(conversationId: String, nodeId: String, selectIndex: Int) {
+        val parsedId = runCatching { Uuid.parse(nodeId) }.getOrNull() ?: return
         updateConversation(conversationId) { current ->
             current.copy(
                 messages = emptyList(),
-                messageNodes = current.messageNodes.map { node ->
-                    if (node.id.toString() == nodeId) node.copy(selectIndex = selectIndex) else node
-                },
+                messageNodes = chatEngine.selectTurnVersion(current.messageNodes, parsedId, selectIndex),
             )
         }
     }
@@ -1420,8 +2921,24 @@ class IosAppController(
     /** Branches the node containing [messageId] with a new version carrying the edited parts. */
     fun editMessage(conversationId: String, messageId: String, parts: List<UIMessagePart>) {
         if (parts.isEmpty()) return
+        val snapshot = mutableState.value
+        val conversation = snapshot.conversations.firstOrNull { it.id == conversationId }
+        val assistant = snapshot.assistants.firstOrNull { it.id == conversation?.assistantId }
+            ?: snapshot.assistant
+        val processed = parts.map { part ->
+            when (part) {
+                is UIMessagePart.Text -> part.copy(
+                    text = part.text.replacePortableRegexes(
+                        assistant.regexes,
+                        PortableAffectScope.USER,
+                        visual = false,
+                    ),
+                )
+                else -> part
+            }
+        }
         updateConversation(conversationId) { current ->
-            current.withEditedMessage(messageId, parts)
+            current.withEditedMessage(messageId, processed)
         }
         persistAsync()
     }
@@ -1433,10 +2950,10 @@ class IosAppController(
         persistAsync()
     }
 
-    fun forkConversation(conversationId: String, messageId: String) {
+    fun forkConversation(conversationId: String, messageId: String): String? {
         val conversation = mutableState.value.conversations
-            .firstOrNull { it.id == conversationId } ?: return
-        val fork = buildIosForkConversation(conversation, messageId) ?: return
+            .firstOrNull { it.id == conversationId } ?: return null
+        val fork = buildIosForkConversation(conversation, messageId) ?: return null
         mutableState.update { current ->
             current.copy(
                 conversations = current.conversations + fork,
@@ -1444,6 +2961,7 @@ class IosAppController(
             )
         }
         persistAsync()
+        return fork.id
     }
 
     /**
@@ -1451,12 +2969,24 @@ class IosAppController(
      * first assistant node of the turn and re-runs the tool loop. The shared version-selection
      * resolution then shows only the new version while old snapshots stay selectable.
      */
-    fun regenerateResponse(conversationId: String) {
+    fun regenerateResponse(conversationId: String, messageId: String? = null) {
         val snapshot = mutableState.value
         if (snapshot.generating) return
         val conversation = snapshot.conversations.firstOrNull { it.id == conversationId } ?: return
         val nodes = conversation.messageNodes
-        val lastUserIndex = nodes.indexOfLast { it.role == MessageRole.USER }
+        val lastUserIndex = if (!messageId.isNullOrBlank()) {
+            val messageIndex = nodes.indexOfFirst { node ->
+                node.messages.any { it.id.toString() == messageId }
+            }
+            if (messageIndex == -1) return
+            if (nodes[messageIndex].role == MessageRole.USER) {
+                messageIndex
+            } else {
+                nodes.take(messageIndex + 1).indexOfLast { it.role == MessageRole.USER }
+            }
+        } else {
+            nodes.indexOfLast { it.role == MessageRole.USER }
+        }
         if (lastUserIndex == -1 || lastUserIndex == nodes.lastIndex) return
         val turnStart = lastUserIndex + 1
         val firstAssistantOfTurn = nodes.drop(turnStart)
@@ -1465,6 +2995,8 @@ class IosAppController(
             ?.plus(turnStart)
             ?: return
         generationJob = scope.launch {
+            chatEngine.attachJob(conversationId, coroutineContext[Job]!!)
+            turnScopedSkillIds.remove(conversationId)
             val target = resolveChatGeneration()
             if (target == null) {
                 generationJob = null
@@ -1472,15 +3004,14 @@ class IosAppController(
             }
             val tag = Uuid.random().toString()
             updateConversation(conversationId) { current ->
-                val currentNodes = current.messageNodes.toMutableList()
-                val node = currentNodes.getOrNull(firstAssistantOfTurn)
-                    ?: return@updateConversation current
-                val placeholder = UIMessage.assistant("").copy(versionTag = tag)
-                currentNodes[firstAssistantOfTurn] = node.copy(
-                    messages = node.messages + placeholder,
-                    selectIndex = node.messages.size,
+                current.copy(
+                    messages = emptyList(),
+                    messageNodes = chatEngine.seedAssistantRegeneration(
+                        nodes = current.messageNodes,
+                        turnStartIndex = firstAssistantOfTurn,
+                        placeholder = UIMessage.assistant("").copy(versionTag = tag),
+                    ),
                 )
-                current.copy(messages = emptyList(), messageNodes = currentNodes)
             }
             mutableState.update { it.copy(generating = true, error = null) }
             persist()
@@ -1501,42 +3032,14 @@ class IosAppController(
                     memories = selectedMemories,
                     includeToolGuide = assistant.memoryMode != IosMemoryMode.OFF,
                 )
-                val systemMessages = buildList {
-                    assistant.systemPrompt.takeIf(String::isNotBlank)?.let(::add)
-                    if (assistant.memoryMode == IosMemoryMode.BASIC && memoryPrompt.isNotBlank()) {
-                        add(memoryPrompt)
-                    }
-                }.joinToString("\n\n")
-                    .takeIf(String::isNotBlank)
-                    ?.let { listOf(UIMessage.system(it)) }.orEmpty()
-                val requestMessages = if (
-                    assistant.memoryMode == IosMemoryMode.SEARCHABLE ||
-                    assistant.memoryMode == IosMemoryMode.ADAPTIVE
-                ) {
-                    history.mapIndexed { index, message ->
-                        if (index == history.lastIndex && message.role == MessageRole.USER) {
-                            message.copy(
-                                parts = if (memoryPrompt.isBlank()) message.parts else {
-                                    listOf(UIMessagePart.Text("<system>\n$memoryPrompt\n</system>\n\n")) + message.parts
-                                },
-                            )
-                        } else message
-                    }
-                } else history
                 val model = target.model
-                val tools = listOfNotNull(buildSearchTool(snapshot.search)) +
-                    buildMemoryTools(assistant) +
-                    buildLocalTools(assistant, conversationId)
-                val toolGuide = tools.joinToString("\n") { it.systemPrompt(model, requestMessages) }.trim()
-                val providerRequestMessages = systemMessages +
-                    toolGuide.takeIf(String::isNotBlank)?.let { listOf(UIMessage.system(it)) }.orEmpty() +
-                    requestMessages
-                runProviderToolLoop(
-                    target.providerSetting,
-                    model,
-                    conversationId,
-                    tools,
-                    providerRequestMessages,
+                val tools = buildGenerationTools(snapshot, assistant, conversationId, model)
+                runSharedGeneration(
+                    providerSetting = target.providerSetting,
+                    model = model,
+                    conversationId = conversationId,
+                    tools = tools,
+                    memoryPrompt = memoryPrompt,
                 )
                 generationSucceeded = true
             } catch (cancellation: CancellationException) {
@@ -1559,79 +3062,257 @@ class IosAppController(
         }
     }
 
-    private suspend fun runProviderToolLoop(
+    private suspend fun runSharedGeneration(
         providerSetting: ProviderSetting,
         model: Model,
         conversationId: String,
         tools: List<Tool>,
-        initialProviderMessages: List<UIMessage>,
+        memoryPrompt: String,
     ) {
-        var providerMessages = initialProviderMessages
-        var toolStep = 0
-        var lastCheckpointAt = Clock.System.now().toEpochMilliseconds()
-        while (true) {
-            providerFlow(providerSetting, model, providerMessages, tools).collect { chunk ->
-                updateConversation(conversationId) { current ->
-                    val currentMessages = current.currentMessages
-                    val last = currentMessages.lastOrNull()
-                    if (last?.role != MessageRole.ASSISTANT) current else current.merged(
-                        currentMessages.dropLast(1) + (last + chunk),
+        val initialMessages = mutableState.value.conversations
+            .firstOrNull { it.id == conversationId }
+            ?.currentMessages
+            ?: return
+        val result = chatEngine.generate(
+            PortableGenerationSession(
+                model = model,
+                initialMessages = initialMessages,
+                tools = tools,
+                streamText = { messages, params ->
+                    providerManager.getProviderByType(providerSetting).streamText(
+                        providerSetting,
+                        messages,
+                        params,
                     )
-                }
-                val now = Clock.System.now().toEpochMilliseconds()
-                if (now - lastCheckpointAt >= STREAMING_CHECKPOINT_INTERVAL_MS) {
-                    persist()
-                    lastCheckpointAt = now
-                }
-            }
-            val assistantResponse = mutableState.value.conversations
-                .firstOrNull { it.id == conversationId }
-                ?.currentMessages
-                ?.lastOrNull()
-                ?: break
-            val toolCalls = assistantResponse.getToolCalls()
-            if (toolCalls.isEmpty()) break
-            if (++toolStep > MAX_TOOL_STEPS) error("Too many tool-use steps")
-            val results = toolCalls.map { toolCall ->
-                val tool = tools.firstOrNull { it.name == toolCall.toolName }
-                val arguments = runCatching { json.parseToJsonElement(toolCall.arguments) }
-                    .getOrElse { JsonObject(emptyMap()) }
-                UIMessagePart.ToolResult(
-                    toolCallId = toolCall.toolCallId,
-                    toolName = toolCall.toolName,
-                    arguments = arguments,
-                    metadata = toolCall.metadata,
-                    content = runCatching {
-                        requireNotNull(tool) { "Tool ${toolCall.toolName} not found" }
-                        currentExecutingToolCallId = toolCall.toolCallId
-                        try {
-                            tool.execute(arguments)
-                        } finally {
-                            currentExecutingToolCallId = null
-                        }
-                    }.getOrElse { failure ->
-                        buildJsonObject { put("error", JsonPrimitive(failure.message ?: "Tool failed")) }
-                    },
-                )
-            }
-            val toolMessage = UIMessage(role = MessageRole.TOOL, parts = results)
-            updateConversation(conversationId) { current ->
-                current.merged(current.currentMessages + toolMessage + UIMessage.assistant(""))
-            }
-            providerMessages = providerMessages + assistantResponse + toolMessage
-            persist()
+                },
+                generateText = { messages, params ->
+                    providerManager.getProviderByType(providerSetting).generateText(
+                        providerSetting,
+                        messages,
+                        params,
+                    )
+                },
+                rebuildTools = { _, _ -> rebuildGenerationTools(conversationId, model) },
+                prepareTurn = { _, conversationMessages, stepTools ->
+                    val snapshot = mutableState.value
+                    val conversation = snapshot.conversations.first { it.id == conversationId }
+                    val assistant = snapshot.assistants.firstOrNull { it.id == conversation.assistantId }
+                        ?: snapshot.assistant
+                    val prepared = prepareProviderMessages(
+                        snapshot = snapshot,
+                        assistant = assistant,
+                        conversation = conversation,
+                        history = conversationMessages.dropTrailingBlankAssistant(),
+                        tools = stepTools,
+                        model = model,
+                        memoryPrompt = memoryPrompt,
+                    )
+                    val params = TextGenerationParams(model = model, tools = stepTools)
+                    aiLoggingManager.addLog(
+                        AILogging.Generation(
+                            params = params,
+                            messages = prepared,
+                            providerSetting = providerSetting,
+                            stream = true,
+                        ),
+                    )
+                    mutableState.update { it.copy(aiLogs = aiLoggingManager.getLogs().value) }
+                    PortableTurnRequest(
+                        conversationMessages = conversationMessages,
+                        providerMessages = prepared,
+                        params = params,
+                    )
+                },
+                onMessages = { messages, reason ->
+                    updateConversation(conversationId) { current -> current.merged(messages) }
+                    if (reason == PortableGenerationUpdate.PendingApproval) {
+                        bindPendingAskUser(conversationId, messages)
+                    }
+                },
+                visualTransform = { messages ->
+                    generationAssistantRegexes(conversationId).let { messages.applyIosRegexes(it, visual = false) }
+                },
+                afterAssistantTurn = { messages ->
+                    generationAssistantRegexes(conversationId).let { messages.applyIosRegexes(it, visual = false) }
+                },
+                onCheckpoint = { persist() },
+                onExecutingTool = { currentExecutingToolCallId = it },
+            )
+        )
+        if (result.pendingApproval) {
+            bindPendingAskUser(conversationId, result.messages)
         }
     }
 
-    private suspend fun providerFlow(
-        providerSetting: ProviderSetting,
-        model: Model,
-        messages: List<UIMessage>,
-        tools: List<Tool>,
-    ): kotlinx.coroutines.flow.Flow<MessageChunk> =
-        providerManager.getProviderByType(providerSetting).streamText(
-            providerSetting, messages, TextGenerationParams(model = model, tools = tools),
+    private fun generationAssistantRegexes(conversationId: String): List<PortableAssistantRegex> {
+        val snapshot = mutableState.value
+        val conversation = snapshot.conversations.firstOrNull { it.id == conversationId }
+        val assistant = snapshot.assistants.firstOrNull { it.id == conversation?.assistantId }
+            ?: snapshot.assistant
+        return assistant.regexes
+    }
+
+    private fun bindPendingAskUser(conversationId: String, messages: List<UIMessage>) {
+        val pendingCall = messages.asReversed().asSequence()
+            .flatMap { it.getToolCalls().asSequence() }
+            .firstOrNull { call ->
+                call.approvalState is ToolApprovalState.Pending && call.toolName == "ask_user"
+            }
+            ?: return
+        val arguments = runCatching { json.parseToJsonElement(pendingCall.arguments) }
+            .getOrElse { JsonObject(emptyMap()) }
+        val questions = parseIosAskUserQuestions(arguments)
+        if (questions.isEmpty()) return
+        mutableState.update {
+            it.copy(
+                pendingQuestionnaire = IosPendingQuestionnaire(
+                    toolCallId = pendingCall.toolCallId,
+                    conversationId = conversationId,
+                    questions = questions,
+                ),
+            )
+        }
+    }
+
+    private fun registerPortableTaskHandlers() {
+        if (taskHandlersRegistered) return
+        taskHandlersRegistered = true
+        taskScheduler.register(PortableBackgroundTask.SCHEDULED_MESSAGES) { request ->
+            val id = request.extras["id"] ?: return@register false
+            runCatching {
+                deliverScheduledMessage(id)
+                persist()
+                refreshScheduledMessageBackgroundSchedule()
+            }.onFailure { failure ->
+                if (failure is CancellationException) throw failure
+                recordScheduledMessageFailure(id)
+            }.isSuccess
+        }
+        taskScheduler.register(PortableBackgroundTask.MEMORY_CONSOLIDATION) { request ->
+            val conversationId = request.extras["conversationId"] ?: return@register false
+            val result = runCatching {
+                adaptiveMemoryMutex.withLock { consolidateAdaptiveMemory(conversationId) }
+            }
+            refreshAdaptiveBackgroundSchedule()
+            result.isSuccess
+        }
+        taskScheduler.register(PortableBackgroundTask.SPONTANEOUS_MESSAGES) {
+            runCatching { runSpontaneousPass() }.isSuccess
+        }
+        taskScheduler.register(PortableBackgroundTask.CHAT_STORAGE_MAINTENANCE) {
+            runCatching {
+                PortableChatStorageMaintenance.run(
+                    store = conversationStore,
+                    fileStore = fileStore,
+                )
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    private suspend fun runSpontaneousPass() {
+        val snapshot = mutableState.value
+        val now = Clock.System.now().toEpochMilliseconds()
+        if (now < snapshot.spontaneousQuietUntil) return
+        val currentHour = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).hour
+        val eligible = snapshot.assistants.filter { assistant ->
+            assistant.enableSpontaneous &&
+                PortableSpontaneousMessaging.isWithinActiveHours(
+                    currentHour = currentHour,
+                    startHour = assistant.notificationStartHour,
+                    endHour = assistant.notificationEndHour,
+                ) &&
+                (
+                    assistant.lastNotificationTime == 0L ||
+                        now - assistant.lastNotificationTime >=
+                        assistant.notificationFrequencyHours.coerceAtLeast(1) * 60L * 60L * 1000L
+                )
+        }
+        val selected = PortableSpontaneousMessaging.pickCandidate(
+            candidates = eligible.map { assistant ->
+                PortableSpontaneousCandidate(assistant.id, assistant.lastNotificationTime)
+            },
+            lastSenderAssistantId = snapshot.lastSpontaneousAssistantId,
+            random = kotlin.random.Random(now),
+        ) ?: return
+        val assistant = eligible.firstOrNull { it.id == selected.assistantId } ?: return
+        val conversation = chatEngine.listConversations(assistantId = assistant.id, limit = 1).firstOrNull()
+        val history = conversation?.messageNodes
+            ?.currentVersionMessages()
+            ?.takeLast(10)
+            ?.joinToString("\n") { message -> "${message.role}: ${message.toContentText()}" }
+            ?.ifBlank { "No previous chat history." }
+            ?: "No previous chat history."
+        val prompt = assistant.spontaneousPrompt.ifBlank {
+            """
+            You are ${assistant.name}.
+            You are considering whether to send the user a spontaneous in-app message.
+            Recent chat history:
+            $history
+            Return JSON only:
+            {"send": true or false, "reason": "brief internal reason", "relation": "recent_chat" or "unrelated", "title": "short notification title", "content": "the exact spontaneous assistant message"}
+            """.trimIndent()
+        }
+        val target = resolveChatGeneration() ?: return
+        val responseText = generateBackgroundText(
+            providerSetting = target.providerSetting,
+            model = target.model,
+            prompt = prompt,
+            temperature = 0.7f,
+            thinkingBudget = 0,
+        ).choices.firstOrNull()?.message?.toContentText().orEmpty()
+        val parsed = PortableSpontaneousMessaging.parseResponse(responseText) ?: return
+        if (!parsed.shouldSend) return
+        val content = parsed.content?.trim().orEmpty()
+        if (content.isBlank()) return
+        val title = parsed.title?.takeIf { it.isNotBlank() } ?: assistant.name
+        val conversationId = if (
+            parsed.relation == PortableSpontaneousRelation.RECENT_CHAT && conversation != null
+        ) {
+            conversation.id
+        } else {
+            null
+        }
+        val result = notificationPlatform.post(
+            identifier = conversationId ?: assistant.id,
+            title = title,
+            content = content,
+            category = IosNotificationCategory.SPONTANEOUS,
         )
+        if (result.status != "success") return
+        recordNotification(title, content)
+        if (conversationId != null) {
+            val iosConversation = snapshot.conversations.firstOrNull { it.id == conversationId }
+            if (iosConversation != null) {
+                updateConversation(conversationId) { current ->
+                    current.copy(
+                        messageNodes = current.messageNodes + UIMessage.assistant(content).toMessageNode(),
+                        updatedAtEpochMs = now,
+                    )
+                }
+            }
+        }
+        mutableState.update { current ->
+            current.copy(
+                assistants = current.assistants.map { existing ->
+                    if (existing.id == assistant.id) {
+                        existing.copy(
+                            lastNotificationTime = now,
+                            lastNotificationContent = content,
+                        )
+                    } else {
+                        existing
+                    }
+                },
+                spontaneousQuietUntil = PortableSpontaneousMessaging.computeGlobalQuietUntil(
+                    now,
+                    kotlin.random.Random(now),
+                ),
+                lastSpontaneousAssistantId = assistant.id,
+            )
+        }
+        persist()
+    }
 
     private fun scheduleAdaptiveMemory(conversationId: String) {
         val snapshot = mutableState.value
@@ -1642,16 +3323,18 @@ class IosAppController(
         if (pendingCount == 0) return
         refreshAdaptiveBackgroundSchedule()
         adaptiveMemoryJobs.remove(conversationId)?.cancel()
-        adaptiveMemoryJobs[conversationId] = scope.launch {
-            if (pendingCount < ADAPTIVE_MEMORY_MESSAGE_THRESHOLD) {
-                delay(ADAPTIVE_MEMORY_INACTIVITY_MS)
-            }
-            adaptiveMemoryMutex.withLock {
-                runCatching { consolidateAdaptiveMemory(conversationId) }
-            }
-            adaptiveMemoryJobs.remove(conversationId)
-            refreshAdaptiveBackgroundSchedule()
-        }
+        taskScheduler.enqueue(
+            PortableTaskRequest(
+                task = PortableBackgroundTask.MEMORY_CONSOLIDATION,
+                uniqueName = "memory:$conversationId",
+                delayMs = if (pendingCount < ADAPTIVE_MEMORY_MESSAGE_THRESHOLD) {
+                    ADAPTIVE_MEMORY_INACTIVITY_MS
+                } else {
+                    0L
+                },
+                extras = mapOf("conversationId" to conversationId),
+            ),
+        )
     }
 
     private fun refreshAdaptiveBackgroundSchedule() {
@@ -1681,22 +3364,15 @@ class IosAppController(
 
     private fun scheduleMessageInProcess(scheduled: IosScheduledMessage) {
         scheduledMessageJobs.remove(scheduled.id)?.cancel()
-        scheduledMessageJobs[scheduled.id] = scope.launch {
-            delay(
-                (scheduled.nextAttemptEpochMs - Clock.System.now().toEpochMilliseconds())
-                    .coerceAtLeast(0L)
-            )
-            scheduledMessageJobs.remove(scheduled.id)
-            try {
-                deliverScheduledMessage(scheduled.id)
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Throwable) {
-                recordScheduledMessageFailure(scheduled.id)
-            }
-            persist()
-            refreshScheduledMessageBackgroundSchedule()
-        }
+        taskScheduler.enqueue(
+            PortableTaskRequest(
+                task = PortableBackgroundTask.SCHEDULED_MESSAGES,
+                uniqueName = "scheduled:${scheduled.id}",
+                delayMs = (scheduled.nextAttemptEpochMs - Clock.System.now().toEpochMilliseconds())
+                    .coerceAtLeast(0L),
+                extras = mapOf("id" to scheduled.id),
+            ),
+        )
     }
 
     private fun refreshScheduledMessageBackgroundSchedule() {
@@ -1772,6 +3448,7 @@ class IosAppController(
             identifier = "${conversation.id}:scheduled:${scheduled.id}",
             title = assistant.name,
             content = content,
+            category = IosNotificationCategory.SCHEDULED,
         )
         require(result.status == "success") { "The scheduled notification could not be posted." }
         recordNotification(assistant.name, content)
@@ -1842,27 +3519,19 @@ class IosAppController(
         mutableState.update { it.copy(generating = true, pendingQuestionnaire = null, error = null) }
         persist()
         generationJob = scope.launch {
+            chatEngine.attachJob(conversation.id, coroutineContext[Job]!!)
             try {
                 val target = resolveChatGeneration()
                     ?: error("Configure a chat model and its API key first.")
-                val tools = listOfNotNull(buildSearchTool(mutableState.value.search)) +
-                    buildMemoryTools(assistant) + buildLocalTools(assistant, conversation.id)
-                val systemMessages = assistant.systemPrompt.takeIf(String::isNotBlank)
-                    ?.let { listOf(UIMessage.system(it)) }.orEmpty()
-                val storedMessages = mutableState.value.conversations
-                    .first { it.id == conversation.id }.currentMessages.dropLast(1)
+                val currentSnapshot = mutableState.value
                 val model = target.model
-                val toolGuide = tools.joinToString("\n") {
-                    it.systemPrompt(model, systemMessages + storedMessages)
-                }.trim()
-                runProviderToolLoop(
+                val tools = buildGenerationTools(currentSnapshot, assistant, conversation.id, model)
+                runSharedGeneration(
                     providerSetting = target.providerSetting,
                     model = model,
                     conversationId = conversation.id,
                     tools = tools,
-                    initialProviderMessages = systemMessages +
-                        toolGuide.takeIf(String::isNotBlank)?.let { listOf(UIMessage.system(it)) }.orEmpty() +
-                        storedMessages,
+                    memoryPrompt = "",
                 )
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -2416,6 +4085,7 @@ class IosAppController(
                             identifier = "$conversationId:${Uuid.random()}",
                             title = title,
                             content = content,
+                            category = IosNotificationCategory.CHAT_COMPLETED,
                         )
                         if (result.status == "success") recordNotification(title, content)
                         buildJsonObject { put("status", result.status) }
@@ -2523,13 +4193,15 @@ class IosAppController(
                             ?.content?.trim().orEmpty()
                         require(text.isNotBlank()) { "text is required" }
                         val current = mutableState.value
-                        if (!current.tts.enabled || !current.hasTtsApiKey) {
+                        if (!current.tts.enabled ||
+                            (current.tts.type != IosTtsProviderType.SYSTEM && !current.hasTtsApiKey)
+                        ) {
                             buildJsonObject {
                                 put("success", false)
                                 put("error", "No TTS provider selected")
                             }
                         } else {
-                            ttsController.speak(text)
+                            speak(text)
                             buildJsonObject {
                                 put("success", true)
                                 put("provider", current.tts.type.displayName())
@@ -2691,6 +4363,17 @@ class IosAppController(
         }
         val effectiveSetting = providerSetting.withApiKey(apiKey, model)
         val provider = providerManager.getProviderByType(effectiveSetting)
+        val inputImages = inputImage?.let { picked ->
+            val bytes = fileStore.readBytes(picked.storagePath)
+                ?: error("The selected input image is no longer available")
+            listOf(
+                me.rerere.ai.provider.ImageGenerationInput(
+                    data = Base64.Default.encode(bytes),
+                    mimeType = picked.mimeType.ifBlank { "image/png" },
+                    fileName = picked.displayName.ifBlank { "input.png" },
+                )
+            )
+        }.orEmpty()
         val items = when (model.imageGenerationMethod ?: ImageGenerationMethod.DIFFUSION) {
             ImageGenerationMethod.DIFFUSION -> provider.generateImage(
                 providerSetting = effectiveSetting,
@@ -2699,6 +4382,7 @@ class IosAppController(
                     prompt = prompt,
                     numOfImages = count,
                     aspectRatio = aspectRatio,
+                    inputImages = inputImages,
                 ),
             ).items
             ImageGenerationMethod.MULTIMODAL -> {
@@ -2777,13 +4461,217 @@ class IosAppController(
             .getOrElse { error("The image provider returned unsupported image data") }
     }
 
+    private suspend fun buildGenerationTools(
+        snapshot: IosAppState,
+        assistant: IosAssistantPreferences,
+        conversationId: String,
+        model: Model,
+    ): List<Tool> {
+        val conversation = snapshot.conversations.firstOrNull { it.id == conversationId }
+        return assemblePortableTools(
+            options = PortableToolAssemblyOptions(
+                model = model,
+                includeSearch = snapshot.search.enabled,
+                includeMemory = assistant.memoryMode != IosMemoryMode.OFF,
+                includeMemorySearch = assistant.memoryMode == IosMemoryMode.SEARCHABLE ||
+                    assistant.memoryMode == IosMemoryMode.ADAPTIVE,
+                includeWorkspace = IosLocalToolOption.WORKSPACE in assistant.localTools,
+                includeSkills = true,
+                automaticSkillInvocation = true,
+            ),
+            runtimes = PortableToolRuntimes(
+                searchTool = buildSearchTool(snapshot.search),
+                localTools = buildLocalTools(assistant, conversationId),
+                workspaceRuntime = onDeviceWorkspace.takeIf { IosLocalToolOption.WORKSPACE in assistant.localTools },
+                memory = PortableMemoryToolRuntime(
+                    onCreate = { content ->
+                        val record = addMemoryInternal(assistant, content)
+                        buildJsonObject { put("id", record.id); put("content", record.content) }
+                    },
+                    onUpdate = { id, content ->
+                        val updated = updateMemoryInternal(id, content, assistant)
+                        buildJsonObject { put("id", id); put("content", updated.content) }
+                    },
+                    onDelete = { id ->
+                        deleteMemoryInternal(id, assistant.id)
+                        buildJsonObject { put("deleted", id) }
+                    },
+                    onSearch = if (assistant.memoryMode == IosMemoryMode.SEARCHABLE ||
+                        assistant.memoryMode == IosMemoryMode.ADAPTIVE
+                    ) {
+                        { query, limit, _ ->
+                            val hits = selectMemories(assistant, query).take(limit)
+                            JsonArray(hits.map { record ->
+                                buildJsonObject {
+                                    put("id", record.id)
+                                    put("content", record.content)
+                                }
+                            })
+                        }
+                    } else null,
+                ).takeIf { assistant.memoryMode != IosMemoryMode.OFF },
+                skills = PortableSkillToolBinding(
+                    skills = snapshot.skills,
+                    assistantId = assistant.id,
+                    assistantDefaultSkillIds = assistant.enabledSkillIds,
+                    conversationSkillIds = conversation?.enabledSkillIds.orEmpty(),
+                    turnScopedSkillIds = turnScopedSkillIds[conversationId].orEmpty(),
+                    onUpdateTurnScopedSkillIds = { updated ->
+                        val current = turnScopedSkillIds.getOrPut(conversationId) { mutableSetOf() }
+                        current.clear()
+                        current.addAll(updated)
+                    },
+                ),
+                mcpTools = snapshot.mcpServers
+                    .filter { it.enable && it.url.isNotBlank() && it.id in assistant.enabledMcpServerIds }
+                    .flatMap { server ->
+                        server.tools.filter { it.enable && it.name.isNotBlank() }.map { tool ->
+                            PortableMcpToolBinding(
+                                name = tool.name,
+                                description = tool.description ?: "MCP tool from ${server.name.ifBlank { server.url }}",
+                                inputSchema = tool.inputSchema,
+                                execute = { arguments ->
+                                    mcpClient.callTool(
+                                        server = server,
+                                        toolName = tool.name,
+                                        arguments = arguments,
+                                    )
+                                },
+                            )
+                        }
+                    },
+            ),
+        )
+    }
+
+    private suspend fun rebuildGenerationTools(conversationId: String, model: Model): List<Tool> {
+        val snapshot = mutableState.value
+        val conversation = snapshot.conversations.firstOrNull { it.id == conversationId }
+        val assistant = snapshot.assistants.firstOrNull { it.id == conversation?.assistantId } ?: snapshot.assistant
+        return buildGenerationTools(snapshot, assistant, conversationId, model)
+    }
+
+    private suspend fun prepareProviderMessages(
+        snapshot: IosAppState,
+        assistant: IosAssistantPreferences,
+        conversation: IosConversation,
+        history: List<UIMessage>,
+        tools: List<Tool>,
+        model: Model,
+        memoryPrompt: String,
+    ): List<UIMessage> {
+        val recentText = history.takeLast(10).map { it.toText() }
+        val lorebookIds = conversation.enabledLorebookIds ?: assistant.enabledLorebookIds
+        val hasRag = snapshot.lorebooks.any { lorebook ->
+            lorebook.enabled && lorebook.id in lorebookIds &&
+                lorebook.entries.any { it.activationType == me.rerere.rikkahub.data.prompt.LorebookActivationKind.RAG }
+        }
+        val queryEmbedding = if (hasRag) {
+            runCatching {
+                embedMemory(recentText.takeLast(3).joinToString("\n"), assistant).firstOrNull()
+            }.getOrNull()
+        } else null
+        val memories = snapshot.memories
+            .filter { it.assistantId == assistant.id }
+            .map { PortableMemoryRecord(id = it.id, content = it.content, type = it.type, timestamp = it.timestampEpochMs) }
+        val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
+        val workspaceEnabled = IosLocalToolOption.WORKSPACE in assistant.localTools
+        val workspaceReady = workspaceEnabled && onDeviceWorkspace.available
+        val recentChats = snapshot.conversations.map { chat ->
+            PortableRecentChat(
+                id = chat.id,
+                title = chat.title,
+                updatedAtEpochMs = chat.updatedAtEpochMs,
+                isToday = isTodayEpochMs(chat.updatedAtEpochMs),
+            )
+        }
+        val skills = snapshot.skills.map { skill -> skillWithBundledResources(skill) }
+        val prepared = PortableGenerationPrepare.prepare(
+            PortablePrepareRequest(
+                messages = history,
+                model = model,
+                tools = tools,
+                assistant = PortablePrepareAssistant(
+                    id = assistant.id,
+                    systemPrompt = assistant.systemPrompt,
+                    enableMemory = assistant.memoryMode != IosMemoryMode.OFF,
+                    useRagMemoryRetrieval = assistant.memoryMode == IosMemoryMode.SEARCHABLE ||
+                        assistant.memoryMode == IosMemoryMode.ADAPTIVE,
+                    smartContextManagement = true,
+                    thinkingBudget = assistant.thinkingBudget.takeIf { it > 0 },
+                    enabledSkillIds = assistant.enabledSkillIds,
+                    enabledLorebookIds = assistant.enabledLorebookIds,
+                    workspaceEnabled = workspaceEnabled,
+                    enableRecentChatsReference = assistant.memoryMode != IosMemoryMode.OFF,
+                    messageTemplate = assistant.messageTemplate,
+                ),
+                skills = skills,
+                lorebooks = snapshot.lorebooks,
+                memories = memories,
+                conversationSkillIds = conversation.enabledSkillIds.orEmpty(),
+                turnScopedSkillIds = turnScopedSkillIds[conversation.id].orEmpty(),
+                conversationLorebookIds = conversation.enabledLorebookIds,
+                memoryPromptOverride = memoryPrompt.takeIf { it.isNotBlank() },
+                queryEmbedding = queryEmbedding,
+                transformers = defaultPortableInputTransformers(),
+                transformerContext = PortableTransformerContext(
+                    model = model,
+                    workspaceEnabled = workspaceEnabled,
+                    documentRuntime = bytesDocumentRuntime(
+                        readBytes = { url ->
+                            fileStore.readBytes(url.removePrefix("file://"))
+                                ?: IosNativeFiles.readUrl(url)
+                        },
+                        pdfParser = documentParser?.let { parser ->
+                            { bytes -> parser.parse("document.pdf", "application/pdf", bytes) }
+                        },
+                    ),
+                    ocrRuntime = PortableOcrRuntime { url ->
+                        val bytes = fileStore.readBytes(url.removePrefix("file://"))
+                            ?: IosNativeFiles.readUrl(url)
+                            ?: return@PortableOcrRuntime null
+                        imageOcr.recognizeText(bytes)
+                    },
+                    messageTemplate = assistant.messageTemplate,
+                    templateTime = now.time.toString(),
+                    templateDate = now.date.toString(),
+                    workspaceReminder = if (workspaceEnabled) {
+                        PortableWorkspaceReminder(
+                            name = "Workspace",
+                            ready = workspaceReady,
+                            toolCapable = ModelAbility.TOOL in model.abilities,
+                            cwd = "/workspace",
+                            unavailableReason = when {
+                                ModelAbility.TOOL !in model.abilities ->
+                                    "The selected model is not marked as tool-capable, so workspace_shell, workspace_read_file, workspace_write_file, and workspace_edit_file are not available in this chat."
+                                !workspaceReady -> WORKSPACE_UNAVAILABLE_REASON
+                                else -> null
+                            },
+                        )
+                    } else {
+                        null
+                    },
+                ),
+                recentChats = recentChats,
+                activeConversationId = conversation.id,
+            ),
+        )
+        return prepared.providerMessages
+    }
+
     private suspend fun buildSearchTool(preferences: IosSearchPreferences): Tool? {
         if (!preferences.enabled) return null
         val apiKey = secureStore.readString(searchApiKeyName(preferences.provider)).orEmpty()
         if (preferences.provider.requiresApiKey() && apiKey.isBlank()) {
             error("Configure the ${preferences.provider.displayName()} search API key first.")
         }
-        val options = preferences.provider.toOptions(apiKey)
+        val options = preferences.provider.toOptions(
+            apiKey = apiKey,
+            preferences = preferences,
+            searxngPassword = if (preferences.provider == IosSearchProviderType.SEARXNG) {
+                secureStore.readString(SEARXNG_PASSWORD_KEY).orEmpty()
+            } else "",
+        )
         val service = SearchService.getService(options)
         return Tool(
             name = "search_web",
@@ -2961,9 +4849,20 @@ class IosAppController(
                     ?: current.selectedChatModelId?.takeIf { ref -> findProviderModel(providerList, ref) != null },
                 search = plan.search ?: current.search,
                 tts = plan.tts ?: current.tts,
+                skills = plan.skills.ifEmpty { current.skills },
+                lorebooks = plan.lorebooks.ifEmpty { current.lorebooks },
+                mcpServers = plan.mcpServers.ifEmpty { current.mcpServers },
+                web = plan.web ?: current.web,
+                webDav = plan.webDav ?: current.webDav,
             )
         }
         persist()
+        if (!plan.webPassword.isNullOrBlank()) {
+            secureStore.writeString(WEB_PASSWORD_KEY, plan.webPassword)
+        }
+        if (!plan.webDavPassword.isNullOrBlank()) {
+            secureStore.writeString(WEBDAV_PASSWORD_KEY, plan.webDavPassword)
+        }
         val snapshot = mutableState.value
         val selectedModel = snapshot.selectedChatModel
         val apiKey = selectedModel
@@ -2973,9 +4872,12 @@ class IosAppController(
         val ttsKey = secureStore.readString(ttsApiKeyName(snapshot.tts.type)).orEmpty()
         mutableState.update {
             it.copy(
-                hasApiKey = selectedModel != null && apiKey.isNotBlank(),
+                hasApiKey = selectedModel != null && (
+                    selectedModel.first is ProviderSetting.LiteRtLocal || apiKey.isNotBlank()
+                ),
                 hasSearchApiKey = searchKeyPresent,
                 hasTtsApiKey = ttsKey.isNotBlank(),
+                hasWebDavPassword = !secureStore.readString(WEBDAV_PASSWORD_KEY).isNullOrBlank(),
             )
         }
         ttsController.setProvider(
@@ -2987,6 +4889,7 @@ class IosAppController(
             }
             .forEach { scheduleAdaptiveMemory(it.id) }
         refreshAdaptiveBackgroundSchedule()
+        refreshWebServer()
     }
 
     private suspend fun hasSearchApiKey(preferences: IosSearchPreferences): Boolean {
@@ -2994,14 +4897,361 @@ class IosAppController(
         return secureStore.readString(searchApiKeyName(preferences.provider)).isNullOrBlank().not()
     }
 
+    private suspend fun refreshWebServer() {
+        val snapshot = mutableState.value
+        webServer.stop()
+        if (!snapshot.web.enabled) {
+            mutableState.update { it.copy(webApiRunning = false) }
+            cancelWebServerNotification()
+            return
+        }
+        val password = secureStore.readString(WEB_PASSWORD_KEY)
+        val started = webServer.start(snapshot.web.port) { request ->
+            val current = mutableState.value
+            val generatingId = current.conversations.firstOrNull { current.generating && it.id == current.selectedConversationId }?.id
+                ?: current.selectedConversationId.takeIf { current.generating }
+            val assistantId = current.selectedAssistantId ?: current.assistant.id
+            val listed = runBlocking {
+                conversationStore.page(
+                    PortableConversationQuery(
+                        assistantId = assistantId,
+                        offset = 0,
+                        limit = Int.MAX_VALUE,
+                    ),
+                ).items.map { it.toIosConversation() }
+            }
+            val source = PortableWebApiSource(
+                webUiBundled = IosNativeFiles.webUiBundled,
+                authRequired = !password.isNullOrBlank(),
+                conversationsListJson = IosWebDto.conversationList(listed, generatingId),
+                conversationsPagedJson = { offset, limit, query ->
+                    runBlocking {
+                        IosWebDto.pagedConversations(
+                            conversationStore.page(
+                                PortableConversationQuery(
+                                    assistantId = assistantId,
+                                    query = query,
+                                    offset = offset,
+                                    limit = limit,
+                                ),
+                            ),
+                            generatingId,
+                        )
+                    }
+                },
+                conversationsSearchJson = { query ->
+                    runBlocking {
+                        IosWebDto.searchHits(
+                            conversationStore.searchMessages(
+                                PortableConversationQuery(
+                                    assistantId = assistantId,
+                                    query = query,
+                                    offset = 0,
+                                    limit = 100,
+                                    includeMessages = true,
+                                ),
+                            ),
+                        )
+                    }
+                },
+                bootstrapJson = IosWebDto.bootstrap(
+                    assistantId = assistantId,
+                    assistants = current.assistants,
+                    conversations = listed,
+                    generatingId = generatingId,
+                ),
+                settingsJson = IosWebDto.settings(
+                    appearance = current.appearance,
+                    assistantId = current.selectedAssistantId ?: current.assistant.id,
+                    chatModelId = current.selectedChatModelId.orEmpty(),
+                    assistants = current.assistants,
+                    providers = current.providers,
+                    skills = current.skills,
+                    lorebooks = current.lorebooks,
+                    mcpServers = current.mcpServers,
+                    searchType = current.search.provider.name.lowercase(),
+                    enableWebSearch = current.search.enabled,
+                ),
+                conversationJson = { id ->
+                    current.conversations.firstOrNull { it.id == id }?.let { conversation ->
+                        IosWebDto.conversation(conversation, generatingId == conversation.id)
+                    }
+                },
+                staticAsset = { relative ->
+                    val bytes = IosNativeFiles.loadWebAsset(relative)
+                    if (bytes == null) {
+                        null
+                    } else {
+                        val contentType = PortableWebApiRouter.guessAssetContentType(relative)
+                        if (contentType.startsWith("text/") || contentType.contains("javascript") || contentType.contains("json") || contentType.contains("svg")) {
+                            PortableWebApiResponse(statusCode = 200, contentType = contentType, body = bytes.decodeToString())
+                        } else {
+                            PortableWebApiResponse.bytes(contentType, bytes)
+                        }
+                    }
+                },
+                fileContent = { uri -> fileResponse(uri) },
+                filePath = { relative -> fileResponse(fileStore.localUrl(relative)) },
+                onSendMessage = { conversationId, requestBody ->
+                    send(PortableWebApiRouter.extractMessageText(requestBody), conversationId)
+                    webStatus("accepted", 202)
+                },
+                onStop = { conversationId ->
+                    if (mutableState.value.selectedConversationId == conversationId) {
+                        cancelGeneration()
+                    }
+                    webStatus("stopped")
+                },
+                conversationsInvalidateJson = {
+                    val now = Clock.System.now().toEpochMilliseconds()
+                    """{"assistantId":"${current.selectedAssistantId ?: current.assistant.id}","timestamp":$now}"""
+                },
+                actions = PortableWebApiActions(
+                    onCreateConversation = { body ->
+                        val assistantId = PortableWebApiRouter.jsonString(body, "assistantId")
+                        val created = createConversation(assistantId)
+                        PortableWebApiResponse.json(
+                            201,
+                            """{"id":"${created.id}","assistantId":"${created.assistantId ?: created.id}"}""",
+                        )
+                    },
+                    onDeleteConversation = { id ->
+                        deleteConversation(id)
+                        webStatus("deleted")
+                    },
+                    onPinConversation = { id ->
+                        togglePinned(id)
+                        webStatus("updated")
+                    },
+                    onRegenerateTitle = { id ->
+                        val conversation = mutableState.value.conversations.firstOrNull { it.id == id }
+                        val title = conversation?.currentMessages
+                            ?.firstOrNull { it.role == MessageRole.USER }
+                            ?.parts
+                            ?.filterIsInstance<UIMessagePart.Text>()
+                            ?.joinToString(" ") { it.text }
+                            ?.take(48)
+                            ?: conversation?.title
+                            ?: "New chat"
+                        renameConversation(id, title)
+                        webStatus("accepted", 202)
+                    },
+                    onContextRefresh = {
+                        PortableWebApiResponse.json(
+                            200,
+                            """{"success":true,"summary":null,"messagesSummarized":0,"tokensSaved":0}""",
+                        )
+                    },
+                    onRenameConversation = { id, title ->
+                        renameConversation(id, title)
+                        webStatus("updated")
+                    },
+                    onMoveConversation = { id, assistantId ->
+                        moveConversation(id, assistantId)
+                        webStatus("updated")
+                    },
+                    onUpdateSkills = { id, skillIds ->
+                        updateConversationSkills(id, skillIds.toSet())
+                        webStatus("updated")
+                    },
+                    onEditMessage = { conversationId, messageId, body ->
+                        val text = PortableWebApiRouter.extractMessageText(body)
+                        editMessage(conversationId, messageId, listOf(UIMessagePart.Text(text)))
+                        webStatus("accepted", 202)
+                    },
+                    onForkConversation = { conversationId, messageId ->
+                        val forkId = forkConversation(conversationId, messageId)
+                        if (forkId == null) {
+                            PortableWebApiResponse.json(404, """{"error":"not_found","code":404}""")
+                        } else {
+                            PortableWebApiResponse.json(201, """{"conversationId":"$forkId"}""")
+                        }
+                    },
+                    onDeleteMessage = { conversationId, messageId ->
+                        deleteMessage(conversationId, messageId)
+                        webStatus("deleted")
+                    },
+                    onSelectNode = { conversationId, nodeId, selectIndex ->
+                        updateNodeSelection(conversationId, nodeId, selectIndex)
+                        webStatus("accepted", 202)
+                    },
+                    onRegenerate = { conversationId, messageId ->
+                        regenerateResponse(conversationId, messageId.ifBlank { null })
+                        webStatus("accepted", 202)
+                    },
+                    onToolApproval = { conversationId, body ->
+                        handleWebToolApproval(conversationId, body)
+                    },
+                    onSelectAssistant = { assistantId ->
+                        if (assistantId.isNotBlank()) selectAssistant(assistantId)
+                        webStatus("ok")
+                    },
+                    onSelectModel = { body ->
+                        val modelId = PortableWebApiRouter.jsonString(body, "modelId")
+                            ?: PortableWebApiRouter.jsonString(body, "id")
+                        if (!modelId.isNullOrBlank()) {
+                            mutableState.update { it.copy(selectedChatModelId = modelId) }
+                            persistAsync()
+                        }
+                        webStatus("ok")
+                    },
+                    onThinkingBudget = { body ->
+                        val budget = PortableWebApiRouter.jsonInt(body, "thinkingBudget") ?: 0
+                        mutableState.update { current ->
+                            current.copy(
+                                assistants = current.assistants.map { assistant ->
+                                    if (assistant.id == current.assistant.id) {
+                                        assistant.copy(thinkingBudget = budget)
+                                    } else assistant
+                                },
+                            )
+                        }
+                        persistAsync()
+                        webStatus("ok")
+                    },
+                    onUpdateMcp = { body ->
+                        val ids = PortableWebApiRouter.jsonStringList(body, "serverIds").toSet()
+                        mutableState.update { current ->
+                            current.copy(
+                                assistants = current.assistants.map { assistant ->
+                                    if (assistant.id == current.assistant.id) {
+                                        assistant.copy(enabledMcpServerIds = ids)
+                                    } else assistant
+                                },
+                            )
+                        }
+                        persistAsync()
+                        webStatus("ok")
+                    },
+                    onUpdateInjections = { body ->
+                        val skillIds = PortableWebApiRouter.jsonStringList(body, "skillIds").toSet()
+                        val lorebookIds = PortableWebApiRouter.jsonStringList(body, "lorebookIds").toSet()
+                        mutableState.update { current ->
+                            current.copy(
+                                assistants = current.assistants.map { assistant ->
+                                    if (assistant.id == current.assistant.id) {
+                                        assistant.copy(
+                                            enabledSkillIds = skillIds.ifEmpty { assistant.enabledSkillIds },
+                                            enabledLorebookIds = lorebookIds.ifEmpty { assistant.enabledLorebookIds },
+                                        )
+                                    } else assistant
+                                },
+                            )
+                        }
+                        persistAsync()
+                        webStatus("ok")
+                    },
+                    onSearchEnabled = { enabled ->
+                        mutableState.update { it.copy(search = it.search.copy(enabled = enabled)) }
+                        persistAsync()
+                        webStatus("ok")
+                    },
+                    onSearchService = { index ->
+                        val provider = IosSearchProviderType.entries.getOrNull(index)
+                        if (provider != null) {
+                            mutableState.update { it.copy(search = it.search.copy(provider = provider)) }
+                            persistAsync()
+                        }
+                        webStatus("ok")
+                    },
+                    onBuiltInTool = { webStatus("ok") },
+                    onFavoriteModels = { body ->
+                        val ids = PortableWebApiRouter.jsonStringList(body, "modelIds")
+                        mutableState.update { it.copy(favoriteModels = ids) }
+                        persistAsync()
+                        webStatus("ok")
+                    },
+                    onUploadFiles = { files -> uploadWebFiles(files) },
+                    onDeleteFile = { id ->
+                        webUploads.remove(id)?.let { path -> scope.launch { fileStore.delete(path) } }
+                        webStatus("deleted")
+                    },
+                ),
+            )
+            PortableWebApiRouter.handle(request, password, source)
+        }
+        mutableState.update { it.copy(webApiRunning = started) }
+        if (started) {
+            postWebServerNotification(snapshot.web.port)
+        } else {
+            cancelWebServerNotification()
+            mutableState.update {
+                it.copy(error = it.error ?: "The local web API could not bind on port ${snapshot.web.port}")
+            }
+        }
+    }
+
+    private suspend fun postWebServerNotification(port: Int) {
+        runCatching {
+            notificationPlatform.post(
+                identifier = IosNotificationCategory.WEB_SERVER_STATUS_ID,
+                title = "LastChat web server",
+                content = "Local browser access is running on port $port",
+                category = IosNotificationCategory.WEB_SERVER,
+            )
+        }
+    }
+
+    private suspend fun cancelWebServerNotification() {
+        runCatching { notificationPlatform.cancel(IosNotificationCategory.WEB_SERVER_STATUS_ID) }
+    }
+
+    private fun webStatus(status: String, code: Int = 200): PortableWebApiResponse =
+        PortableWebApiResponse.json(code, """{"status":"$status"}""")
+
+    private fun handleWebToolApproval(conversationId: String, body: String): PortableWebApiResponse {
+        val approved = PortableWebApiRouter.jsonBoolean(body, "approved") != false
+        val answer = PortableWebApiRouter.jsonString(body, "answer")
+        val pending = mutableState.value.pendingQuestionnaire
+        if (pending != null && pending.conversationId == conversationId) {
+            if (!approved) {
+                submitQuestionnaire(emptyMap(), emptyMap(), dismissed = true)
+            } else if (!answer.isNullOrBlank()) {
+                submitQuestionnaire(emptyMap(), mapOf(pending.questions.firstOrNull()?.id.orEmpty() to answer), false)
+            } else {
+                submitQuestionnaire(emptyMap(), emptyMap(), dismissed = false)
+            }
+        }
+        return webStatus("accepted", 202)
+    }
+
+    private fun uploadWebFiles(files: List<PortableMultipartFile>): PortableWebApiResponse {
+        if (files.isEmpty()) {
+            return PortableWebApiResponse.json(400, """{"error":"No files uploaded","code":400}""")
+        }
+        val uploaded = files.map { file ->
+            webUploadSeq += 1
+            val id = webUploadSeq.toString()
+            val storagePath = "uploads/$id-${file.fileName}"
+            webUploads[id] = storagePath
+            scope.launch { fileStore.writeBytes(storagePath, file.bytes) }
+            val url = fileStore.localUrl(storagePath) ?: "file://$storagePath"
+            """{"id":$id,"url":"$url","fileName":"${file.fileName.replace("\"", "")}","mime":"${file.mimeType}","size":${file.bytes.size}}"""
+        }
+        return PortableWebApiResponse.json(201, """{"files":[${uploaded.joinToString(",")}]}""")
+    }
+
+    private fun fileResponse(uri: String?): PortableWebApiResponse? {
+        if (uri.isNullOrBlank()) return null
+        val bytes = IosNativeFiles.readUrl(uri) ?: return null
+        return PortableWebApiResponse.bytes(PortableWebApiRouter.guessAssetContentType(uri), bytes)
+    }
+
     private fun persistAsync() {
         scope.launch { persist() }
     }
 
+    private suspend fun refreshAnalytics() {
+        val activity = conversationStore.dailyActivity()
+        val totals = conversationStore.usageTotals()
+        mutableState.update { it.copy(dailyActivity = activity, usageTotals = totals) }
+    }
+
     private suspend fun persist() = persistMutex.withLock {
         val snapshot = mutableState.value
+        persistConversations(snapshot.conversations)
         val stored = IosStoredState(
-            conversations = snapshot.conversations,
+            conversations = emptyList(),
             selectedConversationId = snapshot.selectedConversationId,
             providers = snapshot.providers,
             selectedChatModelId = snapshot.selectedChatModelId,
@@ -3024,14 +5274,57 @@ class IosAppController(
                     kind = attachment.kind,
                 )
             },
+            skills = snapshot.skills,
+            lorebooks = snapshot.lorebooks,
+            mcpServers = snapshot.mcpServers,
+            stt = snapshot.stt,
+            web = snapshot.web,
+            webDav = snapshot.webDav,
+            workspace = snapshot.workspace,
+            favoriteModels = snapshot.favoriteModels,
+            spontaneousQuietUntil = snapshot.spontaneousQuietUntil,
+            lastSpontaneousAssistantId = snapshot.lastSpontaneousAssistantId,
+            overlay = snapshot.overlay,
         )
         fileStore.writeBytes(STATE_PATH, json.encodeToString(stored).encodeToByteArray())
     }
 
+    private suspend fun persistConversations(conversations: List<IosConversation>) {
+        val records = conversations.map { it.toPortableRecord() }
+        val nextIds = records.map { it.id }.toSet()
+        val existingIds = chatEngine.listConversations().map { it.id }.toSet()
+        records.forEach { chatEngine.saveConversation(it) }
+        (existingIds - nextIds).forEach { id -> chatEngine.deleteConversation(id) }
+    }
+
+    private suspend fun skillWithBundledResources(skill: PortableSkill): PortableSkill {
+        val relative = skill.workspaceDirectory.orEmpty().removePrefix("/").ifBlank {
+            "skills/${skill.name.ifBlank { skill.id }}"
+        }
+        val files = fileStore.listFiles(relative)
+            .filterNot { it.substringAfterLast('/').equals("SKILL.md", ignoreCase = true) }
+            .map { path -> if (path.startsWith("/")) path else "/$path" }
+            .take(64)
+        return if (files.isEmpty()) skill else skill.copy(bundledResources = files)
+    }
+
+    private fun isTodayEpochMs(epochMs: Long): Boolean {
+        val zone = TimeZone.currentSystemDefault()
+        val today = Clock.System.now().toLocalDateTime(zone).date
+        val date = kotlin.time.Instant.fromEpochMilliseconds(epochMs).toLocalDateTime(zone).date
+        return date == today
+    }
+
     private companion object {
         const val STATE_PATH = "state/ios-app.json"
-        const val STREAMING_CHECKPOINT_INTERVAL_MS = 1_000L
-        const val MAX_TOOL_STEPS = 256
+        const val CONVERSATIONS_PATH = "state/conversations.json"
+        const val STREAMING_CHECKPOINT_INTERVAL_MS = PortableGenerationLoop.STREAMING_CHECKPOINT_INTERVAL_MS
+        const val TAG = "IosAppController"
+        const val EMPTY_LASTCHAT_CATALOG =
+            """{"schema_version":2,"providers":[],"model_families":[]}"""
+        const val EMPTY_LLM_CATALOG = """{"schema_version":1,"models":[]}"""
+        const val EMPTY_STT_CATALOG = """{"schemaVersion":1,"models":[]}"""
+        const val MAX_TOOL_STEPS = PortableGenerationLoop.MAX_TOOL_STEPS
         const val DATA_RESTORE_MAX_ENTRY_BYTES = 256 * 1024 * 1024
         val IOS_BACKUP_DATABASE_ENTRIES = listOf("rikka_hub.db", "rikka_hub")
         const val ADAPTIVE_MEMORY_MESSAGE_THRESHOLD = 8
@@ -3045,6 +5338,10 @@ class IosAppController(
             "search_apikey_ios_${type.name.lowercase()}"
         fun ttsApiKeyName(type: IosTtsProviderType): String =
             "tts_provider_apikey_ios_${type.name.lowercase()}"
+        const val STT_API_KEY_NAME = "stt_provider_apikey_ios_openai"
+        const val WEB_PASSWORD_KEY = "web_server_password_ios"
+        const val WEBDAV_PASSWORD_KEY = "webdav_password_ios"
+        const val SEARXNG_PASSWORD_KEY = "search_apikey_ios_searxng"
     }
 }
 
@@ -3128,126 +5425,70 @@ internal fun buildAskUserAnswerPayload(
 
 /** Branches the node containing [messageId] with a new version carrying the edited parts,
  *  mirroring Android ChatService.editMessage. */
+internal fun IosConversation.toPortableRecord(): PortableConversationRecord = PortableConversationRecord(
+    id = id,
+    assistantId = assistantId,
+    title = title,
+    messageNodes = messageNodes.ifEmpty { messages.map { it.toMessageNode() } },
+    isPinned = isPinned,
+    updatedAtEpochMs = updatedAtEpochMs,
+    enabledSkillIds = enabledSkillIds,
+    enabledLorebookIds = enabledLorebookIds,
+    truncateIndex = truncateIndex,
+    contextSummary = contextSummary,
+    contextSummaryUpToIndex = contextSummaryUpToIndex,
+    chatSuggestions = chatSuggestions,
+    createdAtEpochMs = createdAtEpochMs,
+    isConsolidated = isConsolidated,
+    lastPruneTime = lastPruneTime,
+    lastPruneMessageCount = lastPruneMessageCount,
+    lastRefreshTime = lastRefreshTime,
+    isFork = isFork,
+    memoryLastMessageId = memoryLastMessageId,
+)
+
+internal fun PortableConversationRecord.toIosConversation(): IosConversation = IosConversation(
+    id = id,
+    assistantId = assistantId,
+    title = title,
+    messages = emptyList(),
+    messageNodes = messageNodes,
+    isPinned = isPinned,
+    updatedAtEpochMs = updatedAtEpochMs,
+    memoryLastMessageId = memoryLastMessageId,
+    enabledSkillIds = enabledSkillIds,
+    enabledLorebookIds = enabledLorebookIds,
+    truncateIndex = truncateIndex,
+    contextSummary = contextSummary,
+    contextSummaryUpToIndex = contextSummaryUpToIndex,
+    chatSuggestions = chatSuggestions,
+    createdAtEpochMs = createdAtEpochMs,
+    isConsolidated = isConsolidated,
+    lastPruneTime = lastPruneTime,
+    lastPruneMessageCount = lastPruneMessageCount,
+    lastRefreshTime = lastRefreshTime,
+    isFork = isFork,
+)
+
 internal fun IosConversation.withEditedMessage(
     messageId: String,
     parts: List<UIMessagePart>,
-): IosConversation = copy(
-    messages = emptyList(),
-    messageNodes = messageNodes.map { node ->
-        val original = node.messages.find { it.id.toString() == messageId } ?: return@map node
-        node.copy(
-            messages = node.messages + UIMessage(
-                role = original.role,
-                parts = parts,
-                versionTag = original.versionTag,
-            ),
-            selectIndex = node.messages.size,
-        )
-    },
-)
+): IosConversation {
+    val parsedId = runCatching { Uuid.parse(messageId) }.getOrNull() ?: return this
+    return copy(
+        messages = emptyList(),
+        messageNodes = messageNodes.withEditedMessage(parsedId, parts),
+    )
+}
 
 /** Mirrors Android ChatService.deleteMessage: user messages truncate, assistant/tool
  *  messages remove themselves plus the adjacent tool-call/result chain. */
 internal fun IosConversation.withDeletedMessage(messageId: String): IosConversation {
-    val message = messageNodes
-        .flatMap { it.messages }
-        .firstOrNull { it.id.toString() == messageId }
-        ?: return this
-    val nodes = messageNodes
-
-    if (message.role == MessageRole.USER) {
-        val nodeIndex = nodes.indexOfFirst { it.messages.any { it.id.toString() == messageId } }
-        if (nodeIndex == -1) return this
-        val node = nodes[nodeIndex]
-        return if (node.messages.size > 1) {
-            val remaining = node.messages.filter { it.id.toString() != messageId }
-            val updatedNode = node.copy(
-                messages = remaining,
-                selectIndex = if (node.selectIndex >= remaining.size) remaining.lastIndex else node.selectIndex,
-            )
-            copy(
-                messages = emptyList(),
-                messageNodes = nodes.subList(0, nodeIndex) + listOf(updatedNode),
-            )
-        } else {
-            copy(messages = emptyList(), messageNodes = nodes.subList(0, nodeIndex))
-        }
-    }
-
-    val currentMessages = currentMessages
-    val viewIndex = currentMessages.indexOfFirst { it.id.toString() == messageId }
-    val related = if (viewIndex == -1) {
-        emptyList()
-    } else {
-        buildList {
-            for (i in viewIndex - 1 downTo 0) {
-                val candidate = currentMessages[i]
-                if (candidate.getToolCalls().isNotEmpty() || candidate.getToolResults().isNotEmpty()) {
-                    add(candidate)
-                } else break
-            }
-            for (i in viewIndex + 1 until currentMessages.size) {
-                val candidate = currentMessages[i]
-                if (candidate.getToolCalls().isNotEmpty() || candidate.getToolResults().isNotEmpty()) {
-                    add(candidate)
-                } else break
-            }
-        }
-    }
-    var result = withDeletedNodeMessage(message)
-    related.forEach { relatedMessage ->
-        val target = result.messageNodes
-            .flatMap { it.messages }
-            .firstOrNull { it.id == relatedMessage.id }
-            ?: return@forEach
-        result = result.withDeletedNodeMessage(target)
-    }
-    return result
-}
-
-/** Mirrors Android ChatService.deleteMessageInternal. */
-private fun IosConversation.withDeletedNodeMessage(message: UIMessage): IosConversation {
-    val nodeIndex = messageNodes
-        .indexOfFirst { it.messages.any { it.id == message.id } }
-    if (nodeIndex == -1) return this
-    val nodes = messageNodes
-    val node = nodes[nodeIndex]
-    val deleteVersionTag = message.versionTag
-    val turnStartIndex = nodes.subList(0, nodeIndex + 1)
-        .indexOfLast { it.role == MessageRole.USER } + 1
-    val turnEndIndex = nodes.subList(nodeIndex, nodes.size)
-        .indexOfFirst { it.role == MessageRole.USER }
-        .let { if (it == -1) nodes.size else nodeIndex + it }
-
-    val updatedNodes = if (node.messages.size == 1 && deleteVersionTag == null) {
-        nodes.filterIndexed { index, _ -> index != nodeIndex }
-    } else {
-        nodes.mapIndexedNotNull { index, messageNode ->
-            val canDeleteByVersionTag = deleteVersionTag != null &&
-                index in turnStartIndex until turnEndIndex &&
-                messageNode.role != MessageRole.USER
-            val remaining = messageNode.messages.filter { currentMessage ->
-                if (canDeleteByVersionTag && currentMessage.versionTag == deleteVersionTag) {
-                    false
-                } else {
-                    currentMessage.id != message.id
-                }
-            }
-            if (remaining.isEmpty()) {
-                null
-            } else {
-                messageNode.copy(
-                    messages = remaining,
-                    selectIndex = if (messageNode.selectIndex >= remaining.size) {
-                        remaining.lastIndex
-                    } else {
-                        messageNode.selectIndex
-                    },
-                )
-            }
-        }
-    }
-    return copy(messages = emptyList(), messageNodes = updatedNodes)
+    val parsedId = runCatching { Uuid.parse(messageId) }.getOrNull() ?: return this
+    return copy(
+        messages = emptyList(),
+        messageNodes = messageNodes.withDeletedMessage(parsedId),
+    )
 }
 
 /** Mirrors Android buildForkConversationSnapshot: copies nodes up to and including the
@@ -3257,15 +5498,15 @@ internal fun buildIosForkConversation(
     conversation: IosConversation,
     messageId: String,
 ): IosConversation? {
-    val targetIndex = conversation.messageNodes
-        .indexOfFirst { it.messages.any { it.id.toString() == messageId } }
-    if (targetIndex == -1) return null
+    val parsedId = runCatching { Uuid.parse(messageId) }.getOrNull() ?: return null
+    val forked = conversation.messageNodes.forkThroughMessage(
+        messageId = parsedId,
+        remapNodeId = { Uuid.random() },
+    ) ?: return null
     return IosConversation(
         assistantId = conversation.assistantId,
         title = conversation.title,
-        messageNodes = conversation.messageNodes.subList(0, targetIndex + 1).map { node ->
-            node.copy(id = Uuid.random())
-        },
+        messageNodes = forked,
     )
 }
 
@@ -3291,6 +5532,17 @@ private data class IosStoredState(
     val pendingQuestionnaire: IosPendingQuestionnaire? = null,
     val assistant: IosAssistantPreferences? = null,
     val pendingAttachments: List<IosStoredPendingAttachment> = emptyList(),
+    val skills: List<PortableSkill> = emptyList(),
+    val lorebooks: List<PortableLorebook> = emptyList(),
+    val mcpServers: List<PortableMcpServer> = emptyList(),
+    val stt: IosSttPreferences = IosSttPreferences(),
+    val web: IosWebPreferences = IosWebPreferences(),
+    val webDav: IosWebDavPreferences = IosWebDavPreferences(),
+    val workspace: IosWorkspacePreferences = IosWorkspacePreferences(),
+    val favoriteModels: List<String> = emptyList(),
+    val spontaneousQuietUntil: Long = 0L,
+    val lastSpontaneousAssistantId: String? = null,
+    val overlay: IosOverlayPreferences = IosOverlayPreferences(),
 )
 
 internal fun IosTtsProviderType.displayName(): String = when (this) {
@@ -3302,6 +5554,7 @@ internal fun IosTtsProviderType.displayName(): String = when (this) {
     IosTtsProviderType.FISH_AUDIO -> "Fish Audio"
     IosTtsProviderType.CARTESIA -> "Cartesia"
     IosTtsProviderType.PLAY_HT -> "PlayHT"
+    IosTtsProviderType.SYSTEM -> "System TTS"
 }
 
 internal fun IosTtsProviderType.defaultPreferences(): IosTtsPreferences = when (this) {
@@ -3351,6 +5604,12 @@ internal fun IosTtsProviderType.defaultPreferences(): IosTtsPreferences = when (
         model = "PlayHT2.0",
         voice = "voice-manifest-uri",
     )
+    IosTtsProviderType.SYSTEM -> IosTtsPreferences(
+        type = this,
+        baseUrl = "system",
+        model = "avspeech",
+        voice = "default",
+    )
 }
 
 internal fun IosTtsPreferences.toProviderSetting(apiKey: String): TTSProviderSetting = when (type) {
@@ -3383,6 +5642,10 @@ internal fun IosTtsPreferences.toProviderSetting(apiKey: String): TTSProviderSet
         apiKey = apiKey, userId = secondary, baseUrl = baseUrl, voice = voice,
         voiceEngine = model, speed = speed,
     )
+    IosTtsProviderType.SYSTEM -> TTSProviderSetting.SystemTTS(
+        speechRate = speed,
+        pitch = pitch,
+    )
 }
 
 internal fun IosSearchProviderType.displayName(): String = when (this) {
@@ -3401,6 +5664,7 @@ internal fun IosSearchProviderType.displayName(): String = when (this) {
     IosSearchProviderType.OLLAMA -> "Ollama"
     IosSearchProviderType.GROK -> "Grok"
     IosSearchProviderType.NANOGPT -> "NanoGPT"
+    IosSearchProviderType.SEARXNG -> "SearXNG"
 }
 
 internal fun imageMimeTypeFromDataUrl(value: String): String {
@@ -3419,9 +5683,15 @@ internal fun imageExtension(mimeType: String): String = when (mimeType.lowercase
 }
 
 internal fun IosSearchProviderType.requiresApiKey(): Boolean =
-    this != IosSearchProviderType.KEYLESS && this != IosSearchProviderType.BING
+    this != IosSearchProviderType.KEYLESS &&
+        this != IosSearchProviderType.BING &&
+        this != IosSearchProviderType.SEARXNG
 
-internal fun IosSearchProviderType.toOptions(apiKey: String): SearchServiceOptions = when (this) {
+internal fun IosSearchProviderType.toOptions(
+    apiKey: String,
+    preferences: IosSearchPreferences = IosSearchPreferences(),
+    searxngPassword: String = "",
+): SearchServiceOptions = when (this) {
     IosSearchProviderType.KEYLESS -> SearchServiceOptions.KeylessOptions()
     IosSearchProviderType.BING -> SearchServiceOptions.BingLocalOptions()
     IosSearchProviderType.TAVILY -> SearchServiceOptions.TavilyOptions(apiKey = apiKey)
@@ -3437,6 +5707,13 @@ internal fun IosSearchProviderType.toOptions(apiKey: String): SearchServiceOptio
     IosSearchProviderType.OLLAMA -> SearchServiceOptions.OllamaOptions(apiKey = apiKey)
     IosSearchProviderType.GROK -> SearchServiceOptions.GrokOptions(apiKey = apiKey)
     IosSearchProviderType.NANOGPT -> SearchServiceOptions.NanoGPTOptions(apiKey = apiKey)
+    IosSearchProviderType.SEARXNG -> SearchServiceOptions.SearXNGOptions(
+        url = preferences.searxngUrl,
+        engines = preferences.searxngEngines,
+        language = preferences.searxngLanguage,
+        username = preferences.searxngUsername,
+        password = searxngPassword,
+    )
 }
 
 @Serializable

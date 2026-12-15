@@ -83,6 +83,9 @@ internal object IosBackupZip {
         return entries
     }
 
+    fun writeStoreArchive(files: Map<String, ByteArray>): ByteArray =
+        me.rerere.document.PortableZip.writeStoreArchive(files)
+
     private fun findEndOfCentralDirectory(archive: ByteArray): Int? {
         val lowestOffset = maxOf(0, archive.size - 22 - 65535)
         var offset = archive.size - 22

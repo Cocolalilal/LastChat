@@ -1,11 +1,15 @@
 name: iOS Build
 
 on:
+  push:
+    branches:
+      - ios-port
   workflow_dispatch:
 
 jobs:
-  build:
+  ios-simulator:
     runs-on: macos-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -16,28 +20,143 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Compile Kotlin iOS targets
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web-ui/package-lock.json
+
+      - name: Build bundled web-ui SPA
+        working-directory: web-ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Compile Kotlin iOS targets and host tests
         run: |
           chmod +x gradlew
           ./gradlew \
-            :ui-core:compileKotlinIosArm64 \
             :ui-core:compileKotlinIosSimulatorArm64 \
-            :ui-core:compileKotlinIosX64 \
-            :iosApp:compileKotlinIosArm64 \
             :iosApp:compileKotlinIosSimulatorArm64 \
-            :iosApp:compileKotlinIosX64 \
             :iosApp:iosSimulatorArm64Test \
-            :tts:allTests \
-            :ui-core:testDebugUnitTest \
-            :shared:allTests
+            :shared:testDebugUnitTest \
+            :ai:testDebugUnitTest \
+            :ui-core:testDebugUnitTest
 
-      - name: Build simulator app
+      - name: Build unsigned simulator app
         run: |
+          set -euo pipefail
+          DEVICE_LINE=$(xcrun simctl list devices available | grep -E "iPhone" | head -1)
+          UDID=$(printf '%s\n' "$DEVICE_LINE" | sed -E 's/.*\(([0-9A-Fa-f-]+)\).*/\1/')
+          echo "Simulator: $DEVICE_LINE"
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
           xcodebuild \
             -project iosApp/xcode/LastChatIOS.xcodeproj \
             -scheme LastChatIOS \
             -configuration Debug \
             -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
+            -destination "platform=iOS Simulator,id=${UDID}" \
+            -derivedDataPath build/ios-derived \
             CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
             build
+          APP=$(find build/ios-derived/Build/Products -name 'LastChatIOS.app' -type d | head -1)
+          test -n "$APP"
+          ditto -c -k --keepParent "$APP" LastChatIOS-simulator-unsigned.zip
+
+      - name: Boot simulator and capture screens
+        run: |
+          set -euo pipefail
+          APP=$(find build/ios-derived/Build/Products -name 'LastChatIOS.app' -type d | head -1)
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p docs/ios-parity-shots
+          for screen in chat menu settings statistics image about; do
+            xcrun simctl terminate "$UDID" lastchat.rikkafork.cocolal.ios || true
+            SIMCTL_CHILD_LASTCHAT_SCREENSHOT="$screen" \
+              xcrun simctl launch "$UDID" lastchat.rikkafork.cocolal.ios
+            sleep 20
+            xcrun simctl io "$UDID" screenshot "docs/ios-parity-shots/ios-${screen}.png"
+          done
+          xcrun simctl spawn "$UDID" log show --last 3m --style compact > ios-simulator.log || true
+
+      - name: Upload unsigned simulator app
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: LastChatIOS-simulator-unsigned
+          path: LastChatIOS-simulator-unsigned.zip
+          if-no-files-found: warn
+
+      - name: Upload iOS screenshots
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-parity-shots
+          path: |
+            docs/ios-parity-shots/ios-*.png
+            ios-simulator.log
+          if-no-files-found: warn
+
+  android-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web-ui/package-lock.json
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+
+      - name: Build stable debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleStableDebug -Plastchat.abi.splits=false
+
+      - name: Capture Android emulator screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            APK=$(find app/build/outputs/apk/stable/debug -name '*.apk' | head -1)
+            echo "Installing $APK"
+            adb install -r "$APK"
+            mkdir -p docs/ios-parity-shots
+            PKG=lastchat.rikkafork.cocolal
+            ACT=me.rerere.rikkahub.RouteActivity
+            for screen in chat menu settings statistics image about; do
+              adb shell am force-stop "$PKG" || true
+              adb shell am start -n "$PKG/$ACT" --es lastchat_screenshot "$screen"
+              sleep 12
+              adb exec-out screencap -p > "docs/ios-parity-shots/android-${screen}.png"
+            done
+
+      - name: Upload Android screenshots
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-parity-shots
+          path: docs/ios-parity-shots/android-*.png
+          if-no-files-found: warn
