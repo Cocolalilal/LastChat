@@ -117,24 +117,26 @@ class VeniceProvider(
         val expiresAt: TimeMark,
     )
 
-    private val attestationCacheLock = Any()
+    private val attestationCacheLock = me.rerere.ai.util.PlatformLock()
     private val attestationCache = LinkedHashMap<Pair<String, String>, CachedAttestation>()
 
     internal fun clearAttestationCache() {
-        synchronized(attestationCacheLock) {
+        attestationCacheLock.withLock {
             attestationCache.clear()
         }
     }
 
     private fun getCachedAttestation(baseUrl: String, modelId: String): VeniceE2EE.VerifiedAttestation? {
         val key = baseUrl to modelId
-        return synchronized(attestationCacheLock) {
-            val entry = attestationCache[key] ?: return null
-            if (entry.expiresAt.hasPassedNow()) {
-                attestationCache.remove(key)
-                null
-            } else {
-                entry.verified
+        return attestationCacheLock.withLock {
+            val entry = attestationCache[key]
+            when {
+                entry == null -> null
+                entry.expiresAt.hasPassedNow() -> {
+                    attestationCache.remove(key)
+                    null
+                }
+                else -> entry.verified
             }
         }
     }
@@ -142,7 +144,7 @@ class VeniceProvider(
     private fun putCachedAttestation(baseUrl: String, modelId: String, verified: VeniceE2EE.VerifiedAttestation) {
         val key = baseUrl to modelId
         val expiresAt = TimeSource.Monotonic.markNow() + ATTESTATION_CACHE_TTL
-        synchronized(attestationCacheLock) {
+        attestationCacheLock.withLock {
             val iter = attestationCache.entries.iterator()
             while (iter.hasNext()) {
                 if (iter.next().value.expiresAt.hasPassedNow()) {
@@ -158,7 +160,7 @@ class VeniceProvider(
     }
 
     private fun evictCachedAttestation(baseUrl: String, modelId: String) {
-        synchronized(attestationCacheLock) {
+        attestationCacheLock.withLock {
             attestationCache.remove(baseUrl to modelId)
         }
     }

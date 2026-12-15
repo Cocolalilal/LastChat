@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.data.ai.models
 
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -994,7 +993,7 @@ class ModelCatalogService(
     }
 
     private suspend fun readBundledCatalog(): LoadedCatalog {
-        val rawJson = withContext(Dispatchers.IO) { bundledCatalogReader() }
+        val rawJson = withContext(me.rerere.ai.util.providerIoDispatcher) { bundledCatalogReader() }
         return LoadedCatalog(
             snapshot = ModelCatalogParser.parse(rawJson),
             source = ModelCatalogSource.BUNDLED,
@@ -1002,7 +1001,7 @@ class ModelCatalogService(
         )
     }
 
-    private suspend fun downloadCatalogJson(): String = withContext(Dispatchers.IO) {
+    private suspend fun downloadCatalogJson(): String = withContext(me.rerere.ai.util.providerIoDispatcher) {
         val response = httpClient.execute(
             PlatformHttpRequest(
                 method = "GET",

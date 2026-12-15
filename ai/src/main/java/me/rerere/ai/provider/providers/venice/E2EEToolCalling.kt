@@ -130,6 +130,13 @@ internal object E2EEToolCalling {
      * blocks from visible prose across arbitrary SSE chunk boundaries.
      */
     class StreamParser(tools: List<Tool>) {
+        private fun StringBuilder.dropFirst(count: Int) {
+            if (count <= 0) return
+            val kept = toString().substring(count.coerceAtMost(length))
+            clear()
+            append(kept)
+        }
+
         private val allowedNames = tools.map { it.name }.toSet()
         private val buffer = StringBuilder()
         private val openTags = listOf("<tool_call>", "<function_call>", "<|tool_call|>")
@@ -160,7 +167,7 @@ internal object E2EEToolCalling {
                         val safeLen = safeEmitLength(content, openTags)
                         if (safeLen > 0) {
                             outText.append(content, 0, safeLen)
-                            buffer.delete(0, safeLen)
+                            buffer.dropFirst(safeLen)
                         }
                     }
                     break
@@ -169,7 +176,7 @@ internal object E2EEToolCalling {
                 val (openIdx, openTag) = openMatch
                 if (openIdx > 0) {
                     outText.append(content, 0, openIdx)
-                    buffer.delete(0, openIdx)
+                    buffer.dropFirst(openIdx)
                     continue
                 }
 
@@ -186,7 +193,7 @@ internal object E2EEToolCalling {
                     } else {
                         outText.append(content, 0, consumedLen)
                     }
-                    buffer.delete(0, consumedLen)
+                    buffer.dropFirst(consumedLen)
                     continue
                 }
                 if (closeMatch == null) {
@@ -214,7 +221,7 @@ internal object E2EEToolCalling {
                     // Never silently discard unparseable blocks
                     outText.append(content, 0, consumedLen)
                 }
-                buffer.delete(0, consumedLen)
+                buffer.dropFirst(consumedLen)
             }
 
             return ParseOutput(outText.toString(), outCalls)
