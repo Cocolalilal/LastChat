@@ -1,0 +1,139 @@
+name: Build and sign LastChat candidate
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: lastchat-release-candidate
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'Cocolalilal/LastChat' && github.ref == 'refs/heads/LastChat'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Build unsigned stable APK
+        shell: bash
+        run: |
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
+          npm ci --prefix web-ui
+          # Scratch-only override. Refuse to continue if the known fallback changes.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/build.gradle.kts")
+          s = p.read_text()
+          old = '                signingConfig = signingConfigs.getByName("debug")\n'
+          if s.count(old) != 1:
+              raise SystemExit("Release signing fallback changed; update the workflow.")
+          p.write_text(s.replace(old, '                signingConfig = null\n', 1))
+          PY
+          ./gradlew :app:assembleStableRelease --no-parallel --max-workers=2 -Plastchat.abi.splits=false \
+            -Pkotlin.compiler.execution.strategy=in-process '-Dorg.gradle.jvmargs=-Xmx5g -Dfile.encoding=UTF-8'
+          mapfile -d '' -t apks < <(find app/build/outputs/apk -type f -name '*.apk' -print0)
+          [[ "${#apks[@]}" -eq 1 ]]
+          mkdir candidate
+          cp -- "${apks[0]}" candidate/LastChat-unsigned.apk
+          ( cd candidate && sha256sum LastChat-unsigned.apk > SHA256SUMS )
+          { printf 'Commit: `%s`\n\n' "$GITHUB_SHA"; printf 'Unsigned APK SHA-256:\n\n'; cat candidate/SHA256SUMS; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unsigned-${{ github.sha }}
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: build
+    if: github.repository == 'Cocolalilal/LastChat' && github.ref == 'refs/heads/LastChat' && vars.LASTCHAT_SIGNING_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    permissions: {}
+    environment: lastchat-release-signing
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unsigned-${{ github.sha }}
+          path: candidate
+      - name: Prepare trusted Android build tools
+        shell: bash
+        run: sdkmanager 'build-tools;36.0.0'
+      - name: Check candidate, rotate signing identity, and verify
+        shell: bash
+        env:
+          OLD_KEYSTORE_B64: ${{ secrets.OLD_KEYSTORE_B64 }}
+          OLD_STORE_PASSWORD: ${{ secrets.OLD_STORE_PASSWORD }}
+          OLD_KEY_PASSWORD: ${{ secrets.OLD_KEY_PASSWORD }}
+          NEW_KEYSTORE_B64: ${{ secrets.NEW_KEYSTORE_B64 }}
+          NEW_STORE_PASSWORD: ${{ secrets.NEW_STORE_PASSWORD }}
+          OLD_ALIAS: ${{ vars.OLD_ALIAS }}
+          OLD_CERT_SHA256: ${{ vars.OLD_CERT_SHA256 }}
+        run: |
+          for var in OLD_KEYSTORE_B64 OLD_STORE_PASSWORD OLD_KEY_PASSWORD NEW_KEYSTORE_B64 NEW_STORE_PASSWORD OLD_ALIAS OLD_CERT_SHA256; do
+            [[ -n "${!var:-}" ]] || { echo "Missing environment configuration: $var"; exit 1; }
+          done
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/lastchat-sign.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          expected_new=b320e298b98cfd25dcfed0f8f840940d4da2e192b650afc81b15d54ae50564ff
+          expected_old="$(printf '%s' "$OLD_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          [[ "$expected_old" =~ ^[0-9a-f]{64}$ && "$expected_old" != "$expected_new" ]]
+
+          ( cd candidate && [[ "$(sha256sum LastChat-unsigned.apk)" == "$(cat SHA256SUMS)" ]] )
+          apk=candidate/LastChat-unsigned.apk
+          badging="$("$tools/aapt" dump badging "$apk")"
+          package="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$badging")"
+          version="$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" <<< "$badging")"
+          min_sdk="$(sed -n "s/^sdkVersion:'\([0-9]*\)'$/\1/p" <<< "$badging")"
+          [[ "$package" == lastchat.rikkafork.cocolal && "$min_sdk" == 28 && "$version" =~ ^[0-9]{1,9}$ ]]
+          (( 10#$version > 42 )) || { echo 'Release versionCode must exceed public 1.4.9 (42).'; exit 1; }
+          if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then
+            echo 'Expected an unsigned candidate, not an already-signed APK.'
+            exit 1
+          fi
+
+          printf '%s' "$OLD_KEYSTORE_B64" | base64 --decode > "$work/old.keystore"
+          printf '%s' "$NEW_KEYSTORE_B64" | base64 --decode > "$work/new.p12"
+          unset OLD_KEYSTORE_B64 NEW_KEYSTORE_B64
+          old=(--ks "$work/old.keystore" --ks-key-alias "$OLD_ALIAS" --ks-pass env:OLD_STORE_PASSWORD --key-pass env:OLD_KEY_PASSWORD)
+          new=(--ks "$work/new.p12" --ks-type PKCS12 --ks-key-alias lastchat-release --ks-pass env:NEW_STORE_PASSWORD --key-pass env:NEW_STORE_PASSWORD)
+          for which in old new; do
+            if [[ "$which" == old ]]; then
+              file="$work/old.keystore"; alias="$OLD_ALIAS"; pw=OLD_STORE_PASSWORD; want="$expected_old"
+            else
+              file="$work/new.p12"; alias=lastchat-release; pw=NEW_STORE_PASSWORD; want="$expected_new"
+            fi
+            cert="$(keytool -exportcert -keystore "$file" -alias "$alias" -storepass:env "$pw" | sha256sum)"
+            [[ "${cert%% *}" == "$want" ]] || { echo "$which certificate fingerprint did not match"; exit 1; }
+          done
+          "$tools/apksigner" rotate --out "$work/lineage" --old-signer "${old[@]}" --new-signer "${new[@]}"
+          "$tools/zipalign" -P 16 -f 4 "$apk" "$work/aligned.apk"
+          mkdir signed
+          out="signed/LastChat-$version.apk"
+          "$tools/apksigner" sign "${old[@]}" --next-signer "${new[@]}" --lineage "$work/lineage" \
+            --rotation-min-sdk-version 28 --out "$out" "$work/aligned.apk"
+          unset OLD_STORE_PASSWORD OLD_KEY_PASSWORD NEW_STORE_PASSWORD
+          "$tools/zipalign" -c -P 16 4 "$out"
+          "$tools/apksigner" verify --verbose "$out"
+          for sdk in 28 32 33 36; do
+            certs="$("$tools/apksigner" verify --min-sdk-version "$sdk" --max-sdk-version "$sdk" --print-certs "$out")"
+            grep -Fxq "Signer #1 certificate SHA-256 digest: $expected_new" <<< "$certs" || {
+              echo "New certificate was not selected on API $sdk"; exit 1;
+            }
+          done
+          ( cd signed && sha256sum "LastChat-$version.apk" > SHA256SUMS )
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: signed-${{ github.sha }}
+          path: signed/
+          if-no-files-found: error
+          retention-days: 7
