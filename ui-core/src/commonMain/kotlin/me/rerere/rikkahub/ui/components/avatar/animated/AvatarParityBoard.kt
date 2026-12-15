@@ -60,3 +60,38 @@ private fun mark(
         modifier = Modifier.size(168.dp),
     )
 }
+
+/** Live blink and expression cycle, captured as a short recording on both hosts. */
+@Composable
+fun AvatarMotionCapture() {
+    Column(
+        modifier = Modifier.fillMaxSize().background(Color.White),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically),
+    ) {
+        AnimatedMarkAvatar(
+            shapeId = "blob",
+            eyeType = "generical",
+            colorHex = "#009FE0",
+            colorPreset = "azure",
+            isLoading = false,
+            modifier = Modifier.size(168.dp),
+        )
+        AnimatedMarkAvatar(
+            shapeId = "heart",
+            eyeType = "grok",
+            colorHex = "#000000",
+            colorPreset = "black",
+            isLoading = false,
+            modifier = Modifier.size(168.dp),
+        )
+        AnimatedMarkAvatar(
+            shapeId = "star",
+            eyeType = "generical",
+            colorHex = "#7C5CFF",
+            colorPreset = "indigo",
+            isLoading = false,
+            modifier = Modifier.size(168.dp),
+        )
+    }
+}

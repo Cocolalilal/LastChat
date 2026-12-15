@@ -31,11 +31,22 @@ for node in root.iter("node"):
 PY
 }
 
-for screen in chat menu settings statistics image about avatar; do
+for screen in chat menu settings statistics image about avatar avatarmotion streaming assistants providers models attachments search backup avatareditor; do
   adb shell am force-stop "${PKG}" || true
   adb logcat -c || true
+  if [ "${screen}" = "avatarmotion" ]; then
+    adb shell settings put global animator_duration_scale 1 || true
+    adb shell settings put global transition_animation_scale 1 || true
+    adb shell settings put global window_animation_scale 1 || true
+  fi
   adb shell am start -W -n "${PKG}/${ACT}" --es lastchat_screenshot "${screen}"
-  sleep 12
+  if [ "${screen}" = "avatarmotion" ]; then
+    sleep 2
+    adb shell screenrecord --time-limit 3 /sdcard/avatarmotion.mp4 || true
+    adb pull /sdcard/avatarmotion.mp4 "docs/ios-parity-shots/android-avatarmotion.mp4" || true
+  else
+    sleep 12
+  fi
   dismiss_anr
   sleep 1
   adb exec-out screencap -p > "docs/ios-parity-shots/android-${screen}.png"

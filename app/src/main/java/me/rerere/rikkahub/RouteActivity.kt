@@ -123,6 +123,9 @@ import me.rerere.rikkahub.data.model.getInitialMessageNodes
 import me.rerere.rikkahub.ui.activity.QuickAskContinuationData
 import me.rerere.rikkahub.ui.activity.readQuickAskContinuationData
 import me.rerere.rikkahub.ui.activity.seedQuickAskChat
+import me.rerere.ai.ui.MessageNode
+import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.utils.navigateToChatPage
 import org.koin.android.ext.android.inject
 import me.rerere.rikkahub.utils.fileSizeToString
@@ -377,9 +380,29 @@ class RouteActivity : ComponentActivity() {
                 val navStack = rememberNavController()
                 this.navStack = navStack
                 RikkahubTheme {
-                    if (intent?.getStringExtra(EXTRA_SCREENSHOT) == "avatar") {
-                        me.rerere.rikkahub.ui.components.avatar.animated.AvatarParityBoard()
-                        return@RikkahubTheme
+                    when (intent?.getStringExtra(EXTRA_SCREENSHOT)) {
+                        "avatar" -> {
+                            me.rerere.rikkahub.ui.components.avatar.animated.AvatarParityBoard()
+                            return@RikkahubTheme
+                        }
+                        "avatarmotion" -> {
+                            me.rerere.rikkahub.ui.components.avatar.animated.AvatarMotionCapture()
+                            return@RikkahubTheme
+                        }
+                        "avatareditor" -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(androidx.compose.material3.MaterialTheme.colorScheme.background),
+                            ) {
+                                me.rerere.rikkahub.ui.components.avatar.animated.AnimatedAvatarEditor(
+                                    initialAvatar = null,
+                                    onDismiss = {},
+                                    onSave = {},
+                                )
+                            }
+                            return@RikkahubTheme
+                        }
                     }
                     val startScreen = initialChatScreen
                     if (startScreen == null) {
@@ -408,6 +431,30 @@ class RouteActivity : ComponentActivity() {
                                 "settings" -> navStack.navigate(Screen.Setting)
                                 "image" -> navStack.navigate(Screen.ImageGen)
                                 "about" -> navStack.navigate(Screen.SettingAbout)
+                                "assistants" -> navStack.navigate(Screen.Assistant)
+                                "providers" -> navStack.navigate(Screen.SettingProvider)
+                                "models" -> navStack.navigate(Screen.SettingModels)
+                                "search" -> navStack.navigate(Screen.SettingSearch)
+                                "backup" -> navStack.navigate(Screen.BackupLocal)
+                                "streaming" -> {
+                                    val assistantId = settingsStore.settingsFlow.value.assistants
+                                        .firstOrNull()?.id ?: return@LaunchedEffect
+                                    val conversation = Conversation(
+                                        assistantId = assistantId,
+                                        title = "Evening sky",
+                                        messageNodes = listOf(
+                                            MessageNode.of(
+                                                UIMessage.user("Write a short note about the evening sky."),
+                                            ),
+                                            MessageNode.of(
+                                                UIMessage.assistant("The sky is a deep blue, and the first"),
+                                            ),
+                                        ),
+                                    )
+                                    conversationRepo.insertConversation(conversation)
+                                    chatService.holdScreenshotStream(conversation.id)
+                                    navigateToChatPage(navStack, chatId = conversation.id)
+                                }
                             }
                         }
                     }

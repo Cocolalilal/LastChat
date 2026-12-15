@@ -317,6 +317,9 @@ fun LastChatIosApp(
 ) {
     LaunchedEffect(controller) { controller.initialize() }
     val state by controller.state.collectAsState()
+    LaunchedEffect(screenshotScreen, state.loading) {
+        if (!state.loading) controller.applyScreenshotPreset(screenshotScreen)
+    }
     val useDarkTheme = darkTheme ?: when (state.appearance.colorMode) {
         IosColorMode.SYSTEM -> isSystemInDarkTheme()
         IosColorMode.LIGHT -> false
@@ -393,14 +396,19 @@ fun LastChatIosApp(
         ),
         shapes = Shapes,
     ) {
-        if (screenshotScreen == "avatar") {
+        if (screenshotScreen == "avatar" || screenshotScreen == "avatareditor") {
             me.rerere.rikkahub.ui.components.avatar.animated.AvatarParityBoard()
+            return@MaterialTheme
+        }
+        if (screenshotScreen == "avatarmotion") {
+            me.rerere.rikkahub.ui.components.avatar.animated.AvatarMotionCapture()
             return@MaterialTheme
         }
         var route by remember {
             mutableStateOf(
                 when (screenshotScreen) {
-                    "settings", "about" -> IosRoute.Settings
+                    "settings", "about", "assistants", "providers", "models", "search", "backup" ->
+                        IosRoute.Settings
                     "statistics" -> IosRoute.Statistics
                     "image" -> IosRoute.ImageGeneration
                     else -> IosRoute.Chat
@@ -508,10 +516,14 @@ fun LastChatIosApp(
                 IosRoute.Settings -> SettingsPage(
                     state = state,
                     darkTheme = useDarkTheme,
-                    initialSection = if (screenshotScreen == "about") {
-                        IosSettingsSection.About
-                    } else {
-                        IosSettingsSection.Home
+                    initialSection = when (screenshotScreen) {
+                        "about" -> IosSettingsSection.About
+                        "assistants" -> IosSettingsSection.Assistant
+                        "providers" -> IosSettingsSection.Provider
+                        "models" -> IosSettingsSection.Models
+                        "search" -> IosSettingsSection.Search
+                        "backup" -> IosSettingsSection.Backup
+                        else -> IosSettingsSection.Home
                     },
                     onSaveProvider = controller::saveProvider,
                     onAddProvider = controller::addProvider,

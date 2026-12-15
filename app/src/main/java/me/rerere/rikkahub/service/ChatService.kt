@@ -17,6 +17,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -877,6 +878,14 @@ class ChatService(
     // 获取生成任务状态流
     fun getGenerationJobStateFlow(conversationId: Uuid): Flow<Job?> {
         return generationJobs.map { jobs -> jobs[conversationId] }
+    }
+
+    /** Holds the composer in its streaming state for a screenshot capture. */
+    fun holdScreenshotStream(conversationId: Uuid) {
+        if (getGenerationJob(conversationId)?.isActive == true) return
+        launchGeneration(conversationId) {
+            awaitCancellation()
+        }
     }
 
     fun getConversationJobs(): Flow<Map<Uuid, Job?>> {

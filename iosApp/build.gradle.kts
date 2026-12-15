@@ -47,6 +47,7 @@ kotlin {
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.coil.compose)
+            implementation(libs.koin.core)
         }
         iosMain.dependencies {
             implementation(libs.ktor.server.core)

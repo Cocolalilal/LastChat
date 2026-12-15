@@ -695,7 +695,7 @@ class IosAppController(
         loadBytes = { fileStore.readBytes(CONVERSATIONS_PATH) },
         saveBytes = { bytes -> fileStore.writeBytes(CONVERSATIONS_PATH, bytes) },
         json = json,
-    )
+    ).also(::installIosConversationStore)
     private val chatEngine = injectedChatEngine ?: PortableChatEngine(store = conversationStore)
     private val mutableState = MutableStateFlow(IosAppState())
     private var generationJob: Job? = null
@@ -822,6 +822,25 @@ class IosAppController(
                 mutableState.update { it.copy(localDownloads = downloads) }
             }
         }
+    }
+
+    fun applyScreenshotPreset(screen: String?) {
+        if (screen != "streaming") return
+        val current = mutableState.value
+        if (current.loading || current.generating) return
+        val conversation = current.selectedConversation ?: return
+        val seeded = conversation.merged(
+            listOf(
+                UIMessage.user("Write a short note about the evening sky."),
+                UIMessage.assistant("The sky is a deep blue, and the first"),
+            ),
+        ).copy(title = "Evening sky")
+        mutableState.value = current.copy(
+            generating = true,
+            conversations = current.conversations.map { item ->
+                if (item.id == seeded.id) seeded else item
+            },
+        )
     }
 
     fun initialize() {

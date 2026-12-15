@@ -264,6 +264,7 @@ fun MinimalChatInput(
     applyBottomInsets: Boolean = true,
     horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
     onInputFocusChanged: (Boolean) -> Unit = {},
+    initialShowPicker: Boolean = false,
 ) {
     val context = LocalContext.current
     val toaster = LocalToaster.current
@@ -424,7 +425,7 @@ fun MinimalChatInput(
         }
     }
 
-    var showPicker by remember { mutableStateOf(false) }
+    var showPicker by remember { mutableStateOf(initialShowPicker) }
     var isFocused by remember { mutableStateOf(false) }
     var isExpandedFullScreen by remember { mutableStateOf(false) }
     var restoreComposerFocus by remember { mutableStateOf(false) }

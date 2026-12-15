@@ -1214,6 +1214,7 @@ fun ChatPage(
                                     initialSearchQuery = searchQuery,
                                     renderBackground = false,
                                     inheritedBlur = wideBlur,
+                                    initialShowPicker = screenshotScreen == "attachments",
                                 )
                             }
                         }
@@ -1277,7 +1278,8 @@ fun ChatPage(
                     bigScreen = false,
                     contentMaxWidth = Dp.Unspecified,
                     inputMaxWidth = Dp.Unspecified,
-                    initialSearchQuery = searchQuery
+                    initialSearchQuery = searchQuery,
+                    initialShowPicker = screenshotScreen == "attachments",
                 )
             }
             BackHandler(drawerState.isOpen) {
@@ -1314,6 +1316,7 @@ private fun ChatPageContent(
     initialSearchQuery: String? = null,
     renderBackground: Boolean = true,
     inheritedBlur: LastChatBlur? = null,
+    initialShowPicker: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
@@ -2070,6 +2073,7 @@ private fun ChatPageContent(
                     )
                 } else {
                     MinimalChatInput(
+                    initialShowPicker = initialShowPicker,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .avatarTarget(AvatarStage.Target.Composer)
