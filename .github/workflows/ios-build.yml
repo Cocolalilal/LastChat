@@ -8,10 +8,9 @@ on:
 
 jobs:
   ios-simulator:
-    # macos-14 is a separate Apple Silicon image from macos-latest (macos-15).
-    # Hosted arm64 capacity has been dropping macos-latest jobs before a runner
-    # is assigned; this label is the fallback pool.
-    runs-on: macos-14
+    # macos-latest is the only hosted Apple Silicon image this repository can
+    # acquire. macos-14 is rejected as an unsupported configuration.
+    runs-on: macos-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
