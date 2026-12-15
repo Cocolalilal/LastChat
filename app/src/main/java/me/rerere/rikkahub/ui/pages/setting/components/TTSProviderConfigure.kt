@@ -148,12 +148,98 @@ fun TTSProviderConfigure(
             is TTSProviderSetting.ElevenLabs -> ElevenLabsTTSConfiguration(setting, showVoiceFields, onValueChange)
             is TTSProviderSetting.Qwen -> QwenTTSConfiguration(setting, showVoiceFields, onValueChange)
             is TTSProviderSetting.SystemTTS -> SystemTTSConfiguration(setting, showVoiceFields, onValueChange)
-            is TTSProviderSetting.Cartesia,
-            is TTSProviderSetting.FishAudio,
-            is TTSProviderSetting.PlayHT -> {
-                // Not implemented yet
-            }
+            is TTSProviderSetting.FishAudio -> ManualCloudTTSConfiguration(
+                apiKey = setting.apiKey,
+                baseUrl = setting.baseUrl,
+                model = setting.model,
+                voiceId = setting.referenceId.takeIf { showVoiceFields },
+                onApiKeyChange = { onValueChange(setting.copy(apiKey = it)) },
+                onBaseUrlChange = { onValueChange(setting.copy(baseUrl = it)) },
+                onModelChange = { onValueChange(setting.copy(model = it)) },
+                onVoiceIdChange = { onValueChange(setting.copy(referenceId = it)) },
+            )
+            is TTSProviderSetting.Cartesia -> ManualCloudTTSConfiguration(
+                apiKey = setting.apiKey,
+                baseUrl = setting.baseUrl,
+                model = setting.modelId,
+                voiceId = setting.voiceId.takeIf { showVoiceFields },
+                onApiKeyChange = { onValueChange(setting.copy(apiKey = it)) },
+                onBaseUrlChange = { onValueChange(setting.copy(baseUrl = it)) },
+                onModelChange = { onValueChange(setting.copy(modelId = it)) },
+                onVoiceIdChange = { onValueChange(setting.copy(voiceId = it)) },
+            )
+            is TTSProviderSetting.PlayHT -> Unit
         }
+    }
+}
+
+@Composable
+private fun ManualCloudTTSConfiguration(
+    apiKey: String,
+    baseUrl: String,
+    model: String,
+    voiceId: String?,
+    onApiKeyChange: (String) -> Unit,
+    onBaseUrlChange: (String) -> Unit,
+    onModelChange: (String) -> Unit,
+    onVoiceIdChange: (String) -> Unit,
+) {
+    var apiKeyVisible by remember { mutableStateOf(false) }
+    FormItem(
+        label = { Text(stringResource(R.string.setting_tts_page_api_key)) },
+        description = { Text(stringResource(R.string.setting_tts_page_api_key_description)) },
+    ) {
+        OutlinedTextField(
+            value = apiKey,
+            onValueChange = onApiKeyChange,
+            modifier = Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused) apiKeyVisible = false },
+            shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
+            singleLine = true,
+            visualTransformation = if (apiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
+                    Icon(
+                        imageVector = if (apiKeyVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = visibilityToggleDescription(apiKeyVisible),
+                    )
+                }
+            },
+        )
+    }
+
+    ManualCloudTTSField(
+        value = baseUrl,
+        label = stringResource(R.string.setting_tts_page_base_url),
+        onValueChange = onBaseUrlChange,
+    )
+    ManualCloudTTSField(
+        value = model,
+        label = stringResource(R.string.setting_tts_page_model),
+        onValueChange = onModelChange,
+    )
+    if (voiceId != null) {
+        ManualCloudTTSField(
+            value = voiceId,
+            label = stringResource(R.string.setting_tts_page_voice_id),
+            onValueChange = onVoiceIdChange,
+        )
+    }
+}
+
+@Composable
+private fun ManualCloudTTSField(
+    value: String,
+    label: String,
+    onValueChange: (String) -> Unit,
+) {
+    FormItem(label = { Text(label) }) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth(),
+            shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
+            singleLine = true,
+        )
     }
 }
 

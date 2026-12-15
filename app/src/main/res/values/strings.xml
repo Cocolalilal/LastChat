@@ -794,6 +794,10 @@
     <string name="setting_provider_delete_model_consequence">The model will be removed from this provider.</string>
     <string name="setting_search_delete_title">Delete this search service?</string>
     <string name="setting_search_delete_consequence">The search service will be removed from this device.</string>
+    <string name="setting_search_test_disclosure">Sends a sample search for “%1$s” to this provider and may use your quota.</string>
+    <string name="setting_search_test_running">Testing search…</string>
+    <string name="setting_search_test_success">The provider responded successfully.</string>
+    <string name="setting_search_test_failed">The sample search failed. Check the API key, provider URL, and network, then try again.</string>
     <string name="setting_tts_delete_title">Delete this TTS service?</string>
     <string name="setting_tts_delete_consequence">The TTS service will be removed from this device.</string>
     <string name="setting_mcp_delete_title">Delete this MCP server?</string>

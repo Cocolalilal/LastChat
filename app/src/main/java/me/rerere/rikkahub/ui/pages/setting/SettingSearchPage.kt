@@ -62,6 +62,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -77,6 +78,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
@@ -686,6 +690,7 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                                 SearchServiceDescription(currentService)
                             }
                         }
+                        SearchConnectionTest(currentService)
                     }
                 }
 
@@ -987,6 +992,7 @@ private fun SearchServiceEditorSheet(
                             SearchServiceDescription(currentService)
                         }
                     }
+                    SearchConnectionTest(currentService)
                 }
             }
 
@@ -1010,6 +1016,56 @@ private fun SearchServiceEditorSheet(
                     Text(stringResource(R.string.chat_page_save))
                 }
             }
+        }
+    }
+}
+
+private enum class SearchConnectionStatus {
+    Idle, Testing, Success, Failed,
+}
+
+@Composable
+private fun SearchConnectionTest(service: SearchServiceOptions) {
+    var status by remember(service) { mutableStateOf(SearchConnectionStatus.Idle) }
+    if (status == SearchConnectionStatus.Testing) {
+        LaunchedEffect(service) {
+            status = if (testSearchProviderConnection(service)) {
+                SearchConnectionStatus.Success
+            } else {
+                SearchConnectionStatus.Failed
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        TextButton(
+            onClick = { status = SearchConnectionStatus.Testing },
+            enabled = status != SearchConnectionStatus.Testing,
+        ) {
+            Text(stringResource(R.string.setting_provider_page_test_connection))
+        }
+        Text(
+            text = stringResource(R.string.setting_search_test_disclosure, SEARCH_CONNECTION_TEST_QUERY),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (status != SearchConnectionStatus.Idle) {
+            val result = when (status) {
+                SearchConnectionStatus.Testing -> R.string.setting_search_test_running
+                SearchConnectionStatus.Success -> R.string.setting_search_test_success
+                SearchConnectionStatus.Failed -> R.string.setting_search_test_failed
+                SearchConnectionStatus.Idle -> error("Idle status has no result")
+            }
+            Text(
+                text = stringResource(result),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (status == SearchConnectionStatus.Failed) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
         }
     }
 }
