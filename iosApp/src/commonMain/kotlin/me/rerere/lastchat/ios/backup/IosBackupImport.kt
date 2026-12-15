@@ -589,6 +589,7 @@ internal object IosBackupImporter {
         is SearchServiceOptions.GrokOptions -> IosSearchProviderType.GROK
         is SearchServiceOptions.NanoGPTOptions -> IosSearchProviderType.NANOGPT
         is SearchServiceOptions.SearXNGOptions -> IosSearchProviderType.SEARXNG
+        is SearchServiceOptions.VeniceOptions -> IosSearchProviderType.VENICE
     }
 
     private fun searchApiKey(options: SearchServiceOptions): String? = when (options) {

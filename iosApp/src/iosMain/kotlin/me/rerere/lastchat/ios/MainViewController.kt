@@ -15,8 +15,16 @@ import me.rerere.tts.controller.IosTtsAudioPlayer
 import me.rerere.tts.controller.TtsController
 import me.rerere.tts.provider.CloudTtsManager
 import me.rerere.tts.provider.ios.IosPlatformSystemTts
-import platform.Foundation.NSProcessInfo
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.toKString
 import platform.UIKit.UIViewController
+import platform.posix.getenv
+
+@OptIn(ExperimentalForeignApi::class)
+private fun screenshotEnvironment(name: String): String? {
+    val value = getenv(name) ?: return null
+    return value.toKString().takeIf { it.isNotBlank() }
+}
 
 private val platformServices = IosPlatformServices()
 private val systemTts = IosPlatformSystemTts()
@@ -26,7 +34,7 @@ private val presentingController = object {
 private val controller = run {
     SearchService.installPlatformHttpClient(platformServices.httpClient)
     SearchService.installBingSearchClient(PlatformBingSearchClient(platformServices.httpClient))
-    val ttsManager = CloudTtsManager(platformServices.httpClient, systemTts)
+    val ttsManager = CloudTtsManager(platformServices.httpClient)
     IosAppController(
         fileStore = platformServices.fileStore,
         secureStore = platformServices.secureSettingsStore,
@@ -109,10 +117,7 @@ fun MainViewController(): UIViewController {
             filePicker = filePicker,
             attachmentOpener = attachmentOpener,
             audioPlayer = platformServices.attachmentAudioPlayer,
-            screenshotScreen = NSProcessInfo.processInfo.environment
-                .objectForKey("LASTCHAT_SCREENSHOT")
-                ?.toString()
-                ?.takeIf { it.isNotBlank() },
+            screenshotScreen = screenshotEnvironment("LASTCHAT_SCREENSHOT"),
         )
     }
     presentingController.value = viewController

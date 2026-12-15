@@ -402,7 +402,7 @@ data class IosMemoryRecord(
 @Serializable
 enum class IosSearchProviderType {
     KEYLESS, BING, TAVILY, EXA, BRAVE, PERPLEXITY, FIRECRAWL, JINA, LINKUP,
-    ZHIPU, METASO, BOCHA, OLLAMA, GROK, NANOGPT, SEARXNG,
+    ZHIPU, METASO, BOCHA, OLLAMA, GROK, NANOGPT, SEARXNG, VENICE,
 }
 
 @Serializable
@@ -5675,6 +5675,7 @@ internal fun IosSearchProviderType.displayName(): String = when (this) {
     IosSearchProviderType.GROK -> "Grok"
     IosSearchProviderType.NANOGPT -> "NanoGPT"
     IosSearchProviderType.SEARXNG -> "SearXNG"
+    IosSearchProviderType.VENICE -> "Venice"
 }
 
 internal fun imageMimeTypeFromDataUrl(value: String): String {
@@ -5717,6 +5718,7 @@ internal fun IosSearchProviderType.toOptions(
     IosSearchProviderType.OLLAMA -> SearchServiceOptions.OllamaOptions(apiKey = apiKey)
     IosSearchProviderType.GROK -> SearchServiceOptions.GrokOptions(apiKey = apiKey)
     IosSearchProviderType.NANOGPT -> SearchServiceOptions.NanoGPTOptions(apiKey = apiKey)
+    IosSearchProviderType.VENICE -> SearchServiceOptions.VeniceOptions(apiKey = apiKey)
     IosSearchProviderType.SEARXNG -> SearchServiceOptions.SearXNGOptions(
         url = preferences.searxngUrl,
         engines = preferences.searxngEngines,

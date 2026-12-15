@@ -253,7 +253,6 @@ import me.rerere.rikkahub.ui.theme.buildLastChatTypography
 import me.rerere.rikkahub.ui.theme.customFontVariationSettings
 import me.rerere.rikkahub.ui.theme.fontFamilyFromBytes
 import me.rerere.rikkahub.ui.theme.presetColorScheme
-import me.rerere.rikkahub.ui.theme.rememberLastChatCodeFontFamily
 import me.rerere.rikkahub.ui.theme.rememberLastChatFontFamily
 import me.rerere.rikkahub.ui.theme.withLastChatAmoledSurface
 import coil3.compose.AsyncImage
@@ -326,12 +325,8 @@ fun LastChatIosApp(
     val colorScheme = presetColorScheme(state.appearance.themeId, useDarkTheme)
     val fontSettings = state.appearance.fontSettings.normalize()
     val headerFont = fontSettings.headerFont
-    val lastChatFontFamily = rememberLastChatFontFamily(
-        width = headerFont.width,
-        roundness = headerFont.roundness,
-        grade = headerFont.grade,
-    )
-    val codeFontFamily = rememberLastChatCodeFontFamily()
+    val lastChatFontFamily = rememberLastChatFontFamily()
+    val codeFontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
     var customFontBytes by remember(headerFont.customFontPath, headerFont.fontSource) {
         mutableStateOf<ByteArray?>(null)
     }

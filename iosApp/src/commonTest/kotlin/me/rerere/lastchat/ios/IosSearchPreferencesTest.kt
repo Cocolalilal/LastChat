@@ -31,6 +31,7 @@ class IosSearchPreferencesTest {
                 IosSearchProviderType.GROK -> assertIs<SearchServiceOptions.GrokOptions>(options)
                 IosSearchProviderType.NANOGPT -> assertIs<SearchServiceOptions.NanoGPTOptions>(options)
                 IosSearchProviderType.SEARXNG -> assertIs<SearchServiceOptions.SearXNGOptions>(options)
+                IosSearchProviderType.VENICE -> assertIs<SearchServiceOptions.VeniceOptions>(options)
             }
         }
     }
