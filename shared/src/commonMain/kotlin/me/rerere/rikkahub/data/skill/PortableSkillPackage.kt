@@ -33,7 +33,7 @@ object PortableSkillPackage {
         argumentHint?.takeIf { it.isNotBlank() }?.let { appendLine("argument-hint: ${yamlEscape(it)}") }
         if (metadata.isNotEmpty()) {
             appendLine("metadata:")
-            metadata.toSortedMap().forEach { (key, value) ->
+            metadata.entries.sortedBy { it.key }.forEach { (key, value) ->
                 appendLine("  $key: ${yamlEscape(value)}")
             }
         }
@@ -58,7 +58,9 @@ object PortableSkillPackage {
         val normalized = if (files.containsKey("SKILL.md")) files else {
             files + ("SKILL.md" to exportToSkillMd(name = prefix, description = "", instructions = "").encodeToByteArray())
         }
-        val prefixed = normalized.toSortedMap().mapKeys { (path, _) -> "$prefix/$path" }
+        val prefixed = normalized.entries.sortedBy { it.key }.associate { (path, bytes) ->
+            "$prefix/$path" to bytes
+        }
         return PortableZip.writeStoreArchive(prefixed)
     }
 

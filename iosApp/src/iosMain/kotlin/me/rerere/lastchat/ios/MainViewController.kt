@@ -109,7 +109,9 @@ fun MainViewController(): UIViewController {
             filePicker = filePicker,
             attachmentOpener = attachmentOpener,
             audioPlayer = platformServices.attachmentAudioPlayer,
-            screenshotScreen = NSProcessInfo.processInfo.environment["LASTCHAT_SCREENSHOT"]?.toString()
+            screenshotScreen = NSProcessInfo.processInfo.environment
+                .objectForKey("LASTCHAT_SCREENSHOT")
+                ?.toString()
                 ?.takeIf { it.isNotBlank() },
         )
     }

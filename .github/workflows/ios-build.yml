@@ -126,6 +126,10 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
 
+      - name: Install web-ui dependencies
+        working-directory: web-ui
+        run: npm ci
+
       - name: Build stable debug APK
         run: |
           chmod +x gradlew

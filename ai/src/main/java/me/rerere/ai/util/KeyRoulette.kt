@@ -1,6 +1,7 @@
 package me.rerere.ai.util
 
 import kotlinx.coroutines.flow.SharedFlow
+import kotlin.time.Clock
 import kotlinx.serialization.Serializable
 import kotlin.uuid.Uuid
 
@@ -67,7 +68,7 @@ data class KeyHealthState(
     val lastAuthErrorMessage: String? = null,
 ) {
     val isHealthy: Boolean
-        get() = !hasAuthError && !hasQuotaError && System.currentTimeMillis() >= cooldownUntil
+        get() = !hasAuthError && !hasQuotaError && Clock.System.now().toEpochMilliseconds() >= cooldownUntil
 }
 
 /**
@@ -105,7 +106,7 @@ interface KeyRoulette {
         get() = kotlinx.coroutines.flow.MutableSharedFlow()
 
     companion object {
-        @Volatile
+        @kotlin.concurrent.Volatile
         private var installed: KeyRoulette? = null
 
         private val fallback: KeyRoulette by lazy { SmartKeyRoulette() }

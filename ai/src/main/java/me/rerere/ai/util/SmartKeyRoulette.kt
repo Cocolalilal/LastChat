@@ -1,13 +1,14 @@
 package me.rerere.ai.util
 
+import kotlin.time.Clock
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import me.rerere.ai.provider.KeyPoolConfig
 import me.rerere.ai.provider.KeyPoolStrategy
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.math.min
 import kotlin.uuid.Uuid
 
@@ -27,14 +28,16 @@ import kotlin.uuid.Uuid
  * - Auto-recovery once a key returns a successful response
  * - Persistence of health + sticky active keys across process death via [KeyRouletteStore]
  */
+@OptIn(ExperimentalAtomicApi::class)
 class SmartKeyRoulette(
     store: KeyRouletteStore? = null,
 ) : KeyRoulette {
-    private val healthMap = ConcurrentHashMap<Uuid, KeyHealthState>()
-    private val activeKeyByProvider = ConcurrentHashMap<Uuid, Uuid>()
-    private val roundRobinIndexByProvider = ConcurrentHashMap<Uuid, AtomicInteger>()
+    private val stateLock = Any()
+    private val healthMap = HashMap<Uuid, KeyHealthState>()
+    private val activeKeyByProvider = HashMap<Uuid, Uuid>()
+    private val roundRobinIndexByProvider = HashMap<Uuid, AtomicInt>()
 
-    @Volatile
+    @kotlin.concurrent.Volatile
     private var persistence: KeyRouletteStore? = store
 
     private val _authErrorEvents = MutableSharedFlow<KeyAuthErrorEvent>(
@@ -59,18 +62,26 @@ class SmartKeyRoulette(
 
     private fun restoreFromStore() {
         val snapshot = persistence?.load() ?: return
-        healthMap.clear()
-        healthMap.putAll(snapshot.toHealthMap())
-        activeKeyByProvider.clear()
-        activeKeyByProvider.putAll(snapshot.toActiveKeyMap())
+        synchronized(stateLock) {
+            healthMap.clear()
+            healthMap.putAll(snapshot.toHealthMap())
+            activeKeyByProvider.clear()
+            activeKeyByProvider.putAll(snapshot.toActiveKeyMap())
+        }
     }
 
     private fun persist() {
         val target = persistence ?: return
+        val health: Map<Uuid, KeyHealthState>
+        val active: Map<Uuid, Uuid>
+        synchronized(stateLock) {
+            health = HashMap(healthMap)
+            active = HashMap(activeKeyByProvider)
+        }
         target.save(
             buildKeyRouletteSnapshot(
-                health = HashMap(healthMap),
-                activeKeyByProvider = HashMap(activeKeyByProvider),
+                health = health,
+                activeKeyByProvider = active,
             )
         )
     }
@@ -91,10 +102,15 @@ class SmartKeyRoulette(
             // Still record sticky active key so it survives reopen for single-key pools.
             if (config.strategy == KeyPoolStrategy.STICKY_UNTIL_FAILURE) {
                 val only = keys.first()
-                if (activeKeyByProvider[providerId] != only.id) {
-                    activeKeyByProvider[providerId] = only.id
-                    persist()
+                val changed = synchronized(stateLock) {
+                    if (activeKeyByProvider[providerId] != only.id) {
+                        activeKeyByProvider[providerId] = only.id
+                        true
+                    } else {
+                        false
+                    }
                 }
+                if (changed) persist()
             }
             return keys.first()
         }
@@ -105,7 +121,7 @@ class SmartKeyRoulette(
 
         return when (config.strategy) {
             KeyPoolStrategy.STICKY_UNTIL_FAILURE -> {
-                val currentActiveKeyId = activeKeyByProvider[providerId]
+                val currentActiveKeyId = synchronized(stateLock) { activeKeyByProvider[providerId] }
                 val currentActiveKey = healthyKeys.firstOrNull { it.id == currentActiveKeyId }
                 if (currentActiveKey != null) {
                     currentActiveKey
@@ -116,10 +132,15 @@ class SmartKeyRoulette(
                         // All keys are currently in cooldown or error: pick key with earliest cooldown expiry
                         keys.minByOrNull { getKeyHealth(it.id).cooldownUntil } ?: keys.first()
                     }
-                    if (activeKeyByProvider[providerId] != nextKey.id) {
-                        activeKeyByProvider[providerId] = nextKey.id
-                        persist()
+                    val changed = synchronized(stateLock) {
+                        if (activeKeyByProvider[providerId] != nextKey.id) {
+                            activeKeyByProvider[providerId] = nextKey.id
+                            true
+                        } else {
+                            false
+                        }
                     }
+                    if (changed) persist()
                     nextKey
                 }
             }
@@ -134,18 +155,21 @@ class SmartKeyRoulette(
 
             KeyPoolStrategy.ROUND_ROBIN -> {
                 val candidateList = if (healthyKeys.isNotEmpty()) healthyKeys else keys
-                val counter = roundRobinIndexByProvider.computeIfAbsent(providerId) { AtomicInteger(0) }
-                val index = Math.floorMod(counter.getAndIncrement(), candidateList.size)
+                val counter = synchronized(stateLock) {
+                    roundRobinIndexByProvider.getOrPut(providerId) { AtomicInt(0) }
+                }
+                val raw = counter.fetchAndAdd(1)
+                val size = candidateList.size
+                val index = ((raw % size) + size) % size
                 candidateList[index]
             }
         }
     }
 
     override fun reportOutcome(keyId: Uuid, outcome: KeyOutcome) {
-        val now = System.currentTimeMillis()
-        var resulting: KeyHealthState? = null
-        healthMap.compute(keyId) { _, current ->
-            val prev = current ?: KeyHealthState()
+        val now = Clock.System.now().toEpochMilliseconds()
+        synchronized(stateLock) {
+            val prev = healthMap[keyId] ?: KeyHealthState()
             val updated = when (outcome) {
                 is KeyOutcome.Success -> {
                     prev.copy(
@@ -285,34 +309,33 @@ class SmartKeyRoulette(
                     )
                 }
             }
-            resulting = updated
-            updated
-        }
-
-        // Clear sticky pointers when the active key becomes unhealthy so reopen /
-        // the next select immediately picks a different healthy key.
-        val health = resulting
-        if (health != null && !health.isHealthy) {
-            val stickyKeys = activeKeyByProvider.entries.filter { it.value == keyId }.map { it.key }
-            stickyKeys.forEach { providerId -> activeKeyByProvider.remove(providerId) }
+            healthMap[keyId] = updated
+            // Clear sticky pointers when the active key becomes unhealthy so reopen /
+            // the next select immediately picks a different healthy key.
+            if (!updated.isHealthy) {
+                val stickyKeys = activeKeyByProvider.entries.filter { it.value == keyId }.map { it.key }
+                stickyKeys.forEach { providerId -> activeKeyByProvider.remove(providerId) }
+            }
         }
 
         persist()
     }
 
     override fun getKeyHealth(keyId: Uuid): KeyHealthState {
-        return healthMap[keyId] ?: KeyHealthState()
+        return synchronized(stateLock) { healthMap[keyId] } ?: KeyHealthState()
     }
 
     override fun resetKeyHealth(keyId: Uuid) {
-        healthMap.remove(keyId)
-        val stickyKeys = activeKeyByProvider.entries.filter { it.value == keyId }.map { it.key }
-        stickyKeys.forEach { providerId -> activeKeyByProvider.remove(providerId) }
+        synchronized(stateLock) {
+            healthMap.remove(keyId)
+            val stickyKeys = activeKeyByProvider.entries.filter { it.value == keyId }.map { it.key }
+            stickyKeys.forEach { providerId -> activeKeyByProvider.remove(providerId) }
+        }
         persist()
     }
 
     /** Test / debug helper: sticky active key for a provider, if any. */
-    fun getActiveKeyId(providerId: Uuid): Uuid? = activeKeyByProvider[providerId]
+    fun getActiveKeyId(providerId: Uuid): Uuid? = synchronized(stateLock) { activeKeyByProvider[providerId] }
 
     override fun next(keys: String): String {
         val keyList = splitKey(keys)

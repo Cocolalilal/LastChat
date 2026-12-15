@@ -29,7 +29,7 @@ interface KeyRouletteStore {
 class InMemoryKeyRouletteStore(
     initial: KeyRouletteSnapshot = KeyRouletteSnapshot(),
 ) : KeyRouletteStore {
-    @Volatile
+    @kotlin.concurrent.Volatile
     private var snapshot: KeyRouletteSnapshot = initial
 
     override fun load(): KeyRouletteSnapshot = snapshot
