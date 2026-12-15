@@ -398,6 +398,10 @@ fun LastChatIosApp(
         ),
         shapes = Shapes,
     ) {
+        if (screenshotScreen == "avatar") {
+            me.rerere.rikkahub.ui.components.avatar.animated.AvatarParityBoard()
+            return@MaterialTheme
+        }
         var route by remember {
             mutableStateOf(
                 when (screenshotScreen) {
@@ -1550,6 +1554,19 @@ private fun IosAvatarView(
     size: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
 ) {
+    if (avatar is IosAvatar.Animated) {
+        me.rerere.rikkahub.ui.components.avatar.animated.AnimatedMarkAvatar(
+            shapeId = avatar.shape,
+            eyeType = avatar.eyeType,
+            colorHex = avatar.colorHex,
+            colorPreset = avatar.colorPreset,
+            eyeColorHex = avatar.eyeColorHex,
+            eyeShade = avatar.eyeShade,
+            isLoading = false,
+            modifier = modifier.size(size),
+        )
+        return
+    }
     Surface(
         modifier = modifier.size(size),
         shape = CircleShape,

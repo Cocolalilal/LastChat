@@ -783,6 +783,14 @@ internal object IosBackupImporter {
         val content = obj.string("content")
         val url = obj.string("url")
         return when {
+            type.contains("animated", ignoreCase = true) -> IosAvatar.Animated(
+                shape = obj.string("shape") ?: "blob",
+                eyeType = obj.string("eyeType") ?: "generical",
+                colorHex = obj.string("colorHex") ?: "#009FE0",
+                colorPreset = obj.string("colorPreset"),
+                eyeColorHex = obj.string("eyeColorHex"),
+                eyeShade = obj.boolean("eyeShade") ?: true,
+            )
             type.contains("Emoji", ignoreCase = true) || content != null ->
                 IosAvatar.Emoji(content?.ifBlank { "🙂" } ?: "🙂")
             type.contains("Image", ignoreCase = true) || !url.isNullOrBlank() ->

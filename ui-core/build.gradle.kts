@@ -108,6 +108,13 @@ kotlin {
         api(compose.materialIconsExtended)
         implementation(compose.components.resources)
         implementation(libs.kotlinx.datetime)
+        implementation(libs.kotlinx.serialization.json)
+    }
+    sourceSets.androidMain.dependencies {
+        implementation(libs.androidx.core.ktx)
+    }
+    sourceSets.iosMain.dependencies {
+        implementation("org.jetbrains.skiko:skiko:0.9.37.4")
     }
     sourceSets.commonMain {
         kotlin.srcDir(generatedPresetSources)

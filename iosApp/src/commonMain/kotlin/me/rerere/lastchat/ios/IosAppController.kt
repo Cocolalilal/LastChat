@@ -261,6 +261,16 @@ sealed class IosAvatar {
 
     @Serializable
     data class Image(val url: String) : IosAvatar()
+
+    @Serializable
+    data class Animated(
+        val shape: String = "blob",
+        val eyeType: String = "generical",
+        val colorHex: String = "#009FE0",
+        val colorPreset: String? = "azure",
+        val eyeColorHex: String? = null,
+        val eyeShade: Boolean = true,
+    ) : IosAvatar()
 }
 
 @Serializable

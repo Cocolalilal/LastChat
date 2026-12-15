@@ -119,6 +119,10 @@ val prepareIosCatalog by tasks.registering(Sync::class) {
     from(rootProject.file("speech/src/main/assets")) {
         include("sherpa_stt_catalog.json")
     }
+    from(rootProject.file("app/src/main/assets/avatar")) {
+        include("*.json")
+        into("avatar")
+    }
     into(iosCatalogDest)
     includeEmptyDirs = false
     exclude(".gitkeep")

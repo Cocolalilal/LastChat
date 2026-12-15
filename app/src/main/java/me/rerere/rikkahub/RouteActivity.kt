@@ -377,6 +377,10 @@ class RouteActivity : ComponentActivity() {
                 val navStack = rememberNavController()
                 this.navStack = navStack
                 RikkahubTheme {
+                    if (intent?.getStringExtra(EXTRA_SCREENSHOT) == "avatar") {
+                        me.rerere.rikkahub.ui.components.avatar.animated.AvatarParityBoard()
+                        return@RikkahubTheme
+                    }
                     val startScreen = initialChatScreen
                     if (startScreen == null) {
                         Box(

@@ -355,6 +355,15 @@ internal object IosWebDto {
             put("type", "Image")
             put("url", avatar.url)
         }
+        is IosAvatar.Animated -> buildJsonObject {
+            put("type", "animated")
+            put("shape", avatar.shape)
+            put("eyeType", avatar.eyeType)
+            put("colorHex", avatar.colorHex)
+            avatar.colorPreset?.let { put("colorPreset", it) }
+            avatar.eyeColorHex?.let { put("eyeColorHex", it) }
+            put("eyeShade", avatar.eyeShade)
+        }
     }
 
     private fun fontSettingsJson(settings: IosFontSettings) = buildJsonObject {

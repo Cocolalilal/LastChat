@@ -9,6 +9,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.ui.components.avatar.animated.AvatarPackData
+import me.rerere.rikkahub.ui.components.avatar.animated.ensureLoaded
 import me.rerere.rikkahub.ui.components.avatar.animated.BodyPose
 import me.rerere.rikkahub.ui.components.avatar.animated.MarkColors
 import me.rerere.rikkahub.ui.components.avatar.animated.MarkShapes

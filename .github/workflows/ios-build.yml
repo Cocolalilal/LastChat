@@ -73,7 +73,7 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
           mkdir -p docs/ios-parity-shots
-          for screen in chat menu settings statistics image about; do
+          for screen in chat menu settings statistics image about avatar; do
             xcrun simctl terminate "$UDID" lastchat.rikkafork.cocolal.ios || true
             SIMCTL_CHILD_LASTCHAT_SCREENSHOT="$screen" \
               xcrun simctl launch "$UDID" lastchat.rikkafork.cocolal.ios
@@ -150,7 +150,7 @@ jobs:
             mkdir -p docs/ios-parity-shots
             PKG=lastchat.rikkafork.cocolal
             ACT=me.rerere.rikkahub.RouteActivity
-            for screen in chat menu settings statistics image about; do
+            for screen in chat menu settings statistics image about avatar; do
               adb shell am force-stop "$PKG" || true
               adb shell am start -n "$PKG/$ACT" --es lastchat_screenshot "$screen"
               sleep 12

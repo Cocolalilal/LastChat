@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.ui.components.avatar.animated.AvatarPackData
+import me.rerere.rikkahub.ui.components.avatar.animated.ensureLoaded
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
