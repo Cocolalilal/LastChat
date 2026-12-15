@@ -1,10 +1,12 @@
-Screenshots for `docs/ios-parity.md` land here.
+Screenshots for `docs/ios-parity.md`.
 
-`ios-chat.png`, `ios-menu.png`, `ios-settings.png`, `ios-statistics.png`,
-`ios-image.png`, and `ios-about.png` come from the iOS Simulator job in
-`.github/workflows/ios-build.yml`. The matching `android-*.png` files come
-from the Android emulator job. Both jobs upload the same files as workflow
-artifacts.
+`android-*.png` are Pixel 6 emulator captures from the Ubuntu job in
+`.github/workflows/ios-build.yml` (API 34, animations disabled except the
+avatar motion clip). The seven files here are chat, menu, settings,
+statistics, image generation, about, and the frozen avatar board.
 
-The Linux agent environment cannot boot Xcode or an emulator, so this folder
-stays empty of PNGs until that workflow runs.
+`ios-*.png` and `ios-avatarmotion.mp4` are produced by `.cirrus.yml` on
+Cirrus CI's free public macOS VM. They are not in this folder until that
+task runs. GitHub-hosted macOS runners are not used.
+
+Do not treat a missing iOS PNG as a match.

@@ -49,7 +49,8 @@ Adjusted while landing on current `LastChat`:
   ComfyUI image upload no longer calls a suspending function from `mapIndexed`.
 - `RoomPortableConversationStore` pages through the existing repository instead
   of DAO methods that only existed on deb3. Daily-activity import uses the
-  current backfill SQL. It is not on the Android UI path.
+  current backfill SQL. Android Koin binds it for statistics. Chat paging
+  still uses the SQL repository, not the in-memory page helper.
 - iOS marketing version matches the current Android app, 1.4.9 (42). Android
   `versionName` / `versionCode` were not bumped.
 
@@ -86,7 +87,7 @@ models, and the DI graph. iOS calls the shared provider stack directly instead.
 | Developer | Developer section | partial | AI log ring. Not the full Android developer page. |
 | Workspaces | Workspaces section | missing | PRoot Linux sandbox cannot run as on Android. The iOS controller binds `UnavailableOnDeviceWorkspaceRuntime`. |
 | Workspace terminal | none | not possible | Depends on the on-device PRoot session. |
-| Local LLM (`SettingLocalLlmPage`) | section only | missing | LiteRT-LM is Android. iOS binds `UnavailableOnDeviceLlmRuntime`. Model download orchestration was salvaged as portable code and is not a working on-device runtime. |
+| Local LLM (`SettingLocalLlmPage`) | section only | missing | Android uses LiteRT-LM 0.18. Google ships an iOS Swift package, `LiteRTLM` 0.20.1 (`Engine` / `CLiteRTLM.xcframework`, iOS 15+). It is not linked: there is no Mac here to compile the Xcode project. iOS still binds `UnavailableOnDeviceLlmRuntime`. |
 | Assistant overlay activity | App intent deep link | partial | Swift registers a deep link into the controller. The overlay UI is not the Android `AssistantOverlayActivity`. |
 | Widgets | WidgetKit extension | partial | Snapshot contract is shared. Glance layout is not reproduced pixel for pixel. |
 | Text selection / quick ask activities | none | missing | Android trampoline activities. Share extension is the closest inbound path. |
@@ -99,7 +100,7 @@ models, and the DI graph. iOS calls the shared provider stack directly instead.
 | Tool loop | partial | Search, notifications, TTS, questionnaires, image generation, and JavaScriptCore `eval_javascript` are wired. 256-step ceiling matches Android. QuickJS stays on Android. |
 | Memory | partial | Core memories, basic and searchable recall, adaptive extraction models. iOS background refresh is `BGAppRefreshTask`, which is best-effort rather than WorkManager. |
 | Attachments | partial | Document picker, sandbox copy, shared tiles. PDF/DOCX prompt parsing is portable text extraction, not MuPDF rendering. |
-| Avatar mark and eyes | missing | Draw math stays in the Android module. It calls `android.graphics.Path`, `PathMeasure`, `Region`, `Matrix`, and `Paint.getFillPath`. iOS avatars are emoji, image, or a letter. Moving the engine without an Android-identical path actual would change the pixels Android draws. |
+| Avatar mark and eyes | partial | The engine lives in `:ui-core`. Android still draws with `android.graphics` (`PathMeasure`, `Region`, `Paint.getFillPath`). iOS uses a Skiko actual (sampled stroke, because Skiko `Paint` has no `getFillPath`). Android rendered the frozen blob, heart, and star board. iOS has not rendered it. |
 | Model catalog | partial | Parser, merge, and resolver are in `:ai`. Android still loads `assets/lastchat_catalog.json`. |
 | Backup round-trip | partial | Import tests cover the archive reader. A real Android export was not imported on iOS here. |
 | Haptics | partial | Twelve semantic patterns map to UIKit feedback. Timing is not measured. |
@@ -108,34 +109,46 @@ models, and the DI graph. iOS calls the shared provider stack directly instead.
 
 ## Screenshots
 
-`.github/workflows/ios-build.yml` runs on pushes to `ios-port` and on
-`workflow_dispatch`.
+GitHub-hosted macOS jobs were requested on `macos-latest` and `macos-14`.
+`macos-14` is rejected (`macos-14-arm64-us-default` is not a supported
+configuration). `macos-latest` stayed queued and GitHub then reported
+`The job was not acquired by Runner of type hosted even after multiple attempts`.
+The account's Actions budget is blocked at $0, so this branch no longer
+requests a GitHub macOS runner.
 
-- macOS builds an unsigned iOS Simulator app (`CODE_SIGNING_ALLOWED=NO`),
-  boots an available iPhone simulator, and launches with
-  `LASTCHAT_SCREENSHOT` set to `chat`, `menu`, `settings`, `statistics`,
-  `image`, and `about`.
-- Ubuntu builds `:app:assembleStableDebug` and launches the same screen names
-  with the `lastchat_screenshot` intent extra, which is ignored unless that
-  extra is present. Setup is skipped only in that case.
-- Artifacts: `LastChatIOS-simulator-unsigned`, `ios-parity-shots`,
-  `android-parity-shots`.
+`.cirrus.yml` is the unsigned simulator build (`CODE_SIGNING_ALLOWED=NO`,
+no compute credits, no keystore). Cirrus CI's cloud allows one free macOS VM
+for a public repository, on `ghcr.io/cirruslabs/macos-runner:sonoma`. The
+task does not start until the Cirrus CI GitHub App is installed on this
+repo. This agent cannot install that app. Codemagic's 500-minute Mac tier
+and Bitrise's hobby tier need an owner account; Bitrise also asks for card
+verification, which was not used. No self-hosted Mac worker is connected.
 
-This Linux VM has no Xcode and no `/dev/kvm`, so those renders were not
-produced in the agent environment. Drop the workflow PNGs into
-`docs/ios-parity-shots/` next to this note when the run finishes. Do not treat
-a missing PNG as a match.
+`.github/workflows/ios-build.yml` still builds the Android debug APK on
+Ubuntu and captures `chat`, `menu`, `settings`, `statistics`, `image`,
+`about`, `avatar`, `avatarmotion`, `streaming`, `assistants`, `providers`,
+`models`, `attachments`, `search`, `backup`, and `avatareditor`. The seven
+PNGs already in `docs/ios-parity-shots/` are the first Android set (Pixel 6,
+API 34). There is no matching iOS PNG, so none of those screens are marked
+done.
+
+## Persistence
+
+`RoomPortableConversationStore` stays on Android and is registered in Koin
+there. It needs Room and `ConversationRepository`, so it cannot be
+constructed on iOS. iOS registers `JsonFilePortableConversationStore` as
+`PortableConversationStore` from `installIosConversationStore`. Chat paging
+on Android still uses the existing SQL path. iOS import of an Android backup
+reads `settings.json` and the `rikka_hub` SQLite database through
+`IosSqliteFile`; the fixture tests compile, and they have not been executed
+on a device. iOS export writes its own settings document, not an Android
+Room database, so a full Android import of an iOS export is not done.
 
 ## Next steps
 
-1. Let the workflow finish, then compare `ios-*.png` with `android-*.png` and
-   fix spacing, type, and color from the images.
-2. Keep Android path operations as the `android` actuals and add Skia/Compose
-   actuals for `PathMeasure`, region hit-testing, and stroke expansion so the
-   avatar engine can move to `:ui-core` without changing Android output.
-3. Point Android chat paging at `RoomPortableConversationStore` only after the
-   in-memory page helper is replaced with the existing SQL paging source.
-4. Fill onboarding, assistant sub-pages, and provider key-router UI from the
-   Android composables, still in `:ui-core`, so iOS does not keep a parallel
-   layout.
-5. Run one backup export from Android and import it on the simulator.
+1. Install the free Cirrus CI GitHub App on this public repo, then let
+   `.cirrus.yml` produce the unsigned simulator zip and `ios-*.png`.
+2. Compare those PNGs with `android-*.png` and fix spacing, type, color,
+   icons, and motion from the images.
+3. Link the `LiteRTLM` Swift package only after a Mac can compile it.
+4. Keep the PRoot workspace terminal as not possible on iOS.
