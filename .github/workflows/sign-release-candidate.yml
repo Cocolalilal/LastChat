@@ -1,6 +1,12 @@
 name: Build and sign LastChat candidate
+run-name: ${{ inputs.migration_test && 'LastChat 1.4.9 key migration test' || 'Build and sign LastChat candidate' }}
 on:
   workflow_dispatch:
+    inputs:
+      migration_test:
+        description: 'Test the 1.4.9 key migration on an emulator without uploading a signed APK'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -12,17 +18,24 @@ jobs:
     if: github.repository == 'Cocolalilal/LastChat' && github.ref == 'refs/heads/LastChat'
     runs-on: ubuntu-24.04
     steps:
+      - name: Mark migration test mode
+        if: ${{ inputs.migration_test }}
+        run: echo 'Skipping normal build; the private test re-signs the pinned public 1.4.9 APK.'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: ${{ !inputs.migration_test }}
         with:
           persist-credentials: false
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        if: ${{ !inputs.migration_test }}
         with:
           distribution: temurin
           java-version: '17'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: ${{ !inputs.migration_test }}
         with:
           node-version: '22'
       - name: Build unsigned stable APK
+        if: ${{ !inputs.migration_test }}
         shell: bash
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
@@ -47,6 +60,7 @@ jobs:
           ( cd candidate && sha256sum LastChat-unsigned.apk > SHA256SUMS )
           { printf 'Commit: `%s`\n\n' "$GITHUB_SHA"; printf 'Unsigned APK SHA-256:\n\n'; cat candidate/SHA256SUMS; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !inputs.migration_test }}
         with:
           name: unsigned-${{ github.sha }}
           path: candidate/
@@ -55,21 +69,32 @@ jobs:
 
   sign:
     needs: build
-    if: github.repository == 'Cocolalilal/LastChat' && github.ref == 'refs/heads/LastChat' && vars.LASTCHAT_SIGNING_ENABLED == 'true'
+    if: github.repository == 'Cocolalilal/LastChat' && github.ref == 'refs/heads/LastChat' && (inputs.migration_test || vars.LASTCHAT_SIGNING_ENABLED == 'true')
     runs-on: ubuntu-24.04
     permissions: {}
     environment: lastchat-release-signing
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: ${{ !inputs.migration_test }}
         with:
           name: unsigned-${{ github.sha }}
           path: candidate
       - name: Prepare trusted Android build tools
         shell: bash
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"'
+      - name: Download the published 1.4.9 test baseline
+        if: ${{ inputs.migration_test }}
+        shell: bash
+        run: |
+          mkdir candidate
+          curl --proto '=https' --proto-redir '=https' --fail --location --retry 2 --max-time 120 \
+            'https://github.com/Cocolalilal/LastChat/releases/download/1.4.9/LastChat_1.4.9_stable-x86_64-release.apk' \
+            -o candidate/LastChat-1.4.9-public.apk
+          printf '%s  %s\n' d5ca8fec30deebe036f617d158401a1118bb5327720e8ed6df328c115397f18b candidate/LastChat-1.4.9-public.apk | sha256sum --check
       - name: Check candidate, rotate signing identity, and verify
         shell: bash
         env:
+          MIGRATION_TEST: ${{ inputs.migration_test }}
           OLD_KEYSTORE_B64: ${{ secrets.OLD_KEYSTORE_B64 }}
           OLD_STORE_PASSWORD: ${{ secrets.OLD_STORE_PASSWORD }}
           OLD_KEY_PASSWORD: ${{ secrets.OLD_KEY_PASSWORD }}
@@ -89,17 +114,27 @@ jobs:
           expected_old="$(printf '%s' "$OLD_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
           [[ "$expected_old" =~ ^[0-9a-f]{64}$ && "$expected_old" != "$expected_new" ]]
 
-          ( cd candidate && [[ "$(sha256sum LastChat-unsigned.apk)" == "$(cat SHA256SUMS)" ]] )
-          apk=candidate/LastChat-unsigned.apk
+          if [[ "$MIGRATION_TEST" == true ]]; then
+            apk=candidate/LastChat-1.4.9-public.apk
+            certs="$($tools/apksigner verify --print-certs "$apk")"
+            grep -Fxq "Signer #1 certificate SHA-256 digest: $expected_old" <<< "$certs"
+          else
+            ( cd candidate && [[ "$(sha256sum LastChat-unsigned.apk)" == "$(cat SHA256SUMS)" ]] )
+            apk=candidate/LastChat-unsigned.apk
+          fi
           badging="$("$tools/aapt" dump badging "$apk")"
           package="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$badging")"
           version="$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" <<< "$badging")"
           min_sdk="$(sed -n "s/^sdkVersion:'\([0-9]*\)'$/\1/p" <<< "$badging")"
           [[ "$package" == lastchat.rikkafork.cocolal && "$min_sdk" == 28 && "$version" =~ ^[0-9]{1,9}$ ]]
-          (( 10#$version > 42 )) || { echo 'Release versionCode must exceed public 1.4.9 (42).'; exit 1; }
-          if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then
-            echo 'Expected an unsigned candidate, not an already-signed APK.'
-            exit 1
+          if [[ "$MIGRATION_TEST" == true ]]; then
+            [[ "$version" == 42 ]]
+          else
+            (( 10#$version > 42 )) || { echo 'Release versionCode must exceed public 1.4.9 (42).'; exit 1; }
+            if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then
+              echo 'Expected an unsigned candidate, not an already-signed APK.'
+              exit 1
+            fi
           fi
 
           printf '%s' "$OLD_KEYSTORE_B64" | base64 --decode > "$work/old.keystore"
@@ -132,7 +167,43 @@ jobs:
             }
           done
           ( cd signed && sha256sum "LastChat-$version.apk" > SHA256SUMS )
+      - name: Verify the in-place update on a clean emulator
+        if: ${{ inputs.migration_test }}
+        shell: bash
+        run: |
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$sdk/sdkmanager" emulator platform-tools 'system-images;android-36;google_apis;x86_64'
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          echo no | "$sdk/avdmanager" create avd --name lastchat-key-test --package 'system-images;android-36;google_apis;x86_64'
+          "$ANDROID_HOME/emulator/emulator" -avd lastchat-key-test -no-window -no-audio -no-snapshot -wipe-data -gpu swiftshader_indirect > "$RUNNER_TEMP/lastchat-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true; rm -f signed/LastChat-42.apk' EXIT
+          adb="$ANDROID_HOME/platform-tools/adb"
+          export ANDROID_SERIAL=emulator-5554
+          timeout 240 "$adb" wait-for-device
+          for i in {1..120}; do
+            [[ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break
+            sleep 2
+          done
+          [[ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+          "$adb" install candidate/LastChat-1.4.9-public.apk
+          "$adb" root
+          timeout 60 "$adb" wait-for-device
+          pkg=lastchat.rikkafork.cocolal
+          data="/data/user/0/$pkg"
+          marker="$data/files/.lastchat-migration-smoke"
+          original_uid="$("$adb" shell stat -c %u "$data" | tr -d '\r')"
+          [[ "$original_uid" =~ ^[0-9]+$ ]]
+          token="$(cat /proc/sys/kernel/random/uuid)"
+          "$adb" shell "mkdir -p '$data/files' && printf '%s' '$token' > '$marker'"
+          "$adb" install -r signed/LastChat-42.apk
+          [[ "$("$adb" shell stat -c %u "$data" | tr -d '\r')" == "$original_uid" ]]
+          [[ "$("$adb" shell cat "$marker" | tr -d '\r')" == "$token" ]]
+          echo 'Android API 36 accepted the rotated-key update without uninstalling; the app UID and stored marker survived.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'This tests Android app-data preservation, not individual LastChat chat and settings screens.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !inputs.migration_test }}
         with:
           name: signed-${{ github.sha }}
           path: signed/
