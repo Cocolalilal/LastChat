@@ -150,5 +150,7 @@ jobs:
         if: always()
         with:
           name: android-parity-shots
-          path: docs/ios-parity-shots/android-*.png
+          path: |
+            docs/ios-parity-shots/android-*.png
+            docs/ios-parity-shots/android-*.log
           if-no-files-found: warn

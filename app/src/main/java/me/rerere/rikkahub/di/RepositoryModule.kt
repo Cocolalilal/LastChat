@@ -40,6 +40,10 @@ val repositoryModule = module {
         ConversationRepository(get(), get(), get(), get(), get(), get())
     }
 
+    single<me.rerere.ai.generation.PortableConversationStore> {
+        me.rerere.rikkahub.data.datastore.RoomPortableConversationStore(get())
+    }
+
     single {
         EmbeddingService(get(), get())
     }

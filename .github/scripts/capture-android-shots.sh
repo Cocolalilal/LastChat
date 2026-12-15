@@ -9,7 +9,9 @@ PKG=lastchat.rikkafork.cocolal
 ACT=me.rerere.rikkahub.RouteActivity
 for screen in chat menu settings statistics image about avatar; do
   adb shell am force-stop "${PKG}" || true
-  adb shell am start -n "${PKG}/${ACT}" --es lastchat_screenshot "${screen}"
+  adb logcat -c || true
+  adb shell am start -W -n "${PKG}/${ACT}" --es lastchat_screenshot "${screen}"
   sleep 12
   adb exec-out screencap -p > "docs/ios-parity-shots/android-${screen}.png"
+  adb logcat -d -t 400 AndroidRuntime:E '*:S' > "docs/ios-parity-shots/android-${screen}.log" || true
 done

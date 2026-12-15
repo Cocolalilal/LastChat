@@ -403,7 +403,8 @@ class RouteActivity : ComponentActivity() {
                         val screenshotScreen = intent?.getStringExtra(EXTRA_SCREENSHOT)
                         LaunchedEffect(screenshotScreen) {
                             when (screenshotScreen) {
-                                "menu", "statistics" -> navStack.navigate(Screen.Menu)
+                                "statistics" -> navStack.navigate(Screen.Menu)
+                                "menu" -> Unit
                                 "settings" -> navStack.navigate(Screen.Setting)
                                 "image" -> navStack.navigate(Screen.ImageGen)
                                 "about" -> navStack.navigate(Screen.SettingAbout)

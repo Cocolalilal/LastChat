@@ -826,7 +826,12 @@ fun ChatPage(
         }
     }
 
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val screenshotScreen = (LocalContext.current as? android.app.Activity)
+        ?.intent
+        ?.getStringExtra(me.rerere.rikkahub.RouteActivity.EXTRA_SCREENSHOT)
+    val drawerState = rememberDrawerState(
+        initialValue = if (screenshotScreen == "menu") DrawerValue.Open else DrawerValue.Closed,
+    )
     val softwareKeyboardController = LocalSoftwareKeyboardController.current
 
     // Handle back press when drawer is open
