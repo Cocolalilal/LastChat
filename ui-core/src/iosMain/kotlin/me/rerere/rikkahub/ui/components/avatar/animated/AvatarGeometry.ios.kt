@@ -249,7 +249,7 @@ actual fun markHslToArgb(hsl: FloatArray): Int {
 }
 
 actual fun markHourOfDay(nowMs: Long): Int {
-    val date = NSDate(timeIntervalSince1970 = nowMs / 1000.0)
+    val date = NSDate(timeIntervalSinceReferenceDate = nowMs / 1000.0 - 978307200.0)
     val hour = platform.Foundation.NSCalendar.currentCalendar.component(
         platform.Foundation.NSCalendarUnitHour,
         date,
