@@ -1,10 +1,14 @@
 name: Build and sign LastChat candidate
-run-name: ${{ inputs.migration_test && 'LastChat 1.4.9 key migration test' || 'Build and sign LastChat candidate' }}
+run-name: ${{ inputs.private_s24 && 'LastChat S24 private APK (43)' || inputs.migration_test && 'LastChat 1.4.9 key migration test' || 'Build and sign LastChat candidate' }}
 on:
   workflow_dispatch:
     inputs:
       migration_test:
         description: 'Test the 1.4.9 key migration on an emulator without uploading a signed APK'
+        type: boolean
+        default: false
+      private_s24:
+        description: 'Build and encrypt an owner-only arm64 APK (version code 43). No release will be created.'
         type: boolean
         default: false
 permissions:
@@ -18,6 +22,9 @@ jobs:
     if: github.repository == 'Cocolalilal/LastChat' && github.ref == 'refs/heads/LastChat'
     runs-on: ubuntu-24.04
     steps:
+      - name: Reject conflicting modes
+        if: ${{ inputs.migration_test && inputs.private_s24 }}
+        run: exit 1
       - name: Mark migration test mode
         if: ${{ inputs.migration_test }}
         run: echo 'Skipping normal build; the private test re-signs the pinned public 1.4.9 APK.'
@@ -37,23 +44,38 @@ jobs:
       - name: Build unsigned stable APK
         if: ${{ !inputs.migration_test }}
         shell: bash
+        env:
+          PRIVATE_S24: ${{ inputs.private_s24 }}
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
           npm ci --prefix web-ui
           # Scratch-only override. Refuse to continue if the known fallback changes.
           python3 - <<'PY'
+          import os
           from pathlib import Path
           p = Path("app/build.gradle.kts")
           s = p.read_text()
           old = '                signingConfig = signingConfigs.getByName("debug")\n'
           if s.count(old) != 1:
               raise SystemExit("Release signing fallback changed; update the workflow.")
-          p.write_text(s.replace(old, '                signingConfig = null\n', 1))
+          s = s.replace(old, '                signingConfig = null\n', 1)
+          if os.environ.get("PRIVATE_S24") == "true":
+              old_code = "        versionCode = 42\n"
+              if s.count(old_code) != 1:
+                  raise SystemExit("Private candidate baseline changed; do not reuse version code 43.")
+              s = s.replace(old_code, "        versionCode = 43\n", 1)
+          p.write_text(s)
           PY
           chmod +x gradlew
-          ./gradlew :app:assembleStableRelease --no-parallel --max-workers=2 -Plastchat.abi.splits=false \
+          splits=false
+          apk_pattern='*.apk'
+          if [[ "$PRIVATE_S24" == true ]]; then
+            splits=true
+            apk_pattern='*arm64-v8a*.apk'
+          fi
+          ./gradlew :app:assembleStableRelease --no-parallel --max-workers=2 "-Plastchat.abi.splits=$splits" \
             -Pkotlin.compiler.execution.strategy=in-process '-Dorg.gradle.jvmargs=-Xmx5g -Dfile.encoding=UTF-8'
-          mapfile -d '' -t apks < <(find app/build/outputs/apk -type f -name '*.apk' -print0)
+          mapfile -d '' -t apks < <(find app/build/outputs/apk -type f -name "$apk_pattern" -print0)
           [[ "${#apks[@]}" -eq 1 ]]
           mkdir candidate
           cp -- "${apks[0]}" candidate/LastChat-unsigned.apk
@@ -69,7 +91,7 @@ jobs:
 
   sign:
     needs: build
-    if: github.repository == 'Cocolalilal/LastChat' && github.ref == 'refs/heads/LastChat' && (inputs.migration_test || vars.LASTCHAT_SIGNING_ENABLED == 'true')
+    if: github.repository == 'Cocolalilal/LastChat' && github.ref == 'refs/heads/LastChat' && (inputs.migration_test || inputs.private_s24 || vars.LASTCHAT_SIGNING_ENABLED == 'true')
     runs-on: ubuntu-24.04
     permissions: {}
     environment: lastchat-release-signing
@@ -95,6 +117,7 @@ jobs:
         shell: bash
         env:
           MIGRATION_TEST: ${{ inputs.migration_test }}
+          PRIVATE_S24: ${{ inputs.private_s24 }}
           OLD_KEYSTORE_B64: ${{ secrets.OLD_KEYSTORE_B64 }}
           OLD_STORE_PASSWORD: ${{ secrets.OLD_STORE_PASSWORD }}
           OLD_KEY_PASSWORD: ${{ secrets.OLD_KEY_PASSWORD }}
@@ -135,6 +158,11 @@ jobs:
               echo 'Expected an unsigned candidate, not an already-signed APK.'
               exit 1
             fi
+          fi
+
+          if [[ "$PRIVATE_S24" == true ]]; then
+            [[ "$version" == 43 ]]
+            grep -Fxq "native-code: 'arm64-v8a'" <<< "$badging"
           fi
 
           printf '%s' "$OLD_KEYSTORE_B64" | base64 --decode > "$work/old.keystore"
@@ -202,8 +230,27 @@ jobs:
           [[ "$("$adb" shell cat "$marker" | tr -d '\r')" == "$token" ]]
           echo 'Android API 36 accepted the rotated-key update without uninstalling; the app UID and stored marker survived.' >> "$GITHUB_STEP_SUMMARY"
           echo 'This tests Android app-data preservation, not individual LastChat chat and settings screens.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Encrypt the signed APK for private delivery
+        if: ${{ inputs.private_s24 && !inputs.migration_test }}
+        shell: bash
+        run: |
+          umask 077
+          pub="$(mktemp "$RUNNER_TEMP/lastchat-recipient.XXXXXXXX")"
+          trap 'rm -f -- "$pub" signed/LastChat-43.apk signed/SHA256SUMS' EXIT
+          printf '%s' 'MIIERzCCAq+gAwIBAgIUJQgCmrDeqiPO57Wpg1+l0ezg0kMwDQYJKoZIhvcNAQELBQAwMzExMC8GA1UEAwwoTGFzdENoYXQgdmVyc2lvbiA0MyBwcml2YXRlIEFQSyBkZWxpdmVyeTAeFw0yNjEyMTUxNDM2NDdaFw0yNjEyMjIxNDM2NDdaMDMxMTAvBgNVBAMMKExhc3RDaGF0IHZlcnNpb24gNDMgcHJpdmF0ZSBBUEsgZGVsaXZlcnkwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQC4FRbguEzTcPwivQmpzVsqI0bDQEsiyCfAoMYC0ns2UZKuR/SVaSGmk7o/AWNrxTiAykDWki4vd2Civ37mTHuuOVe8lug1Bqtou53YjBfYH9v5zcz2HidLM/byP7ANn2X9tNOtkDWh6pLnKRUwzoKvrR7dRZ424WAvPzhAMRZuo5XhEaMSfN2s1Eh1fSwtQ6MOKV7rF8nYD/S4nryZqWx9WuOztiGv++lZykBz1c9GS5QUJ4wEJ3xmQTZ/IcYicQgvAbwCTTdNZO0YgIOwNtBVBIt/aqggVP90a5HRf7I3LTaWywJfbGLSVGPCnuCWHQZe0mKuqVZAnvsKt22at7VdB9l3Ha4fQE8dz9x1NNLBvychsI6TzS4olKbjhAgpcmdmjYBeSNtc44DuUdaXhrTLnvsq6lQJH8AU/ss/phVxIi3Ff5gQT+J1HdAZixBVHTvYfOlFXY9oxZaAA2EV++zoRgJZWyeTMGcRlOFcK57EeEob4oDnnAC27kVV1H5cYnUCAwEAAaNTMFEwHQYDVR0OBBYEFLoK2Hpxd9jTmu27AYPHMUVbd2UuMB8GA1UdIwQYMBaAFLoK2Hpxd9jTmu27AYPHMUVbd2UuMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAHjTQXapi8YA39KU13vlZmD8iToSM68a9rOIhvmP0jyqaXL9qDuqbQjwi6LKpla5jE83AJaJ0AiPmzuCrroLwL/CJqYFjf0FcYKw715XgU8ucCCsCQPVFeyJxy3K8O4C8RdRC1FXCBpxmkFpNcsOY1SuJc4otF3tAIZrqwrq1NqKPAcvwnJ2EtlnP6e7i+1inexsgKcQLXH+PcmjFgLqsBxZ/PMm7Pm9i70WKVFYrEt43UQUVE/gLwO5uwTS2y8GYLJiasLlbvEz9NG9cwCPajwxXXkWLetb0Z544swGxI6F7diRqPmIxXleqlgOxlPbA9eVCsz6UrYXo9Y7HR1Wetajvr2Ykj/8RG26/uFZMeFZXaYWMKHjUkXOxnJJc8tZLac7lvBv7jgXwzMOLlx8+kuhQf2gu/Ym+uiyhYWgA94ZZ4Xxnfw4+tAPu+fUMolceDn8kheh1kJ2J4hUXSiRMGAuibqOWPybq4/a7d8DfRbDF9eaukNTukkQauOu3EWixw==' | base64 --decode | openssl x509 -inform DER -out "$pub"
+          mkdir encrypted
+          openssl cms -encrypt -binary -aes-256-gcm -in signed/LastChat-43.apk -outform DER \
+            -out encrypted/LastChat-43-arm64.cms -recip "$pub" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          ( cd encrypted && sha256sum LastChat-43-arm64.cms > SHA256SUMS )
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: ${{ !inputs.migration_test }}
+        if: ${{ inputs.private_s24 && !inputs.migration_test }}
+        with:
+          name: encrypted-s24-${{ github.sha }}
+          path: encrypted/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !inputs.migration_test && !inputs.private_s24 }}
         with:
           name: signed-${{ github.sha }}
           path: signed/
