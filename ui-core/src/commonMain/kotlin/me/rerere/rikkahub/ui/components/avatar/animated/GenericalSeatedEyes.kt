@@ -274,9 +274,9 @@ object GenericalFace {
         // Key of the face whose point indexing [xs] uses (needed to align later layers).
         var key: String; var ref: Outline
         if (from == to || tt >= 1f) {
-            System.arraycopy(b.x, 0, xs, 0, N); System.arraycopy(b.y, 0, ys, 0, N); key = to; ref = b
+            markArrayCopy(b.x, 0, xs, 0, N); markArrayCopy(b.y, 0, ys, 0, N); key = to; ref = b
         } else if (tt <= 0f) {
-            System.arraycopy(a.x, 0, xs, 0, N); System.arraycopy(a.y, 0, ys, 0, N); key = from; ref = a
+            markArrayCopy(a.x, 0, xs, 0, N); markArrayCopy(a.y, 0, ys, 0, N); key = from; ref = a
         } else {
             lerpInto(xs, ys, a, b, shiftFor(from, to, side, a, b), tt); key = from; ref = a
         }

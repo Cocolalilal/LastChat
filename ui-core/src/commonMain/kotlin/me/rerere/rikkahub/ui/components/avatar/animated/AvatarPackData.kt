@@ -82,8 +82,9 @@ object AvatarPackData {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    @Volatile
+    @kotlin.concurrent.Volatile
     private var loaded = false
+    private val loadLock = MarkLock()
 
     lateinit var grok: GrokGeometry
         private set
@@ -106,14 +107,15 @@ object AvatarPackData {
 
     fun ensureLoaded(read: (String) -> String) {
         if (loaded) return
-        synchronized(this) {
-            if (loaded) return
-            grok = parseShapes(read(SHAPES_ASSET))
-            parseClips(read(CLIPS_ASSET))
-            parseEyes(read(EYES_ASSET))
-            generical = parseGenerical(read(GENERICAL_ASSET))
-            runCatching { parseColors(read(COLORS_ASSET)) }
-            loaded = true
+        loadLock.withLock {
+            if (!loaded) {
+                grok = parseShapes(read(SHAPES_ASSET))
+                parseClips(read(CLIPS_ASSET))
+                parseEyes(read(EYES_ASSET))
+                generical = parseGenerical(read(GENERICAL_ASSET))
+                runCatching { parseColors(read(COLORS_ASSET)) }
+                loaded = true
+            }
         }
     }
 

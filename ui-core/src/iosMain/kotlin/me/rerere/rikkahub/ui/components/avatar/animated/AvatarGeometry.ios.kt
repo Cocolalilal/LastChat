@@ -27,6 +27,19 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+actual class MarkLock actual constructor() {
+    private val lock = platform.Foundation.NSRecursiveLock()
+
+    actual fun <T> withLock(action: () -> T): T {
+        lock.lock()
+        try {
+            return action()
+        } finally {
+            lock.unlock()
+        }
+    }
+}
+
 actual class MarkContourMeasure actual constructor() {
     private var measure = SkPathMeasure(SkPath(), false, 1f)
 
@@ -236,7 +249,7 @@ actual fun markHslToArgb(hsl: FloatArray): Int {
 }
 
 actual fun markHourOfDay(nowMs: Long): Int {
-    val date = NSDate.dateWithTimeIntervalSince1970(nowMs / 1000.0)
+    val date = NSDate(timeIntervalSince1970 = nowMs / 1000.0)
     val hour = platform.Foundation.NSCalendar.currentCalendar.component(
         platform.Foundation.NSCalendarUnitHour,
         date,

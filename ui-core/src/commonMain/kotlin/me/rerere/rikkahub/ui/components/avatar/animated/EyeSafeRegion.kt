@@ -132,7 +132,7 @@ object EyeSafeRegion {
 
 /** Debug-only per-frame metrics recorded by drawMark when enabled (render harness). */
 object AvatarDebugMetrics {
-    @Volatile var enabled = false
+    @kotlin.concurrent.Volatile var enabled = false
     /** CSV rows: label,mode,shape,exprFrom,exprTo,exprT,gap/he,inset/he,eyeCx/he,eyeCy/he. */
     val rows = ArrayList<String>()
     fun centroid(paths: List<androidx.compose.ui.graphics.Path>): androidx.compose.ui.geometry.Offset {
@@ -140,5 +140,5 @@ object AvatarDebugMetrics {
         for (p in paths) { if (p.isEmpty) continue; val b = p.getBounds(); x += b.center.x; y += b.center.y; n++ }
         return if (n == 0) androidx.compose.ui.geometry.Offset.Zero else androidx.compose.ui.geometry.Offset(x / n, y / n)
     }
-    @Volatile var label = ""
+    @kotlin.concurrent.Volatile var label = ""
 }

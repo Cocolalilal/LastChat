@@ -131,6 +131,10 @@ actual fun rememberAvatarWindow(): AvatarWindowInfo {
     )
 }
 
+actual class MarkLock actual constructor() {
+    actual fun <T> withLock(action: () -> T): T = kotlin.synchronized(this, action)
+}
+
 fun AvatarPackData.ensureLoaded(context: Context) {
     ensureLoaded { name ->
         context.applicationContext.assets.open(name).bufferedReader().use { it.readText() }

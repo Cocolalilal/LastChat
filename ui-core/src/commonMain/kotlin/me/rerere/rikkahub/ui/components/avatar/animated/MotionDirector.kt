@@ -230,7 +230,7 @@ class MotionDirector(
     var rawPose: BodyPose = BodyPose.REST
         private set
 
-    internal fun debugLayers(): String = layers.joinToString("|") { "%s@%.2f/%.2f w%.2f".format(it.source.name, it.t, it.tEnd, it.weight) }
+    internal fun debugLayers(): String = layers.joinToString("|") { "%s@%.2f/%.2f w%.2f".markFormat(it.source.name, it.t, it.tEnd, it.weight) }
 
     /** Base beat + additive gestures (trace). */
     val traceName: String get() = activeName + adds.joinToString("") { "+" + it.name } + (if (pops.isNotEmpty()) "+pop" else "")

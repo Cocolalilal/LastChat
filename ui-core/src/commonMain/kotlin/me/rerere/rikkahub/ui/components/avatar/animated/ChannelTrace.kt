@@ -54,9 +54,9 @@ class ChannelTrace {
             while (pi < pokes.size && pokes[pi] <= r.t + 1e-4f) { ev += "P"; pi++ }
             while (bi < blinks.size && blinks[bi].first <= r.t + 1e-4f) { ev += if (blinks[bi].second) "b" else if (blinks[bi].third < 0.98f) "X" else "B"; bi++ }
             appendLine(listOf(
-                "%.4f".format(r.t), "%.3f".format(r.pitch), "%.3f".format(r.yaw), "%.3f".format(r.roll), "%.4f".format(r.posY),
-                "%.4f".format(r.headX), "%.4f".format(r.headY), "%.4f".format(r.leadX), "%.4f".format(r.leadY), "%.3f".format(r.lid),
-                "%.4f".format(r.weights["Neutral"] ?: 0f), dom?.key ?: "", "%.4f".format(dom?.value ?: 0f), r.target, "%.2f".format(r.spin),
+                "%.4f".markFormat(r.t), "%.3f".markFormat(r.pitch), "%.3f".markFormat(r.yaw), "%.3f".markFormat(r.roll), "%.4f".markFormat(r.posY),
+                "%.4f".markFormat(r.headX), "%.4f".markFormat(r.headY), "%.4f".markFormat(r.leadX), "%.4f".markFormat(r.leadY), "%.3f".markFormat(r.lid),
+                "%.4f".markFormat(r.weights["Neutral"] ?: 0f), dom?.key ?: "", "%.4f".markFormat(dom?.value ?: 0f), r.target, "%.2f".markFormat(r.spin),
                 r.owner, r.ownerPrio.toString(), r.cause.replace(',', ';'), r.accent, if (r.saccade) "1" else "0", ev, r.beat,
             ).joinToString(","))
         }
@@ -64,15 +64,19 @@ class ChannelTrace {
 
     companion object {
         /** Legacy (pair / top layer) frame → weight vector. */
+        private fun MutableMap<String, Float>.addWeight(key: String, amount: Float) {
+            this[key] = (this[key] ?: 0f) + amount
+        }
+
         fun legacyWeights(f: MotionFrame): Map<String, Float> {
             f.exprWeights?.let { ws -> return ws.toMap() }
             val m = HashMap<String, Float>()
             val top = f.exprTop
             val tw = if (top != null) f.exprTopT.coerceIn(0f, 1f) else 0f
             val t = f.exprT.coerceIn(0f, 1f)
-            m.merge(f.exprFrom, (1f - t) * (1f - tw), Float::plus)
-            m.merge(f.exprTo, t * (1f - tw), Float::plus)
-            if (top != null) m.merge(top, tw, Float::plus)
+            m.addWeight(f.exprFrom, (1f - t) * (1f - tw))
+            m.addWeight(f.exprTo, t * (1f - tw))
+            if (top != null) m.addWeight(top, tw)
             return m
         }
 
@@ -88,7 +92,7 @@ class ChannelTrace {
 object ChannelMetrics {
     class Result(val values: LinkedHashMap<String, Float>) {
         operator fun get(k: String) = values[k] ?: Float.NaN
-        override fun toString() = values.entries.joinToString(" ") { "%s=%.3f".format(it.key, it.value) }
+        override fun toString() = values.entries.joinToString(" ") { "%s=%.3f".markFormat(it.key, it.value) }
     }
 
     private fun wrap(d: Float): Float { var x = d; while (x > 180f) x -= 360f; while (x < -180f) x += 360f; return x }

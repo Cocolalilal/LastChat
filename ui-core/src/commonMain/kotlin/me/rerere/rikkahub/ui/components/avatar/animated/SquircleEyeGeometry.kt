@@ -337,8 +337,8 @@ object SquircleEyeGeometry {
             outX[k] = xs[seg] + (xs[next] - xs[seg]) * t
             outY[k] = ys[seg] + (ys[next] - ys[seg]) * t
         }
-        System.arraycopy(outX, 0, xs, 0, n)
-        System.arraycopy(outY, 0, ys, 0, n)
+        markArrayCopy(outX, 0, xs, 0, n)
+        markArrayCopy(outY, 0, ys, 0, n)
     }
 
     /**

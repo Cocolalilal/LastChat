@@ -4,6 +4,7 @@ APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
 echo "Installing ${APK}"
 test -n "${APK}"
 adb install -r "${APK}"
+adb shell settings put global hide_error_dialogs 1 || true
 mkdir -p docs/ios-parity-shots
 PKG=lastchat.rikkafork.cocolal
 ACT=me.rerere.rikkahub.RouteActivity

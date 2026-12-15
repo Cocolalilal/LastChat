@@ -772,7 +772,7 @@ class Blinker(private val rng: Random) {
         const val SETTLE_AMP = 0.028f
         const val SETTLE_DUR = 0.4f
         /** Test hook: switch the reopen settle off (frame-strip comparisons). */
-        @JvmStatic var settleEnabled = true
+        var settleEnabled = true
     }
 }
 
@@ -1053,8 +1053,8 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
     fun poke(x: Float = 0f, y: Float = 0f) {
         if (animate) { pendingPokes++; pokeX = x.coerceIn(-1f, 1f); pokeY = y.coerceIn(-1f, 1f) }
     }
-    @Volatile private var pokeX = 0f
-    @Volatile private var pokeY = 0f
+    @kotlin.concurrent.Volatile private var pokeX = 0f
+    @kotlin.concurrent.Volatile private var pokeY = 0f
 
     internal fun tick(dtIn: Float, rawHints: AvatarMotionHints, nowMs: Long) {
         val dt = dtIn.coerceIn(0f, 0.1f)
@@ -1190,11 +1190,11 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         gaze.takeEvent()?.let { ev -> if (live) attentionEvent(ev) }
         if (gaze.fixSeq != lastFixSeq) {
             lastFixSeq = gaze.fixSeq
-            gaze.lastFix?.let { f -> log("fix ${f.kind} → (%.2f,%.2f) hold %.1fs".format(f.x, f.y, f.hold)) }
+            gaze.lastFix?.let { f -> log("fix ${f.kind} → (%.2f,%.2f) hold %.1fs".markFormat(f.x, f.y, f.hold)) }
         }
         if (gaze.kind != lastGazeKind) {
             lastGazeKind = gaze.kind
-            log("gaze ${gaze.kind} (%.2f,%.2f)".format(gaze.eyeX, gaze.eyeY))
+            log("gaze ${gaze.kind} (%.2f,%.2f)".markFormat(gaze.eyeX, gaze.eyeY))
         }
 
         // ---- expression ----
@@ -1279,7 +1279,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
                         expr.wantBehindBlink(target)
                         log("face change behind a blink → $target")
                     } else {
-                        if (animate) log("face morph direct → $target (${maskKind.name.lowercase()}, d=${"%.2f".format(dEmo)})")
+                        if (animate) log("face morph direct → $target (${maskKind.name.lowercase()}, d=${"%.2f".markFormat(dEmo)})")
                         expr.want(target)
                     }
                     shownAt = time; shownPrio = prio
@@ -1627,7 +1627,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         spinTrajectory = SpinTrajectory(spRun, spMain, spRunDeg, rr(6f, 10f), spFollow)
         director.holdBeats(spinTrajectory?.duration ?: 4f)
         spT = 0f
-        log("spin path=$spPath dir=${dir.toInt()} runUp=${spRun > 0f} shake=$spShake main=${"%.2f".format(spMain)}")
+        log("spin path=$spPath dir=${dir.toInt()} runUp=${spRun > 0f} shake=$spShake main=${"%.2f".markFormat(spMain)}")
     }
 
     /** The trajectory runs through its settle before the whole-turn angle is rebased. */
@@ -1797,7 +1797,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
 
     /** Debug / harness: what the behaviour layer perceived and decided ("t,what"). */
     internal val behaviorLog = ArrayList<String>()
-    private fun log(msg: String) { if (AvatarDebugMetrics.enabled) behaviorLog += "%.2f,%s".format(time, msg) }
+    private fun log(msg: String) { if (AvatarDebugMetrics.enabled) behaviorLog += "%.2f,%s".markFormat(time, msg) }
 
     /** Harness: play a specific response now (e.g. the startle clip). */
     internal fun debugPerform(r: Response) = perform(r, Stimulus("debug", 0f, 0f, 1f))
@@ -1813,14 +1813,14 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
     private fun stimulus(st: Stimulus, handler: ((Response) -> Unit)?, allowNone: Boolean = true) {
         sinceStimulus = 0f
         val pc = attention.perceive(st, gaze.eyeX, gaze.eyeY, temper, personality)
-        if (pc == null) { log("missed ${st.kind} sal=%.2f".format(st.salience)); return }
+        if (pc == null) { log("missed ${st.kind} sal=%.2f".markFormat(st.salience)); return }
         temper.onEvent(st.salience * 0.5f)
         // Engine18 perception: the same event is noticed sooner when alert, later when tired.
         val sc = MindRules.perceptionScale(mood.arousal, temper.energy, drowsy, knobs)
         // A touch is a reflex (≤ 0.1 s); everything else is noticed after a perception delay.
         val d = if (st.direct && st.kind == "poke") (0.05f + 0.03f * (sc - 1f)).coerceIn(0.04f, 0.1f)
             else (pc.delay * sc).coerceIn(0.08f, 2.2f)
-        log("will-notice ${st.kind} in %.2fs%s (perception ×%.2f)".format(d, if (pc.lateNotice) " (late)" else "", sc))
+        log("will-notice ${st.kind} in %.2fs%s (perception ×%.2f)".markFormat(d, if (pc.lateNotice) " (late)" else "", sc))
         if (abs(st.dirX) + abs(st.dirY) > 0.2f && !st.direct) stm.happened(st.dirX, st.dirY, time, st.kind)
         pending += Pending(d, pc, handler, allowNone)
     }
@@ -1980,7 +1980,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
             return true
         }
         mind.landAccent(a.name, prio, cause, sec)
-        log("accent $a cause=$cause sec=${"%.2f".format(sec)}")
+        log("accent $a cause=$cause sec=${"%.2f".markFormat(sec)}")
         rig.play(a, sec)
         accentCooldown = if (cause == "poke reflex") sec else sec + 1.5f + rng.nextFloat() * 2f
         stage?.let { st ->
@@ -2064,7 +2064,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         if (restPhase > 0 || drowsy) { log("context $ctx: ends rest/drowsy"); briskWake = true; wake(); briskWake = false; briskUntil = time + 1.5f }
         val r = reaction
         if (r != null && !ContextRules.faceOk(ctx, r, heldSec(r))) {
-            log("context $ctx: ends $r (held ${"%.2f".format(closedHeld)} s)")
+            log("context $ctx: ends $r (held ${"%.2f".markFormat(closedHeld)} s)")
             reaction = null; reactionLeft = 0f
         }
     }
@@ -2144,7 +2144,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
     private fun tellNow(story: String, vararg steps: Pair<Float, String>, acts: List<() -> Unit>) {
         train.clear()
         steps.forEachIndexed { i, (d, w) -> train += TrainStep(d, "$story/$w", acts[i], if (why == "unspecified") "story $story" else why, whyPrio) }
-        log("story $story: " + steps.joinToString(" → ") { "%.2f %s".format(it.first, it.second) })
+        log("story $story: " + steps.joinToString(" → ") { "%.2f %s".markFormat(it.first, it.second) })
     }
 
     private fun trainUpdate(dt: Float) {
@@ -2379,7 +2379,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
             ) {
                 p.revisited = true
                 mind.noteAct(Lane.Gaze, "glance back", MindRules.P_IDLE, "memory: where ${p.what} happened")
-                log("glance back at where ${p.what} happened (%.0f s ago)".format(time - p.t))
+                log("glance back at where ${p.what} happened (%.0f s ago)".markFormat(time - p.t))
                 gaze.focus(p.x * 0.9f, p.y * 0.9f, 0.9f + rng.nextFloat() * 0.5f, priority = 1)
             }
         }
@@ -2692,7 +2692,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         stm.poked(time)
         // Engine18 appraisal: what this poke means here (burst, habituation, mood, patience).
         val meaning = Appraisal.poke(pokeCount, stm.pokeFamiliar, mood.valence, knobs)
-        log("appraisal poke #$pokeCount familiar=%.1f → $meaning".format(stm.pokeFamiliar))
+        log("appraisal poke #$pokeCount familiar=%.1f → $meaning".markFormat(stm.pokeFamiliar))
         when {
             meaning == Meaning.FedUp -> {
                 // Fine, you win: all is forgiven first; the spin comes only once the face is no
@@ -2798,7 +2798,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         val uses = if (last != null && time - last > 300f) 0 else hookUses[key] ?: 0
         val busy = ctx == ContextRules.Ctx.Thinking || ctx == ContextRules.Ctx.Streaming
         val chance = p * (if (busy) 0.5f else 1f) * (1f / (1f + 0.6f * uses))
-        if (rng.nextFloat() >= chance) { log("hook $key: not noticed (p=${"%.2f".format(chance)})"); return false }
+        if (rng.nextFloat() >= chance) { log("hook $key: not noticed (p=${"%.2f".markFormat(chance)})"); return false }
         hookLast[key] = time; hookUses[key] = uses + 1
         log("hook $key fires (use ${uses + 1})")
         return true
@@ -3039,7 +3039,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         wsHz = 1.7f + 0.4f * rng.nextFloat()
         wsCycles = 2f + rng.nextFloat()
         wsDir = if (rng.nextBoolean()) 1f else -1f
-        log("head-shake cause=$cause swings=${"%.1f".format(wsCycles)} amp=${"%.1f".format(wsAmp)}°")
+        log("head-shake cause=$cause swings=${"%.1f".markFormat(wsCycles)} amp=${"%.1f".markFormat(wsAmp)}°")
     }
     private var wsDir = 1f
     /** Eye closure during a head shake (1 = open). */
@@ -3247,7 +3247,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
             Episode.RestEyes -> {
                 restPhase = 1; restLeft = rr(5f, 10f)
                 gaze.focus(0f, 0.15f, restLeft + 1f, priority = 3, travel = 1.2f)
-                log("rest eyes for %.1fs cause=untouched ${quietSec.toInt()} s, drowsy".format(restLeft))
+                log("rest eyes for %.1fs cause=untouched ${quietSec.toInt()} s, drowsy".markFormat(restLeft))
             }
             Episode.LookAround360 -> tell("survey", 0f to "far left", 1.1f to "middle", 2.2f to "far right", 3.5f to "tilt", 4f to "back", 4.1f to "blink", acts = listOf(
                 { gaze.focus(-0.85f, 0.05f, 1.1f, priority = 2) },
@@ -3297,7 +3297,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
             withFrameNanos { now ->
                 val dt = ((now - last) / 1_000_000_000.0).toFloat()
                 last = now
-                tick(dt, hints.value, System.currentTimeMillis())
+                tick(dt, hints.value, markNowMillis())
             }
         }
     }

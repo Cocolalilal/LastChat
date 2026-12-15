@@ -87,6 +87,7 @@ object WhMx {
 
     private var cacheBytes = 0
     private val meshCache = LinkedHashMap<CacheKey, WhMesh.MeshDraw>()
+    private val cacheLock = MarkLock()
 
     private fun estimateBytes(d: WhMesh.MeshDraw): Int =
         d.faces.sumOf { 24 + it.polygon.size * 8 } + d.polygons.sumOf { it.size * 4 } + 64
@@ -114,7 +115,7 @@ object WhMx {
     }
 
     fun clearCache() {
-        synchronized(meshCache) {
+        cacheLock.withLock {
             meshCache.clear()
             cacheBytes = 0
         }
@@ -661,14 +662,15 @@ object WhMx {
             bevel = solid.bevel,
             axis = solid.axis,
         )
-        synchronized(meshCache) {
-            val hit = meshCache.remove(key) ?: return@synchronized
+        val cached = cacheLock.withLock {
+            val hit = meshCache.remove(key) ?: return@withLock null
             meshCache[key] = hit
-            return hit
+            hit
         }
+        if (cached != null) return cached
         val draw = buildUncached(path, solid, yaw, pitch, roll, he, ink)
-        synchronized(meshCache) {
-            return putTracked(key, draw)
+        return cacheLock.withLock {
+            putTracked(key, draw)
         }
     }
 

@@ -86,7 +86,7 @@ class AvatarStage(private val rng: Random = Random.Default) {
     private var seq = 0L
     private var nextId = 1L
     // First moment can come ~20–40 s after launch, then the regular long gaps.
-    private var lastGlanceMs = System.currentTimeMillis()
+    private var lastGlanceMs = markNowMillis()
     private var glanceGapMs = 20_000L + rng.nextLong(20_000L)
     private val glances = HashMap<Long, Glance>()
 
@@ -98,7 +98,7 @@ class AvatarStage(private val rng: Random = Random.Default) {
     /** When the current typing burst began (0 = not typing). */
     var composerBurstStartMs = 0L; private set
 
-    fun updateComposer(text: CharSequence, nowMs: Long = System.currentTimeMillis()) {
+    fun updateComposer(text: CharSequence, nowMs: Long = markNowMillis()) {
         val len = text.length
         if (len == composerLen && len > 0) return
         if (len == 0) {
@@ -171,7 +171,7 @@ class AvatarStage(private val rng: Random = Random.Default) {
         kind: EventKind,
         at: Offset? = null,
         direction: Int = 0,
-        nowMs: Long = System.currentTimeMillis(),
+        nowMs: Long = markNowMillis(),
         magnitude: Float = 0f,
         source: Long = 0L,
         extra: Int = 0,

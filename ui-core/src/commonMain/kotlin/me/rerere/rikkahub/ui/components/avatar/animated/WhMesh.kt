@@ -377,20 +377,20 @@ object WhMesh {
             val A = abs(x)
             var j = Float.POSITIVE_INFINITY
             for (I in -1..A + 1) {
-                val `$` = (w + E * I + JE) % JE
-                if (h[`$`] < j) j = h[`$`]
+                val bin = (w + E * I + JE) % JE
+                if (h[bin] < j) j = h[bin]
             }
             if (lReject(v, j)) return
             val F = y.x - g.x; val O = y.y - g.y
             val L = g.x - nOrigin.x; val T = g.y - nOrigin.y
             for (I in -1..A + 1) {
-                val `$` = (w + E * I + JE) % JE
-                val R = unitJe[`$`].x; val U = unitJe[`$`].y
+                val bin = (w + E * I + JE) % JE
+                val R = unitJe[bin].x; val U = unitJe[bin].y
                 val W = R * O - U * F
                 if (abs(W) < 1e-9f) continue
                 val G = (L * O - T * F) / W
                 val J = (L * U - T * R) / W
-                if (G > h[`$`] && J >= 0f && J <= 1f) h[`$`] = G
+                if (G > h[bin] && J >= 0f && J <= 1f) h[bin] = G
             }
         }
         val m = c.indices.sortedByDescending { c[it] }

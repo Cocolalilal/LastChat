@@ -16,6 +16,10 @@ fun markRound(value: Double): Long = kotlin.math.round(value).toLong()
 
 fun markRound(value: Float): Int = kotlin.math.round(value).toInt()
 
+fun markArrayCopy(src: FloatArray, srcPos: Int, dest: FloatArray, destPos: Int, length: Int) {
+    src.copyInto(dest, destPos, srcPos, srcPos + length)
+}
+
 /**
  * Platform path operations for the soft-3D mark.
  * Android keeps android.graphics. iOS uses Skia.
@@ -70,3 +74,61 @@ data class AvatarWindowInfo(val key: Int, val widthPx: Float, val heightPx: Floa
 
 @Composable
 expect fun rememberAvatarWindow(): AvatarWindowInfo
+
+/** Reentrant on Android. Callers must not nest locks on Kotlin/Native. */
+expect class MarkLock() {
+    fun <T> withLock(action: () -> T): T
+}
+
+/** Printf subset (`%s`, `%d`, `%.Nf`) for debug strings. Drawing does not use it. */
+fun String.markFormat(vararg args: Any?): String {
+    val out = StringBuilder()
+    var index = 0
+    var argIndex = 0
+    while (index < length) {
+        val percent = indexOf('%', index)
+        if (percent < 0) {
+            out.append(substring(index))
+            break
+        }
+        out.append(substring(index, percent))
+        if (percent + 1 < length && this[percent + 1] == '%') {
+            out.append('%')
+            index = percent + 2
+            continue
+        }
+        var end = percent + 1
+        while (end < length && this[end] !in "sdf") end++
+        if (end >= length) {
+            out.append(substring(percent))
+            break
+        }
+        val value = args.getOrNull(argIndex++)
+        out.append(
+            when (this[end]) {
+                's' -> value?.toString() ?: "null"
+                'd' -> ((value as? Number)?.toLong() ?: 0L).toString()
+                'f' -> formatFixed(value, substring(percent + 1, end))
+                else -> value?.toString() ?: ""
+            },
+        )
+        index = end + 1
+    }
+    return out.toString()
+}
+
+private fun formatFixed(value: Any?, flags: String): String {
+    val number = (value as? Number)?.toDouble() ?: return value?.toString() ?: "null"
+    val precision = flags.substringAfter('.', "").toIntOrNull() ?: 6
+    val negative = number < 0.0
+    val factor = markPow(10.0, precision.toDouble()).toLong().coerceAtLeast(1L)
+    val rounded = markRound(kotlin.math.abs(number) * factor)
+    val whole = rounded / factor
+    val text = if (precision == 0) {
+        whole.toString()
+    } else {
+        val frac = (rounded % factor).toString().padStart(precision, '0')
+        "$whole.$frac"
+    }
+    return if (negative && whole == 0L && rounded == 0L) text else if (negative) "-$text" else text
+}
