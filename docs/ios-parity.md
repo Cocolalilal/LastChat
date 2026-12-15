@@ -127,9 +127,11 @@ verification, which was not used. No self-hosted Mac worker is connected.
 `.github/workflows/ios-build.yml` still builds the Android debug APK on
 Ubuntu and captures `chat`, `menu`, `settings`, `statistics`, `image`,
 `about`, `avatar`, `avatarmotion`, `streaming`, `assistants`, `providers`,
-`models`, `attachments`, `search`, `backup`, and `avatareditor`. The seven
-PNGs already in `docs/ios-parity-shots/` are the first Android set (Pixel 6,
-API 34). There is no matching iOS PNG, so none of those screens are marked
+`models`, `attachments`, `search`, `backup`, and `avatareditor`. Those
+Android PNGs, plus `android-avatarmotion.mp4`, are in
+`docs/ios-parity-shots/` from the Pixel 6 API 34 job. Crash logs for that
+run were empty. The motion clip shows the star mark blink (eyes close, then
+open). There is no matching iOS PNG, so none of those screens are marked
 done.
 
 ## Persistence
@@ -138,7 +140,9 @@ done.
 there. It needs Room and `ConversationRepository`, so it cannot be
 constructed on iOS. iOS registers `JsonFilePortableConversationStore` as
 `PortableConversationStore` from `installIosConversationStore`. Chat paging
-on Android still uses the existing SQL path. iOS import of an Android backup
+on Android still uses the existing SQL path.
+`JsonFilePortableConversationStoreTest` (save/list/delete, assistant
+paging, daily activity after delete) passed on the JVM host. iOS import of an Android backup
 reads `settings.json` and the `rikka_hub` SQLite database through
 `IosSqliteFile`; the fixture tests compile, and they have not been executed
 on a device. iOS export writes its own settings document, not an Android
