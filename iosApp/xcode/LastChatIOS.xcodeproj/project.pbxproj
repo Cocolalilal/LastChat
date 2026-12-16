@@ -265,7 +265,7 @@
 			outputPaths = ();
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "if [ \"YES\" = \"$OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED\" ]; then\n  echo \"Skipping Gradle build; the IDE supplied the Kotlin framework.\"\n  exit 0\nfi\ncd \"$SRCROOT/../..\"\n./gradlew :iosApp:embedAndSignAppleFrameworkForXcode\nif [ -n \"${TARGET_BUILD_DIR:-}\" ] && [ -n \"${UNLOCALIZED_RESOURCES_FOLDER_PATH:-}\" ]; then\n  RES_SRC=$(find \"$SRCROOT/../build\" -type d -name compose-resources -path '*LastChatUI*' 2>/dev/null | head -1)\n  if [ -n \"$RES_SRC\" ]; then\n    mkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\n    rsync -a \"$RES_SRC\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/\"\n    echo \"Copied compose-resources from $RES_SRC\"\n  else\n    echo \"warning: compose-resources directory was not found\"\n  fi\nfi\n";
+			shellScript = "set -e\nif [ \"YES\" = \"$OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED\" ]; then\n  echo \"Skipping Gradle build; the IDE supplied the Kotlin framework.\"\n  exit 0\nfi\ncd \"$SRCROOT/../..\"\n./gradlew :iosApp:embedAndSignAppleFrameworkForXcode\nif [ -n \"${TARGET_BUILD_DIR:-}\" ] && [ -n \"${UNLOCALIZED_RESOURCES_FOLDER_PATH:-}\" ]; then\n  RES_SRC=$(find \"$SRCROOT/../build\" -type d -name compose-resources -path '*LastChatUI*' 2>/dev/null | head -1)\n  if [ -n \"$RES_SRC\" ]; then\n    mkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\n    rsync -a \"$RES_SRC\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/\"\n    echo \"Copied compose-resources from $RES_SRC\"\n  else\n    echo \"warning: compose-resources directory was not found\"\n  fi\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
