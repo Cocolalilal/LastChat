@@ -25,7 +25,7 @@ import org.jetbrains.compose.resources.rememberResourceEnvironment
 @Composable
 actual fun rememberLastChatFontFamily(): FontFamily {
     val environment = rememberResourceEnvironment()
-    var family by remember { mutableStateOf(FontFamily.Default) }
+    var family by remember { mutableStateOf<FontFamily>(FontFamily.Default) }
     LaunchedEffect(environment) {
         val loaded = runCatching {
             fontFamilyFromBytes(

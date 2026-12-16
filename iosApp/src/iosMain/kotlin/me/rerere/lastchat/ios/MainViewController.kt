@@ -28,11 +28,13 @@ import platform.UIKit.UIViewController
 import platform.posix.getenv
 
 @OptIn(ExperimentalNativeApi::class)
-private val installUncaughtHook = run {
+private fun installUncaughtHook() {
     setUnhandledExceptionHook { failure ->
         iosNsLog("LASTCHAT_UNCAUGHT ${failure.stackTraceToString()}")
     }
 }
+
+private val uncaughtHookInstalled = installUncaughtHook().let { true }
 
 @OptIn(ExperimentalForeignApi::class)
 private fun screenshotEnvironment(name: String): String? {
@@ -142,7 +144,7 @@ fun HandleIosAssistantOverlayDeepLink(text: String?) {
 }
 
 fun MainViewController(): UIViewController {
-    installUncaughtHook.let { }
+    uncaughtHookInstalled.let { }
     lateinit var viewController: UIViewController
     val filePicker = IosPlatformFilePicker(platformServices.fileStore) { viewController }
     val attachmentOpener = IosPlatformAttachmentOpener { viewController }

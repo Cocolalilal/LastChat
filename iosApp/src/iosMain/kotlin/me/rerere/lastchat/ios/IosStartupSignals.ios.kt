@@ -10,6 +10,7 @@ import platform.Foundation.NSFileManager
 import platform.Foundation.NSSearchPathForDirectoriesInDomains
 import platform.Foundation.NSUserDomainMask
 import platform.Foundation.create
+import platform.Foundation.writeToFile
 
 internal actual fun logStartupFailure(failure: Throwable) {
     iosNsLog("LASTCHAT_STARTUP_FAILURE ${failure.stackTraceToString()}")
