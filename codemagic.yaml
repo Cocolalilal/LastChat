@@ -122,8 +122,56 @@ workflows:
           done
           xcrun simctl spawn "$UDID" log show --last 3m --style compact > ios-simulator.log || true
           test "$failed" -eq 0
+      - name: Build the unsigned device ipa
+        script: |
+          set -euo pipefail
+          export ANDROID_HOME="$HOME/android-sdk"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          mkdir -p /tmp/xcodebuild_logs build/ios-device
+          set +e
+          xcodebuild build \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ios-device \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee /tmp/xcodebuild_logs/xcodebuild-device.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            {
+              echo "===== LASTCHAT_BUILD_ERRORS ====="
+              grep -E 'error:|^e: |What went wrong|\*\* BUILD FAILED \*\*' \
+                /tmp/xcodebuild_logs/xcodebuild-device.log | tail -n 200
+              echo "===== END LASTCHAT_BUILD_ERRORS ====="
+            } | tee "${CM_BUILD_DIR:-.}/lastchat-build-errors.txt"
+            exit "$status"
+          fi
+          APP=$(find build/ios-device/Build/Products -path '*iphoneos*' -name 'LastChatIOS.app' -type d | head -1)
+          test -n "$APP"
+          BIN="$APP/LastChatIOS"
+          {
+            echo "bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
+            echo "minimum_os=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist")"
+            echo "architectures=$(lipo -archs "$BIN")"
+          } | tee "${CM_BUILD_DIR:-.}/LastChatIOS-device-identity.txt"
+          rm -rf /tmp/ipa-root
+          mkdir -p /tmp/ipa-root/Payload
+          cp -R "$APP" /tmp/ipa-root/Payload/
+          rm -f "${CM_BUILD_DIR:-.}/LastChatIOS-device-unsigned.ipa"
+          ditto -c -k --keepParent /tmp/ipa-root/Payload \
+            "${CM_BUILD_DIR:-.}/LastChatIOS-device-unsigned.ipa"
+          unzip -l "${CM_BUILD_DIR:-.}/LastChatIOS-device-unsigned.ipa" | head -20
     artifacts:
       - LastChatIOS-simulator-unsigned.zip
+      - LastChatIOS-device-unsigned.ipa
+      - LastChatIOS-device-identity.txt
       - docs/ios-parity-shots/ios-*.png
       - lastchat-build-errors.txt
       - ios-simulator.log

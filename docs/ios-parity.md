@@ -116,13 +116,17 @@ configuration). `macos-latest` stayed queued and GitHub then reported
 The account's Actions budget is blocked at $0, so this branch no longer
 requests a GitHub macOS runner.
 
-Cirrus CI shut down, so `.cirrus.yml` is gone. `codemagic.yaml` is the
-unsigned simulator build on Codemagic's free `mac_mini_m2` pool
-(`CODE_SIGNING_ALLOWED=NO`, no Apple team, no keystore). A push to
-`ios-port` starts it, and the Codemagic GitHub App reports the check
-`iOS Simulator unsigned`. The six iOS PNGs (`chat`, `menu`, `settings`,
-`statistics`, `image`, `about`) are committed here only after that build
-produces them.
+Cirrus CI shut down, so `.cirrus.yml` is gone. `codemagic.yaml` builds on
+Codemagic's free `mac_mini_m2` pool with signing off (`CODE_SIGNING_ALLOWED=NO`,
+no Apple team, no keystore). A push to `ios-port` starts it, and the
+Codemagic GitHub App reports the check `iOS Simulator unsigned`.
+
+Build [6b229c671877e7c1ad83c8ab](https://codemagic.io/app/6b225bc9f80636c8af9b1948/build/6b229c671877e7c1ad83c8ab)
+on `f8b290d6` succeeded. The screenshot step finished in 10m11s and published
+`ios-chat.png`, `ios-menu.png`, `ios-settings.png`, `ios-statistics.png`,
+`ios-image.png`, and `ios-about.png`, plus `LastChatIOS-simulator-unsigned.zip`.
+Those files are Codemagic artifacts. The artifact API requires an account
+token, so the PNGs are not in this folder yet and no screen is marked done.
 
 `.github/workflows/ios-build.yml` still builds the Android debug APK on
 Ubuntu and captures `chat`, `menu`, `settings`, `statistics`, `image`,
@@ -150,8 +154,7 @@ Room database, so a full Android import of an iOS export is not done.
 
 ## Next steps
 
-1. Let `codemagic.yaml` produce the unsigned simulator zip and the six
-   `ios-*.png` files, then compare them with `android-*.png` and fix
-   spacing, type, color, icons, and motion from the images.
+1. Download the six `ios-*.png` artifacts from the successful Codemagic
+   build, commit them here, and compare them with `android-*.png`.
 2. Link the `LiteRTLM` Swift package only after a Mac can compile it.
 3. Keep the PRoot workspace terminal as not possible on iOS.
