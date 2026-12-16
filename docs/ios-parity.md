@@ -173,6 +173,17 @@ The device ipa step then exited 141 because `unzip -l | head` tripped
 were not copied into this repo, so no screen is marked done from a
 side-by-side comparison.
 
+The owner compared those shots with current LastChat light and dark
+references. The iOS host was letterboxed by a root safe-area inset, and
+every shot had the system "Open in LastChat?" dialog because the capture
+script also called `simctl openurl`. The script now launches with
+`--screen=` only. Chat, the drawer, image generation, and settings follow
+the current LastChat structure: floating chat chrome, a flat drawer
+header, "Image Generation", and the renamed settings groups. Rows that
+are Android-only (Android integration, web server, workspaces) are not on
+the iOS settings home. Screens stay partial until a new simulator run is
+compared side by side.
+
 The screenshot step launches with `--screen=<name>` and
 `lastchat://screen?name=<name>`, waits until the app writes
 `screenshot-ready` and the pid is still alive, and fails the step when the

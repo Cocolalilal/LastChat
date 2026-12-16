@@ -6,10 +6,15 @@ import kotlin.test.assertTrue
 
 class IosChatDisplayTest {
     @Test
-    fun greetingUsesHourBandsAndAssistantName() {
-        assertEquals("Good morning, Ada", iosGreeting(7, "Ada"))
-        assertEquals("Good afternoon, Ada", iosGreeting(15, "Ada"))
-        assertEquals("Good evening.", iosGreeting(22, "  "))
+    fun greetingUsesAndroidHourBands() {
+        assertEquals("Rise and shine!", iosGreeting(7))
+        assertEquals("Good Morning!", iosGreeting(9))
+        assertEquals("Lunch time!", iosGreeting(12))
+        assertEquals("Good Afternoon!", iosGreeting(15))
+        assertEquals("Good Evening!", iosGreeting(19))
+        assertEquals("Winding down?", iosGreeting(21))
+        assertEquals("Good Night!", iosGreeting(23))
+        assertEquals("Still up? Get some rest", iosGreeting(3))
     }
 
     @Test

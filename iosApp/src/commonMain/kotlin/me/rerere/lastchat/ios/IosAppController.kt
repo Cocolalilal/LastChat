@@ -345,8 +345,8 @@ data class IosRpStyleRule(
 @Serializable
 data class IosAssistantPreferences(
     val id: String = Uuid.random().toString(),
-    val name: String = "Assistant",
-    val systemPrompt: String = "",
+    val name: String = "Generical",
+    val systemPrompt: String = IOS_DEFAULT_ASSISTANT_PROMPT,
     val memoryMode: IosMemoryMode = IosMemoryMode.OFF,
     val embeddingProviderId: String? = null,
     val embeddingModelId: String = "text-embedding-3-small",
@@ -367,9 +367,9 @@ data class IosAssistantPreferences(
     val lastNotificationContent: String = "",
     /** Legacy per-type embedding provider; migrated into [embeddingProviderId] on load. */
     val embeddingProviderType: IosProviderType? = null,
-    val avatar: IosAvatar = IosAvatar.Dummy,
+    val avatar: IosAvatar = IosAvatar.Animated(),
     val useAssistantAvatar: Boolean = false,
-    val uiSettings: IosAssistantUiSettings = IosAssistantUiSettings(),
+    val uiSettings: IosAssistantUiSettings = IosAssistantUiSettings(newChatShowAvatar = false),
     val regexes: List<PortableAssistantRegex> = emptyList(),
 )
 

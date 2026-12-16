@@ -11,7 +11,7 @@ struct LastChatIOSApp: App {
     var body: some Scene {
         WindowGroup {
             LastChatRootView()
-                .ignoresSafeArea()
+                .ignoresSafeArea(.all)
                 .onOpenURL { url in
                     guard url.scheme?.lowercased() == "lastchat" else { return }
                     if url.host?.lowercased() == "screen" {
@@ -312,7 +312,11 @@ private final class StorageMaintenanceBackgroundTasks {
 
 private struct LastChatRootView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
-        MainViewControllerKt.MainViewController()
+        let controller = MainViewControllerKt.MainViewController()
+        controller.edgesForExtendedLayout = .all
+        controller.extendedLayoutIncludesOpaqueBars = true
+        controller.view.backgroundColor = .clear
+        return controller
     }
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {

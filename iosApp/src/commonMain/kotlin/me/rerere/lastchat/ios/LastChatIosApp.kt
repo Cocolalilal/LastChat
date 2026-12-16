@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeContent
 import androidx.compose.foundation.layout.size
@@ -87,6 +88,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -107,6 +109,9 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.HistoryToggleOff
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Collections
@@ -268,18 +273,18 @@ private enum class IosRoute { Chat, Settings, Statistics, ImageGeneration }
 
 private enum class IosSettingsSection(val title: String) {
     Home("Settings"),
-    Appearance("Display"),
-    Assistant("Assistant"),
+    Appearance("Advanced Settings"),
+    Assistant("Characters"),
     Memory("Memory"),
     Tools("Tools"),
     Provider("Providers"),
-    Models("Default model"),
+    Models("Default Models"),
     Search("Search service"),
     Tts("Text-to-speech"),
     Speech("Speech-to-text"),
     Skills("Skills"),
     Lorebooks("Lorebooks"),
-    Mcp("MCP"),
+    Mcp("Plugins"),
     Web("Web server"),
     Workspaces("Workspaces"),
     AndroidIntegration("Android integration"),
@@ -809,71 +814,46 @@ private fun ChatPage(
         }
     }
     val chromeBlur = if (appearance.enableBlurEffect) Modifier.blur(12.dp) else Modifier
-    val toolbar: @Composable () -> Unit = {
-        TopAppBar(
-            title = {
-                Column {
-                    Text(state.assistant.name, fontWeight = FontWeight.SemiBold)
-                    if (appearance.showContextTokenSummary) {
-                        val usage = messages.lastOrNull { it.usage != null }?.usage
-                        val label = if (usage != null) {
-                            iosTokenUsageLabel(usage.promptTokens, usage.completionTokens, usage.totalTokens)
-                        } else {
-                            "Context"
-                        }
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+    val floatingChrome: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                onClick = onOpenMenu,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Menu, contentDescription = "Messages")
                 }
-            },
-            navigationIcon = {
-                LastChatMenuButton(
-                    onClick = onOpenMenu,
-                    contentDescription = "Messages",
-                )
-            },
-            actions = {
-                if (showUpdatePill) {
-                    Surface(
-                        onClick = { showUpdateDialog = true },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("New Update", style = MaterialTheme.typography.labelLarge)
-                            IconButton(
-                                onClick = { dismissedUpdateVersion = state.updateInfo?.version },
-                                modifier = Modifier.size(28.dp),
-                            ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Dismiss")
-                            }
-                        }
-                    }
-                }
-                Box(
-                    modifier = Modifier.combinedClickable(
-                        onClick = onOpenOverlay,
-                        onLongClick = onOpenOverlay,
-                    ),
+            }
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Row(
+                    modifier = Modifier.height(48.dp).padding(start = 4.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.Assistant, contentDescription = "Assistant overlay")
+                    IconButton(onClick = {}, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Rounded.HistoryToggleOff, contentDescription = "Temporary chat")
+                    }
+                    IosAvatarView(
+                        avatar = state.assistant.avatar,
+                        letter = iosAvatarLetter(state.assistant.name, "G"),
+                        size = 32.dp,
+                    )
                 }
-                IconButton(onClick = onShareConversation) {
-                    Icon(Icons.Rounded.Share, contentDescription = "Share conversation")
-                }
-            },
-            modifier = chromeBlur,
-        )
+            }
+        }
     }
     Scaffold(
-        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeContent),
-        topBar = { if (!appearance.chatToolbarAtBottom) toolbar() },
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
         bottomBar = {
             Column(
                 modifier = Modifier
@@ -881,10 +861,10 @@ private fun ChatPage(
                     .imePadding()
                     .navigationBarsPadding()
                     .then(chromeBlur)
-                    .padding(bottom = 24.dp, start = 16.dp, end = 16.dp),
+                    .padding(bottom = 8.dp, start = 12.dp, end = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (appearance.chatToolbarAtBottom) toolbar()
+                if (appearance.chatToolbarAtBottom) floatingChrome()
                 pendingQuestionnaire?.let { questionnaire ->
                     IosCharacterQuestionsCard(
                         questionnaire = questionnaire,
@@ -974,7 +954,7 @@ private fun ChatPage(
                                     placeholder = {
                                         Text(
                                             if (pendingQuestionnaire != null) "Type another answer"
-                                            else "Message ${state.assistant.name}",
+                                            else state.assistant.name.ifBlank { "Generical" },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -1051,10 +1031,10 @@ private fun ChatPage(
                                         .size(36.dp),
                                     content = { currentAction ->
                                         LastChatComposerDefaultActionContent(currentAction) {
-                                            Text(
-                                                text = state.selectedChatModel?.second?.modelId?.firstOrNull()?.uppercase() ?: "M",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            Icon(
+                                                Icons.Rounded.GridView,
+                                                contentDescription = "More",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
                                     },
@@ -1089,6 +1069,10 @@ private fun ChatPage(
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
                 state = listState,
+                contentPadding = PaddingValues(
+                    top = if (appearance.chatToolbarAtBottom) 8.dp else 64.dp,
+                    bottom = 8.dp,
+                ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item { Spacer(Modifier.height(8.dp)) }
@@ -1154,6 +1138,11 @@ private fun ChatPage(
                     listState = listState,
                     scope = chatScope,
                 )
+            }
+            if (!appearance.chatToolbarAtBottom) {
+                Box(Modifier.align(Alignment.TopCenter).statusBarsPadding()) {
+                    floatingChrome()
+                }
             }
         }
     }
@@ -1715,21 +1704,27 @@ private fun IosNewChatEmpty(
         when (appearance.newChatHeaderStyle) {
             IosNewChatHeaderStyle.NONE -> Unit
             IosNewChatHeaderStyle.GREETING -> {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (appearance.newChatShowAvatar) {
+                if (appearance.newChatShowAvatar) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         IosAvatarView(
                             avatar = assistantAvatar,
                             letter = iosAvatarLetter(assistantName, "A"),
                             size = 44.dp,
                         )
+                        Text(
+                            iosGreeting(hour),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
+                } else {
                     Text(
-                        iosGreeting(hour, assistantName),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Medium,
+                        iosGreeting(hour),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
             }
@@ -1767,16 +1762,41 @@ private fun IosNewChatEmpty(
                 }
             }
             IosNewChatContentStyle.ACTIONS -> {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    IosNewChatActionPill("Create image", Icons.Rounded.Image, onOpenImageGeneration)
-                    IosNewChatActionPill("Brainstorm", Icons.Rounded.Lightbulb) {
-                        onTemplateClick(IOS_NEW_CHAT_BRAINSTORM_PROMPT)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        IosNewChatActionPill(
+                            "Create image",
+                            Icons.Rounded.Image,
+                            MaterialTheme.colorScheme.primary,
+                            onOpenImageGeneration,
+                        )
+                        IosNewChatActionPill(
+                            "Brainstorm",
+                            Icons.Rounded.Lightbulb,
+                            MaterialTheme.colorScheme.tertiary,
+                        ) { onTemplateClick(IOS_NEW_CHAT_BRAINSTORM_PROMPT) }
                     }
-                    IosNewChatActionPill("Code", Icons.Rounded.Code) { onTemplateClick(IOS_NEW_CHAT_CODE_PROMPT) }
-                    IosNewChatActionPill("Write", Icons.Rounded.Edit) { onTemplateClick(IOS_NEW_CHAT_WRITE_PROMPT) }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        IosNewChatActionPill(
+                            "Code",
+                            Icons.Rounded.Code,
+                            MaterialTheme.colorScheme.secondary,
+                        ) { onTemplateClick(IOS_NEW_CHAT_CODE_PROMPT) }
+                        IosNewChatActionPill(
+                            "Write",
+                            Icons.Rounded.Edit,
+                            MaterialTheme.colorScheme.inversePrimary,
+                        ) { onTemplateClick(IOS_NEW_CHAT_WRITE_PROMPT) }
+                    }
                 }
             }
         }
@@ -1803,18 +1823,24 @@ private fun IosNewChatTemplateCard(title: String, icon: ImageVector, onClick: ()
 }
 
 @Composable
-private fun IosNewChatActionPill(title: String, icon: ImageVector, onClick: () -> Unit) {
+private fun IosNewChatActionPill(
+    title: String,
+    icon: ImageVector,
+    iconColor: Color,
+    onClick: () -> Unit,
+) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = iconColor)
             Text(title, style = MaterialTheme.typography.labelLarge)
         }
     }
@@ -1905,115 +1931,104 @@ private fun MenuPage(
             }
         }
     }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(8.dp),
+    val greetingHour = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).hour
+    Column(
+        modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-            item {
-                Surface(
-                    onClick = { showUserProfile = true },
-                    shape = AppShapes.CardSmall,
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        IosAvatarView(
-                            avatar = state.appearance.userAvatar,
-                            letter = iosAvatarLetter(state.appearance.userNickname, "Y"),
-                            size = 40.dp,
-                        )
-                        Column(Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showUserProfile = true }
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                IosAvatarView(
+                    avatar = state.appearance.userAvatar,
+                    letter = iosAvatarLetter(state.appearance.userNickname, "U"),
+                    size = 50.dp,
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        state.appearance.userNickname.ifBlank { "User" },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        iosGreeting(greetingHour),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            LastChatDrawerSearch(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                expanded = searchExpanded,
+                onExpandedChange = { searchExpanded = it },
+                placeholder = "Search chats and messages",
+                hint = "Search titles",
+            )
+            AnimatedVisibility(
+                visible = !searchExpanded,
+                enter = fadeIn(animationSpec = spring(stiffness = 300f)) +
+                    expandVertically(animationSpec = spring(dampingRatio = 0.8f, stiffness = 300f)),
+                exit = fadeOut(animationSpec = spring(stiffness = 500f)) +
+                    shrinkVertically(animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)),
+            ) {
+                LastChatDrawerQuickActionGroup {
+                    LastChatDrawerQuickAction(
+                        label = "Imagine",
+                        onClick = onImageGeneration,
+                        onHaptic = { platformHaptics.perform(PlatformHapticPattern.Tick) },
+                        icon = { Icon(Icons.Rounded.Image, contentDescription = null) },
+                    )
+                    LastChatDrawerQuickAction(
+                        label = "Statistics",
+                        onClick = onStatistics,
+                        onHaptic = { platformHaptics.perform(PlatformHapticPattern.Tick) },
+                        icon = { LastChatBarChartIcon(contentDescription = null) },
+                    )
+                }
+            }
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (filteredConversations.isEmpty()) {
+                    item {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = AppShapes.CardSmall,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
                             Text(
-                                state.appearance.userNickname.ifBlank { "You" },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "Tap to set nickname and avatar",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = "No conversations",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(16.dp),
                             )
                         }
                     }
                 }
-            }
-            item {
-                Text(
-                    text = "Chats",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                )
-            }
-            item {
-                LastChatDrawerSearch(
-                    query = searchQuery,
-                    onQueryChange = { searchQuery = it },
-                    expanded = searchExpanded,
-                    onExpandedChange = { searchExpanded = it },
-                    placeholder = "Search conversations",
-                    hint = "Search titles",
-                )
-            }
-            item {
-                AnimatedVisibility(
-                    visible = !searchExpanded,
-                    enter = fadeIn(animationSpec = spring(stiffness = 300f)) +
-                        expandVertically(animationSpec = spring(dampingRatio = 0.8f, stiffness = 300f)),
-                    exit = fadeOut(animationSpec = spring(stiffness = 500f)) +
-                        shrinkVertically(animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)),
-                ) {
-                    LastChatDrawerQuickActionGroup {
-                        LastChatDrawerQuickAction(
-                            label = "Imagine",
-                            onClick = onImageGeneration,
-                            onHaptic = { platformHaptics.perform(PlatformHapticPattern.Tick) },
-                            icon = { Icon(Icons.Rounded.Image, contentDescription = null) },
-                        )
-                        LastChatDrawerQuickAction(
-                            label = "Statistics",
-                            onClick = onStatistics,
-                            onHaptic = { platformHaptics.perform(PlatformHapticPattern.Tick) },
-                            icon = { LastChatBarChartIcon(contentDescription = null) },
-                        )
-                    }
-                }
-            }
-            if (filteredConversations.isEmpty()) {
-                item {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        shape = AppShapes.CardSmall,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                items(filteredConversations, key = { it.id }) { conversation ->
+                    ConversationListRow(
+                        title = conversation.title,
+                        selected = conversation.id == state.selectedConversationId,
+                        platformHaptics = platformHaptics,
+                        onRename = { title -> onRenameConversation(conversation.id, title) },
+                        onDelete = { onDeleteConversation(conversation.id) },
                     ) {
-                        Text(
-                            text = "No conversations",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(16.dp),
-                        )
+                        onSelectConversation(conversation.id)
+                        onDismiss()
                     }
                 }
             }
-            items(filteredConversations, key = { it.id }) { conversation ->
-                ConversationListRow(
-                    title = conversation.title,
-                    selected = conversation.id == state.selectedConversationId,
-                    platformHaptics = platformHaptics,
-                    onRename = { title -> onRenameConversation(conversation.id, title) },
-                    onDelete = { onDeleteConversation(conversation.id) },
-                ) {
-                    onSelectConversation(conversation.id)
-                    onDismiss()
-                }
-            }
-            item {
+            run {
                 val actionButtonSize = 42.dp
                 val assistantAvatarSize = 30.dp
                 val itemColor = MaterialTheme.colorScheme.surfaceContainerHighest
@@ -2177,12 +2192,18 @@ private fun IosImageGenerationPage(
             ?.let { it is ProviderSetting.ComfyUI } != true
     val images = state.generatedImages.asReversed()
     Scaffold(
-        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeContent),
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
         topBar = {
             TopAppBar(
                 navigationIcon = { LastChatBackButton(onClick = onBack, contentDescription = "Back") },
-                title = { Text(if (showGallery) "Gallery" else "Imagine") },
+                title = { Text(if (showGallery) "Gallery" else "Image Generation", fontWeight = FontWeight.Bold) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 actions = {
+                    if (!showGallery) IconButton(onClick = { showSettings = true }) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "Generation settings")
+                    }
                     IconButton(onClick = {
                         platformHaptics.perform(PlatformHapticPattern.Tick)
                         showGallery = !showGallery
@@ -2192,9 +2213,6 @@ private fun IosImageGenerationPage(
                             contentDescription = if (showGallery) "Imagine" else "Gallery",
                         )
                     }
-                    if (!showGallery) IconButton(onClick = { showSettings = true }) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Generation settings")
-                    }
                 },
             )
         },
@@ -2203,14 +2221,12 @@ private fun IosImageGenerationPage(
                 Surface(
                     shape = RoundedCornerShape(28.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    tonalElevation = 8.dp,
                     modifier = Modifier.fillMaxWidth().imePadding().navigationBarsPadding()
                         .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (supportsInputImage) {
                             if (inputImage == null) {
@@ -2247,13 +2263,15 @@ private fun IosImageGenerationPage(
                         TextField(
                             value = prompt,
                             onValueChange = { prompt = it },
-                            placeholder = { Text("Describe an image") },
-                            modifier = Modifier.weight(1f),
+                            placeholder = { Text("Describe the image you want to generate...") },
+                            modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(20.dp),
                             maxLines = 5,
                             colors = TextFieldDefaults.colors().copy(
                                 focusedIndicatorColor = Color.Transparent,
                                 unfocusedIndicatorColor = Color.Transparent,
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             ),
                         )
                         Surface(
@@ -2266,14 +2284,21 @@ private fun IosImageGenerationPage(
                                     platformHaptics.perform(PlatformHapticPattern.Send)
                                 }
                             },
-                            shape = CircleShape,
-                            color = if (state.imageGenerating) MaterialTheme.colorScheme.errorContainer
-                            else MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(48.dp),
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Row(
+                                Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 if (state.imageGenerating) Icon(Icons.Rounded.Stop, "Stop")
-                                else Icon(Icons.Rounded.AutoAwesome, "Generate")
+                                else {
+                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
+                                    Spacer(Modifier.size(8.dp))
+                                    Text("Generate Image")
+                                }
                             }
                         }
                     }
@@ -2312,7 +2337,7 @@ private fun IosImageGenerationPage(
                         }
                     }
                 }
-            } else if (images.isEmpty()) IosImageEmptyState("Describe what you want to imagine")
+            } else if (images.isEmpty()) IosImageEmptyState("Describe the image you want to generate...")
             else LazyColumn(
                 contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 190.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -2399,11 +2424,14 @@ private fun StatisticsPage(
         MaterialTheme.colorScheme.surfaceContainerHighest
     }
     Scaffold(
-        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeContent),
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
         topBar = {
             TopAppBar(
                 title = { Text("Statistics", fontWeight = FontWeight.Bold) },
                 navigationIcon = { IosBackButton(platformHaptics, onBack) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
             )
         },
     ) { padding ->
@@ -3047,11 +3075,15 @@ private fun SettingsPage(
             Modifier.weight(1f).fillMaxHeight()
         } else {
             Modifier.fillMaxSize()
-        }).windowInsetsPadding(WindowInsets.safeContent),
+        }),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
         topBar = { TopAppBar(
             title = {
                 Text(
-                    if (section == IosSettingsSection.Unavailable) {
+                    if (section == IosSettingsSection.Home || section == IosSettingsSection.Assistant) {
+                        ""
+                    } else if (section == IosSettingsSection.Unavailable) {
                         unavailableDestinationTitle
                     } else if (
                         section == IosSettingsSection.Appearance &&
@@ -3127,42 +3159,87 @@ private fun SettingsPage(
         ) {
             if (section == IosSettingsSection.Home) {
                 item {
-                    LastChatSettingsGroup(title = "General settings") {
+                    Text(
+                        "Settings",
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
+                    )
+                }
+                if (state.providers.isEmpty() || state.providers.all { it.models.isEmpty() }) {
+                    item {
+                        Card(
+                            onClick = { openSettingsDestination("Providers", "Providers") },
+                            shape = AppShapes.CardLarge,
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                            ),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Warning,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Please configure API",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                    Text(
+                                        "You haven't configured API and models yet.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    LastChatSettingsGroup(title = "General Settings") {
                         LastChatSettingGroupItem(
-                            title = "Display",
+                            title = "Advanced Settings",
                             darkTheme = darkTheme,
                             icon = { Icon(Icons.Rounded.Tune, null, Modifier.size(20.dp)) },
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
                             onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
-                            onClick = { openSettingsDestination("Display", "Display") },
+                            onClick = { openSettingsDestination("Display", "Advanced Settings") },
                         )
                         LastChatSettingGroupItem(
-                            title = "Assistant",
+                            title = "Characters",
                             darkTheme = darkTheme,
                             icon = { Icon(Icons.Rounded.Group, null, Modifier.size(20.dp)) },
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
                             onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
-                            onClick = { openSettingsDestination("Assistants", "Assistant") },
+                            onClick = { openSettingsDestination("Assistants", "Characters") },
                         )
                         LastChatSettingGroupItem(
-                            title = "Prompt injections",
+                            title = "Add-ons",
                             darkTheme = darkTheme,
                             icon = { Icon(Icons.Rounded.Category, null, Modifier.size(20.dp)) },
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
                             onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
-                            onClick = { openSettingsDestination("PromptInjections", "Prompt injections") },
+                            onClick = { openSettingsDestination("PromptInjections", "Add-ons") },
                         )
                     }
                 }
                 item {
-                    LastChatSettingsGroup(title = "Models & services") {
+                    LastChatSettingsGroup(title = "Models & Services") {
                         LastChatSettingGroupItem(
-                            title = "Default model",
+                            title = "Default Models",
                             darkTheme = darkTheme,
                             icon = { Icon(Icons.Rounded.AccountTree, null, Modifier.size(20.dp)) },
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
                             onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
-                            onClick = { openSettingsDestination("Models", "Default model") },
+                            onClick = { openSettingsDestination("Models", "Default Models") },
                         )
                         LastChatSettingGroupItem(
                             title = "Providers",
@@ -3173,36 +3250,12 @@ private fun SettingsPage(
                             onClick = { openSettingsDestination("Providers", "Providers") },
                         )
                         LastChatSettingGroupItem(
-                            title = "MCP",
+                            title = "Plugins",
                             darkTheme = darkTheme,
-                            icon = { Icon(Icons.Rounded.Code, null, Modifier.size(20.dp)) },
+                            icon = { Icon(Icons.Rounded.Extension, null, Modifier.size(20.dp)) },
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
                             onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
-                            onClick = { openSettingsDestination("Mcp", "MCP") },
-                        )
-                        LastChatSettingGroupItem(
-                            title = "Web server",
-                            darkTheme = darkTheme,
-                            icon = { Icon(Icons.Rounded.Language, null, Modifier.size(20.dp)) },
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-                            onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
-                            onClick = { openSettingsDestination("Web", "Web server") },
-                        )
-                        LastChatSettingGroupItem(
-                            title = "Android integration",
-                            darkTheme = darkTheme,
-                            icon = { Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(20.dp)) },
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-                            onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
-                            onClick = { openSettingsDestination("AndroidIntegration", "Android integration") },
-                        )
-                        LastChatSettingGroupItem(
-                            title = "Workspaces",
-                            darkTheme = darkTheme,
-                            icon = { Icon(Icons.Rounded.Code, null, Modifier.size(20.dp)) },
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-                            onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
-                            onClick = { openSettingsDestination("Workspaces", "Workspaces") },
+                            onClick = { openSettingsDestination("Mcp", "Plugins") },
                         )
                     }
                 }
@@ -3250,6 +3303,35 @@ private fun SettingsPage(
                 }
             }
             if (section == IosSettingsSection.Assistant) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        IosAvatarView(
+                            avatar = state.assistant.avatar,
+                            letter = iosAvatarLetter(state.assistant.name, "G"),
+                            size = 96.dp,
+                        )
+                        Text(
+                            state.assistant.name,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (state.assistant.systemPrompt.isNotBlank()) {
+                            Text(
+                                state.assistant.systemPrompt,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 24.dp),
+                            )
+                        }
+                    }
+                }
                 item {
                     LastChatSettingsGroup(
                         title = "Configuration",
@@ -6761,18 +6843,18 @@ private fun iosSettingsPaneGroups(developerMode: Boolean = false): List<LastChat
     return listOf(
         LastChatSettingsPaneGroup(
             id = "general",
-            title = "General settings",
+            title = "General Settings",
             entries = listOf(
-                LastChatSettingsPaneEntry("Display", "Display", Icons.Rounded.Tune, children = displayChildren),
+                LastChatSettingsPaneEntry("Display", "Advanced Settings", Icons.Rounded.Tune, children = displayChildren),
                 LastChatSettingsPaneEntry(
                     "Assistants",
-                    "Assistant",
+                    "Characters",
                     Icons.Rounded.Group,
                     children = assistantChildren,
                 ),
                 LastChatSettingsPaneEntry(
                     "PromptInjections",
-                    "Prompt injections",
+                    "Add-ons",
                     Icons.Rounded.Extension,
                     children = promptChildren,
                 ),
@@ -6780,14 +6862,11 @@ private fun iosSettingsPaneGroups(developerMode: Boolean = false): List<LastChat
         ),
         LastChatSettingsPaneGroup(
             id = "models_services",
-            title = "Models & services",
+            title = "Models & Services",
             entries = listOf(
-                LastChatSettingsPaneEntry("Models", "Default model", Icons.Rounded.AccountTree),
+                LastChatSettingsPaneEntry("Models", "Default Models", Icons.Rounded.AccountTree),
                 LastChatSettingsPaneEntry("Providers", "Providers", Icons.Rounded.Cloud, children = providerChildren),
-                LastChatSettingsPaneEntry("Mcp", "MCP", Icons.Rounded.Code),
-                LastChatSettingsPaneEntry("Web", "Web server", Icons.Rounded.Language),
-                LastChatSettingsPaneEntry("AndroidIntegration", "Android integration", Icons.Rounded.PhoneAndroid),
-                LastChatSettingsPaneEntry("Workspaces", "Workspaces", Icons.Rounded.Code),
+                LastChatSettingsPaneEntry("Mcp", "Plugins", Icons.Rounded.Extension),
             ),
         ),
         LastChatSettingsPaneGroup(
