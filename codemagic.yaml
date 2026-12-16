@@ -8,6 +8,7 @@ workflows:
     environment:
       xcode: latest
       java: 17
+      node: 22
       vars:
         XCODE_PROJECT: iosApp/xcode/LastChatIOS.xcodeproj
         XCODE_SCHEME: LastChatIOS
@@ -55,6 +56,14 @@ workflows:
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
           echo "JAVA_HOME=$JAVA_HOME"
           java -version
+      - name: Install web-ui dependencies
+        script: |
+          set -euo pipefail
+          node -v
+          npm -v
+          cd web-ui
+          npm ci
+          test -x node_modules/.bin/react-router
       - name: Build the unsigned simulator app
         script: |
           set -euo pipefail
