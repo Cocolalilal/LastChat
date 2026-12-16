@@ -24,6 +24,7 @@ struct LastChatIOSApp: App {
     }
 }
 
+@available(iOS 16.0, *)
 struct AskLastChatIntent: AppIntent {
     static var title: LocalizedStringResource = "Ask LastChat"
     static var description = IntentDescription("Open LastChat's assistant overlay.")
@@ -40,6 +41,7 @@ struct AskLastChatIntent: AppIntent {
     }
 }
 
+@available(iOS 16.0, *)
 struct LastChatShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(

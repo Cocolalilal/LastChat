@@ -71,6 +71,7 @@ workflows:
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
           chmod +x gradlew
           mkdir -p /tmp/xcodebuild_logs build/ios-derived
+          set +e
           xcodebuild build \
             -project "$XCODE_PROJECT" \
             -scheme "$XCODE_SCHEME" \
@@ -81,7 +82,18 @@ workflows:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            | tee /tmp/xcodebuild_logs/xcodebuild.log
+            2>&1 | tee /tmp/xcodebuild_logs/xcodebuild.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            {
+              echo "===== LASTCHAT_BUILD_ERRORS ====="
+              grep -E 'error:|^e: |What went wrong|\*\* BUILD FAILED \*\*' \
+                /tmp/xcodebuild_logs/xcodebuild.log | tail -n 200
+              echo "===== END LASTCHAT_BUILD_ERRORS ====="
+            } | tee "${CM_BUILD_DIR:-.}/lastchat-build-errors.txt"
+            exit "$status"
+          fi
           APP=$(find build/ios-derived/Build/Products -name 'LastChatIOS.app' -type d | head -1)
           test -n "$APP"
           ditto -c -k --keepParent "$APP" LastChatIOS-simulator-unsigned.zip
@@ -113,11 +125,22 @@ workflows:
     artifacts:
       - LastChatIOS-simulator-unsigned.zip
       - docs/ios-parity-shots/ios-*.png
+      - lastchat-build-errors.txt
       - ios-simulator.log
       - /tmp/xcodebuild_logs/*.log
     publishing:
       scripts:
-        - name: Print artifact links for the GitHub check
+        - name: Print build errors for the GitHub check
           script: |
+            if [ -f "${CM_BUILD_DIR:-.}/lastchat-build-errors.txt" ]; then
+              cat "${CM_BUILD_DIR:-.}/lastchat-build-errors.txt"
+            elif [ -f /tmp/xcodebuild_logs/xcodebuild.log ]; then
+              echo "===== LASTCHAT_BUILD_ERRORS ====="
+              grep -E 'error:|^e: |What went wrong|\*\* BUILD FAILED \*\*' \
+                /tmp/xcodebuild_logs/xcodebuild.log | tail -n 200 || true
+              echo "===== END LASTCHAT_BUILD_ERRORS ====="
+            else
+              echo "No xcodebuild log was produced."
+            fi
             echo "Codemagic artifact links:"
             printf '%s\n' "${CM_ARTIFACT_LINKS:-}"
