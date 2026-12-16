@@ -48,7 +48,13 @@ class IosSecureSettingsStore(
         when (status) {
             errSecItemNotFound -> null
             errSecSuccess -> (result.value as? NSData)?.toByteArray()?.decodeToString()
-            else -> error("Keychain read failed with status $status")
+            // Unsigned simulator builds have no keychain entitlement and return
+            // errSecMissingEntitlement (-34018). Throwing here is an uncaught
+            // Kotlin/Native exception, which exits the process with no unified-log crash line.
+            else -> {
+                iosNsLog("LASTCHAT_KEYCHAIN read status=$status key=$key")
+                null
+            }
         }
     }
 
@@ -61,13 +67,15 @@ class IosSecureSettingsStore(
             )) as CFDictionaryRef,
             result = null,
         )
-        check(status == errSecSuccess) { "Keychain write failed with status $status" }
+        if (status != errSecSuccess) {
+            iosNsLog("LASTCHAT_KEYCHAIN write status=$status key=$key")
+        }
     }
 
     override suspend fun remove(key: String) {
         val status = SecItemDelete(query(key) as CFDictionaryRef)
-        check(status == errSecSuccess || status == errSecItemNotFound) {
-            "Keychain delete failed with status $status"
+        if (status != errSecSuccess && status != errSecItemNotFound) {
+            iosNsLog("LASTCHAT_KEYCHAIN delete status=$status key=$key")
         }
     }
 

@@ -1,5 +1,6 @@
 package me.rerere.lastchat.ios
 
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -685,7 +686,12 @@ class IosAppController(
     injectedChatEngine: PortableChatEngine? = null,
     private val imageOcr: PlatformImageOcr = UnavailablePlatformImageOcr,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, failure ->
+            if (failure is CancellationException) return@CoroutineExceptionHandler
+            logStartupFailure(failure)
+        },
+    )
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -846,6 +852,20 @@ class IosAppController(
     fun initialize() {
         if (!mutableState.value.loading) return
         scope.launch {
+            try {
+                initializeLoadedState()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                logStartupFailure(failure)
+                mutableState.update {
+                    it.copy(loading = false, error = failure.message ?: "Startup failed")
+                }
+            }
+        }
+    }
+
+    private suspend fun initializeLoadedState() {
             val stored = fileStore.readBytes(STATE_PATH)?.decodeToString()?.let { encoded ->
                 runCatching { json.decodeFromString<IosStoredState>(encoded) }.getOrNull()
             }
@@ -1017,7 +1037,6 @@ class IosAppController(
                     createConversation(restoredAssistantId)
                 }
             }
-        }
     }
 
     fun installAdaptiveBackgroundScheduler(

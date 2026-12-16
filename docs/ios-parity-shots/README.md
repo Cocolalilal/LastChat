@@ -9,9 +9,8 @@ the attachment sheet, search providers, backup, and the avatar editor.
 
 `ios-*.png` are produced by `codemagic.yaml` on Codemagic's free
 `mac_mini_m2` simulator build (unsigned, no Apple signing). Build
-`6b229c671877e7c1ad83c8ab` published `ios-chat.png`, `ios-menu.png`,
-`ios-settings.png`, `ios-statistics.png`, `ios-image.png`, and
-`ios-about.png`. They are not in this folder yet. GitHub-hosted macOS
-runners are not used.
+`6b229c671877e7c1ad83c8ab` published six PNGs that show the simulator home
+screen, not the app. They are not copied here. GitHub-hosted macOS runners
+are not used.
 
 Do not treat a missing iOS PNG as a match.

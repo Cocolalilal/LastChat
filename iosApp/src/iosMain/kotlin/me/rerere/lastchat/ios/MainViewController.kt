@@ -1,12 +1,18 @@
 package me.rerere.lastchat.ios
 
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.window.ComposeUIViewController
+import kotlin.experimental.ExperimentalNativeApi
+import kotlin.native.setUnhandledExceptionHook
+import kotlinx.coroutines.flow.MutableStateFlow
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.common.platform.ios.IosPlatformServices
 import me.rerere.common.platform.ios.IosPlatformAttachmentOpener
 import me.rerere.common.platform.ios.IosPlatformFilePicker
 import me.rerere.common.platform.ios.IosPlatformShareSheet
 import me.rerere.common.platform.ios.IosPlatformWidgetStore
+import me.rerere.common.platform.ios.iosNsLog
 import me.rerere.common.runtime.UnavailableOnDeviceLlmRuntime
 import me.rerere.common.runtime.UnavailableOnDeviceWorkspaceRuntime
 import me.rerere.search.PlatformBingSearchClient
@@ -17,13 +23,42 @@ import me.rerere.tts.provider.CloudTtsManager
 import me.rerere.tts.provider.ios.IosPlatformSystemTts
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.toKString
+import platform.Foundation.NSProcessInfo
 import platform.UIKit.UIViewController
 import platform.posix.getenv
+
+@OptIn(ExperimentalNativeApi::class)
+private val installUncaughtHook = run {
+    setUnhandledExceptionHook { failure ->
+        iosNsLog("LASTCHAT_UNCAUGHT ${failure.stackTraceToString()}")
+    }
+}
 
 @OptIn(ExperimentalForeignApi::class)
 private fun screenshotEnvironment(name: String): String? {
     val value = getenv(name) ?: return null
-    return value.toKString().takeIf { it.isNotBlank() }
+    return value.toKString().trim().lowercase().takeIf { it.isNotBlank() }
+}
+
+private fun commandLineScreen(): String? {
+    val arguments = NSProcessInfo.processInfo.arguments
+    for (index in 0 until arguments.size) {
+        val raw = arguments[index]?.toString() ?: continue
+        if (raw.startsWith("--screen=")) {
+            return raw.substringAfter("=").trim().lowercase().takeIf { it.isNotBlank() }
+        }
+    }
+    return null
+}
+
+private fun initialScreenshotRequest(): String? = commandLineScreen() ?: screenshotEnvironment("LASTCHAT_SCREENSHOT")
+
+private val requestedScreen = MutableStateFlow(initialScreenshotRequest())
+
+fun ApplyIosScreenshotScreen(name: String?) {
+    val cleaned = name?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+    requestedScreen.value = cleaned
+    iosNsLog("LASTCHAT_SCREEN_REQUEST ${cleaned ?: "chat"}")
 }
 
 private val platformServices = IosPlatformServices()
@@ -107,17 +142,19 @@ fun HandleIosAssistantOverlayDeepLink(text: String?) {
 }
 
 fun MainViewController(): UIViewController {
+    installUncaughtHook.let { }
     lateinit var viewController: UIViewController
     val filePicker = IosPlatformFilePicker(platformServices.fileStore) { viewController }
     val attachmentOpener = IosPlatformAttachmentOpener { viewController }
     viewController = ComposeUIViewController {
+        val screen by requestedScreen.collectAsState()
         LastChatIosApp(
             controller = controller,
             platformHaptics = platformServices.haptics,
             filePicker = filePicker,
             attachmentOpener = attachmentOpener,
             audioPlayer = platformServices.attachmentAudioPlayer,
-            screenshotScreen = screenshotEnvironment("LASTCHAT_SCREENSHOT"),
+            screenshotScreen = screen,
         )
     }
     presentingController.value = viewController

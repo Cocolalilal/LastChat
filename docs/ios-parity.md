@@ -62,6 +62,7 @@ models, and the DI graph. iOS calls the shared provider stack directly instead.
 
 | Android surface | iOS | Status | Notes |
 |---|---|---|---|
+| Launcher icon | `AppIcon` asset catalog | partial | Composited from the Android adaptive icon: white `#ffffff` background plus `mipmap-xxxhdpi/ic_launcher_lastchat_foreground.png`. iPhone, iPad, and the 1024 marketing slot are filled. The marketing PNG is RGB with no alpha channel. Build 6b229c67 showed the placeholder grid because the catalog was missing. Not confirmed on a simulator home screen yet. |
 | Chat (`ChatPage`) | Compose chat in `LastChatIosApp` | partial | Shared composer, bubbles, attachment strip, and drawer button live in `:ui-core`. Streaming uses `ProviderManager` (OpenAI, Google, Claude). Not screenshot-compared. |
 | Menu / drawer (`MenuPage`) | Modal drawer | partial | Android also has a full `Screen.Menu` route. iOS opens the shared modal sheet. Statistics on Android are inside the menu; iOS also has a separate statistics route. |
 | Setup (`OnboardingPage`) | none | missing | Fresh Android installs can show setup. Screenshot launches skip it via `lastchat_screenshot`. iOS starts in chat. |
@@ -122,11 +123,34 @@ no Apple team, no keystore). A push to `ios-port` starts it, and the
 Codemagic GitHub App reports the check `iOS Simulator unsigned`.
 
 Build [6b229c671877e7c1ad83c8ab](https://codemagic.io/app/6b225bc9f80636c8af9b1948/build/6b229c671877e7c1ad83c8ab)
-on `f8b290d6` succeeded. The screenshot step finished in 10m11s and published
-`ios-chat.png`, `ios-menu.png`, `ios-settings.png`, `ios-statistics.png`,
-`ios-image.png`, and `ios-about.png`, plus `LastChatIOS-simulator-unsigned.zip`.
-Those files are Codemagic artifacts. The artifact API requires an account
-token, so the PNGs are not in this folder yet and no screen is marked done.
+on `f8b290d6` succeeded and published six PNGs. They are the simulator home
+screen. `LastChatIOS` pid 3334 launched, the scene went foreground, Metal
+started, and about eight seconds later the process exited. The unified log
+at the default level had no crash line. Nothing from that build is a
+parity match.
+
+The exit matches two startup aborts that do not print to the unified log.
+`IosSecureSettingsStore.readString` threw on any Keychain status other than
+success or "not found". An unsigned simulator returns
+`errSecMissingEntitlement` (-34018). That throw ran inside `initialize()`
+on a `Dispatchers.Default` coroutine with no exception handler, and
+Kotlin/Native terminates the process. The first frame also loaded Google
+Sans Flex six times through `Font(resource, weight)`, one Skia identity for
+a variable font, which aborts after `MTLCompilerService` starts. Reads now
+return null and log `LASTCHAT_KEYCHAIN`. The iOS font load uses the unique
+identities in `fontFamilyFromBytes` and falls back to the system family if
+the compose-resources bundle is missing. `initialize()` catches failures,
+logs `LASTCHAT_STARTUP_FAILURE`, and leaves the UI up. An uncaught hook
+logs `LASTCHAT_UNCAUGHT`.
+
+The screenshot step launches with `--screen=<name>` and
+`lastchat://screen?name=<name>`, waits until the app writes
+`screenshot-ready` and the pid is still alive, and fails the step when the
+PNG still matches the home screen captured before launch. Crash reports
+from `~/Library/Logs/DiagnosticReports` and the simulator CrashReporter
+folder, plus `log show --predicate 'process == "LastChatIOS"'`, are
+artifacts. The unsigned device `.ipa` step is unchanged. No screen is
+marked done.
 
 `.github/workflows/ios-build.yml` still builds the Android debug APK on
 Ubuntu and captures `chat`, `menu`, `settings`, `statistics`, `image`,

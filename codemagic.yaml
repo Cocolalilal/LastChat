@@ -110,18 +110,78 @@ workflows:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
-          mkdir -p docs/ios-parity-shots
+          mkdir -p docs/ios-parity-shots ios-crash-reports
+          REPORT="${CM_BUILD_DIR:-.}/lastchat-screenshot-report.txt"
+          : > "$REPORT"
+          xcrun simctl io "$UDID" screenshot /tmp/ios-home-reference.png
           failed=0
           for screen in chat menu settings statistics image about; do
             xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
-            SIMCTL_CHILD_LASTCHAT_SCREENSHOT="$screen" \
-              xcrun simctl launch "$UDID" "$BUNDLE_ID" || failed=1
-            sleep 20
-            xcrun simctl io "$UDID" screenshot "docs/ios-parity-shots/ios-${screen}.png" || failed=1
-            test -s "docs/ios-parity-shots/ios-${screen}.png" || failed=1
+            sleep 1
+            CONTAINER=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data || true)
+            READY="$CONTAINER/Library/Application Support/LastChat/screenshot-ready"
+            rm -f "$READY" || true
+            set +e
+            LAUNCH_OUT=$(SIMCTL_CHILD_LASTCHAT_SCREENSHOT="$screen" \
+              xcrun simctl launch "$UDID" "$BUNDLE_ID" --screen="$screen" 2>&1)
+            launch_status=$?
+            set -e
+            echo "$LAUNCH_OUT" | tee -a "$REPORT"
+            PID=$(printf '%s\n' "$LAUNCH_OUT" | awk 'NF { print $NF }' | tail -1)
+            if [ "$launch_status" -ne 0 ]; then
+              echo "launch failed for $screen" | tee -a "$REPORT"
+              failed=1
+            fi
+            sleep 2
+            xcrun simctl openurl "$UDID" "lastchat://screen?name=${screen}" || true
+            ready=0
+            for _try in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              if [ -n "${PID:-}" ] && ! kill -0 "$PID" 2>/dev/null; then
+                echo "pid $PID exited before $screen was ready" | tee -a "$REPORT"
+                break
+              fi
+              if [ -n "$CONTAINER" ] && [ -f "$READY" ] && grep -qx "$screen" "$READY"; then
+                ready=1
+                break
+              fi
+              sleep 2
+            done
+            sleep 3
+            SHOT="docs/ios-parity-shots/ios-${screen}.png"
+            xcrun simctl io "$UDID" screenshot "$SHOT" || failed=1
+            alive=0
+            if [ -n "${PID:-}" ] && kill -0 "$PID" 2>/dev/null; then
+              alive=1
+            fi
+            echo "screen=$screen ready=$ready alive=$alive pid=${PID:-}" | tee -a "$REPORT"
+            if [ "$ready" -ne 1 ] || [ "$alive" -ne 1 ]; then
+              echo "LastChat was not the foreground app for $screen" | tee -a "$REPORT"
+              failed=1
+            fi
+            if ! python3 .github/scripts/ios-shot-is-home.py /tmp/ios-home-reference.png "$SHOT"; then
+              echo "screenshot for $screen is still the home screen" | tee -a "$REPORT"
+              failed=1
+            fi
           done
-          xcrun simctl spawn "$UDID" log show --last 3m --style compact > ios-simulator.log || true
-          test "$failed" -eq 0
+          xcrun simctl spawn booted log show --last 20m --style compact \
+            --predicate 'process == "LastChatIOS"' > ios-simulator.log || true
+          xcrun simctl spawn booted log show --last 20m --style compact \
+            --predicate 'eventMessage CONTAINS "LASTCHAT_"' > ios-lastchat-signals.log || true
+          {
+            echo "===== LASTCHAT signals ====="
+            grep -E 'LASTCHAT_|Keychain|Uncaught|Fatal|abort|Terminated' ios-simulator.log ios-lastchat-signals.log || true
+          } | tee -a "$REPORT"
+          find "$HOME/Library/Logs/DiagnosticReports" -type f \
+            \( -name 'LastChat*' -o -name '*LastChatIOS*' \) -mmin -90 \
+            -exec cp {} ios-crash-reports/ \; || true
+          find "$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Logs" \
+            -type f \( -name '*.crash' -o -name '*.ips' \) -mmin -90 \
+            -exec cp {} ios-crash-reports/ \; || true
+          find ios-crash-reports -type f -print | tee -a "$REPORT" || true
+          if [ "$failed" -ne 0 ]; then
+            echo "SCREENSHOTS_FAILED=1" >> "$CM_ENV"
+            echo "parity screenshots failed; the device ipa step still runs" | tee -a "$REPORT"
+          fi
       - name: Build the unsigned device ipa
         script: |
           set -euo pipefail
@@ -168,13 +228,23 @@ workflows:
           ditto -c -k --keepParent /tmp/ipa-root/Payload \
             "${CM_BUILD_DIR:-.}/LastChatIOS-device-unsigned.ipa"
           unzip -l "${CM_BUILD_DIR:-.}/LastChatIOS-device-unsigned.ipa" | head -20
+      - name: Fail when a screenshot is not the app
+        script: |
+          set -euo pipefail
+          if [ "${SCREENSHOTS_FAILED:-0}" = "1" ]; then
+            echo "Parity screenshots did not show LastChat in the foreground."
+            exit 1
+          fi
     artifacts:
       - LastChatIOS-simulator-unsigned.zip
       - LastChatIOS-device-unsigned.ipa
       - LastChatIOS-device-identity.txt
       - docs/ios-parity-shots/ios-*.png
       - lastchat-build-errors.txt
+      - lastchat-screenshot-report.txt
       - ios-simulator.log
+      - ios-lastchat-signals.log
+      - ios-crash-reports/**
       - /tmp/xcodebuild_logs/*.log
     publishing:
       scripts:
@@ -189,6 +259,11 @@ workflows:
               echo "===== END LASTCHAT_BUILD_ERRORS ====="
             else
               echo "No xcodebuild log was produced."
+            fi
+            if [ -f "${CM_BUILD_DIR:-.}/lastchat-screenshot-report.txt" ]; then
+              echo "===== LASTCHAT_SCREENSHOT_REPORT ====="
+              cat "${CM_BUILD_DIR:-.}/lastchat-screenshot-report.txt"
+              echo "===== END LASTCHAT_SCREENSHOT_REPORT ====="
             fi
             echo "Codemagic artifact links:"
             printf '%s\n' "${CM_ARTIFACT_LINKS:-}"

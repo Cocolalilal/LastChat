@@ -14,6 +14,14 @@ struct LastChatIOSApp: App {
                 .ignoresSafeArea()
                 .onOpenURL { url in
                     guard url.scheme?.lowercased() == "lastchat" else { return }
+                    if url.host?.lowercased() == "screen" {
+                        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                        let named = components?.queryItems?.first(where: { $0.name == "name" })?.value
+                        let pathName = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                        let screen = named?.isEmpty == false ? named : (pathName.isEmpty ? nil : pathName)
+                        MainViewControllerKt.ApplyIosScreenshotScreen(name: screen)
+                        return
+                    }
                     let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                         .queryItems?
                         .first(where: { $0.name == "text" })?

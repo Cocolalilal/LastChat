@@ -305,6 +305,13 @@ private data class DisplayMessage(
     val contextStack: IosContextStackSummary = IosContextStackSummary(0, 0, 0),
 )
 
+private fun routeForScreenshot(screen: String?): IosRoute = when (screen) {
+    "settings", "about", "assistants", "providers", "models", "search", "backup" -> IosRoute.Settings
+    "statistics" -> IosRoute.Statistics
+    "image" -> IosRoute.ImageGeneration
+    else -> IosRoute.Chat
+}
+
 @Composable
 fun LastChatIosApp(
     controller: IosAppController,
@@ -318,7 +325,10 @@ fun LastChatIosApp(
     LaunchedEffect(controller) { controller.initialize() }
     val state by controller.state.collectAsState()
     LaunchedEffect(screenshotScreen, state.loading) {
-        if (!state.loading) controller.applyScreenshotPreset(screenshotScreen)
+        if (!state.loading) {
+            controller.applyScreenshotPreset(screenshotScreen)
+            markScreenshotReady(screenshotScreen ?: "chat")
+        }
     }
     val useDarkTheme = darkTheme ?: when (state.appearance.colorMode) {
         IosColorMode.SYSTEM -> isSystemInDarkTheme()
@@ -404,21 +414,23 @@ fun LastChatIosApp(
             me.rerere.rikkahub.ui.components.avatar.animated.AvatarMotionCapture()
             return@MaterialTheme
         }
-        var route by remember {
-            mutableStateOf(
-                when (screenshotScreen) {
-                    "settings", "about", "assistants", "providers", "models", "search", "backup" ->
-                        IosRoute.Settings
-                    "statistics" -> IosRoute.Statistics
-                    "image" -> IosRoute.ImageGeneration
-                    else -> IosRoute.Chat
-                },
-            )
+        var route by remember(screenshotScreen) {
+            mutableStateOf(routeForScreenshot(screenshotScreen))
         }
         val drawerState = rememberDrawerState(
             if (screenshotScreen == "menu") DrawerValue.Open else DrawerValue.Closed,
         )
         val scope = rememberCoroutineScope()
+        LaunchedEffect(screenshotScreen) {
+            if (screenshotScreen == null) return@LaunchedEffect
+            val next = routeForScreenshot(screenshotScreen)
+            if (route != next) route = next
+            if (screenshotScreen == "menu") {
+                drawerState.open()
+            } else if (drawerState.currentValue != DrawerValue.Closed) {
+                drawerState.close()
+            }
+        }
         AnimatedContent(
             targetState = route,
             transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(90)) },
@@ -2697,6 +2709,7 @@ private fun SettingsPage(
     initialSection: IosSettingsSection = IosSettingsSection.Home,
 ) {
     var section by remember { mutableStateOf(initialSection) }
+    LaunchedEffect(initialSection) { section = initialSection }
     var activeDestinationId by remember { mutableStateOf("") }
     var unavailableDestinationId by remember { mutableStateOf("") }
     var unavailableDestinationTitle by remember { mutableStateOf("Unavailable") }

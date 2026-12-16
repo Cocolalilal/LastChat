@@ -9,6 +9,7 @@
 		A10000000000000000000001 /* LastChatIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000011 /* LastChatIOSApp.swift */; };
 		A10000000000000000000002 /* webui in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* webui */; };
 		A10000000000000000000003 /* catalog in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015 /* catalog */; };
+		A10000000000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000016 /* Assets.xcassets */; };
 		A10000000000000000000105 /* LastChatAssistantWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000100 /* LastChatAssistantWidget.swift */; };
 		A10000000000000000000106 /* LastChatWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000101 /* LastChatWidgetBundle.swift */; };
 		A10000000000000000000116 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000114 /* WidgetKit.framework */; };
@@ -56,6 +57,7 @@
 		A10000000000000000000012 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000000000000000000013 /* webui */ = {isa = PBXFileReference; lastKnownFileType = folder; path = webui; sourceTree = "<group>"; };
 		A10000000000000000000015 /* catalog */ = {isa = PBXFileReference; lastKnownFileType = folder; path = catalog; sourceTree = "<group>"; };
+		A10000000000000000000016 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A10000000000000000000014 /* LastChatIOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LastChatIOS.entitlements; sourceTree = "<group>"; };
 		A10000000000000000000100 /* LastChatAssistantWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LastChatAssistantWidget.swift; sourceTree = "<group>"; };
 		A10000000000000000000101 /* LastChatWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LastChatWidgetBundle.swift; sourceTree = "<group>"; };
@@ -114,6 +116,7 @@
 				A10000000000000000000014 /* LastChatIOS.entitlements */,
 				A10000000000000000000013 /* webui */,
 				A10000000000000000000015 /* catalog */,
+				A10000000000000000000016 /* Assets.xcassets */,
 			);
 			path = LastChatIOS;
 			sourceTree = "<group>";
@@ -244,7 +247,7 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		A10000000000000000000052 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000002 /* webui in Resources */, A10000000000000000000003 /* catalog in Resources */); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000052 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000002 /* webui in Resources */, A10000000000000000000003 /* catalog in Resources */, A10000000000000000000004 /* Assets.xcassets in Resources */); runOnlyForDeploymentPostprocessing = 0; };
 		A10000000000000000000109 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		A10000000000000000000207 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
@@ -262,7 +265,7 @@
 			outputPaths = ();
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "if [ \"YES\" = \"$OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED\" ]; then\n  echo \"Skipping Gradle build; the IDE supplied the Kotlin framework.\"\n  exit 0\nfi\ncd \"$SRCROOT/../..\"\n./gradlew :iosApp:embedAndSignAppleFrameworkForXcode\n";
+			shellScript = "if [ \"YES\" = \"$OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED\" ]; then\n  echo \"Skipping Gradle build; the IDE supplied the Kotlin framework.\"\n  exit 0\nfi\ncd \"$SRCROOT/../..\"\n./gradlew :iosApp:embedAndSignAppleFrameworkForXcode\nif [ -n \"${TARGET_BUILD_DIR:-}\" ] && [ -n \"${UNLOCALIZED_RESOURCES_FOLDER_PATH:-}\" ]; then\n  RES_SRC=$(find \"$SRCROOT/../build\" -type d -name compose-resources -path '*LastChatUI*' 2>/dev/null | head -1)\n  if [ -n \"$RES_SRC\" ]; then\n    mkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\n    rsync -a \"$RES_SRC\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/\"\n    echo \"Copied compose-resources from $RES_SRC\"\n  else\n    echo \"warning: compose-resources directory was not found\"\n  fi\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -306,6 +309,7 @@
 		A10000000000000000000072 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = LastChatIOS/LastChatIOS.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 42;
@@ -330,6 +334,7 @@
 		A10000000000000000000073 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = LastChatIOS/LastChatIOS.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 42;
