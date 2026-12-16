@@ -168,8 +168,10 @@ on `5f86b9a4` kept all six screens in front:
 each 1206×2622, mean absolute difference from the home screen about 79–86.
 The unsigned Keychain read returned -34018 and was logged, not thrown.
 The device ipa step then exited 141 because `unzip -l | head` tripped
-`pipefail` after the archive listing grew. The PNGs were not copied into
-this repo, so no screen is marked done from a side-by-side comparison.
+`pipefail` after the archive listing grew. The listing now runs with
+`pipefail` off, and the step still requires a non-empty `.ipa`. The PNGs
+were not copied into this repo, so no screen is marked done from a
+side-by-side comparison.
 
 The screenshot step launches with `--screen=<name>` and
 `lastchat://screen?name=<name>`, waits until the app writes
