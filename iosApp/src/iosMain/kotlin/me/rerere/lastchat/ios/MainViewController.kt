@@ -30,7 +30,9 @@ import platform.posix.getenv
 @OptIn(ExperimentalNativeApi::class)
 private fun installUncaughtHook() {
     setUnhandledExceptionHook { failure ->
-        iosNsLog("LASTCHAT_UNCAUGHT ${failure.stackTraceToString()}")
+        val text = failure.stackTraceToString()
+        iosNsLog("LASTCHAT_UNCAUGHT $text")
+        writeDiagnosticFile("screenshot-crash", text)
     }
 }
 

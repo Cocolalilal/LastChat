@@ -75,7 +75,7 @@ def mean_abs(home, shot):
     hw, hh, hc, hrows = home
     sw, sh, sc, srows = shot
     if (hw, hh) != (sw, sh):
-        return 255.0
+        return None
     total = 0
     count = 0
     step = 4
@@ -93,7 +93,13 @@ def mean_abs(home, shot):
 def main():
     if len(sys.argv) != 3:
         raise SystemExit("usage: ios-shot-is-home.py home.png shot.png")
-    delta = mean_abs(decode_png(sys.argv[1]), decode_png(sys.argv[2]))
+    home = decode_png(sys.argv[1])
+    shot = decode_png(sys.argv[2])
+    print(f"size {home[0]}x{home[1]} {shot[0]}x{shot[1]}")
+    delta = mean_abs(home, shot)
+    if delta is None:
+        print("screenshot size differs from the home reference")
+        raise SystemExit(3)
     print(f"home-screen mean abs diff {delta:.2f}")
     # Identical frames and a ticking status bar stay under this. An app UI does not.
     if delta < 12.0:

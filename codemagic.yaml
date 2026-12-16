@@ -113,6 +113,12 @@ workflows:
           mkdir -p docs/ios-parity-shots ios-crash-reports
           REPORT="${CM_BUILD_DIR:-.}/lastchat-screenshot-report.txt"
           : > "$REPORT"
+          # Wake SpringBoard before the reference, or a boot frame makes every
+          # later home screen look like the app.
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" || true
+          sleep 2
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+          sleep 2
           xcrun simctl io "$UDID" screenshot /tmp/ios-home-reference.png
           publish_screenshot_evidence() {
             # Codemagic does not copy step stdout into the GitHub check. Leave
@@ -142,14 +148,14 @@ workflows:
             xcrun simctl openurl "$UDID" "lastchat://screen?name=${screen}" || true
             ready=0
             for _try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-              if [ -n "${PID:-}" ] && ! kill -0 "$PID" 2>/dev/null; then
-                echo "pid $PID exited before $screen was ready" | tee -a "$REPORT"
-                break
-              fi
               CONTAINER=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data || true)
               READY="$CONTAINER/Library/Application Support/LastChat/screenshot-ready"
               if [ -n "$CONTAINER" ] && [ -f "$READY" ] && grep -qx "$screen" "$READY"; then
                 ready=1
+                break
+              fi
+              if [ -n "${PID:-}" ] && ! kill -0 "$PID" 2>/dev/null; then
+                echo "pid $PID exited before $screen was ready" | tee -a "$REPORT"
                 break
               fi
               sleep 2
@@ -166,8 +172,15 @@ workflows:
               echo "LastChat was not the foreground app for $screen" | tee -a "$REPORT"
               failed=1
             fi
-            if ! python3 .github/scripts/ios-shot-is-home.py /tmp/ios-home-reference.png "$SHOT"; then
+            set +e
+            python3 .github/scripts/ios-shot-is-home.py /tmp/ios-home-reference.png "$SHOT" | tee -a "$REPORT"
+            shot_status=${PIPESTATUS[0]}
+            set -e
+            if [ "$shot_status" -eq 1 ]; then
               echo "screenshot for $screen is still the home screen" | tee -a "$REPORT"
+              failed=1
+            elif [ "$shot_status" -ne 0 ]; then
+              echo "screenshot compare failed for $screen status=$shot_status" | tee -a "$REPORT"
               failed=1
             fi
           done
@@ -186,6 +199,11 @@ workflows:
             -type f \( -name '*.crash' -o -name '*.ips' \) -mmin -90 \
             -exec cp {} ios-crash-reports/ \; || true
           find ios-crash-reports -type f -print | tee -a "$REPORT" || true
+          if [ -n "${CONTAINER:-}" ] && [ -f "$CONTAINER/Library/Application Support/LastChat/screenshot-crash" ]; then
+            echo "===== screenshot-crash =====" | tee -a "$REPORT"
+            head -c 2500 "$CONTAINER/Library/Application Support/LastChat/screenshot-crash" | tee -a "$REPORT" || true
+            echo | tee -a "$REPORT"
+          fi
           if [ "$failed" -ne 0 ]; then
             echo "SCREENSHOTS_FAILED=1" >> "$CM_ENV"
             echo "parity screenshots failed; the device ipa step still runs" | tee -a "$REPORT"

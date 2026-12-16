@@ -75,6 +75,51 @@ def upload(local_path, repo_path):
     print(f"evidence upload {repo_path} {status}")
 
 
+def evidence_text():
+    chunks = []
+    if os.path.isfile(REPORT):
+        chunks.append(open(REPORT, encoding="utf-8", errors="replace").read())
+    tail = "ios-lastchat-signals.tail.log"
+    if os.path.isfile(tail):
+        chunks.append(open(tail, encoding="utf-8", errors="replace").read())
+    crash_dir = "ios-crash-reports"
+    if os.path.isdir(crash_dir):
+        for name in sorted(os.listdir(crash_dir)):
+            path = os.path.join(crash_dir, name)
+            if not os.path.isfile(path):
+                continue
+            text = open(path, encoding="utf-8", errors="replace").read()
+            picked = []
+            for needle in ("exception", "termination", "abort", "SIG", "watchdog", "LastChat"):
+                index = text.lower().find(needle.lower())
+                if index >= 0:
+                    picked.append(text[max(0, index - 60):index + 180].replace("\n", " "))
+            chunks.append(f"{name} " + " | ".join(picked)[:1200])
+    kept = []
+    for line in "\n".join(chunks).splitlines():
+        lowered = line.lower()
+        if any(token in lowered for token in (
+            "lastchat_", "screen=", "size ", "home-screen", "screenshot-crash",
+            "still the home", "compare failed", "pid ", "exception", "termination",
+            "sigabrt", "sigsegv", "watchdog", "abort", "crashfile", ".ips", ".crash",
+        )):
+            kept.append(" ".join(line.split()))
+    return " ".join(kept)
+
+
+def post_status(context, description, state):
+    status, _ = request(
+        "POST",
+        f"{ROOT}/statuses/{COMMIT}",
+        {
+            "state": state,
+            "context": context,
+            "description": (description or "screenshot report")[:140],
+        },
+    )
+    print(f"status {context} {status}")
+
+
 def main():
     if not TOKEN or not COMMIT:
         print("screenshot evidence skipped: missing token or commit")
@@ -84,7 +129,7 @@ def main():
         parts = []
         home = False
         for line in open(REPORT, encoding="utf-8", errors="replace"):
-            if "still the home screen" in line:
+            if "still the home screen" in line or "compare failed" in line:
                 home = True
             if not line.startswith("screen="):
                 continue
@@ -94,19 +139,14 @@ def main():
             parts.append(
                 f"{fields.get('screen', '?')}:r{fields.get('ready', '?')}a{fields.get('alive', '?')}"
             )
-        summary = ("home " if home else "") + " ".join(parts)
-        summary = summary[:140]
+        summary = ("badshot " if home else "") + " ".join(parts)
     state = "failure" if os.environ.get("LASTCHAT_SHOTS_FAILED") == "1" else "success"
-    status, _ = request(
-        "POST",
-        f"{ROOT}/statuses/{COMMIT}",
-        {
-            "state": state,
-            "context": "lastchat/screenshots",
-            "description": summary or "screenshot report",
-        },
-    )
-    print(f"screenshot status api {status}")
+    post_status("lastchat/screenshots", summary, state)
+    body = evidence_text()
+    width = 140
+    slices = [body[index:index + width] for index in range(0, min(len(body), width * 12), width)] or ["no crash text"]
+    for index, description in enumerate(slices):
+        post_status(f"lastchat/evidence/{index}", description, state)
     ref_status, _ = request(
         "POST",
         f"{ROOT}/git/refs",

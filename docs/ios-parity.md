@@ -144,10 +144,15 @@ logs `LASTCHAT_UNCAUGHT`.
 Build [6b22c8691877e7c1ad854f3a](https://codemagic.io/app/6b225bc9f80636c8af9b1948/build/6b22c8691877e7c1ad854f3a)
 on `82764e62` compiled the simulator app and the unsigned device `.ipa`.
 The screenshot gate then exited 1. The check text does not include the
-report, so those PNGs were not compared and no row moved. iOS now draws
-with the platform font family. Registering Google Sans Flex stays off until
-a simulator log shows the process surviving the first frames. The themes
-row stays partial.
+report, so those PNGs were not compared and no row moved. iOS draws with
+the platform font family. Registering Google Sans Flex stays off. The
+themes row stays partial.
+
+Build [6b22d3ff73c3501846f65d6b](https://codemagic.io/app/6b225bc9f80636c8af9b1948/build/6b22d3ff73c3501846f65d6b)
+on `833f0de0` still failed the gate. The status line was
+`chat:r1a0 menu:r0a0 settings:r0a0 statistics:r0a0 image:r0a0 about:r0a0`:
+chat wrote `screenshot-ready` and the pid was gone before the capture
+check; the other five never became ready. No screen is marked done.
 
 The screenshot step launches with `--screen=<name>` and
 `lastchat://screen?name=<name>`, waits until the app writes

@@ -13,7 +13,32 @@ import platform.Foundation.create
 import platform.Foundation.writeToFile
 
 internal actual fun logStartupFailure(failure: Throwable) {
-    iosNsLog("LASTCHAT_STARTUP_FAILURE ${failure.stackTraceToString()}")
+    val text = failure.stackTraceToString()
+    iosNsLog("LASTCHAT_STARTUP_FAILURE $text")
+    writeDiagnosticFile("screenshot-crash", text)
+}
+
+@OptIn(ExperimentalForeignApi::class, kotlinx.cinterop.BetaInteropApi::class)
+internal fun writeDiagnosticFile(name: String, text: String) {
+    val root = NSSearchPathForDirectoriesInDomains(
+        directory = NSApplicationSupportDirectory,
+        domainMask = NSUserDomainMask,
+        expandTilde = true,
+    ).firstOrNull() as? String ?: return
+    val dir = "$root/LastChat"
+    NSFileManager.defaultManager.createDirectoryAtPath(
+        path = dir,
+        withIntermediateDirectories = true,
+        attributes = null,
+        error = null,
+    )
+    val payload = text.take(6000)
+    val bytes = payload.encodeToByteArray()
+    if (bytes.isEmpty()) return
+    val data = bytes.usePinned { pinned ->
+        NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong())
+    }
+    data.writeToFile("$dir/$name", atomically = true)
 }
 
 @OptIn(ExperimentalForeignApi::class, kotlinx.cinterop.BetaInteropApi::class)
