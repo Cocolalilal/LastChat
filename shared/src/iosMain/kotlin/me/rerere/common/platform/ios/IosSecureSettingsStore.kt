@@ -1,19 +1,32 @@
 package me.rerere.common.platform.ios
 
 import kotlinx.cinterop.BetaInteropApi
+import kotlinx.cinterop.COpaquePointerVar
+import kotlinx.cinterop.CValuesRef
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.plus
+import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import me.rerere.common.platform.SecureSettingsStore
+import platform.CoreFoundation.CFDataGetBytePtr
+import platform.CoreFoundation.CFDataGetLength
+import platform.CoreFoundation.CFDictionaryCreate
 import platform.CoreFoundation.CFDictionaryRef
+import platform.CoreFoundation.CFRelease
+import platform.CoreFoundation.CFStringCreateWithCString
+import platform.CoreFoundation.CFStringRef
 import platform.CoreFoundation.CFTypeRefVar
 import platform.CoreFoundation.kCFBooleanTrue
-import platform.Foundation.NSData
-import platform.Foundation.create
+import platform.CoreFoundation.kCFStringEncodingUTF8
+import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
+import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
 import platform.Security.SecItemAdd
 import platform.Security.SecItemCopyMatching
 import platform.Security.SecItemDelete
@@ -37,66 +50,128 @@ class IosSecureSettingsStore(
     private val service: String = "lastchat.rikkafork.cocolal",
 ) : SecureSettingsStore {
     override suspend fun readString(key: String): String? = memScoped {
-        val result = alloc<CFTypeRefVar>()
-        val status = SecItemCopyMatching(
-            query = (query(key) + mapOf(
+        val query = keychainDictionary(
+            account = key,
+            extra = listOf(
                 kSecReturnData to kCFBooleanTrue,
                 kSecMatchLimit to kSecMatchLimitOne,
-            )) as CFDictionaryRef,
-            result = result.ptr,
-        )
-        when (status) {
-            errSecItemNotFound -> null
-            errSecSuccess -> (result.value as? NSData)?.toByteArray()?.decodeToString()
-            // Unsigned simulator builds have no keychain entitlement and return
-            // errSecMissingEntitlement (-34018). Throwing here is an uncaught
-            // Kotlin/Native exception, which exits the process with no unified-log crash line.
-            else -> {
-                iosNsLog("LASTCHAT_KEYCHAIN read status=$status key=$key")
-                null
+            ),
+        ) ?: return@memScoped null
+        try {
+            val result = alloc<CFTypeRefVar>()
+            val status = SecItemCopyMatching(query = query, result = result.ptr)
+            when (status) {
+                errSecItemNotFound -> null
+                errSecSuccess -> result.value?.readKeychainString()
+                // Unsigned simulator builds have no keychain entitlement and return
+                // errSecMissingEntitlement (-34018). A thrown status used to abort
+                // the process. A Kotlin Map cast to CFDictionaryRef does too.
+                else -> {
+                    iosNsLog("LASTCHAT_KEYCHAIN read status=$status key=$key")
+                    null
+                }
             }
+        } finally {
+            CFRelease(query)
         }
     }
 
     override suspend fun writeString(key: String, value: String) {
-        SecItemDelete(query(key) as CFDictionaryRef)
-        val status = SecItemAdd(
-            attributes = (query(key) + mapOf(
+        deleteItem(key)
+        val secret = value.encodeToByteArray().toCFData() ?: return
+        val query = keychainDictionary(
+            account = key,
+            extra = listOf(
                 kSecAttrAccessible to kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-                kSecValueData to value.encodeToByteArray().toNSData(),
-            )) as CFDictionaryRef,
-            result = null,
+                kSecValueData to secret,
+            ),
         )
-        if (status != errSecSuccess) {
-            iosNsLog("LASTCHAT_KEYCHAIN write status=$status key=$key")
+        CFRelease(secret)
+        if (query == null) return
+        try {
+            val status = SecItemAdd(attributes = query, result = null)
+            if (status != errSecSuccess) {
+                iosNsLog("LASTCHAT_KEYCHAIN write status=$status key=$key")
+            }
+        } finally {
+            CFRelease(query)
         }
     }
 
     override suspend fun remove(key: String) {
-        val status = SecItemDelete(query(key) as CFDictionaryRef)
-        if (status != errSecSuccess && status != errSecItemNotFound) {
-            iosNsLog("LASTCHAT_KEYCHAIN delete status=$status key=$key")
+        deleteItem(key)
+    }
+
+    private fun deleteItem(key: String) {
+        val query = keychainDictionary(account = key, extra = emptyList()) ?: return
+        try {
+            val status = SecItemDelete(query)
+            if (status != errSecSuccess && status != errSecItemNotFound) {
+                iosNsLog("LASTCHAT_KEYCHAIN delete status=$status key=$key")
+            }
+        } finally {
+            CFRelease(query)
         }
     }
 
-    private fun query(key: String): Map<Any?, Any?> = mapOf(
-        kSecClass to kSecClassGenericPassword,
-        kSecAttrService to service,
-        kSecAttrAccount to key,
-    )
-}
-
-@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
-private fun ByteArray.toNSData(): NSData = if (isEmpty()) {
-    NSData()
-} else {
-    usePinned { pinned -> NSData.create(bytes = pinned.addressOf(0), length = size.toULong()) }
+    private fun keychainDictionary(
+        account: String,
+        extra: List<Pair<CFStringRef?, CValuesRef<*>?>>,
+    ): CFDictionaryRef? = memScoped {
+        val serviceString = CFStringCreateWithCString(null, service, kCFStringEncodingUTF8)
+        val accountString = CFStringCreateWithCString(null, account, kCFStringEncodingUTF8)
+        if (serviceString == null || accountString == null) {
+            if (serviceString != null) CFRelease(serviceString)
+            if (accountString != null) CFRelease(accountString)
+            return@memScoped null
+        }
+        val entries = listOf(
+            kSecClass to kSecClassGenericPassword,
+            kSecAttrService to serviceString,
+            kSecAttrAccount to accountString,
+        ) + extra
+        val keySlots = allocArray<COpaquePointerVar>(entries.size)
+        val valueSlots = allocArray<COpaquePointerVar>(entries.size)
+        entries.forEachIndexed { index, (entryKey, entryValue) ->
+            keySlots.plus(index.toLong())!!.pointed.value = entryKey
+            valueSlots.plus(index.toLong())!!.pointed.value = entryValue?.getPointer(this)
+        }
+        val dictionary = CFDictionaryCreate(
+            allocator = null,
+            keys = keySlots,
+            values = valueSlots,
+            numValues = entries.size.toLong(),
+            keyCallBacks = kCFTypeDictionaryKeyCallBacks.ptr,
+            valueCallBacks = kCFTypeDictionaryValueCallBacks.ptr,
+        )
+        CFRelease(serviceString)
+        CFRelease(accountString)
+        dictionary
+    }
 }
 
 @OptIn(ExperimentalForeignApi::class)
-private fun NSData.toByteArray(): ByteArray {
-    if (length == 0uL) return ByteArray(0)
-    return ByteArray(length.toInt()).also { result ->
-        result.usePinned { pinned -> memcpy(pinned.addressOf(0), bytes, length) }
+private fun ByteArray.toCFData(): platform.CoreFoundation.CFDataRef? {
+    if (isEmpty()) {
+        return platform.CoreFoundation.CFDataCreate(null, null, 0)
     }
+    return usePinned { pinned ->
+        platform.CoreFoundation.CFDataCreate(
+            allocator = null,
+            bytes = pinned.addressOf(0).reinterpret(),
+            length = size.toLong(),
+        )
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun kotlinx.cinterop.CPointer<*>.readKeychainString(): String? {
+    val length = CFDataGetLength(reinterpret())
+    if (length <= 0L) return null
+    val bytes = CFDataGetBytePtr(reinterpret()) ?: return null
+    return ByteArray(length.toInt()).also { out ->
+        out.usePinned { pinned ->
+            memcpy(pinned.addressOf(0), bytes, length.toULong())
+        }
+    }.decodeToString()
 }

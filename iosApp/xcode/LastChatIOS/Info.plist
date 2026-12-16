@@ -41,6 +41,8 @@
     <array>
         <string>_http._tcp</string>
     </array>
+    <key>CADisableMinimumFrameDurationOnPhone</key>
+    <true/>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>BGTaskSchedulerPermittedIdentifiers</key>

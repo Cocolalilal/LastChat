@@ -154,6 +154,15 @@ on `833f0de0` still failed the gate. The status line was
 chat wrote `screenshot-ready` and the pid was gone before the capture
 check; the other five never became ready. No screen is marked done.
 
+Build `3c135115` logged the two exits. Compose throws
+`IllegalStateException` unless `CADisableMinimumFrameDurationOnPhone` is
+true, and that exception was uncaught, so the process quit. Before that,
+`IosSecureSettingsStore` built the Keychain query as a Kotlin `Map` and
+cast it to `CFDictionaryRef`. On Kotlin/Native that cast throws
+`ClassCastException` (`HashMap` to `CPointer`). The plist key is now true.
+The query is built with `CFDictionaryCreate`. Screenshots from that build
+were not a parity match.
+
 The screenshot step launches with `--screen=<name>` and
 `lastchat://screen?name=<name>`, waits until the app writes
 `screenshot-ready` and the pid is still alive, and fails the step when the
