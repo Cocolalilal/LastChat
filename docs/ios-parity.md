@@ -106,7 +106,7 @@ models, and the DI graph. iOS calls the shared provider stack directly instead.
 | Backup round-trip | partial | Import tests cover the archive reader. A real Android export was not imported on iOS here. |
 | Haptics | partial | Twelve semantic patterns map to UIKit feedback. Timing is not measured. |
 | Motion | partial | Shared springs live in `:ui-core` for the controls that have moved. Full route transitions are not all shared. |
-| Themes | partial | Six palettes, AMOLED transform, Google Sans Flex resource in `:ui-core`. Variable-font rendering is not screenshot-checked. |
+| Themes | partial | Six palettes and the AMOLED transform. iOS uses the platform font family so the variable font is not registered with Skia. Android still uses Google Sans Flex. |
 
 ## Screenshots
 
@@ -137,11 +137,17 @@ on a `Dispatchers.Default` coroutine with no exception handler, and
 Kotlin/Native terminates the process. The first frame also loaded Google
 Sans Flex six times through `Font(resource, weight)`, one Skia identity for
 a variable font, which aborts after `MTLCompilerService` starts. Reads now
-return null and log `LASTCHAT_KEYCHAIN`. The iOS font load uses the unique
-identities in `fontFamilyFromBytes` and falls back to the system family if
-the compose-resources bundle is missing. `initialize()` catches failures,
+return null and log `LASTCHAT_KEYCHAIN`. `initialize()` catches failures,
 logs `LASTCHAT_STARTUP_FAILURE`, and leaves the UI up. An uncaught hook
 logs `LASTCHAT_UNCAUGHT`.
+
+Build [6b22c8691877e7c1ad854f3a](https://codemagic.io/app/6b225bc9f80636c8af9b1948/build/6b22c8691877e7c1ad854f3a)
+on `82764e62` compiled the simulator app and the unsigned device `.ipa`.
+The screenshot gate then exited 1. The check text does not include the
+report, so those PNGs were not compared and no row moved. iOS now draws
+with the platform font family. Registering Google Sans Flex stays off until
+a simulator log shows the process surviving the first frames. The themes
+row stays partial.
 
 The screenshot step launches with `--screen=<name>` and
 `lastchat://screen?name=<name>`, waits until the app writes

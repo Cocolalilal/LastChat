@@ -32,9 +32,11 @@ internal actual fun markScreenshotReady(screen: String) {
         attributes = null,
         error = null,
     )
-    val bytes = name.encodeToByteArray()
+    val file = "$dir/screenshot-ready"
+    val bytes = "$name\n".encodeToByteArray()
     val data = bytes.usePinned { pinned ->
         NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong())
     }
-    data.writeToFile("$dir/screenshot-ready", atomically = true)
+    val wrote = data.writeToFile(file, atomically = true)
+    iosNsLog("LASTCHAT_SCREEN_READY_FILE wrote=$wrote path=$file")
 }
