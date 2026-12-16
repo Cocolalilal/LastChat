@@ -1,0 +1,114 @@
+# Unsigned iOS Simulator build. No Apple signing, no keystore, no paid Mac minutes.
+# The Codemagic GitHub App reports this workflow name as a commit check.
+workflows:
+  ios-simulator:
+    name: iOS Simulator unsigned
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+      java: 17
+      vars:
+        XCODE_PROJECT: iosApp/xcode/LastChatIOS.xcodeproj
+        XCODE_SCHEME: LastChatIOS
+        BUNDLE_ID: lastchat.rikkafork.cocolal.ios
+    cache:
+      cache_paths:
+        - $HOME/.gradle/caches
+        - $HOME/.konan
+        - $HOME/android-sdk
+        - $CM_BUILD_DIR/web-ui/node_modules
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: ios-port
+          include: true
+          source: true
+      cancel_previous_builds: true
+    when:
+      changeset:
+        includes:
+          - "."
+        excludes:
+          - "docs/**"
+          - "**/*.md"
+    scripts:
+      - name: Install the Android SDK the Gradle configuration expects
+        script: |
+          set -euo pipefail
+          export ANDROID_HOME="$HOME/android-sdk"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            curl -fsSL -o /tmp/cmdtools.zip \
+              https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip
+            rm -rf /tmp/cmdline-tools
+            unzip -q /tmp/cmdtools.zip -d /tmp
+            mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
+            mv /tmp/cmdline-tools/* "$ANDROID_HOME/cmdline-tools/latest/"
+          fi
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            --sdk_root="$ANDROID_HOME" "platforms;android-36" "build-tools;36.0.0"
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          echo "JAVA_HOME=$JAVA_HOME"
+          java -version
+      - name: Build the unsigned simulator app
+        script: |
+          set -euo pipefail
+          export ANDROID_HOME="$HOME/android-sdk"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          chmod +x gradlew
+          mkdir -p /tmp/xcodebuild_logs build/ios-derived
+          xcodebuild build \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/ios-derived \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee /tmp/xcodebuild_logs/xcodebuild.log
+          APP=$(find build/ios-derived/Build/Products -name 'LastChatIOS.app' -type d | head -1)
+          test -n "$APP"
+          ditto -c -k --keepParent "$APP" LastChatIOS-simulator-unsigned.zip
+          echo "APP=$APP" >> "$CM_ENV"
+      - name: Capture parity screenshots
+        script: |
+          set -euo pipefail
+          APP=$(find build/ios-derived/Build/Products -name 'LastChatIOS.app' -type d | head -1)
+          test -n "$APP"
+          DEVICE_LINE=$(xcrun simctl list devices available | grep -E "iPhone" | head -1)
+          UDID=$(printf '%s\n' "$DEVICE_LINE" | sed -E 's/.*\(([0-9A-Fa-f-]+)\).*/\1/')
+          echo "Simulator: $DEVICE_LINE"
+          test -n "$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p docs/ios-parity-shots
+          failed=0
+          for screen in chat menu settings statistics image about; do
+            xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+            SIMCTL_CHILD_LASTCHAT_SCREENSHOT="$screen" \
+              xcrun simctl launch "$UDID" "$BUNDLE_ID" || failed=1
+            sleep 20
+            xcrun simctl io "$UDID" screenshot "docs/ios-parity-shots/ios-${screen}.png" || failed=1
+            test -s "docs/ios-parity-shots/ios-${screen}.png" || failed=1
+          done
+          xcrun simctl spawn "$UDID" log show --last 3m --style compact > ios-simulator.log || true
+          test "$failed" -eq 0
+    artifacts:
+      - LastChatIOS-simulator-unsigned.zip
+      - docs/ios-parity-shots/ios-*.png
+      - ios-simulator.log
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      scripts:
+        - name: Print artifact links for the GitHub check
+          script: |
+            echo "Codemagic artifact links:"
+            printf '%s\n' "${CM_ARTIFACT_LINKS:-}"

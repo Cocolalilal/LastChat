@@ -116,13 +116,13 @@ configuration). `macos-latest` stayed queued and GitHub then reported
 The account's Actions budget is blocked at $0, so this branch no longer
 requests a GitHub macOS runner.
 
-`.cirrus.yml` is the unsigned simulator build (`CODE_SIGNING_ALLOWED=NO`,
-no compute credits, no keystore). Cirrus CI's cloud allows one free macOS VM
-for a public repository, on `ghcr.io/cirruslabs/macos-runner:sonoma`. The
-task does not start until the Cirrus CI GitHub App is installed on this
-repo. This agent cannot install that app. Codemagic's 500-minute Mac tier
-and Bitrise's hobby tier need an owner account; Bitrise also asks for card
-verification, which was not used. No self-hosted Mac worker is connected.
+Cirrus CI shut down, so `.cirrus.yml` is gone. `codemagic.yaml` is the
+unsigned simulator build on Codemagic's free `mac_mini_m2` pool
+(`CODE_SIGNING_ALLOWED=NO`, no Apple team, no keystore). A push to
+`ios-port` starts it, and the Codemagic GitHub App reports the check
+`iOS Simulator unsigned`. The six iOS PNGs (`chat`, `menu`, `settings`,
+`statistics`, `image`, `about`) are committed here only after that build
+produces them.
 
 `.github/workflows/ios-build.yml` still builds the Android debug APK on
 Ubuntu and captures `chat`, `menu`, `settings`, `statistics`, `image`,
@@ -150,9 +150,8 @@ Room database, so a full Android import of an iOS export is not done.
 
 ## Next steps
 
-1. Install the free Cirrus CI GitHub App on this public repo, then let
-   `.cirrus.yml` produce the unsigned simulator zip and `ios-*.png`.
-2. Compare those PNGs with `android-*.png` and fix spacing, type, color,
-   icons, and motion from the images.
-3. Link the `LiteRTLM` Swift package only after a Mac can compile it.
-4. Keep the PRoot workspace terminal as not possible on iOS.
+1. Let `codemagic.yaml` produce the unsigned simulator zip and the six
+   `ios-*.png` files, then compare them with `android-*.png` and fix
+   spacing, type, color, icons, and motion from the images.
+2. Link the `LiteRTLM` Swift package only after a Mac can compile it.
+3. Keep the PRoot workspace terminal as not possible on iOS.

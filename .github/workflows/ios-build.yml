@@ -2,8 +2,8 @@ name: iOS Build
 
 # The iOS simulator is not built on GitHub-hosted macOS. Those jobs were never
 # assigned a runner, and the account's Actions budget is blocked at $0.
-# Unsigned simulator builds live in .cirrus.yml (Cirrus CI, free for this
-# public repo, no compute credits). This workflow only captures Android.
+# Unsigned simulator builds live in codemagic.yaml (Codemagic mac_mini_m2,
+# no Apple signing). This workflow only captures Android.
 
 on:
   push:
