@@ -255,7 +255,8 @@ workflows:
           rm -f "${CM_BUILD_DIR:-.}/LastChatIOS-device-unsigned.ipa"
           ditto -c -k --keepParent /tmp/ipa-root/Payload \
             "${CM_BUILD_DIR:-.}/LastChatIOS-device-unsigned.ipa"
-          unzip -l "${CM_BUILD_DIR:-.}/LastChatIOS-device-unsigned.ipa" | head -20
+          # head closes the pipe early. With pipefail, unzip then exits 141.
+          unzip -l "${CM_BUILD_DIR:-.}/LastChatIOS-device-unsigned.ipa" | head -20 || true
       - name: Fail when a screenshot is not the app
         script: |
           set -euo pipefail

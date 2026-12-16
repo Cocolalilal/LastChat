@@ -160,8 +160,16 @@ true, and that exception was uncaught, so the process quit. Before that,
 `IosSecureSettingsStore` built the Keychain query as a Kotlin `Map` and
 cast it to `CFDictionaryRef`. On Kotlin/Native that cast throws
 `ClassCastException` (`HashMap` to `CPointer`). The plist key is now true.
-The query is built with `CFDictionaryCreate`. Screenshots from that build
-were not a parity match.
+The query is built with `CFDictionaryCreate`.
+
+Build [6b2303121877e7c1ad872f23](https://codemagic.io/app/6b225bc9f80636c8af9b1948/build/6b2303121877e7c1ad872f23)
+on `5f86b9a4` kept all six screens in front:
+`chat:r1a1 menu:r1a1 settings:r1a1 statistics:r1a1 image:r1a1 about:r1a1`,
+each 1206×2622, mean absolute difference from the home screen about 79–86.
+The unsigned Keychain read returned -34018 and was logged, not thrown.
+The device ipa step then exited 141 because `unzip -l | head` tripped
+`pipefail` after the archive listing grew. The PNGs were not copied into
+this repo, so no screen is marked done from a side-by-side comparison.
 
 The screenshot step launches with `--screen=<name>` and
 `lastchat://screen?name=<name>`, waits until the app writes
