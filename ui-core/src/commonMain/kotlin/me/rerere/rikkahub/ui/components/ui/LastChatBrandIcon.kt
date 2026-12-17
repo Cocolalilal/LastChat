@@ -26,18 +26,18 @@ private val parsedIcons = mutableMapOf<String, ImageVector?>()
 fun lastChatIconSlug(name: String): String? {
     val lower = name.lowercase()
     return when {
-        "opencode" in lower -> "opencode"
         "deepseek" in lower -> "deepseek"
         "claude" in lower || "anthropic" in lower -> "claude"
         "gemini" in lower -> "gemini"
-        "openai" in lower || "gpt" in lower || "chatgpt" in lower -> "openai"
         "qwen" in lower || "alibaba" in lower -> "qwen"
         "glm" in lower || "zhipu" in lower -> "zhipu"
         "kimi" in lower || "moonshot" in lower -> "moonshot"
         "mimo" in lower || "xiaomi" in lower -> "mimo"
         "minimax" in lower -> "minimax"
         "stepfun" in lower || lower.contains("step") -> "stepfun"
-        "hunyuan" in lower || lower.startsWith("hy") || "tencent" in lower -> "tencent"
+        "hunyuan" in lower || Regex("""\bhy\d""").containsMatchIn(lower) || "tencent" in lower -> "tencent"
+        "openai" in lower || "gpt" in lower || "chatgpt" in lower -> "openai"
+        "opencode" in lower -> "opencode"
         "grok" in lower || "xai" in lower -> "grok"
         "mistral" in lower -> "mistral"
         "meta" in lower || "llama" in lower -> "meta"

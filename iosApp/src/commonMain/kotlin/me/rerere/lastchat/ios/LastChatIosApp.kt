@@ -5107,7 +5107,7 @@ private fun SettingsPage(
                                             ) {
                                                 LastChatModelCard(
                                                     name = model.displayName.ifBlank { model.modelId },
-                                                    iconName = "${editingProvider.name} ${model.displayName}",
+                                                    iconName = model.displayName.ifBlank { model.modelId },
                                                     darkTheme = darkTheme,
                                                     typeLabel = "Chat",
                                                     showInputImage = model.inputModalities.any { it.name == "IMAGE" },
