@@ -785,7 +785,7 @@ private fun ChatPage(
         checkForUpdates = appearance.checkForUpdates,
         forceCheck = false,
         isNewChat = isNewChat,
-        currentVersion = IOS_APP_VERSION,
+        currentVersion = currentIosAppVersion(),
         latest = state.updateInfo,
         ignoredVersion = appearance.ignoredUpdateVersion.takeIf { it.isNotBlank() },
         ignoredTimeEpochMs = appearance.ignoredUpdateTimeEpochMs,
@@ -1154,7 +1154,7 @@ private fun ChatPage(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (info != null) {
-                        Text("Current version $IOS_APP_VERSION")
+                        Text("Current version ${currentIosAppVersion()}")
                         if (info.changelog.isNotBlank()) Text(info.changelog)
                         info.downloads.firstOrNull()?.let { download ->
                             Text("${download.name} · ${download.size}")
@@ -5891,7 +5891,7 @@ private fun SettingsPage(
                     val platformInfo = currentIosPlatformInfo()
                     LastChatAboutContent(
                         appName = "LastChat",
-                        versionName = IOS_APP_VERSION,
+                        versionName = currentIosAppVersion(),
                         darkTheme = darkTheme,
                         platformTitle = "iOS Version",
                         platformSubtitle = platformInfo.systemVersion,

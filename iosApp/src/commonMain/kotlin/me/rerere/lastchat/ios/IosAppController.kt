@@ -1829,7 +1829,7 @@ class IosAppController(
             runCatching {
                 fetchGithubLatestRelease(
                     client = httpClient,
-                    userAgent = "LastChat $IOS_APP_VERSION iOS",
+                    userAgent = "LastChat ${currentIosAppVersion()} iOS",
                     assetNameFilter = { name ->
                         name.endsWith(".ipa", ignoreCase = true) || name.endsWith(".apk", ignoreCase = true)
                     },

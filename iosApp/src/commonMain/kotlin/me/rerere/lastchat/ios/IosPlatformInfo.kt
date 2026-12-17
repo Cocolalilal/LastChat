@@ -1,6 +1,15 @@
 package me.rerere.lastchat.ios
 
-internal const val IOS_APP_VERSION = "1.4.7"
+internal const val IOS_APP_VERSION_FALLBACK = "1.4.9"
+
+/** About, update checks, and the user agent share one version string. */
+internal fun resolveIosAppVersion(bundleShortVersion: String?): String {
+    val version = bundleShortVersion?.trim().orEmpty()
+    if (version.isEmpty() || version.startsWith("\$(")) return IOS_APP_VERSION_FALLBACK
+    return version
+}
+
+internal expect fun currentIosAppVersion(): String
 
 internal data class IosPlatformInfo(
     val systemVersion: String,
