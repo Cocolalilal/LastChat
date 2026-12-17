@@ -110,17 +110,19 @@ models, and the DI graph. iOS calls the shared provider stack directly instead.
 
 ## Screenshots
 
-GitHub-hosted macOS jobs were requested on `macos-latest` and `macos-14`.
-`macos-14` is rejected (`macos-14-arm64-us-default` is not a supported
-configuration). `macos-latest` stayed queued and GitHub then reported
-`The job was not acquired by Runner of type hosted even after multiple attempts`.
-The account's Actions budget is blocked at $0, so this branch no longer
-requests a GitHub macOS runner.
+Earlier GitHub-hosted macOS jobs on `macos-latest` and `macos-14` were not
+acquired (`macos-14-arm64-us-default` is not a supported configuration, and
+`macos-latest` stayed queued until GitHub reported that no hosted runner
+acquired the job). Codemagic's free personal Mac minutes are now spent, so
+`.github/workflows/ios-build.yml` runs the unsigned iOS job on `macos-15`
+(ARM64) for pushes to `ios-port` and for `workflow_dispatch`. A newer push
+cancels the in-progress run. The job uploads `ios-parity-screenshots` and
+`ios-unsigned-ipa` (`LastChat-ios-unsigned.ipa`). It does not publish a
+GitHub Release, and the `.ipa` is not committed.
 
-Cirrus CI shut down, so `.cirrus.yml` is gone. `codemagic.yaml` builds on
-Codemagic's free `mac_mini_m2` pool with signing off (`CODE_SIGNING_ALLOWED=NO`,
-no Apple team, no keystore). A push to `ios-port` starts it, and the
-Codemagic GitHub App reports the check `iOS Simulator unsigned`.
+Cirrus CI shut down, so `.cirrus.yml` is gone. `codemagic.yaml` remains for
+the free `mac_mini_m2` pool with signing off, but that quota no longer
+starts a build.
 
 Build [6b229c671877e7c1ad83c8ab](https://codemagic.io/app/6b225bc9f80636c8af9b1948/build/6b229c671877e7c1ad83c8ab)
 on `f8b290d6` succeeded and published six PNGs. They are the simulator home
@@ -184,14 +186,13 @@ are Android-only (Android integration, web server, workspaces) are not on
 the iOS settings home. Screens stay partial until a new simulator run is
 compared side by side.
 
-The screenshot step launches with `--screen=<name>` and
-`lastchat://screen?name=<name>`, waits until the app writes
-`screenshot-ready` and the pid is still alive, and fails the step when the
-PNG still matches the home screen captured before launch. Crash reports
-from `~/Library/Logs/DiagnosticReports` and the simulator CrashReporter
-folder, plus `log show --predicate 'process == "LastChatIOS"'`, are
-artifacts. The unsigned device `.ipa` step is unchanged. No screen is
-marked done.
+The GitHub Actions capture launches with `--screen=<name>` only (no
+`simctl openurl`), for light and dark, and waits until the app writes
+`screenshot-ready` and the pid is still alive. It fails the job when a PNG
+still matches the home screen captured after a settle launch. The unsigned
+device archive is `Payload/LastChatIOS.app` inside
+`LastChat-ios-unsigned.ipa`, built with `CODE_SIGNING_ALLOWED=NO`. No
+screen is marked done until those artifacts are compared side by side.
 
 `.github/workflows/ios-build.yml` still builds the Android debug APK on
 Ubuntu and captures `chat`, `menu`, `settings`, `statistics`, `image`,
@@ -219,7 +220,8 @@ Room database, so a full Android import of an iOS export is not done.
 
 ## Next steps
 
-1. Download the six `ios-*.png` artifacts from the successful Codemagic
-   build, commit them here, and compare them with `android-*.png`.
+1. Download `ios-parity-screenshots` from the GitHub Actions run, compare
+   the light and dark `ios-*.png` files with `android-*.png`, and only then
+   mark a row done.
 2. Link the `LiteRTLM` Swift package only after a Mac can compile it.
 3. Keep the PRoot workspace terminal as not possible on iOS.

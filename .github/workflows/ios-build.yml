@@ -1,15 +1,18 @@
 name: iOS Build
 
-# The iOS simulator is not built on GitHub-hosted macOS. Those jobs were never
-# assigned a runner, and the account's Actions budget is blocked at $0.
-# Unsigned simulator builds live in codemagic.yaml (Codemagic mac_mini_m2,
-# no Apple signing). This workflow only captures Android.
+# Android screenshots stay on ubuntu-latest. The unsigned iOS simulator and
+# the arm64 device archive run on the free macOS ARM64 runner. Artifacts only:
+# no GitHub Release, and the .ipa is never committed.
 
 on:
   push:
     branches:
       - ios-port
   workflow_dispatch:
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   android-emulator:
@@ -67,3 +70,180 @@ jobs:
             docs/ios-parity-shots/android-*.mp4
             docs/ios-parity-shots/android-*.log
           if-no-files-found: warn
+
+  ios-macos:
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      XCODE_PROJECT: iosApp/xcode/LastChatIOS.xcodeproj
+      XCODE_SCHEME: LastChatIOS
+      BUNDLE_ID: lastchat.rikkafork.cocolal.ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web-ui/package-lock.json
+
+      - name: Cache Kotlin/Native and Xcode
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.konan
+            ~/Library/Developer/Xcode/DerivedData/ModuleCache.noindex
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-xcode-${{ hashFiles('**/*.gradle.kts', '**/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'iosApp/xcode/**/*.pbxproj', 'web-ui/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-xcode-
+
+      - name: Install web-ui dependencies
+        working-directory: web-ui
+        run: npm ci
+
+      - name: Set up Android SDK
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME" ]; then
+            SDK="$ANDROID_HOME"
+          elif [ -d "$HOME/Library/Android/sdk" ]; then
+            SDK="$HOME/Library/Android/sdk"
+          else
+            SDK="$HOME/android-sdk"
+            mkdir -p "$SDK"
+          fi
+          export ANDROID_HOME="$SDK"
+          export ANDROID_SDK_ROOT="$SDK"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$SDK" -path '*/bin/sdkmanager' -type f -print -quit || true)
+          if [ -z "$SDKMANAGER" ]; then
+            mkdir -p "$SDK/cmdline-tools"
+            curl -fsSL -o "$RUNNER_TEMP/cmdline-tools.zip" \
+              https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip
+            unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$SDK/cmdline-tools"
+            rm -rf "$SDK/cmdline-tools/latest"
+            mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null || true
+          set -o pipefail
+          "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-36" "build-tools;36.0.0"
+          printf 'sdk.dir=%s\n' "$SDK" > local.properties
+          chmod +x gradlew .github/scripts/ios-capture-parity.sh .github/scripts/ios-package-unsigned-ipa.sh
+
+      - name: Build unsigned simulator app
+        id: sim
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/xcodebuild_logs
+          set +o pipefail
+          xcodebuild \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/ios-derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee /tmp/xcodebuild_logs/simulator.log
+          status=${PIPESTATUS[0]}
+          set -o pipefail
+          exit "$status"
+
+      - name: Capture parity screenshots
+        id: shots
+        if: steps.sim.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          bash .github/scripts/ios-capture-parity.sh \
+            build/ios-derived/Build/Products/Debug-iphonesimulator/LastChatIOS.app
+
+      - name: Upload simulator screenshots
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-parity-screenshots
+          if-no-files-found: warn
+          path: |
+            docs/ios-parity-shots/ios-*.png
+            lastchat-screenshot-report.txt
+            ios-lastchat-signals.log
+            ios-simulator.log
+            ios-crash-reports/**
+
+      - name: Build unsigned device app
+        id: device
+        if: always() && !cancelled()
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/xcodebuild_logs
+          set +o pipefail
+          xcodebuild \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ios-device \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee /tmp/xcodebuild_logs/device.log
+          status=${PIPESTATUS[0]}
+          set -o pipefail
+          exit "$status"
+
+      - name: Package unsigned ipa
+        id: ipa
+        if: steps.device.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          bash .github/scripts/ios-package-unsigned-ipa.sh \
+            build/ios-device/Build/Products/Debug-iphoneos/LastChatIOS.app \
+            LastChat-ios-unsigned.ipa \
+            LastChat-ios-identity.txt
+
+      - name: Upload unsigned ipa
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned-ipa
+          if-no-files-found: warn
+          path: |
+            LastChat-ios-unsigned.ipa
+            LastChat-ios-identity.txt
+
+      - name: Upload build logs
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-logs
+          if-no-files-found: ignore
+          path: /tmp/xcodebuild_logs/**
+
+      - name: Require screenshots and ipa
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          test "${{ steps.sim.outcome }}" = "success"
+          test "${{ steps.shots.outcome }}" = "success"
+          test "${{ steps.device.outcome }}" = "success"
+          test "${{ steps.ipa.outcome }}" = "success"
