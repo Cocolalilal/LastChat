@@ -844,23 +844,121 @@ class IosAppController(
         }
     }
 
+    fun updateSelectedAssistant(transform: (IosAssistantPreferences) -> IosAssistantPreferences) {
+        mutableState.update { current ->
+            val selectedId = current.selectedAssistantId
+            current.copy(
+                assistants = current.assistants.map { assistant ->
+                    if (assistant.id == selectedId) transform(assistant) else assistant
+                },
+            )
+        }
+        persistAsync()
+    }
+
     fun applyScreenshotPreset(screen: String?) {
-        if (screen != "streaming") return
         val current = mutableState.value
-        if (current.loading || current.generating) return
-        val conversation = current.selectedConversation ?: return
-        val seeded = conversation.merged(
-            listOf(
-                UIMessage.user("Write a short note about the evening sky."),
-                UIMessage.assistant("The sky is a deep blue, and the first"),
-            ),
-        ).copy(title = "Evening sky")
-        mutableState.value = current.copy(
-            generating = true,
-            conversations = current.conversations.map { item ->
-                if (item.id == seeded.id) seeded else item
-            },
-        )
+        if (current.loading) return
+        when (screen) {
+            "streaming" -> {
+                if (current.generating) return
+                val conversation = current.selectedConversation ?: return
+                val seeded = conversation.merged(
+                    listOf(
+                        UIMessage.user("Write a short note about the evening sky."),
+                        UIMessage.assistant("The sky is a deep blue, and the first"),
+                    ),
+                ).copy(title = "Evening sky")
+                mutableState.value = current.copy(
+                    generating = true,
+                    conversations = current.conversations.map { item ->
+                        if (item.id == seeded.id) seeded else item
+                    },
+                )
+            }
+            "assistants", "assistants-swipe" -> {
+                val base = current.assistants.firstOrNull() ?: IosAssistantPreferences()
+                mutableState.value = current.copy(
+                    assistants = listOf(
+                        base.copy(name = "Generical"),
+                        base.copy(id = "shot-character-2", name = "Generical"),
+                        base.copy(id = "shot-character-3", name = "Generical"),
+                    ),
+                    selectedAssistantId = base.id,
+                )
+            }
+            "provider-detail" -> {
+                val models = listOf(
+                    "Claude Sonnet 5 5" to "claude-sonnet-5",
+                    "DeepSeek 4.1 Flash 1214" to "deepseek-4.1-flash-1214",
+                    "Kimi K3" to "kimi-k3",
+                    "GLM 5p3" to "glm-5p3",
+                    "GLM 5p3 Flash" to "glm-5p3-flash",
+                    "Qwen4 Max" to "qwen4-max",
+                ).map { (name, id) ->
+                    Model(
+                        modelId = id,
+                        displayName = name,
+                        type = ModelType.CHAT,
+                        inputModalities = listOf(Modality.TEXT, Modality.IMAGE),
+                        outputModalities = listOf(Modality.TEXT),
+                        abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING),
+                    )
+                }
+                val provider = ProviderSetting.OpenAI(name = "Arena AI", models = models)
+                mutableState.value = current.copy(
+                    providers = listOf(provider),
+                    selectedChatModelId = models.first().id.toString(),
+                )
+            }
+            "display-on" -> {
+                mutableState.value = current.copy(
+                    appearance = current.appearance.copy(dynamicColor = true),
+                )
+            }
+            "attachments-full" -> {
+                val model = Model(
+                    modelId = "gpt-6.3-astra",
+                    displayName = "GPT-6.3 Astra",
+                    type = ModelType.CHAT,
+                    inputModalities = listOf(Modality.TEXT, Modality.IMAGE),
+                    outputModalities = listOf(Modality.TEXT),
+                    abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING),
+                )
+                val provider = ProviderSetting.OpenAI(name = "Arena AI", models = listOf(model))
+                val skill = PortableSkill(id = "shot-skill", name = "Notes", enabled = true)
+                val lorebook = PortableLorebook(id = "shot-lore", name = "World")
+                val plugins = listOf(
+                    PortableMcpServer(id = "shot-plugin-1", name = "Plugin 1"),
+                    PortableMcpServer(id = "shot-plugin-2", name = "Plugin 2"),
+                )
+                val assistant = (current.assistants.firstOrNull() ?: IosAssistantPreferences()).copy(
+                    enabledSkillIds = setOf(skill.id),
+                    enabledMcpServerIds = plugins.map { it.id }.toSet(),
+                )
+                val conversation = current.selectedConversation ?: return
+                val seeded = conversation.merged(
+                    listOf(
+                        UIMessage.user("Compare the chips."),
+                        UIMessage.assistant("The A18 Pro sustains higher performance."),
+                        UIMessage.user("Why?"),
+                    ),
+                )
+                mutableState.value = current.copy(
+                    providers = listOf(provider),
+                    selectedChatModelId = model.id.toString(),
+                    assistants = listOf(assistant) + current.assistants.drop(1),
+                    selectedAssistantId = assistant.id,
+                    skills = listOf(skill),
+                    lorebooks = listOf(lorebook),
+                    mcpServers = plugins,
+                    search = current.search.copy(enabled = true, provider = IosSearchProviderType.FIRECRAWL),
+                    conversations = current.conversations.map { item ->
+                        if (item.id == seeded.id) seeded else item
+                    },
+                )
+            }
+        }
     }
 
     fun initialize() {

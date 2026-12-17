@@ -38,8 +38,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.rerere.common.platform.PlatformHaptics
 import me.rerere.common.platform.PlatformHapticPattern
+import androidx.compose.material3.IconButton
 import me.rerere.rikkahub.ui.components.ui.LastChatItemPosition
 import me.rerere.rikkahub.ui.components.ui.LastChatSwipeToDelete
+import me.rerere.rikkahub.ui.components.ui.rememberLastChatSwipeNeighborState
 import me.rerere.rikkahub.ui.components.settings.LastChatSettingGroupItem
 import me.rerere.rikkahub.ui.components.settings.LastChatSettingsGroup
 import me.rerere.rikkahub.ui.theme.AppShapes
@@ -52,22 +54,15 @@ internal fun IosCharacterList(
     onOpen: (String) -> Unit,
     onCopy: (String) -> Unit,
     onDelete: (IosAssistantPreferences) -> Unit,
-    deletedName: String?,
-    onUndoDelete: () -> Unit,
+    revealFirst: Boolean = false,
     platformHaptics: PlatformHaptics,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(
-            "Characters",
-            style = MaterialTheme.typography.headlineLarge,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
-        )
+    val neighbors = rememberLastChatSwipeNeighborState()
+    Column {
         OutlinedTextField(
             value = query,
             onValueChange = onQueryChange,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             singleLine = true,
             shape = AppShapes.SearchField,
             placeholder = { Text("Search characters...") },
@@ -78,30 +73,8 @@ internal fun IosCharacterList(
         } else {
             assistants.filter { it.name.contains(query, ignoreCase = true) }
         }
-        if (deletedName != null) {
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.inverseSurface,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        "Character $deletedName deleted",
-                        color = MaterialTheme.colorScheme.inverseOnSurface,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    TextButton(onClick = onUndoDelete) {
-                        Text("Undo", color = MaterialTheme.colorScheme.inversePrimary)
-                    }
-                }
-            }
-        }
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             visible.forEachIndexed { index, assistant ->
@@ -114,6 +87,10 @@ internal fun IosCharacterList(
                 LastChatSwipeToDelete(
                     position = position,
                     deleteEnabled = assistants.size > 1,
+                    neighborOffset = neighbors.offsetFor(index, visible) { it.id },
+                    onDragProgress = { offset, unlocked -> neighbors.update(assistant.id, offset, unlocked) },
+                    onDragEnd = { neighbors.end(assistant.id) },
+                    startRevealed = revealFirst && index == 0,
                     onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
                     onDelete = { onDelete(assistant) },
                 ) {
@@ -169,11 +146,9 @@ private fun IosCharacterRow(
             modifier = Modifier.size(20.dp).clickable(onClick = onCopy),
             tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
         )
-        Icon(
-            Icons.Rounded.DragIndicator,
-            contentDescription = null,
-            modifier = Modifier.size(24.dp),
-        )
+        IconButton(onClick = {}) {
+            Icon(Icons.Rounded.DragIndicator, contentDescription = null)
+        }
     }
 }
 

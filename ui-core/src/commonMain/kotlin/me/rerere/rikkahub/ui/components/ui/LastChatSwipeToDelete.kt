@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -46,6 +47,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.ui.theme.AppShapes
+import kotlin.math.abs
 import kotlin.math.absoluteValue
 
 enum class LastChatItemPosition { ONLY, FIRST, MIDDLE, LAST }
@@ -89,6 +91,10 @@ fun LastChatSwipeToDelete(
     position: LastChatItemPosition = LastChatItemPosition.ONLY,
     groupCornerRadius: Dp = 24.dp,
     itemCornerRadius: Dp = 10.dp,
+    neighborOffset: Float = 0f,
+    onDragProgress: ((offset: Float, isUnlocked: Boolean) -> Unit)? = null,
+    onDragEnd: (() -> Unit)? = null,
+    startRevealed: Boolean = false,
     onHaptic: () -> Unit = {},
     content: @Composable (shape: Shape) -> Unit,
 ) {
@@ -100,6 +106,23 @@ fun LastChatSwipeToDelete(
     val magneticPullStrength = 0.3f
     val offsetX = remember { SwipeOffsetState() }
     var isUnlocked by remember { mutableStateOf(false) }
+    val animatedNeighborOffset = remember { Animatable(0f) }
+    var wasNeighborInfluenced by remember { mutableStateOf(false) }
+    LaunchedEffect(startRevealed, revealDistancePx) {
+        if (startRevealed) {
+            offsetX.dragTo(-revealDistancePx)
+            isUnlocked = true
+        }
+    }
+    LaunchedEffect(neighborOffset) {
+        if (neighborOffset != 0f) {
+            animatedNeighborOffset.snapTo(neighborOffset)
+            wasNeighborInfluenced = true
+        } else if (wasNeighborInfluenced) {
+            wasNeighborInfluenced = false
+            animatedNeighborOffset.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 1000f))
+        }
+    }
     val unlockProgress by remember(unlockThresholdPx) {
         derivedStateOf { (offsetX.value.absoluteValue / unlockThresholdPx).coerceIn(0f, 1f) }
     }
@@ -166,7 +189,7 @@ fun LastChatSwipeToDelete(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { translationX = offsetX.value }
+                .graphicsLayer { translationX = offsetX.value + animatedNeighborOffset.value }
                 .clip(shape)
                 .background(fadeColor)
                 .pointerInput(deleteEnabled, revealDistancePx, dragFriction) {
@@ -175,6 +198,7 @@ fun LastChatSwipeToDelete(
                             offsetX.dragTo(offsetX.value)
                         },
                         onDragEnd = {
+                            onDragEnd?.invoke()
                             if (deleteEnabled && offsetX.value.absoluteValue > unlockThresholdPx) {
                                 if (!isUnlocked) onHaptic()
                                 isUnlocked = true
@@ -199,6 +223,7 @@ fun LastChatSwipeToDelete(
                                 offsetX.dragTo(
                                     (currentOffset + dragAmount * friction).coerceIn(-revealDistancePx * 1.2f, 0f),
                                 )
+                                onDragProgress?.invoke(offsetX.value, isUnlocked)
                             }
                         },
                     )
@@ -219,6 +244,7 @@ private fun SwipeActionButton(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(if (isPressed) 0.85f else 1f, spring(0.6f, 300f), label = "button_scale")
+    val pressAlpha by animateFloatAsState(if (isPressed) 0.7f else 1f, spring(0.6f, 300f), label = "button_alpha")
     val latestAlpha = rememberUpdatedState(alpha)
     Surface(
         onClick = onClick,
@@ -229,9 +255,50 @@ private fun SwipeActionButton(
         modifier = Modifier.size(44.dp).graphicsLayer {
             scaleX = scale
             scaleY = scale
-            this.alpha = latestAlpha.value()
+            this.alpha = latestAlpha.value() * pressAlpha
         },
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
     }
+}
+
+/** Neighbor drag from Android `SwipeNeighborState`. Adjacent rows follow at 35% and 12%. */
+@Stable
+class LastChatSwipeNeighborState(private val detachThreshold: Float) {
+    private var activeKey by mutableStateOf<Any?>(null)
+    private var offset by mutableFloatStateOf(0f)
+    private var detached by mutableStateOf(false)
+
+    fun update(key: Any, value: Float, unlocked: Boolean) {
+        if (key != activeKey) detached = false
+        activeKey = key
+        offset = value
+        if (unlocked || abs(value) >= detachThreshold) detached = true
+    }
+
+    fun end(key: Any) {
+        if (activeKey == key) {
+            activeKey = null
+            offset = 0f
+            detached = false
+        }
+    }
+
+    fun <T> offsetFor(index: Int, items: List<T>, key: (T) -> Any): Float {
+        val active = activeKey ?: return 0f
+        if (detached) return 0f
+        val anchorIndex = items.indexOfFirst { key(it) == active }
+        if (anchorIndex < 0) return 0f
+        return when (abs(index - anchorIndex)) {
+            1 -> offset * 0.35f
+            2 -> offset * 0.12f
+            else -> 0f
+        }
+    }
+}
+
+@Composable
+fun rememberLastChatSwipeNeighborState(): LastChatSwipeNeighborState {
+    val threshold = with(LocalDensity.current) { 35.dp.toPx() }
+    return remember(threshold) { LastChatSwipeNeighborState(threshold) }
 }

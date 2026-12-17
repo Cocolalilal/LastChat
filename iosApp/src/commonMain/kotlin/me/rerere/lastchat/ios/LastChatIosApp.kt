@@ -128,6 +128,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowUp
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
@@ -137,6 +138,7 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -260,7 +262,8 @@ import me.rerere.rikkahub.ui.components.settings.LastChatSettingGroupInputItem
 import me.rerere.rikkahub.ui.components.settings.LastChatAboutContent
 import me.rerere.rikkahub.ui.components.ui.LastChatAttachmentButtonShapes
 import me.rerere.rikkahub.ui.components.ui.LastChatAttachmentIconButton
-import me.rerere.rikkahub.ui.components.ui.LastChatLargeTitle
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import me.rerere.rikkahub.ui.components.ui.LastChatOneUITopAppBar
 import me.rerere.rikkahub.ui.components.ui.LastChatPickerRow
 import me.rerere.rikkahub.ui.components.ui.LastChatPresetThemeSwatches
 import me.rerere.rikkahub.ui.components.ui.LastChatSelect
@@ -328,7 +331,8 @@ private data class DisplayMessage(
 )
 
 private fun routeForScreenshot(screen: String?): IosRoute = when (screen) {
-    "settings", "about", "assistants", "providers", "models", "search", "backup", "display" -> IosRoute.Settings
+    "settings", "about", "assistants", "assistants-swipe", "providers", "provider-detail",
+    "models", "search", "backup", "display", "display-on" -> IosRoute.Settings
     "statistics" -> IosRoute.Statistics
     "image" -> IosRoute.ImageGeneration
     else -> IosRoute.Chat
@@ -530,7 +534,13 @@ fun LastChatIosApp(
                                 searxngUsername = search.searxngUsername,
                             )
                         },
-                        openAttachmentSheet = screenshotScreen == "attachments",
+                        openAttachmentSheet = screenshotScreen == "attachments" || screenshotScreen == "attachments-full",
+                        onUpdateAssistant = controller::updateSelectedAssistant,
+                        onSummarize = {
+                            state.selectedConversationId?.let { id ->
+                                controller.send("Summarize this conversation.", id)
+                            }
+                        },
                         onRemovePendingAttachment = controller::removePendingAttachment,
                         onSpeak = controller::speak,
                         onStopSpeaking = controller::stopTts,
@@ -585,14 +595,15 @@ fun LastChatIosApp(
                     darkTheme = useDarkTheme,
                     initialSection = when (screenshotScreen) {
                         "about" -> IosSettingsSection.About
-                        "assistants" -> IosSettingsSection.Assistant
-                        "providers" -> IosSettingsSection.Provider
+                        "assistants", "assistants-swipe" -> IosSettingsSection.Assistant
+                        "providers", "provider-detail" -> IosSettingsSection.Provider
                         "models" -> IosSettingsSection.Models
                         "search" -> IosSettingsSection.Search
                         "backup" -> IosSettingsSection.Backup
-                        "display" -> IosSettingsSection.Appearance
+                        "display", "display-on" -> IosSettingsSection.Appearance
                         else -> IosSettingsSection.Home
                     },
+                    screenshotScreen = screenshotScreen,
                     onSaveProvider = controller::saveProvider,
                     onAddProvider = controller::addProvider,
                     onDeleteProvider = controller::deleteProvider,
@@ -707,6 +718,8 @@ private fun ChatPage(
     onPickCamera: () -> Unit = {},
     onToggleSearch: () -> Unit = {},
     openAttachmentSheet: Boolean = false,
+    onUpdateAssistant: ((IosAssistantPreferences) -> IosAssistantPreferences) -> Unit = {},
+    onSummarize: () -> Unit = {},
     onRemovePendingAttachment: (String) -> Unit,
     onSpeak: (String) -> Unit,
     onStopSpeaking: () -> Unit,
@@ -1337,12 +1350,20 @@ private fun ChatPage(
         )
     }
     if (showAttachmentSheet) {
+        val attachmentSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showAttachmentSheet = false },
-            dragHandle = {},
+            sheetState = attachmentSheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp),
+            dragHandle = null,
         ) {
             val selectedModel = state.selectedChatModel
             val reasoning = selectedModel?.second?.abilities?.contains(me.rerere.ai.provider.ModelAbility.REASONING) == true
+            val assistant = state.assistants.firstOrNull { it.id == state.selectedAssistantId } ?: state.assistant
+            val activeLorebooks = state.lorebooks.count { it.id in assistant.enabledLorebookIds }
+            val activePlugins = state.mcpServers.count { it.enable && it.id in assistant.enabledMcpServerIds }
+            val activeContext = state.skills.count { it.id in assistant.enabledSkillIds }
             IosChatAttachmentSheet(
                 modelTitle = selectedModel?.second?.displayName ?: "Select Model",
                 modelSubtitle = selectedModel?.second?.modelId ?: "Choose a model to use",
@@ -1371,9 +1392,49 @@ private fun ChatPage(
                 },
                 onToggleSearch = onToggleSearch,
                 showThinking = reasoning,
-                lorebookCount = state.lorebooks.size,
-                pluginCount = state.mcpServers.count { it.enable },
+                onThinking = {
+                    onUpdateAssistant { current ->
+                        current.copy(thinkingBudget = if (current.thinkingBudget > 0) 0 else 1024)
+                    }
+                },
+                showContext = state.skills.isNotEmpty(),
+                contextCount = activeContext,
+                onContext = {
+                    val skill = state.skills.firstOrNull() ?: return@IosChatAttachmentSheet
+                    onUpdateAssistant { current ->
+                        val enabled = current.enabledSkillIds
+                        current.copy(
+                            enabledSkillIds = if (skill.id in enabled) enabled - skill.id else enabled + skill.id,
+                        )
+                    }
+                },
+                showLorebooks = state.lorebooks.isNotEmpty(),
+                lorebookCount = activeLorebooks,
+                onLorebooks = {
+                    val book = state.lorebooks.firstOrNull() ?: return@IosChatAttachmentSheet
+                    onUpdateAssistant { current ->
+                        val enabled = current.enabledLorebookIds
+                        current.copy(
+                            enabledLorebookIds = if (book.id in enabled) enabled - book.id else enabled + book.id,
+                        )
+                    }
+                },
+                showPlugins = state.mcpServers.isNotEmpty(),
+                pluginCount = activePlugins,
+                onPlugins = {
+                    val server = state.mcpServers.firstOrNull() ?: return@IosChatAttachmentSheet
+                    onUpdateAssistant { current ->
+                        val enabled = current.enabledMcpServerIds
+                        current.copy(
+                            enabledMcpServerIds = if (server.id in enabled) enabled - server.id else enabled + server.id,
+                        )
+                    }
+                },
                 showSummarize = messages.size > 2,
+                onSummarize = {
+                    showAttachmentSheet = false
+                    onSummarize()
+                },
             )
         }
     }
@@ -2041,26 +2102,33 @@ private fun IosModelCapabilityPills(model: me.rerere.ai.provider.Model) {
     val successText = androidx.compose.ui.graphics.Color(0, 102, 34)
     val warning = androidx.compose.ui.graphics.Color(255, 228, 186)
     val warningText = androidx.compose.ui.graphics.Color(166, 69, 0)
+    val iconSize = 14.dp
+    val hasImage = model.inputModalities.any { it.name == "IMAGE" } ||
+        model.outputModalities.any { it.name == "IMAGE" }
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         IosCapabilityPill(info) {
-            Text(model.type.name.lowercase().replaceFirstChar { it.uppercase() }, color = infoText, style = MaterialTheme.typography.labelSmall)
+            Text(
+                model.type.name.lowercase().replaceFirstChar { it.uppercase() },
+                color = infoText,
+                style = MaterialTheme.typography.labelSmall,
+            )
         }
         IosCapabilityPill(success) {
-            Text("T", color = successText, style = MaterialTheme.typography.labelSmall)
-            if (model.inputModalities.any { it.name == "IMAGE" } || model.outputModalities.any { it.name == "IMAGE" }) {
-                Icon(Icons.Rounded.Image, null, Modifier.size(12.dp), tint = successText)
+            Icon(Icons.Rounded.Title, null, Modifier.size(iconSize), tint = successText)
+            if (hasImage) {
+                Icon(Icons.Rounded.Image, null, Modifier.size(iconSize), tint = successText)
             }
-            Text(">", color = successText, style = MaterialTheme.typography.labelSmall)
-            Text("T", color = successText, style = MaterialTheme.typography.labelSmall)
+            Icon(Icons.Rounded.ChevronRight, null, Modifier.size(iconSize), tint = successText)
+            Icon(Icons.Rounded.Title, null, Modifier.size(iconSize), tint = successText)
         }
         if (model.abilities.any { it.name == "TOOL" }) {
             IosCapabilityPill(warning) {
-                Icon(Icons.Rounded.Build, null, Modifier.size(12.dp), tint = warningText)
+                Icon(Icons.Rounded.Build, null, Modifier.size(iconSize), tint = warningText)
             }
         }
         if (model.abilities.any { it.name == "REASONING" }) {
             IosCapabilityPill(info) {
-                Icon(Icons.Rounded.Lightbulb, null, Modifier.size(12.dp), tint = infoText)
+                Icon(Icons.Rounded.Lightbulb, null, Modifier.size(iconSize), tint = infoText)
             }
         }
     }
@@ -2091,9 +2159,18 @@ private fun IosChatAttachmentSheet(
     onSelectModel: () -> Unit,
     onToggleSearch: () -> Unit,
     showThinking: Boolean,
+    onThinking: () -> Unit,
+    showContext: Boolean,
+    contextCount: Int,
+    onContext: () -> Unit,
+    showLorebooks: Boolean,
     lorebookCount: Int,
+    onLorebooks: () -> Unit,
+    showPlugins: Boolean,
     pluginCount: Int,
+    onPlugins: () -> Unit,
     showSummarize: Boolean,
+    onSummarize: () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
@@ -2123,7 +2200,7 @@ private fun IosChatAttachmentSheet(
             )
         }
         LastChatPickerRow(
-            icon = { Icon(Icons.Rounded.ViewModule, null, Modifier.size(28.dp)) },
+            icon = { Icon(Icons.Rounded.ViewModule, null, Modifier.size(24.dp)) },
             title = modelTitle,
             subtitle = modelSubtitle,
             onClick = onSelectModel,
@@ -2133,7 +2210,7 @@ private fun IosChatAttachmentSheet(
                 icon = { Icon(Icons.Rounded.Lightbulb, null, Modifier.size(24.dp)) },
                 title = "Thinking",
                 subtitle = "Think longer for better answers",
-                onClick = onSelectModel,
+                onClick = onThinking,
             )
         }
         LastChatPickerRow(
@@ -2153,20 +2230,28 @@ private fun IosChatAttachmentSheet(
             subtitle = searchSubtitle,
             onClick = onToggleSearch,
         )
-        if (lorebookCount > 0) {
+        if (showContext) {
+            LastChatPickerRow(
+                icon = { Icon(Icons.AutoMirrored.Rounded.Notes, null, Modifier.size(24.dp)) },
+                title = "Additional context",
+                subtitle = "$contextCount active",
+                onClick = onContext,
+            )
+        }
+        if (showLorebooks) {
             LastChatPickerRow(
                 icon = { Icon(Icons.Rounded.Book, null, Modifier.size(24.dp)) },
                 title = "Lorebooks",
                 subtitle = if (lorebookCount > 0) "$lorebookCount active" else "Add context from your lorebooks",
-                onClick = {},
+                onClick = onLorebooks,
             )
         }
-        if (pluginCount > 0) {
+        if (showPlugins) {
             LastChatPickerRow(
                 icon = { Icon(Icons.Rounded.Extension, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary) },
                 title = "Plugins",
                 subtitle = "$pluginCount active",
-                onClick = {},
+                onClick = onPlugins,
             )
         }
         if (showSummarize) {
@@ -2174,7 +2259,7 @@ private fun IosChatAttachmentSheet(
                 icon = { Icon(Icons.Rounded.Summarize, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary) },
                 title = "Summarize",
                 subtitle = "",
-                onClick = {},
+                onClick = onSummarize,
             )
         }
     }
@@ -3040,6 +3125,7 @@ private fun SettingsPage(
     platformHaptics: PlatformHaptics,
     onBack: () -> Unit,
     initialSection: IosSettingsSection = IosSettingsSection.Home,
+    screenshotScreen: String? = null,
 ) {
     var section by remember { mutableStateOf(initialSection) }
     var characterPane by remember { mutableStateOf("list") }
@@ -3071,6 +3157,16 @@ private fun SettingsPage(
     var ttsApiKey by remember { mutableStateOf("") }
     var ttsSpeed by remember(state.tts.speed) { mutableStateOf(state.tts.speed.toString()) }
     var selectedProviderId by remember { mutableStateOf<String?>(null) }
+    var providerDetailTab by remember { mutableStateOf("Models") }
+    LaunchedEffect(screenshotScreen, state.providers) {
+        if (screenshotScreen == "provider-detail") {
+            val id = state.providers.firstOrNull { it.name == "Arena AI" }?.id?.toString()
+            if (id != null) {
+                selectedProviderId = id
+                providerDetailTab = "Models"
+            }
+        }
+    }
     var providerName by remember { mutableStateOf("") }
     var providerBaseUrl by remember { mutableStateOf("") }
     var providerApiKey by remember { mutableStateOf("") }
@@ -3079,6 +3175,11 @@ private fun SettingsPage(
     var showImportProvider by remember { mutableStateOf(false) }
     var showCreateCharacter by remember { mutableStateOf(false) }
     var deletedCharacter by remember { mutableStateOf<IosAssistantPreferences?>(null) }
+    LaunchedEffect(screenshotScreen, state.assistants) {
+        if (screenshotScreen == "assistants-swipe" && deletedCharacter == null && state.assistants.size >= 3) {
+            deletedCharacter = state.assistants.first()
+        }
+    }
     var newCharacterName by remember { mutableStateOf("") }
     var providerQuery by remember { mutableStateOf("") }
     var newProviderName by remember { mutableStateOf("") }
@@ -3366,6 +3467,13 @@ private fun SettingsPage(
             IosSettingsSection.Unavailable -> unavailableDestinationId
             IosSettingsSection.Home -> ""
         }
+        val oneUiTitle = when {
+            section == IosSettingsSection.Appearance && activeDestinationId.isEmpty() -> "Advanced Settings"
+            section == IosSettingsSection.Assistant && characterPane == "list" -> "Characters"
+            section == IosSettingsSection.Provider && selectedProviderId == null -> "Model Providers"
+            else -> null
+        }
+        val oneUiScroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         val selectedMainId = iosSettingsMainDestination(selectedPaneId)
         val paneGroups = remember(state.appearance.developerMode) {
             iosSettingsPaneGroups(developerMode = state.appearance.developerMode)
@@ -3394,10 +3502,76 @@ private fun SettingsPage(
             Modifier.weight(1f).fillMaxHeight()
         } else {
             Modifier.fillMaxSize()
-        }),
+        }).then(
+            if (oneUiTitle != null) Modifier.nestedScroll(oneUiScroll.nestedScrollConnection) else Modifier,
+        ),
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0),
-        topBar = { TopAppBar(
+        topBar = {
+            if (oneUiTitle != null) {
+                Box {
+                    LastChatOneUITopAppBar(
+                        title = oneUiTitle,
+                        scrollBehavior = oneUiScroll,
+                        navigationIcon = {
+                            if (!useWideLayout) {
+                                IosBackButton(platformHaptics) {
+                                    when {
+                                        section == IosSettingsSection.Home -> onBack()
+                                        else -> section = IosSettingsSection.Home
+                                    }
+                                }
+                            }
+                        },
+                        actions = {
+                            if (section == IosSettingsSection.Assistant && characterPane == "list") {
+                                IconButton(onClick = {
+                                    platformHaptics.perform(PlatformHapticPattern.Pop)
+                                    newCharacterName = ""
+                                    showCreateCharacter = true
+                                }) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Add")
+                                }
+                            }
+                        },
+                    )
+                    val undone = deletedCharacter
+                    if (undone != null && section == IosSettingsSection.Assistant && characterPane == "list") {
+                        val toastColor = if (darkTheme) {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(28.dp),
+                            color = toastColor,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            tonalElevation = 2.dp,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f)),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+                                .fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "Character ${undone.name} deleted",
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                TextButton(onClick = {
+                                    onRestoreAssistant(undone)
+                                    deletedCharacter = null
+                                }) { Text("Undo") }
+                            }
+                        }
+                    }
+                }
+            } else TopAppBar(
             title = {
                 val editingHeader = state.providers.firstOrNull { it.id.toString() == selectedProviderId }
                 if (section == IosSettingsSection.Provider && editingHeader != null) {
@@ -3405,18 +3579,12 @@ private fun SettingsPage(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(
-                                    editingHeader.name.take(1).uppercase(),
-                                    style = MaterialTheme.typography.labelLarge,
-                                )
-                            }
-                        }
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
                         Text(
                             editingHeader.name,
                             maxLines = 1,
@@ -3525,13 +3693,15 @@ private fun SettingsPage(
                             LastChatProviderTab("Tts", Icons.AutoMirrored.Rounded.VolumeUp),
                         )
                     },
-                    selectedId = if (editingProviderDetail) "Models" else selectedProviderTab,
+                    selectedId = if (editingProviderDetail) providerDetailTab else selectedProviderTab,
                     useWideLayout = useWideLayout,
                     onHaptic = {
                         platformHaptics.perform(PlatformHapticPattern.Tick)
                     },
                     onSelect = { tab ->
-                        if (!editingProviderDetail) {
+                        if (editingProviderDetail) {
+                            providerDetailTab = tab
+                        } else {
                             when (tab) {
                                 "Models" -> openSettingsDestination("Providers", "Providers")
                                 "Search" -> openSettingsDestination("Search", "Search service")
@@ -3815,11 +3985,7 @@ private fun SettingsPage(
                                 deletedCharacter = assistant
                                 onDeleteAssistant(assistant.id)
                             },
-                            deletedName = deletedCharacter?.name,
-                            onUndoDelete = {
-                                deletedCharacter?.let(onRestoreAssistant)
-                                deletedCharacter = null
-                            },
+                            revealFirst = screenshotScreen == "assistants-swipe",
                             platformHaptics = platformHaptics,
                         )
                     }
@@ -4657,21 +4823,11 @@ private fun SettingsPage(
                 }
                 if (editingProvider == null) {
                     item {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text(
-                                "Model Providers",
-                                style = MaterialTheme.typography.headlineLarge,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
-                            )
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             OutlinedTextField(
                                 value = providerQuery,
                                 onValueChange = { providerQuery = it },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                                 singleLine = true,
                                 shape = AppShapes.SearchField,
                                 placeholder = { Text("Search providers...") },
@@ -4679,6 +4835,7 @@ private fun SettingsPage(
                             )
                             val openProviderEditor: (ProviderSetting) -> Unit = { provider ->
                                 selectedProviderId = provider.id.toString()
+                                providerDetailTab = "Models"
                                 providerName = provider.name
                                 when (provider) {
                                     is ProviderSetting.OpenAI -> providerBaseUrl = provider.baseUrl
@@ -4704,6 +4861,7 @@ private fun SettingsPage(
                             }
                             if (visibleProviders.isEmpty()) {
                                 Card(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                                     shape = AppShapes.CardLarge,
                                     colors = CardDefaults.cardColors(
                                         containerColor = if (darkTheme) {
@@ -4734,6 +4892,7 @@ private fun SettingsPage(
                                     }
                                 }
                             } else {
+                                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 visibleProviders.forEach { provider ->
                                     LastChatSettingGroupItem(
                                         title = provider.name,
@@ -4744,11 +4903,12 @@ private fun SettingsPage(
                                         onClick = { openProviderEditor(provider) },
                                     )
                                 }
+                                }
                             }
                         }
                     }
                 } else {
-                    item {
+                    if (providerDetailTab != "Models") item {
                         LastChatSettingsGroup(
                             title = "Provider settings",
                             horizontalPadding = 0.dp,
@@ -4951,18 +5111,11 @@ private fun SettingsPage(
                             }
                         }
                     }
-                    item {
-                        LastChatSettingsGroup(
-                            title = "Models",
-                            horizontalPadding = 0.dp,
-                            titleStartPadding = 0.dp,
+                    if (providerDetailTab == "Models") item {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            LastChatSettingGroupInputItem(
-                                title = "Configured models",
-                                subtitle = "Models available from this provider",
-                                darkTheme = darkTheme,
-                            ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (editingProvider.models.isEmpty()) {
                                         Text(
                                             "No models configured for this provider yet.",
@@ -4987,18 +5140,12 @@ private fun SettingsPage(
                                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
-                                                    Surface(
-                                                        shape = CircleShape,
-                                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                    Icon(
+                                                        Icons.Rounded.AutoAwesome,
+                                                        contentDescription = null,
                                                         modifier = Modifier.size(32.dp),
-                                                    ) {
-                                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                            Text(
-                                                                model.displayName.take(1).uppercase(),
-                                                                style = MaterialTheme.typography.labelLarge,
-                                                            )
-                                                        }
-                                                    }
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                    )
                                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                         Text(
                                                             model.displayName.ifBlank { model.modelId },
@@ -5038,8 +5185,6 @@ private fun SettingsPage(
                                             Icon(Icons.Rounded.Add, "Add model")
                                         }
                                     }
-                                }
-                            }
                         }
                     }
                 }
@@ -5851,7 +5996,6 @@ private fun SettingsPage(
                                 }
                             }
                         } else if (activeDestinationId != "UiCustomization") {
-                            LastChatLargeTitle("Advanced Settings")
                             LastChatSettingsGroup(title = "Theme Settings") {
                                 LastChatSettingGroupItem(
                                     title = "Color Mode",

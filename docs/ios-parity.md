@@ -66,7 +66,7 @@ models, and the DI graph. iOS calls the shared provider stack directly instead.
 | Chat (`ChatPage`) | Compose chat in `LastChatIosApp` | partial | Shared composer, bubbles, attachment strip, and drawer button live in `:ui-core`. The `+` button opens Camera / Photos / Files. Keyboard overlap is measured from `UIKeyboard` frame changes, and opening the drawer clears focus. Streaming uses `ProviderManager` (OpenAI, Google, Claude). Not screenshot-compared on a device yet. |
 | Menu / drawer (`MenuPage`) | Modal drawer | partial | Android also has a full `Screen.Menu` route. iOS opens the shared modal sheet. Statistics on Android are inside the menu; iOS also has a separate statistics route. |
 | Setup (`OnboardingPage`) | none | missing | Fresh Android installs can show setup. Screenshot launches skip it via `lastchat_screenshot`. iOS starts in chat. |
-| Assistant list and detail | Characters list, detail cards, profile editor | partial | List uses Android's grouped card corners and `PhysicsSwipeToDelete` (cancel and trash, undo snackbar). Detail cards are still the iOS shell. Not screenshot-compared yet. |
+| Assistant list and detail | Characters list, detail cards, profile editor | partial | List uses the shared One UI header, Android search/list padding (16.dp), grouped swipe corners, and a top undo toast. Detail cards are still the iOS shell. Not screenshot-compared yet. |
 | Image generation (`ImageGenPage`) | `IosImageGenerationPage` | partial | OpenAI, Google, and ComfyUI workflow fields, gallery, image-to-image input. Not rendered here. |
 | Share handler | Share extension | partial | Extension target is in the Xcode project. Not run on a device. |
 | Web view | local web server + SPA bundle | partial | Ktor host and `web-ui` copy task exist. In-app WebView route is not ported. |
@@ -193,6 +193,8 @@ still matches the home screen captured after a settle launch. The unsigned
 device archive is `Payload/LastChatIOS.app` inside
 `LastChat-ios-unsigned.ipa`, built with `CODE_SIGNING_ALLOWED=NO`. No
 screen is marked done until those artifacts are compared side by side.
+The iOS capture also launches `assistants-swipe`, `display`, `display-on`,
+`provider-detail`, and `attachments-full`. Those shots are not compared yet.
 
 `.github/workflows/ios-build.yml` still builds the Android debug APK on
 Ubuntu and captures `chat`, `menu`, `settings`, `statistics`, `image`,
