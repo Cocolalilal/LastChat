@@ -15,6 +15,13 @@ import me.rerere.common.platform.PlatformPickedFileKind
 import platform.Foundation.NSData
 import platform.Foundation.NSURL
 import platform.Foundation.dataWithContentsOfURL
+import platform.UIKit.UIImage
+import platform.UIKit.UIImageJPEGRepresentation
+import platform.UIKit.UIImagePickerController
+import platform.UIKit.UIImagePickerControllerDelegateProtocol
+import platform.UIKit.UIImagePickerControllerOriginalImage
+import platform.UIKit.UIImagePickerControllerSourceType
+import platform.UIKit.UINavigationControllerDelegateProtocol
 import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
 import platform.UIKit.UIViewController
@@ -37,6 +44,10 @@ class IosPlatformFilePicker(
         onPicked = ::handlePickedUrl,
         onCancelled = { finish(Result.success(null)) },
     )
+    private val imageDelegate = IosImagePickerDelegate(
+        onImage = ::handlePickedImage,
+        onCancelled = { finish(Result.success(null)) },
+    )
 
     override fun pickFile(onResult: (Result<PlatformPickedFile?>) -> Unit) {
         if (pendingResult != null) {
@@ -57,6 +68,67 @@ class IosPlatformFilePicker(
             delegate = pickerDelegate
         }
         presenter.presentViewController(picker, animated = true, completion = null)
+    }
+
+    fun pickImages(onResult: (Result<PlatformPickedFile?>) -> Unit) {
+        presentImagePicker(
+            source = UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypePhotoLibrary,
+            onResult = onResult,
+        )
+    }
+
+    fun pickCamera(onResult: (Result<PlatformPickedFile?>) -> Unit) {
+        val camera = UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypeCamera
+        if (!UIImagePickerController.isSourceTypeAvailable(camera)) {
+            pickImages(onResult)
+            return
+        }
+        presentImagePicker(camera, onResult)
+    }
+
+    private fun presentImagePicker(
+        source: UIImagePickerControllerSourceType,
+        onResult: (Result<PlatformPickedFile?>) -> Unit,
+    ) {
+        if (pendingResult != null) {
+            onResult(Result.failure(IllegalStateException("A file picker is already open.")))
+            return
+        }
+        val presenter = presentingViewController()
+        if (presenter == null) {
+            onResult(Result.failure(IllegalStateException("The iOS window is not ready.")))
+            return
+        }
+        pendingResult = onResult
+        val picker = UIImagePickerController().apply {
+            sourceType = source
+            delegate = imageDelegate
+        }
+        presenter.presentViewController(picker, animated = true, completion = null)
+    }
+
+    private fun handlePickedImage(image: UIImage) {
+        scope.launch {
+            val result: Result<PlatformPickedFile?> = withContext(Dispatchers.Default) {
+                runCatching {
+                    val data = UIImageJPEGRepresentation(image, 0.9)
+                        ?: error("The selected photo could not be encoded.")
+                    val bytes = data.toByteArray()
+                    val storagePath = "attachments/${Uuid.random()}.jpg"
+                    fileStore.writeBytes(storagePath, bytes)
+                    val localUrl = fileStore.localUrl(storagePath)
+                        ?: error("The selected photo could not be exposed to the media pipeline.")
+                    PlatformPickedFile(
+                        storagePath = storagePath,
+                        localUrl = localUrl,
+                        displayName = "photo.jpg",
+                        mimeType = "image/jpeg",
+                        kind = PlatformPickedFileKind.Image,
+                    )
+                }
+            }
+            finish(result)
+        }
     }
 
     private fun handlePickedUrl(sourceUrl: NSURL) {
@@ -147,6 +219,25 @@ private class IosDocumentPickerDelegate(
     }
 
     override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
+        onCancelled()
+    }
+}
+
+private class IosImagePickerDelegate(
+    private val onImage: (UIImage) -> Unit,
+    private val onCancelled: () -> Unit,
+) : NSObject(), UIImagePickerControllerDelegateProtocol, UINavigationControllerDelegateProtocol {
+    override fun imagePickerController(
+        picker: UIImagePickerController,
+        didFinishPickingMediaWithInfo: Map<Any?, *>,
+    ) {
+        val image = didFinishPickingMediaWithInfo[UIImagePickerControllerOriginalImage] as? UIImage
+        picker.dismissViewControllerAnimated(true, completion = null)
+        if (image != null) onImage(image) else onCancelled()
+    }
+
+    override fun imagePickerControllerDidCancel(picker: UIImagePickerController) {
+        picker.dismissViewControllerAnimated(true, completion = null)
         onCancelled()
     }
 }

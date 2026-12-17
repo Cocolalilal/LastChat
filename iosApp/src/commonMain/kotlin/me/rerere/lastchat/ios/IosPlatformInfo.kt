@@ -19,4 +19,9 @@ internal data class IosPlatformInfo(
 
 internal expect fun currentIosPlatformInfo(): IosPlatformInfo
 
+@androidx.compose.runtime.Composable
+internal expect fun rememberIosKeyboardOverlap(): androidx.compose.ui.unit.Dp
+
+internal expect fun hideIosKeyboardOverlap()
+
 internal expect fun openIosExternalUrl(url: String)

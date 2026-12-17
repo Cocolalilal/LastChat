@@ -45,7 +45,7 @@ capture_appearance() {
   xcrun simctl io "$UDID" screenshot "$reference"
 
   local screen
-  for screen in chat menu settings statistics image about; do
+  for screen in chat menu settings statistics image about assistants display providers attachments; do
     xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
     sleep 1
     local container ready_file

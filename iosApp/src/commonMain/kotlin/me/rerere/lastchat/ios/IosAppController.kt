@@ -202,6 +202,18 @@ data class IosProviderPreferences(
 enum class IosColorMode { SYSTEM, LIGHT, DARK }
 
 @Serializable
+enum class IosLongTextPasteMode {
+    ASK, TEXT, ATTACHMENT;
+
+    val label: String
+        get() = when (this) {
+            ASK -> "Ask every time"
+            TEXT -> "Paste as text"
+            ATTACHMENT -> "Attach as file"
+        }
+}
+
+@Serializable
 enum class IosNewChatHeaderStyle { NONE, GREETING, BIG_ICON }
 
 @Serializable
@@ -278,6 +290,8 @@ sealed class IosAvatar {
 data class IosAppearancePreferences(
     val themeId: String = "seafoam_mint",
     val colorMode: IosColorMode = IosColorMode.SYSTEM,
+    val dynamicColor: Boolean = false,
+    val longTextPasteMode: IosLongTextPasteMode = IosLongTextPasteMode.ASK,
     val usePhoneSystemFont: Boolean = false,
     val showAssistantBubbles: Boolean = true,
     val fontSizeRatio: Float = 1.0f,
@@ -2652,6 +2666,22 @@ class IosAppController(
         }
         persistAsync()
         refreshAdaptiveBackgroundSchedule()
+    }
+
+    fun duplicateAssistant(id: String) {
+        val source = mutableState.value.assistants.firstOrNull { it.id == id } ?: return
+        val copy = source.copy(
+            id = Uuid.random().toString(),
+            name = source.name.ifBlank { "Character" } + " copy",
+        )
+        mutableState.update { current ->
+            current.copy(
+                assistants = current.assistants + copy,
+                selectedAssistantId = copy.id,
+                error = null,
+            )
+        }
+        persistAsync()
     }
 
     fun selectAssistant(id: String) {

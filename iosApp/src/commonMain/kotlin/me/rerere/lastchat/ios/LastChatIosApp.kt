@@ -38,7 +38,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -113,7 +112,9 @@ import androidx.compose.material.icons.rounded.HistoryToggleOff
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Settings
@@ -311,7 +312,7 @@ private data class DisplayMessage(
 )
 
 private fun routeForScreenshot(screen: String?): IosRoute = when (screen) {
-    "settings", "about", "assistants", "providers", "models", "search", "backup" -> IosRoute.Settings
+    "settings", "about", "assistants", "providers", "models", "search", "backup", "display" -> IosRoute.Settings
     "statistics" -> IosRoute.Statistics
     "image" -> IosRoute.ImageGeneration
     else -> IosRoute.Chat
@@ -322,6 +323,8 @@ fun LastChatIosApp(
     controller: IosAppController,
     platformHaptics: PlatformHaptics,
     filePicker: PlatformFilePicker,
+    onPickChatPhoto: () -> Unit = {},
+    onPickChatCamera: () -> Unit = {},
     attachmentOpener: PlatformAttachmentOpener,
     audioPlayer: PlatformAttachmentAudioPlayer = UnavailableAttachmentAudioPlayer(),
     darkTheme: Boolean? = null,
@@ -422,10 +425,19 @@ fun LastChatIosApp(
         var route by remember(screenshotScreen) {
             mutableStateOf(routeForScreenshot(screenshotScreen))
         }
+        val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+        val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
         val drawerState = rememberDrawerState(
             if (screenshotScreen == "menu") DrawerValue.Open else DrawerValue.Closed,
         )
         val scope = rememberCoroutineScope()
+        LaunchedEffect(drawerState.targetValue) {
+            if (drawerState.targetValue != DrawerValue.Closed) {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+                hideIosKeyboardOverlap()
+            }
+        }
         LaunchedEffect(screenshotScreen) {
             if (screenshotScreen == null) return@LaunchedEffect
             val next = routeForScreenshot(screenshotScreen)
@@ -487,6 +499,9 @@ fun LastChatIosApp(
                         onCancelGeneration = controller::cancelGeneration,
                         onSubmitQuestionnaire = controller::submitQuestionnaire,
                         onPickFile = { filePicker.pickFile(controller::handlePickedFile) },
+                        onPickPhoto = onPickChatPhoto,
+                        onPickCamera = onPickChatCamera,
+                        openAttachmentSheet = screenshotScreen == "attachments",
                         onRemovePendingAttachment = controller::removePendingAttachment,
                         onSpeak = controller::speak,
                         onStopSpeaking = controller::stopTts,
@@ -497,7 +512,12 @@ fun LastChatIosApp(
                         platformHaptics = platformHaptics,
                         attachmentOpener = attachmentOpener,
                         audioPlayer = audioPlayer,
-                        onOpenMenu = { scope.launch { drawerState.open() } },
+                        onOpenMenu = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            hideIosKeyboardOverlap()
+                            scope.launch { drawerState.open() }
+                        },
                         onOpenSettings = { route = IosRoute.Settings },
                         onSelectDefaultModel = controller::selectDefaultModel,
                         onOpenImageGeneration = { route = IosRoute.ImageGeneration },
@@ -540,6 +560,7 @@ fun LastChatIosApp(
                         "models" -> IosSettingsSection.Models
                         "search" -> IosSettingsSection.Search
                         "backup" -> IosSettingsSection.Backup
+                        "display" -> IosSettingsSection.Appearance
                         else -> IosSettingsSection.Home
                     },
                     onSaveProvider = controller::saveProvider,
@@ -580,6 +601,7 @@ fun LastChatIosApp(
                     onImportComfyUiWorkflow = controller::importComfyUiWorkflow,
                     onRunStorageMaintenance = { controller.runStorageBackgroundMaintenance {} },
                     onNewAssistant = controller::newAssistant,
+                    onDuplicateAssistant = controller::duplicateAssistant,
                     onSelectAssistant = controller::selectAssistant,
                     onDeleteAssistant = controller::deleteAssistant,
                     onSaveMemorySettings = controller::saveMemorySettings,
@@ -650,6 +672,9 @@ private fun ChatPage(
     onCancelGeneration: () -> Unit,
     onSubmitQuestionnaire: (Map<String, String>, Map<String, String>, Boolean) -> Unit,
     onPickFile: () -> Unit,
+    onPickPhoto: () -> Unit = {},
+    onPickCamera: () -> Unit = {},
+    openAttachmentSheet: Boolean = false,
     onRemovePendingAttachment: (String) -> Unit,
     onSpeak: (String) -> Unit,
     onStopSpeaking: () -> Unit,
@@ -673,6 +698,10 @@ private fun ChatPage(
     resolvedCodeFontFamily: androidx.compose.ui.text.font.FontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
 ) {
     val inputState = remember { TextFieldState() }
+    var showAttachmentSheet by remember { mutableStateOf(openAttachmentSheet) }
+    val keyboardOverlap = rememberIosKeyboardOverlap()
+    val chatKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val chatFocus = androidx.compose.ui.platform.LocalFocusManager.current
     val playingAudioUrl by audioPlayer.playingUrl.collectAsState()
     val clipboard = LocalClipboardManager.current
     var editingMessageId by remember { mutableStateOf<String?>(null) }
@@ -858,8 +887,10 @@ private fun ChatPage(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .imePadding()
-                    .navigationBarsPadding()
+                    .then(
+                        if (keyboardOverlap > 0.dp) Modifier.padding(bottom = keyboardOverlap)
+                        else Modifier.navigationBarsPadding()
+                    )
                     .then(chromeBlur)
                     .padding(bottom = 8.dp, start = 12.dp, end = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -890,7 +921,10 @@ private fun ChatPage(
                         onClick = {
                             if (pendingQuestionnaire == null) {
                                 platformHaptics.perform(PlatformHapticPattern.Pop)
-                                onPickFile()
+                                chatFocus.clearFocus(force = true)
+                                chatKeyboard?.hide()
+                                hideIosKeyboardOverlap()
+                                showAttachmentSheet = true
                             }
                         },
                         onLongClick = {},
@@ -1236,6 +1270,24 @@ private fun ChatPage(
             platformHaptics = platformHaptics,
         )
     }
+    if (showAttachmentSheet) {
+        ModalBottomSheet(onDismissRequest = { showAttachmentSheet = false }) {
+            IosChatAttachmentSheet(
+                onCamera = {
+                    showAttachmentSheet = false
+                    onPickCamera()
+                },
+                onPhotos = {
+                    showAttachmentSheet = false
+                    onPickPhoto()
+                },
+                onFiles = {
+                    showAttachmentSheet = false
+                    onPickFile()
+                },
+            )
+        }
+    }
 }
 
 @Composable
@@ -1556,7 +1608,7 @@ private fun MessageBubble(
 }
 
 @Composable
-private fun IosAvatarView(
+internal fun IosAvatarView(
     avatar: IosAvatar,
     letter: String,
     size: androidx.compose.ui.unit.Dp,
@@ -1882,6 +1934,72 @@ private fun androidx.compose.foundation.layout.BoxScope.IosMessageJumper(
                     listState.animateScrollToItem(last)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun Modifier.iosKeyboardPadding(): Modifier {
+    val overlap = rememberIosKeyboardOverlap()
+    return if (overlap > 0.dp) padding(bottom = overlap) else navigationBarsPadding()
+}
+
+@Composable
+private fun IosChatAttachmentSheet(
+    onCamera: () -> Unit,
+    onPhotos: () -> Unit,
+    onFiles: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(80.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IosAttachmentChoice(
+                icon = Icons.Rounded.PhotoCamera,
+                label = "Camera",
+                onClick = onCamera,
+                modifier = Modifier.weight(1f),
+            )
+            IosAttachmentChoice(
+                icon = Icons.Rounded.Image,
+                label = "Photos",
+                onClick = onPhotos,
+                modifier = Modifier.weight(1f),
+            )
+            IosAttachmentChoice(
+                icon = Icons.Rounded.FolderOpen,
+                label = "Files",
+                onClick = onFiles,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun IosAttachmentChoice(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.fillMaxHeight(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(icon, contentDescription = label)
+            Text(label, style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -2221,7 +2339,7 @@ private fun IosImageGenerationPage(
                 Surface(
                     shape = RoundedCornerShape(28.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth().imePadding().navigationBarsPadding()
+                    modifier = Modifier.fillMaxWidth().iosKeyboardPadding()
                         .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                 ) {
                     Column(
@@ -2436,7 +2554,7 @@ private fun StatisticsPage(
         },
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
@@ -2704,6 +2822,7 @@ private fun SettingsPage(
     onImportComfyUiWorkflow: (String, String) -> Unit,
     onRunStorageMaintenance: () -> Unit,
     onNewAssistant: () -> Unit,
+    onDuplicateAssistant: (String) -> Unit = {},
     onSelectAssistant: (String) -> Unit,
     onDeleteAssistant: (String) -> Unit,
     onSaveMemorySettings: (IosMemoryMode, String?, String, Float, Int) -> Unit,
@@ -2737,6 +2856,9 @@ private fun SettingsPage(
     initialSection: IosSettingsSection = IosSettingsSection.Home,
 ) {
     var section by remember { mutableStateOf(initialSection) }
+    var characterPane by remember { mutableStateOf("list") }
+    var characterQuery by remember { mutableStateOf("") }
+    var returnToCharacter by remember { mutableStateOf(false) }
     LaunchedEffect(initialSection) { section = initialSection }
     var activeDestinationId by remember { mutableStateOf("") }
     var unavailableDestinationId by remember { mutableStateOf("") }
@@ -2804,6 +2926,12 @@ private fun SettingsPage(
     }
     var ttsAutoplay by remember(state.appearance.ttsAutoplay) {
         mutableStateOf(state.appearance.ttsAutoplay)
+    }
+    var dynamicColor by remember(state.appearance.dynamicColor) {
+        mutableStateOf(state.appearance.dynamicColor)
+    }
+    var longTextPasteMode by remember(state.appearance.longTextPasteMode) {
+        mutableStateOf(state.appearance.longTextPasteMode)
     }
     var showMessageJumper by remember(state.appearance.showMessageJumper) {
         mutableStateOf(state.appearance.showMessageJumper)
@@ -3081,8 +3209,14 @@ private fun SettingsPage(
         topBar = { TopAppBar(
             title = {
                 Text(
-                    if (section == IosSettingsSection.Home || section == IosSettingsSection.Assistant) {
+                    if (section == IosSettingsSection.Home) {
                         ""
+                    } else if (section == IosSettingsSection.Assistant && characterPane == "list") {
+                        "Characters"
+                    } else if (section == IosSettingsSection.Assistant && characterPane == "detail") {
+                        ""
+                    } else if (section == IosSettingsSection.Assistant) {
+                        state.assistant.name.ifBlank { "Characters" }
                     } else if (section == IosSettingsSection.Unavailable) {
                         unavailableDestinationTitle
                     } else if (
@@ -3109,8 +3243,21 @@ private fun SettingsPage(
             navigationIcon = {
                 if (!useWideLayout) {
                     IosBackButton(platformHaptics) {
-                        if (section == IosSettingsSection.Home) onBack()
-                        else section = IosSettingsSection.Home
+                        when {
+                            section == IosSettingsSection.Assistant && characterPane == "editor" ->
+                                characterPane = "detail"
+                            section == IosSettingsSection.Assistant && characterPane != "list" ->
+                                characterPane = "list"
+                            section == IosSettingsSection.Appearance && activeDestinationId.isNotEmpty() ->
+                                activeDestinationId = ""
+                            returnToCharacter && section != IosSettingsSection.Assistant -> {
+                                returnToCharacter = false
+                                characterPane = "detail"
+                                section = IosSettingsSection.Assistant
+                            }
+                            section == IosSettingsSection.Home -> onBack()
+                            else -> section = IosSettingsSection.Home
+                        }
                     }
                 }
             },
@@ -3149,6 +3296,7 @@ private fun SettingsPage(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .navigationBarsPadding()
                 .then(
                     if (section == IosSettingsSection.Home) Modifier
                     else Modifier.padding(16.dp)
@@ -3302,7 +3450,60 @@ private fun SettingsPage(
                     }
                 }
             }
-            if (section == IosSettingsSection.Assistant) {
+            if (section == IosSettingsSection.Assistant && characterPane != "editor") {
+                item {
+                    if (characterPane == "detail") {
+                        IosCharacterDetailHome(
+                            assistant = state.assistant,
+                            darkTheme = darkTheme,
+                            onProfile = { characterPane = "editor" },
+                            onPrompt = { characterPane = "editor" },
+                            onContext = {
+                                returnToCharacter = true
+                                openSettingsDestination("Lorebooks", "Lorebooks")
+                            },
+                            onModels = {
+                                returnToCharacter = true
+                                openSettingsDestination("Models", "Default Models")
+                            },
+                            onMemory = {
+                                returnToCharacter = true
+                                openSettingsDestination("AssistantMemory", "Memory")
+                            },
+                            onTools = {
+                                returnToCharacter = true
+                                openSettingsDestination("AssistantTools", "Tools")
+                            },
+                            onUi = { characterPane = "editor" },
+                            onAdvanced = { characterPane = "editor" },
+                            platformHaptics = platformHaptics,
+                        )
+                    } else {
+                        IosCharacterList(
+                            assistants = state.assistants,
+                            query = characterQuery,
+                            onQueryChange = { characterQuery = it },
+                            onOpen = { id ->
+                                onSelectAssistant(id)
+                                characterPane = "detail"
+                            },
+                            onCopy = onDuplicateAssistant,
+                            onAdd = {
+                                onNewAssistant()
+                                characterPane = "detail"
+                            },
+                            onImport = {
+                                onPickAvatarFile { result ->
+                                    val picked = result.getOrNull() ?: return@onPickAvatarFile
+                                    onImportCharacterCard(picked.storagePath, picked.displayName)
+                                }
+                            },
+                            platformHaptics = platformHaptics,
+                        )
+                    }
+                }
+            }
+            if (section == IosSettingsSection.Assistant && characterPane == "editor") {
                 item {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -3343,33 +3544,6 @@ private fun SettingsPage(
                             subtitle = "Profile and system instructions",
                             darkTheme = darkTheme,
                         ) {
-                            LastChatFormItem(label = { Text("Profile") }) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    state.assistants.forEach { assistant ->
-                                        if (assistant.id == state.selectedAssistantId) {
-                                            Button(onClick = {}) { Text(assistant.name) }
-                                        } else {
-                                            TextButton(onClick = { onSelectAssistant(assistant.id) }) {
-                                                Text(assistant.name)
-                                            }
-                                        }
-                                    }
-                                    TextButton(onClick = onNewAssistant) { Text("New assistant") }
-                                    TextButton(
-                                        onClick = {
-                                            onPickAvatarFile { result ->
-                                                val picked = result.getOrNull() ?: return@onPickAvatarFile
-                                                onImportCharacterCard(picked.storagePath, picked.displayName)
-                                            }
-                                        },
-                                    ) { Text("Import card") }
-                                }
-                            }
                             LastChatFormItem(label = { Text("Name") }) {
                                 OutlinedTextField(
                                     value = assistantName,
@@ -5363,37 +5537,11 @@ private fun SettingsPage(
                             }
                         } else if (activeDestinationId != "UiCustomization") {
                             LastChatSettingGroupInputItem(
-                                title = "Appearance",
-                                subtitle = "Theme and system color mode",
+                                title = "Theme Settings",
+                                subtitle = "Color mode, preset theme, fonts",
                                 darkTheme = darkTheme,
                             ) {
-                                LastChatFormItem(label = { Text("Theme") }) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        listOf(
-                                            "seafoam_mint" to "Seafoam",
-                                            "ocean" to "Ocean",
-                                            "sakura" to "Sakura",
-                                            "spring" to "Spring",
-                                            "autumn" to "Autumn",
-                                            "black" to "Black",
-                                        ).forEach { (id, label) ->
-                                            if (themeId == id) {
-                                                Button(onClick = {}) { Text(label) }
-                                            } else {
-                                                TextButton(onClick = {
-                                                    themeId = id
-                                                    onSaveAppearance(themeId, colorMode)
-                                                }) { Text(label) }
-                                            }
-                                        }
-                                    }
-                                }
-                                LastChatFormItem(label = { Text("Color mode") }) {
+                                LastChatFormItem(label = { Text("Color Mode") }) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -5411,6 +5559,49 @@ private fun SettingsPage(
                                                     colorMode = mode
                                                     onSaveAppearance(themeId, colorMode)
                                                 }) { Text(label) }
+                                            }
+                                        }
+                                    }
+                                }
+                                LastChatFormItem(
+                                    label = { Text("Dynamic Color") },
+                                    description = {
+                                        Text("Wallpaper colors stay on Android. Turning this on hides the preset theme, the same way Android does.")
+                                    },
+                                    tail = {
+                                        Switch(
+                                            checked = dynamicColor,
+                                            onCheckedChange = { enabled ->
+                                                dynamicColor = enabled
+                                                persistAppearance { copy(dynamicColor = enabled) }
+                                            },
+                                        )
+                                    },
+                                )
+                                if (!dynamicColor) {
+                                    LastChatFormItem(label = { Text("Theme") }) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            listOf(
+                                                "seafoam_mint" to "Seafoam",
+                                                "ocean" to "Ocean",
+                                                "sakura" to "Sakura",
+                                                "spring" to "Spring",
+                                                "autumn" to "Autumn",
+                                                "black" to "Black",
+                                            ).forEach { (id, label) ->
+                                                if (themeId == id) {
+                                                    Button(onClick = {}) { Text(label) }
+                                                } else {
+                                                    TextButton(onClick = {
+                                                        themeId = id
+                                                        onSaveAppearance(themeId, colorMode)
+                                                    }) { Text(label) }
+                                                }
                                             }
                                         }
                                     }
@@ -5453,20 +5644,33 @@ private fun SettingsPage(
                                 onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
                                 onClick = { openSettingsDestination("UiCustomization", "UI customization") },
                             )
-                            LastChatSettingGroupItem(
-                                title = "Roleplay optimizations",
-                                subtitle = "Color roleplay and Markdown patterns in chat",
-                                darkTheme = darkTheme,
-                                icon = { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(20.dp)) },
-                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-                                onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
-                                onClick = { openSettingsDestination("RpOptimizations", "Roleplay optimizations") },
-                            )
                             LastChatSettingGroupInputItem(
-                                title = "Basic settings",
-                                subtitle = "Startup, notifications, catalog, and TTS autoplay",
+                                title = "Basic Settings",
+                                subtitle = "Startup, notifications, and the model catalog",
                                 darkTheme = darkTheme,
                             ) {
+                                LastChatFormItem(
+                                    label = { Text("Long pasted text") },
+                                    description = {
+                                        Text("Choose what happens when you paste 8,000 characters or 120 lines.")
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        IosLongTextPasteMode.entries.forEach { mode ->
+                                            if (longTextPasteMode == mode) {
+                                                Button(onClick = {}) { Text(mode.label) }
+                                            } else {
+                                                TextButton(onClick = {
+                                                    longTextPasteMode = mode
+                                                    persistAppearance { copy(longTextPasteMode = mode) }
+                                                }) { Text(mode.label) }
+                                            }
+                                        }
+                                    }
+                                }
                                 LastChatFormItem(
                                     label = { Text("New chat on start") },
                                     description = { Text("Open a blank conversation when LastChat launches") },
@@ -5540,24 +5744,6 @@ private fun SettingsPage(
                                     onClick = onRefreshUpdateCheck,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) { Text("Check GitHub now") }
-                                LastChatFormItem(
-                                    label = { Text("TTS autoplay") },
-                                    description = { Text("Read assistant replies automatically after generation") },
-                                    tail = {
-                                        Switch(
-                                            checked = ttsAutoplay,
-                                            onCheckedChange = { enabled ->
-                                                ttsAutoplay = enabled
-                                                onSaveDisplayKnobs(
-                                                    notifyOnGeneration,
-                                                    checkForUpdates,
-                                                    createNewConversationOnStart,
-                                                    enabled,
-                                                )
-                                            },
-                                        )
-                                    },
-                                )
                             }
                             LastChatSettingGroupInputItem(
                                 title = "Model catalog",
@@ -5576,6 +5762,35 @@ private fun SettingsPage(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
+                            }
+                            LastChatSettingsGroup(title = "Advanced") {
+                                LastChatSettingGroupInputItem(
+                                    title = "TTS Autoplay",
+                                    subtitle = "Read assistant replies automatically",
+                                    darkTheme = darkTheme,
+                                ) {
+                                    Switch(
+                                        checked = ttsAutoplay,
+                                        onCheckedChange = { enabled ->
+                                            ttsAutoplay = enabled
+                                            onSaveDisplayKnobs(
+                                                notifyOnGeneration,
+                                                checkForUpdates,
+                                                createNewConversationOnStart,
+                                                enabled,
+                                            )
+                                        },
+                                    )
+                                }
+                                LastChatSettingGroupItem(
+                                    title = "Roleplay optimizations",
+                                    subtitle = "Color roleplay and Markdown patterns in chat",
+                                    darkTheme = darkTheme,
+                                    icon = { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(20.dp)) },
+                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+                                    onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
+                                    onClick = { openSettingsDestination("RpOptimizations", "Roleplay optimizations") },
+                                )
                             }
                         } else {
                             LastChatSettingGroupInputItem(
@@ -6281,7 +6496,7 @@ private fun IosChatModelPickerSheet(
         },
     ) {
         Column(
-            modifier = Modifier.fillMaxHeight(0.8f).imePadding(),
+            modifier = Modifier.fillMaxHeight(0.8f).iosKeyboardPadding(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             OutlinedTextField(

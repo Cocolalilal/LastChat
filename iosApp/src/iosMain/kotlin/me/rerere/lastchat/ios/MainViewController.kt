@@ -147,6 +147,7 @@ fun HandleIosAssistantOverlayDeepLink(text: String?) {
 
 fun MainViewController(): UIViewController {
     uncaughtHookInstalled.let { }
+    installIosKeyboardOverlapObserver()
     lateinit var viewController: UIViewController
     val filePicker = IosPlatformFilePicker(platformServices.fileStore) { viewController }
     val attachmentOpener = IosPlatformAttachmentOpener { viewController }
@@ -156,6 +157,8 @@ fun MainViewController(): UIViewController {
             controller = controller,
             platformHaptics = platformServices.haptics,
             filePicker = filePicker,
+            onPickChatPhoto = { filePicker.pickImages(controller::handlePickedFile) },
+            onPickChatCamera = { filePicker.pickCamera(controller::handlePickedFile) },
             attachmentOpener = attachmentOpener,
             audioPlayer = platformServices.attachmentAudioPlayer,
             screenshotScreen = screen,
