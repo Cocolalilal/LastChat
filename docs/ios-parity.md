@@ -114,7 +114,7 @@ Earlier GitHub-hosted macOS jobs on `macos-latest` and `macos-14` were not
 acquired (`macos-14-arm64-us-default` is not a supported configuration, and
 `macos-latest` stayed queued until GitHub reported that no hosted runner
 acquired the job). Codemagic's free personal Mac minutes are now spent, so
-`.github/workflows/ios-build.yml` runs the unsigned iOS job on `macos-14`
+`.github/workflows/ios-build.yml` runs the unsigned iOS job on `macos-latest`
 (ARM64) for pushes to `ios-port` and for `workflow_dispatch`. A newer push
 cancels the in-progress run. The job uploads `ios-parity-screenshots` and
 `ios-unsigned-ipa` (`LastChat-ios-unsigned.ipa`). It does not publish a

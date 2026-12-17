@@ -72,7 +72,7 @@ jobs:
           if-no-files-found: warn
 
   ios-macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 120
     env:
       XCODE_PROJECT: iosApp/xcode/LastChatIOS.xcodeproj
