@@ -25,7 +25,9 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +38,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.rerere.common.platform.PlatformHaptics
 import me.rerere.common.platform.PlatformHapticPattern
+import me.rerere.rikkahub.ui.components.ui.LastChatItemPosition
+import me.rerere.rikkahub.ui.components.ui.LastChatSwipeToDelete
 import me.rerere.rikkahub.ui.components.settings.LastChatSettingGroupItem
 import me.rerere.rikkahub.ui.components.settings.LastChatSettingsGroup
 import me.rerere.rikkahub.ui.theme.AppShapes
@@ -47,6 +51,9 @@ internal fun IosCharacterList(
     onQueryChange: (String) -> Unit,
     onOpen: (String) -> Unit,
     onCopy: (String) -> Unit,
+    onDelete: (IosAssistantPreferences) -> Unit,
+    deletedName: String?,
+    onUndoDelete: () -> Unit,
     platformHaptics: PlatformHaptics,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -71,19 +78,57 @@ internal fun IosCharacterList(
         } else {
             assistants.filter { it.name.contains(query, ignoreCase = true) }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            visible.forEach { assistant ->
-                IosCharacterRow(
-                    assistant = assistant,
-                    onOpen = {
-                        platformHaptics.perform(PlatformHapticPattern.Pop)
-                        onOpen(assistant.id)
-                    },
-                    onCopy = {
-                        platformHaptics.perform(PlatformHapticPattern.Pop)
-                        onCopy(assistant.id)
-                    },
-                )
+        if (deletedName != null) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.inverseSurface,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "Character $deletedName deleted",
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    TextButton(onClick = onUndoDelete) {
+                        Text("Undo", color = MaterialTheme.colorScheme.inversePrimary)
+                    }
+                }
+            }
+        }
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            visible.forEachIndexed { index, assistant ->
+                val position = when {
+                    visible.size == 1 -> LastChatItemPosition.ONLY
+                    index == 0 -> LastChatItemPosition.FIRST
+                    index == visible.lastIndex -> LastChatItemPosition.LAST
+                    else -> LastChatItemPosition.MIDDLE
+                }
+                LastChatSwipeToDelete(
+                    position = position,
+                    deleteEnabled = assistants.size > 1,
+                    onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
+                    onDelete = { onDelete(assistant) },
+                ) {
+                    IosCharacterRow(
+                        assistant = assistant,
+                        onOpen = {
+                            platformHaptics.perform(PlatformHapticPattern.Pop)
+                            onOpen(assistant.id)
+                        },
+                        onCopy = {
+                            platformHaptics.perform(PlatformHapticPattern.Pop)
+                            onCopy(assistant.id)
+                        },
+                    )
+                }
             }
         }
     }

@@ -54,6 +54,7 @@ fun LastChatAboutContent(
     architectureSubtitle: String,
     architectureIcon: ImageVector,
     logoSize: Dp = 240.dp,
+    showAttribution: Boolean = true,
     onSourceCode: () -> Unit,
     onVersionLongPress: (() -> Unit)? = null,
     onHaptic: () -> Unit = {},
@@ -140,13 +141,15 @@ fun LastChatAboutContent(
                 darkTheme = darkTheme,
             )
         }
-        Spacer(Modifier.height(32.dp))
-        Text(
-            text = "Based on RikkaHub by rerere",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-            textAlign = TextAlign.Center,
-        )
+        if (showAttribution) {
+            Spacer(Modifier.height(32.dp))
+            Text(
+                text = "Based on RikkaHub by rerere",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                textAlign = TextAlign.Center,
+            )
+        }
         Spacer(Modifier.height(24.dp))
     }
 }

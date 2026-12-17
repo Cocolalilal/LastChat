@@ -2709,6 +2709,17 @@ class IosAppController(
         persistAsync()
     }
 
+    fun restoreAssistant(assistant: IosAssistantPreferences) {
+        mutableState.update { current ->
+            if (current.assistants.any { it.id == assistant.id }) {
+                current
+            } else {
+                current.copy(assistants = current.assistants + assistant)
+            }
+        }
+        persistAsync()
+    }
+
     fun deleteAssistant(id: String) {
         mutableState.value.conversations.filter { it.assistantId == id }.forEach {
             adaptiveMemoryJobs.remove(it.id)?.cancel()

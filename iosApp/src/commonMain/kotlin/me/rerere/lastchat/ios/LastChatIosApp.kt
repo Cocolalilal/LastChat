@@ -143,7 +143,13 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PhoneIphone
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Book
+import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Summarize
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.ViewModule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Assistant
@@ -252,6 +258,12 @@ import me.rerere.rikkahub.ui.components.settings.LastChatSettingsPaneGroup
 import me.rerere.rikkahub.ui.components.settings.LastChatFormItem
 import me.rerere.rikkahub.ui.components.settings.LastChatSettingGroupInputItem
 import me.rerere.rikkahub.ui.components.settings.LastChatAboutContent
+import me.rerere.rikkahub.ui.components.ui.LastChatAttachmentButtonShapes
+import me.rerere.rikkahub.ui.components.ui.LastChatAttachmentIconButton
+import me.rerere.rikkahub.ui.components.ui.LastChatLargeTitle
+import me.rerere.rikkahub.ui.components.ui.LastChatPickerRow
+import me.rerere.rikkahub.ui.components.ui.LastChatPresetThemeSwatches
+import me.rerere.rikkahub.ui.components.ui.LastChatSelect
 import me.rerere.rikkahub.ui.components.settings.LastChatGroupedModelRow
 import me.rerere.rikkahub.ui.components.settings.LastChatModelFeatureCard
 import me.rerere.rikkahub.ui.components.settings.LastChatModelGroupPosition
@@ -535,6 +547,7 @@ fun LastChatIosApp(
                             hideIosKeyboardOverlap()
                             scope.launch { drawerState.open() }
                         },
+                        onNewConversation = controller::newConversation,
                         onOpenSettings = { route = IosRoute.Settings },
                         onSelectDefaultModel = controller::selectDefaultModel,
                         onOpenImageGeneration = { route = IosRoute.ImageGeneration },
@@ -621,6 +634,7 @@ fun LastChatIosApp(
                     onDuplicateAssistant = controller::duplicateAssistant,
                     onSelectAssistant = controller::selectAssistant,
                     onDeleteAssistant = controller::deleteAssistant,
+                    onRestoreAssistant = controller::restoreAssistant,
                     onSaveMemorySettings = controller::saveMemorySettings,
                     onAddMemory = controller::addMemory,
                     onUpdateMemory = controller::updateMemory,
@@ -704,6 +718,7 @@ private fun ChatPage(
     attachmentOpener: PlatformAttachmentOpener,
     audioPlayer: PlatformAttachmentAudioPlayer,
     onOpenMenu: () -> Unit,
+    onNewConversation: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onSelectDefaultModel: (String, String) -> Unit = { _, _ -> },
     onOpenImageGeneration: () -> Unit = {},
@@ -862,7 +877,40 @@ private fun ChatPage(
     }
     val chromeBlur = if (appearance.enableBlurEffect) Modifier.blur(12.dp) else Modifier
     val floatingChrome: @Composable () -> Unit = {
-        Row(
+        if (!isNewChat) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            progress = { (messages.sumOf { it.text.length } / 8000f).coerceIn(0.08f, 1f) },
+                            modifier = Modifier.size(28.dp),
+                            strokeWidth = 3.dp,
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onNewConversation) {
+                            Icon(Icons.Rounded.Add, contentDescription = "New Message")
+                        }
+                        IconButton(onClick = onOpenMenu) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "More")
+                        }
+                    }
+                }
+            }
+        } else Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -1289,8 +1337,12 @@ private fun ChatPage(
         )
     }
     if (showAttachmentSheet) {
-        ModalBottomSheet(onDismissRequest = { showAttachmentSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showAttachmentSheet = false },
+            dragHandle = {},
+        ) {
             val selectedModel = state.selectedChatModel
+            val reasoning = selectedModel?.second?.abilities?.contains(me.rerere.ai.provider.ModelAbility.REASONING) == true
             IosChatAttachmentSheet(
                 modelTitle = selectedModel?.second?.displayName ?: "Select Model",
                 modelSubtitle = selectedModel?.second?.modelId ?: "Choose a model to use",
@@ -1318,6 +1370,10 @@ private fun ChatPage(
                     showChatModelPicker = true
                 },
                 onToggleSearch = onToggleSearch,
+                showThinking = reasoning,
+                lorebookCount = state.lorebooks.size,
+                pluginCount = state.mcpServers.count { it.enable },
+                showSummarize = messages.size > 2,
             )
         }
     }
@@ -1978,6 +2034,51 @@ private fun Modifier.iosKeyboardPadding(): Modifier {
 }
 
 @Composable
+private fun IosModelCapabilityPills(model: me.rerere.ai.provider.Model) {
+    val info = androidx.compose.ui.graphics.Color(195, 231, 254)
+    val infoText = androidx.compose.ui.graphics.Color(17, 75, 163)
+    val success = androidx.compose.ui.graphics.Color(175, 240, 181)
+    val successText = androidx.compose.ui.graphics.Color(0, 102, 34)
+    val warning = androidx.compose.ui.graphics.Color(255, 228, 186)
+    val warningText = androidx.compose.ui.graphics.Color(166, 69, 0)
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IosCapabilityPill(info) {
+            Text(model.type.name.lowercase().replaceFirstChar { it.uppercase() }, color = infoText, style = MaterialTheme.typography.labelSmall)
+        }
+        IosCapabilityPill(success) {
+            Text("T", color = successText, style = MaterialTheme.typography.labelSmall)
+            if (model.inputModalities.any { it.name == "IMAGE" } || model.outputModalities.any { it.name == "IMAGE" }) {
+                Icon(Icons.Rounded.Image, null, Modifier.size(12.dp), tint = successText)
+            }
+            Text(">", color = successText, style = MaterialTheme.typography.labelSmall)
+            Text("T", color = successText, style = MaterialTheme.typography.labelSmall)
+        }
+        if (model.abilities.any { it.name == "TOOL" }) {
+            IosCapabilityPill(warning) {
+                Icon(Icons.Rounded.Build, null, Modifier.size(12.dp), tint = warningText)
+            }
+        }
+        if (model.abilities.any { it.name == "REASONING" }) {
+            IosCapabilityPill(info) {
+                Icon(Icons.Rounded.Lightbulb, null, Modifier.size(12.dp), tint = infoText)
+            }
+        }
+    }
+}
+
+@Composable
+private fun IosCapabilityPill(
+    background: androidx.compose.ui.graphics.Color,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
+    Row(
+        modifier = Modifier.clip(AppShapes.Tag).background(background).padding(horizontal = 6.dp, vertical = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+@Composable
 private fun IosChatAttachmentSheet(
     modelTitle: String,
     modelSubtitle: String,
@@ -1989,6 +2090,10 @@ private fun IosChatAttachmentSheet(
     onFiles: () -> Unit,
     onSelectModel: () -> Unit,
     onToggleSearch: () -> Unit,
+    showThinking: Boolean,
+    lorebookCount: Int,
+    pluginCount: Int,
+    showSummarize: Boolean,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
@@ -1998,81 +2103,79 @@ private fun IosChatAttachmentSheet(
             modifier = Modifier.fillMaxWidth().height(80.dp).padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            IosAttachmentChoice(
+            LastChatAttachmentIconButton(
                 icon = Icons.Rounded.PhotoCamera,
+                shape = LastChatAttachmentButtonShapes.Left,
                 onClick = onCamera,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
-            IosAttachmentChoice(
+            LastChatAttachmentIconButton(
                 icon = Icons.Rounded.Image,
+                shape = LastChatAttachmentButtonShapes.Middle,
                 onClick = onPhotos,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
-            IosAttachmentChoice(
+            LastChatAttachmentIconButton(
                 icon = Icons.Rounded.FolderOpen,
+                shape = LastChatAttachmentButtonShapes.Right,
                 onClick = onFiles,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
-        IosAttachmentPickerRow(
-            icon = Icons.Rounded.ViewModule,
+        LastChatPickerRow(
+            icon = { Icon(Icons.Rounded.ViewModule, null, Modifier.size(28.dp)) },
             title = modelTitle,
             subtitle = modelSubtitle,
             onClick = onSelectModel,
         )
-        IosAttachmentPickerRow(
-            icon = Icons.Rounded.Public,
-            title = searchTitle,
-            subtitle = searchSubtitle,
-            tint = if (searchEnabled) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            onClick = onToggleSearch,
-        )
-    }
-}
-
-@Composable
-private fun IosAttachmentPickerRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-    tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurfaceVariant,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(28.dp), tint = tint)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        if (showThinking) {
+            LastChatPickerRow(
+                icon = { Icon(Icons.Rounded.Lightbulb, null, Modifier.size(24.dp)) },
+                title = "Thinking",
+                subtitle = "Think longer for better answers",
+                onClick = onSelectModel,
             )
         }
-    }
-}
-
-@Composable
-private fun IosAttachmentChoice(
-    icon: ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.fillMaxHeight(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(28.dp))
+        LastChatPickerRow(
+            icon = {
+                Icon(
+                    if (searchEnabled) Icons.Rounded.Public else Icons.Rounded.Search,
+                    null,
+                    Modifier.size(24.dp),
+                    tint = if (searchEnabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            },
+            title = searchTitle,
+            subtitle = searchSubtitle,
+            onClick = onToggleSearch,
+        )
+        if (lorebookCount > 0) {
+            LastChatPickerRow(
+                icon = { Icon(Icons.Rounded.Book, null, Modifier.size(24.dp)) },
+                title = "Lorebooks",
+                subtitle = if (lorebookCount > 0) "$lorebookCount active" else "Add context from your lorebooks",
+                onClick = {},
+            )
+        }
+        if (pluginCount > 0) {
+            LastChatPickerRow(
+                icon = { Icon(Icons.Rounded.Extension, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary) },
+                title = "Plugins",
+                subtitle = "$pluginCount active",
+                onClick = {},
+            )
+        }
+        if (showSummarize) {
+            LastChatPickerRow(
+                icon = { Icon(Icons.Rounded.Summarize, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary) },
+                title = "Summarize",
+                subtitle = "",
+                onClick = {},
+            )
         }
     }
 }
@@ -2907,6 +3010,7 @@ private fun SettingsPage(
     onDuplicateAssistant: (String) -> Unit = {},
     onSelectAssistant: (String) -> Unit,
     onDeleteAssistant: (String) -> Unit,
+    onRestoreAssistant: (IosAssistantPreferences) -> Unit = {},
     onSaveMemorySettings: (IosMemoryMode, String?, String, Float, Int) -> Unit,
     onAddMemory: (String) -> Unit,
     onUpdateMemory: (Int, String) -> Unit,
@@ -2974,6 +3078,7 @@ private fun SettingsPage(
     var showAddProvider by remember { mutableStateOf(false) }
     var showImportProvider by remember { mutableStateOf(false) }
     var showCreateCharacter by remember { mutableStateOf(false) }
+    var deletedCharacter by remember { mutableStateOf<IosAssistantPreferences?>(null) }
     var newCharacterName by remember { mutableStateOf("") }
     var providerQuery by remember { mutableStateOf("") }
     var newProviderName by remember { mutableStateOf("") }
@@ -3294,7 +3399,32 @@ private fun SettingsPage(
         contentWindowInsets = WindowInsets(0),
         topBar = { TopAppBar(
             title = {
-                Text(
+                val editingHeader = state.providers.firstOrNull { it.id.toString() == selectedProviderId }
+                if (section == IosSettingsSection.Provider && editingHeader != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    editingHeader.name.take(1).uppercase(),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
+                        Text(
+                            editingHeader.name,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else Text(
                     if (section == IosSettingsSection.Home) {
                         ""
                     } else if (section == IosSettingsSection.Assistant && characterPane == "list") {
@@ -3322,6 +3452,10 @@ private fun SettingsPage(
                         activeDestinationId == "RpOptimizations"
                     ) {
                         "Roleplay optimizations"
+                    } else if (section == IosSettingsSection.Appearance) {
+                        ""
+                    } else if (section == IosSettingsSection.Provider && selectedProviderId != null) {
+                        ""
                     } else {
                         section.title
                     },
@@ -3329,6 +3463,14 @@ private fun SettingsPage(
                 )
             },
             actions = {
+                if (section == IosSettingsSection.Provider && selectedProviderId != null) {
+                    IconButton(onClick = { platformHaptics.perform(PlatformHapticPattern.Pop) }) {
+                        Icon(Icons.Rounded.Wifi, contentDescription = "Test connection")
+                    }
+                    IconButton(onClick = { platformHaptics.perform(PlatformHapticPattern.Pop) }) {
+                        Icon(Icons.Rounded.Share, contentDescription = "Share")
+                    }
+                }
                 if (section == IosSettingsSection.Assistant && characterPane == "list") {
                     IconButton(onClick = {
                         platformHaptics.perform(PlatformHapticPattern.Pop)
@@ -3369,25 +3511,60 @@ private fun SettingsPage(
                 else -> null
             }
             if (selectedProviderTab != null) {
+                val editingProviderDetail = section == IosSettingsSection.Provider && selectedProviderId != null
                 LastChatProvidersBottomBar(
-                    tabs = listOf(
-                        LastChatProviderTab("Models", Icons.Rounded.Cloud),
-                        LastChatProviderTab("Search", Icons.Rounded.Public),
-                        LastChatProviderTab("Tts", Icons.AutoMirrored.Rounded.VolumeUp),
-                    ),
-                    selectedId = selectedProviderTab,
+                    tabs = if (editingProviderDetail) {
+                        listOf(
+                            LastChatProviderTab("Config", Icons.Rounded.Settings),
+                            LastChatProviderTab("Models", Icons.Rounded.GridView),
+                        )
+                    } else {
+                        listOf(
+                            LastChatProviderTab("Models", Icons.Rounded.Cloud),
+                            LastChatProviderTab("Search", Icons.Rounded.Public),
+                            LastChatProviderTab("Tts", Icons.AutoMirrored.Rounded.VolumeUp),
+                        )
+                    },
+                    selectedId = if (editingProviderDetail) "Models" else selectedProviderTab,
                     useWideLayout = useWideLayout,
                     onHaptic = {
                         platformHaptics.perform(PlatformHapticPattern.Tick)
                     },
                     onSelect = { tab ->
-                        when (tab) {
-                            "Models" -> openSettingsDestination("Providers", "Providers")
-                            "Search" -> openSettingsDestination("Search", "Search service")
-                            "Tts" -> openSettingsDestination("Tts", "Text-to-speech")
+                        if (!editingProviderDetail) {
+                            when (tab) {
+                                "Models" -> openSettingsDestination("Providers", "Providers")
+                                "Search" -> openSettingsDestination("Search", "Search service")
+                                "Tts" -> openSettingsDestination("Tts", "Text-to-speech")
+                            }
                         }
                     },
                     actions = {
+                        if (section == IosSettingsSection.Provider && selectedProviderId != null) {
+                            Surface(
+                                onClick = { platformHaptics.perform(PlatformHapticPattern.Pop) },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.GridView, contentDescription = "Batch")
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    platformHaptics.perform(PlatformHapticPattern.Pop)
+                                    newModelId = ""
+                                },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(56.dp),
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Add model", tint = MaterialTheme.colorScheme.onPrimary)
+                                }
+                            }
+                        }
                         if (section == IosSettingsSection.Provider && selectedProviderId == null) {
                             Surface(
                                 onClick = {
@@ -3634,6 +3811,15 @@ private fun SettingsPage(
                                 characterPane = "detail"
                             },
                             onCopy = onDuplicateAssistant,
+                            onDelete = { assistant ->
+                                deletedCharacter = assistant
+                                onDeleteAssistant(assistant.id)
+                            },
+                            deletedName = deletedCharacter?.name,
+                            onUndoDelete = {
+                                deletedCharacter?.let(onRestoreAssistant)
+                                deletedCharacter = null
+                            },
                             platformHaptics = platformHaptics,
                         )
                     }
@@ -4784,31 +4970,45 @@ private fun SettingsPage(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     } else {
-                                        editingProvider.models.forEach { model ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
+                                        editingProvider.models.forEachIndexed { index, model ->
+                                            val position = when {
+                                                editingProvider.models.size == 1 -> me.rerere.rikkahub.ui.components.ui.LastChatItemPosition.ONLY
+                                                index == 0 -> me.rerere.rikkahub.ui.components.ui.LastChatItemPosition.FIRST
+                                                index == editingProvider.models.lastIndex -> me.rerere.rikkahub.ui.components.ui.LastChatItemPosition.LAST
+                                                else -> me.rerere.rikkahub.ui.components.ui.LastChatItemPosition.MIDDLE
+                                            }
+                                            me.rerere.rikkahub.ui.components.ui.LastChatSwipeToDelete(
+                                                position = position,
+                                                onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
+                                                onDelete = { onRemoveModel(editingProvider.id.toString(), model.id.toString()) },
                                             ) {
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(
-                                                        model.displayName.ifBlank { model.modelId },
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                    )
-                                                    if (model.displayName.isNotBlank() && model.displayName != model.modelId) {
-                                                        Text(
-                                                            model.modelId,
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        )
-                                                    }
-                                                }
-                                                IconButton(
-                                                    onClick = {
-                                                        onRemoveModel(editingProvider.id.toString(), model.id.toString())
-                                                    },
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
                                                 ) {
-                                                    Icon(Icons.Rounded.Delete, "Remove model")
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                        modifier = Modifier.size(32.dp),
+                                                    ) {
+                                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                            Text(
+                                                                model.displayName.take(1).uppercase(),
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                            )
+                                                        }
+                                                    }
+                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        Text(
+                                                            model.displayName.ifBlank { model.modelId },
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        IosModelCapabilityPills(model)
+                                                    }
+                                                    Icon(Icons.Rounded.DragIndicator, contentDescription = null)
                                                 }
                                             }
                                         }
@@ -5337,11 +5537,7 @@ private fun SettingsPage(
             }
             if (section == IosSettingsSection.Appearance) {
                 item {
-                    LastChatSettingsGroup(
-                        title = "",
-                        horizontalPadding = 0.dp,
-                        titleStartPadding = 0.dp,
-                    ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         if (activeDestinationId == "Fonts") {
                             LastChatSettingGroupInputItem(
                                 title = "General",
@@ -5655,37 +5851,31 @@ private fun SettingsPage(
                                 }
                             }
                         } else if (activeDestinationId != "UiCustomization") {
-                            LastChatSettingGroupInputItem(
-                                title = "Theme Settings",
-                                subtitle = "Color mode, preset theme, fonts",
-                                darkTheme = darkTheme,
-                            ) {
-                                LastChatFormItem(label = { Text("Color Mode") }) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        IosColorMode.entries.forEach { mode ->
-                                            val label = mode.name.lowercase().replaceFirstChar {
-                                                it.uppercase()
-                                            }
-                                            if (colorMode == mode) {
-                                                Button(onClick = {}) { Text(label) }
-                                            } else {
-                                                TextButton(onClick = {
-                                                    colorMode = mode
-                                                    onSaveAppearance(themeId, colorMode)
-                                                }) { Text(label) }
-                                            }
-                                        }
-                                    }
-                                }
-                                LastChatFormItem(
-                                    label = { Text("Dynamic Color") },
-                                    description = { Text("Use a dynamic color palette") },
-                                    tail = {
+                            LastChatLargeTitle("Advanced Settings")
+                            LastChatSettingsGroup(title = "Theme Settings") {
+                                LastChatSettingGroupItem(
+                                    title = "Color Mode",
+                                    darkTheme = darkTheme,
+                                    trailing = {
+                                        LastChatSelect(
+                                            options = IosColorMode.entries,
+                                            selectedOption = colorMode,
+                                            onOptionSelected = { mode ->
+                                                colorMode = mode
+                                                onSaveAppearance(themeId, colorMode)
+                                            },
+                                            optionToString = { mode ->
+                                                mode.name.lowercase().replaceFirstChar { it.uppercase() }
+                                            },
+                                            onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
+                                        )
+                                    },
+                                )
+                                LastChatSettingGroupItem(
+                                    title = "Dynamic Color",
+                                    subtitle = "Use Material You dynamic colors",
+                                    darkTheme = darkTheme,
+                                    trailing = {
                                         Switch(
                                             checked = dynamicColor,
                                             onCheckedChange = { enabled ->
@@ -5696,83 +5886,53 @@ private fun SettingsPage(
                                     },
                                 )
                                 if (!dynamicColor) {
-                                    LastChatFormItem(label = { Text("Theme") }) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            listOf(
-                                                "seafoam_mint" to "Seafoam",
-                                                "ocean" to "Ocean",
-                                                "sakura" to "Sakura",
-                                                "spring" to "Spring",
-                                                "autumn" to "Autumn",
-                                                "black" to "Black",
-                                            ).forEach { (id, label) ->
-                                                if (themeId == id) {
-                                                    Button(onClick = {}) { Text(label) }
-                                                } else {
-                                                    TextButton(onClick = {
-                                                        themeId = id
-                                                        onSaveAppearance(themeId, colorMode)
-                                                    }) { Text(label) }
-                                                }
-                                            }
-                                        }
-                                    }
+                                    LastChatPresetThemeSwatches(
+                                        themeId = themeId,
+                                        darkTheme = darkTheme,
+                                        onChangeTheme = { id ->
+                                            themeId = id
+                                            onSaveAppearance(themeId, colorMode)
+                                        },
+                                    )
                                 }
+                                LastChatSettingGroupItem(
+                                    title = "Fonts",
+                                    subtitle = "Titles, headings, buttons, and body text",
+                                    darkTheme = darkTheme,
+                                    onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
+                                    onClick = { openSettingsDestination("Fonts", "Fonts") },
+                                )
+                                LastChatSettingGroupItem(
+                                    title = "UI Customization",
+                                    subtitle = "Chat display, haptics, code blocks, font size and more",
+                                    darkTheme = darkTheme,
+                                    onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
+                                    onClick = { openSettingsDestination("UiCustomization", "UI customization") },
+                                )
                             }
-                            LastChatSettingGroupItem(
-                                title = "Fonts",
-                                subtitle = "Choose the app-wide typeface",
-                                darkTheme = darkTheme,
-                                icon = { Icon(Icons.Rounded.Tune, null, Modifier.size(20.dp)) },
-                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-                                onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
-                                onClick = { openSettingsDestination("Fonts", "Fonts") },
-                            )
-                            LastChatSettingGroupItem(
-                                title = "UI customization",
-                                subtitle = "Chat presentation and content scale",
-                                darkTheme = darkTheme,
-                                icon = { Icon(Icons.Rounded.Brush, null, Modifier.size(20.dp)) },
-                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-                                onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
-                                onClick = { openSettingsDestination("UiCustomization", "UI customization") },
-                            )
-                            LastChatSettingGroupInputItem(
-                                title = "Basic Settings",
-                                subtitle = "Startup, notifications, and the model catalog",
-                                darkTheme = darkTheme,
-                            ) {
-                                LastChatFormItem(
-                                    label = { Text("Long pasted text") },
-                                    description = {
-                                        Text("Choose what happens when you paste 8,000 characters or 120 lines.")
+                            LastChatSettingsGroup(title = "Basic Settings") {
+                                LastChatSettingGroupItem(
+                                    title = "Long pasted text",
+                                    subtitle = "Choose what happens when you paste 8,000 characters or 120 lines.",
+                                    darkTheme = darkTheme,
+                                    trailing = {
+                                        LastChatSelect(
+                                            options = IosLongTextPasteMode.entries,
+                                            selectedOption = longTextPasteMode,
+                                            onOptionSelected = { mode ->
+                                                longTextPasteMode = mode
+                                                persistAppearance { copy(longTextPasteMode = mode) }
+                                            },
+                                            optionToString = { it.label },
+                                            onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
+                                        )
                                     },
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        IosLongTextPasteMode.entries.forEach { mode ->
-                                            if (longTextPasteMode == mode) {
-                                                Button(onClick = {}) { Text(mode.label) }
-                                            } else {
-                                                TextButton(onClick = {
-                                                    longTextPasteMode = mode
-                                                    persistAppearance { copy(longTextPasteMode = mode) }
-                                                }) { Text(mode.label) }
-                                            }
-                                        }
-                                    }
-                                }
-                                LastChatFormItem(
-                                    label = { Text("New chat on start") },
-                                    description = { Text("Open a blank conversation when LastChat launches") },
-                                    tail = {
+                                )
+                                LastChatSettingGroupItem(
+                                    title = "New Chat on Start",
+                                    subtitle = "Create a new conversation when app starts",
+                                    darkTheme = darkTheme,
+                                    trailing = {
                                         Switch(
                                             checked = createNewConversationOnStart,
                                             onCheckedChange = { enabled ->
@@ -5787,12 +5947,11 @@ private fun SettingsPage(
                                         )
                                     },
                                 )
-                                LastChatFormItem(
-                                    label = { Text("Notify when a reply is ready") },
-                                    description = {
-                                        Text("Posts a UserNotifications alert on the chat_completed channel")
-                                    },
-                                    tail = {
+                                LastChatSettingGroupItem(
+                                    title = "Notification on Completion",
+                                    subtitle = "Show notification when message generation completes in background",
+                                    darkTheme = darkTheme,
+                                    trailing = {
                                         Switch(
                                             checked = notifyOnGeneration,
                                             onCheckedChange = { enabled ->
@@ -5808,12 +5967,11 @@ private fun SettingsPage(
                                         )
                                     },
                                 )
-                                LastChatFormItem(
-                                    label = { Text("Check for updates") },
-                                    description = {
-                                        Text("Look for a newer LastChat release")
-                                    },
-                                    tail = {
+                                LastChatSettingGroupItem(
+                                    title = "Check for Updates",
+                                    subtitle = "Automatically check GitHub for new app versions",
+                                    darkTheme = darkTheme,
+                                    trailing = {
                                         Switch(
                                             checked = checkForUpdates,
                                             onCheckedChange = { enabled ->
@@ -5838,21 +5996,17 @@ private fun SettingsPage(
                                 state.updateCheckError?.let { error ->
                                     Text(error, color = MaterialTheme.colorScheme.error)
                                 }
-                                Button(
-                                    onClick = onRefreshUpdateCheck,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) { Text("Check GitHub now") }
-                            }
-                            LastChatSettingGroupInputItem(
-                                title = "Model catalog",
+                                LastChatSettingGroupInputItem(
+                                title = "Update LastChat Catalog",
                                 subtitle = iosCatalogSubtitle(state.catalogStatus),
                                 darkTheme = darkTheme,
                             ) {
                                 Button(
                                     onClick = onRefreshModelCatalog,
                                     modifier = Modifier.fillMaxWidth(),
+                                    shape = AppShapes.ButtonPill,
                                     enabled = !state.catalogStatus.isRefreshing,
-                                ) { Text("Refresh catalog") }
+                                ) { Text("Fetch latest LastChat Catalog") }
                                 if (state.catalogStatus.isRefreshing) {
                                     Text(
                                         "Downloading lastchat_catalog.json…",
@@ -5861,33 +6015,33 @@ private fun SettingsPage(
                                     )
                                 }
                             }
+                            }
                             LastChatSettingsGroup(title = "Advanced") {
-                                LastChatSettingGroupInputItem(
+                                LastChatSettingGroupItem(
                                     title = "TTS Autoplay",
                                     subtitle = "Read assistant replies automatically",
                                     darkTheme = darkTheme,
-                                ) {
-                                    Switch(
-                                        checked = ttsAutoplay,
-                                        onCheckedChange = { enabled ->
-                                            ttsAutoplay = enabled
-                                            onSaveDisplayKnobs(
-                                                notifyOnGeneration,
-                                                checkForUpdates,
-                                                createNewConversationOnStart,
-                                                enabled,
-                                            )
-                                        },
-                                    )
-                                }
+                                    trailing = {
+                                        Switch(
+                                            checked = ttsAutoplay,
+                                            onCheckedChange = { enabled ->
+                                                ttsAutoplay = enabled
+                                                onSaveDisplayKnobs(
+                                                    notifyOnGeneration,
+                                                    checkForUpdates,
+                                                    createNewConversationOnStart,
+                                                    enabled,
+                                                )
+                                            },
+                                        )
+                                    },
+                                )
                                 LastChatSettingGroupItem(
-                                    title = "Roleplay optimizations",
-                                    subtitle = "Color roleplay and Markdown patterns in chat",
+                                    title = "RP Optimizations",
+                                    subtitle = "Custom text styling for roleplay patterns",
                                     darkTheme = darkTheme,
-                                    icon = { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(20.dp)) },
-                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
                                     onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
-                                    onClick = { openSettingsDestination("RpOptimizations", "Roleplay optimizations") },
+                                    onClick = { openSettingsDestination("RpOptimizations", "RP Optimizations") },
                                 )
                             }
                         } else {
@@ -6213,7 +6367,7 @@ private fun SettingsPage(
                         deviceIcon = Icons.Rounded.PhoneIphone,
                         architectureSubtitle = platformInfo.architecture,
                         architectureIcon = Icons.Rounded.Memory,
-                        logoSize = 112.dp,
+                        showAttribution = false,
                         onSourceCode = {
                             openIosExternalUrl("https://github.com/Cocolalilal/LastChat")
                         },
