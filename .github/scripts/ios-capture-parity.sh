@@ -12,9 +12,16 @@ REPORT="$ROOT/lastchat-screenshot-report.txt"
 mkdir -p "$SHOT_DIR" "$ROOT/ios-crash-reports"
 : > "$REPORT"
 
-DEVICE_LINE=$(xcrun simctl list devices available | grep -E "iPhone 1[6-9]|iPhone 2" | head -1 || true)
+# Prefer an iPhone on the iOS 18 runtime that ships with the default Xcode.
+# simctl lists every installed runtime, and a newer runtime is not required.
+DEVICE_LINE=$(xcrun simctl list devices available | awk '
+  /-- iOS 18/ { use=1; next }
+  /-- / { use=0 }
+  use && /iPhone 16 / && !line { line=$0 }
+  END { if (line) print line }
+')
 if [ -z "$DEVICE_LINE" ]; then
-  DEVICE_LINE=$(xcrun simctl list devices available | grep -E "iPhone" | head -1 || true)
+  DEVICE_LINE=$(xcrun simctl list devices available | awk '/iPhone/ && !line { line=$0 } END { if (line) print line }')
 fi
 UDID=$(printf '%s\n' "$DEVICE_LINE" | sed -E 's/.*\(([0-9A-Fa-f-]+)\).*/\1/')
 echo "Simulator: $DEVICE_LINE" | tee -a "$REPORT"

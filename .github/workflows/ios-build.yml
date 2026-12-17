@@ -125,20 +125,44 @@ jobs:
           export ANDROID_SDK_ROOT="$SDK"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          SDKMANAGER=$(find "$SDK" -path '*/bin/sdkmanager' -type f -print -quit || true)
-          if [ -z "$SDKMANAGER" ]; then
-            mkdir -p "$SDK/cmdline-tools"
-            curl -fsSL -o "$RUNNER_TEMP/cmdline-tools.zip" \
-              https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip
-            unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$SDK/cmdline-tools"
-            rm -rf "$SDK/cmdline-tools/latest"
-            mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
-            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          echo "Using Android SDK at $SDK"
+          if [ -d /Applications/Xcode_16.4.app ]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app
           fi
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null || true
-          set -o pipefail
-          "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-36" "build-tools;36.0.0"
+          xcodebuild -version
+          # The runner image already has platform 36 and build-tools 36.0.0.
+          # Skip sdkmanager in that case. The obsolete tools/bin/sdkmanager
+          # exits non-zero and would fail the job before Xcode starts.
+          if [ ! -d "$SDK/platforms/android-36" ] || [ ! -d "$SDK/build-tools/36.0.0" ]; then
+            SDKMANAGER=""
+            if [ -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
+              SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+            else
+              for candidate in "$SDK"/cmdline-tools/*/bin/sdkmanager; do
+                if [ -x "$candidate" ]; then
+                  SDKMANAGER="$candidate"
+                fi
+              done
+            fi
+            if [ -z "$SDKMANAGER" ]; then
+              mkdir -p "$SDK/cmdline-tools"
+              curl -fsSL -o "$RUNNER_TEMP/cmdline-tools.zip" \
+                https://dl.google.com/android/repository/commandlinetools-mac-13114758_latest.zip
+              unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$SDK/cmdline-tools"
+              rm -rf "$SDK/cmdline-tools/latest"
+              mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+              SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+            fi
+            echo "sdkmanager=$SDKMANAGER"
+            mkdir -p "$SDK/licenses"
+            printf '%s\n' "24333f8a63b6825ea9c5514f83c2829b004d1fee" > "$SDK/licenses/android-sdk-license"
+            set +o pipefail
+            yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses || true
+            set -o pipefail
+            "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-36" "build-tools;36.0.0"
+          fi
+          test -d "$SDK/platforms/android-36"
+          test -d "$SDK/build-tools/36.0.0"
           printf 'sdk.dir=%s\n' "$SDK" > local.properties
           chmod +x gradlew .github/scripts/ios-capture-parity.sh .github/scripts/ios-package-unsigned-ipa.sh
 
