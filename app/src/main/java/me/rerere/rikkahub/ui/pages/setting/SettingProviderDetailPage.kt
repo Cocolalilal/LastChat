@@ -2975,35 +2975,21 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
         onDelete = onDelete,
         modifier = modifier.fillMaxWidth()
     ) { _ ->
-        Row(
+        me.rerere.rikkahub.ui.components.ui.LastChatModelCardChrome(
+            title = model.displayName,
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(0.dp))
-                .background(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                .background(color = MaterialTheme.colorScheme.surfaceContainerLow)
+                .clickable { dialogState.open(model.copy()) },
+            icon = {
+                ModelIcon(
+                    model = model,
+                    provider = parentProvider,
+                    modifier = Modifier.size(32.dp),
                 )
-                .clickable {
-                    dialogState.open(model.copy())
-                }
-                .padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ModelIcon(
-                model = model,
-                provider = parentProvider,
-                modifier = Modifier.size(32.dp),
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = model.displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            },
+            tags = {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -3021,9 +3007,9 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                     ModelAbilityTag(model = model)
                     ModelPrivacyTag(model = model)
                 }
-            }
-            dragHandle()
-        }
+            },
+            dragHandle = dragHandle,
+        )
     }
 }
 

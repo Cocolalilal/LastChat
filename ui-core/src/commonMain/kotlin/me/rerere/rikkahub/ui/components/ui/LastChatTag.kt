@@ -74,7 +74,38 @@ fun LastChatTag(
     }
 }
 
-/** Android `ModelCard` row: 12.dp padding, 32.dp brand icon, titleSmall, capability tags, drag handle. */
+/** Android `ModelCard` row chrome: 12.dp padding, titleSmall, tag column, trailing handle. */
+@Composable
+fun LastChatModelCardChrome(
+    title: String,
+    icon: @Composable () -> Unit,
+    tags: @Composable () -> Unit,
+    dragHandle: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    androidx.compose.foundation.layout.Row(
+        modifier = modifier.padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        icon()
+        androidx.compose.foundation.layout.Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            tags()
+        }
+        dragHandle()
+    }
+}
+
+/** iOS provider rows. Android passes its own icon and tag composables to [LastChatModelCardChrome]. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LastChatModelCard(
@@ -88,26 +119,18 @@ fun LastChatModelCard(
     modifier: Modifier = Modifier,
     iconName: String = name,
 ) {
-    androidx.compose.foundation.layout.Row(
-        modifier = modifier.padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        LastChatBrandIcon(
-            name = iconName,
-            size = 32.dp,
-            tint = MaterialTheme.colorScheme.onSurface,
-        )
-        androidx.compose.foundation.layout.Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = name,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    LastChatModelCardChrome(
+        title = name,
+        modifier = modifier,
+        icon = {
+            LastChatBrandIcon(
+                name = iconName,
+                size = 32.dp,
+                tint = MaterialTheme.colorScheme.onSurface,
             )
+        },
+        dragHandle = { Icon(Icons.Rounded.DragIndicator, contentDescription = null) },
+        tags = {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -140,7 +163,6 @@ fun LastChatModelCard(
                     }
                 }
             }
-        }
-        Icon(Icons.Rounded.DragIndicator, contentDescription = null)
-    }
+        },
+    )
 }

@@ -196,8 +196,10 @@ screen is marked done until those artifacts are compared side by side.
 The iOS capture also launches `assistants-swipe`, `display`, `display-on`,
 `provider-detail`, and `attachments-full`. Those shots are not compared yet.
 `provider-detail` seeds generic OpenCode Go models so the shared catalog
-icons can be checked. Android pages still own their Compose files; iOS
-calls the shared model card instead of a sparkle placeholder.
+icons can be checked. Android `ModelCard` and the iOS provider rows both
+call `LastChatModelCardChrome` from `ui-core` commonMain. Android still
+supplies its Coil `ModelIcon` and tag composables. The rest of each
+settings page is still its own file.
 
 `.github/workflows/ios-build.yml` still builds the Android debug APK on
 Ubuntu and captures `chat`, `menu`, `settings`, `statistics`, `image`,
