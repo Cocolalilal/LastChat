@@ -5219,7 +5219,7 @@ private fun SettingsPage(
             if (section == IosSettingsSection.Appearance) {
                 item {
                     LastChatSettingsGroup(
-                        title = "Configuration",
+                        title = "",
                         horizontalPadding = 0.dp,
                         titleStartPadding = 0.dp,
                     ) {
