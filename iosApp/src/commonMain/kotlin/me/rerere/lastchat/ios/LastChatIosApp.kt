@@ -76,6 +76,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -94,6 +95,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.Input
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Category
@@ -112,6 +114,7 @@ import androidx.compose.material.icons.rounded.HistoryToggleOff
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PhotoCamera
@@ -141,6 +144,7 @@ import androidx.compose.material.icons.rounded.PhoneIphone
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ViewModule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Assistant
 import androidx.compose.material.icons.rounded.Build
@@ -501,6 +505,19 @@ fun LastChatIosApp(
                         onPickFile = { filePicker.pickFile(controller::handlePickedFile) },
                         onPickPhoto = onPickChatPhoto,
                         onPickCamera = onPickChatCamera,
+                        onToggleSearch = {
+                            val search = controller.state.value.search
+                            controller.saveSearch(
+                                provider = search.provider,
+                                enabled = !search.enabled,
+                                resultSize = search.resultSize,
+                                apiKey = "",
+                                searxngUrl = search.searxngUrl,
+                                searxngEngines = search.searxngEngines,
+                                searxngLanguage = search.searxngLanguage,
+                                searxngUsername = search.searxngUsername,
+                            )
+                        },
                         openAttachmentSheet = screenshotScreen == "attachments",
                         onRemovePendingAttachment = controller::removePendingAttachment,
                         onSpeak = controller::speak,
@@ -674,6 +691,7 @@ private fun ChatPage(
     onPickFile: () -> Unit,
     onPickPhoto: () -> Unit = {},
     onPickCamera: () -> Unit = {},
+    onToggleSearch: () -> Unit = {},
     openAttachmentSheet: Boolean = false,
     onRemovePendingAttachment: (String) -> Unit,
     onSpeak: (String) -> Unit,
@@ -1272,7 +1290,17 @@ private fun ChatPage(
     }
     if (showAttachmentSheet) {
         ModalBottomSheet(onDismissRequest = { showAttachmentSheet = false }) {
+            val selectedModel = state.selectedChatModel
             IosChatAttachmentSheet(
+                modelTitle = selectedModel?.second?.displayName ?: "Select Model",
+                modelSubtitle = selectedModel?.second?.modelId ?: "Choose a model to use",
+                searchTitle = if (state.search.enabled) state.search.provider.displayName() else "Search",
+                searchSubtitle = if (state.search.enabled) {
+                    "Web Search Enabled"
+                } else {
+                    "Search the web for information"
+                },
+                searchEnabled = state.search.enabled,
                 onCamera = {
                     showAttachmentSheet = false
                     onPickCamera()
@@ -1285,6 +1313,11 @@ private fun ChatPage(
                     showAttachmentSheet = false
                     onPickFile()
                 },
+                onSelectModel = {
+                    showAttachmentSheet = false
+                    showChatModelPicker = true
+                },
+                onToggleSearch = onToggleSearch,
             )
         }
     }
@@ -1946,35 +1979,81 @@ private fun Modifier.iosKeyboardPadding(): Modifier {
 
 @Composable
 private fun IosChatAttachmentSheet(
+    modelTitle: String,
+    modelSubtitle: String,
+    searchTitle: String,
+    searchSubtitle: String,
+    searchEnabled: Boolean,
     onCamera: () -> Unit,
     onPhotos: () -> Unit,
     onFiles: () -> Unit,
+    onSelectModel: () -> Unit,
+    onToggleSearch: () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(80.dp),
+            modifier = Modifier.fillMaxWidth().height(80.dp).padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IosAttachmentChoice(
                 icon = Icons.Rounded.PhotoCamera,
-                label = "Camera",
                 onClick = onCamera,
                 modifier = Modifier.weight(1f),
             )
             IosAttachmentChoice(
                 icon = Icons.Rounded.Image,
-                label = "Photos",
                 onClick = onPhotos,
                 modifier = Modifier.weight(1f),
             )
             IosAttachmentChoice(
                 icon = Icons.Rounded.FolderOpen,
-                label = "Files",
                 onClick = onFiles,
                 modifier = Modifier.weight(1f),
+            )
+        }
+        IosAttachmentPickerRow(
+            icon = Icons.Rounded.ViewModule,
+            title = modelTitle,
+            subtitle = modelSubtitle,
+            onClick = onSelectModel,
+        )
+        IosAttachmentPickerRow(
+            icon = Icons.Rounded.Public,
+            title = searchTitle,
+            subtitle = searchSubtitle,
+            tint = if (searchEnabled) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            onClick = onToggleSearch,
+        )
+    }
+}
+
+@Composable
+private fun IosAttachmentPickerRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(28.dp), tint = tint)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -1983,7 +2062,6 @@ private fun IosChatAttachmentSheet(
 @Composable
 private fun IosAttachmentChoice(
     icon: ImageVector,
-    label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1993,13 +2071,8 @@ private fun IosAttachmentChoice(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Icon(icon, contentDescription = label)
-            Text(label, style = MaterialTheme.typography.labelMedium)
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(28.dp))
         }
     }
 }
@@ -2381,10 +2454,19 @@ private fun IosImageGenerationPage(
                         TextField(
                             value = prompt,
                             onValueChange = { prompt = it },
-                            placeholder = { Text("Describe the image you want to generate...") },
+                            placeholder = {
+                                Text(
+                                    "Describe the image you want to generate...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(20.dp),
-                            maxLines = 5,
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            minLines = 1,
+                            maxLines = 1,
                             colors = TextFieldDefaults.colors().copy(
                                 focusedIndicatorColor = Color.Transparent,
                                 unfocusedIndicatorColor = Color.Transparent,
@@ -2821,7 +2903,7 @@ private fun SettingsPage(
     onSaveComfyUiProvider: (String, String, String, String, String, String, String, String) -> Unit,
     onImportComfyUiWorkflow: (String, String) -> Unit,
     onRunStorageMaintenance: () -> Unit,
-    onNewAssistant: () -> Unit,
+    onNewAssistant: (String) -> Unit,
     onDuplicateAssistant: (String) -> Unit = {},
     onSelectAssistant: (String) -> Unit,
     onDeleteAssistant: (String) -> Unit,
@@ -2890,6 +2972,10 @@ private fun SettingsPage(
     var providerApiKey by remember { mutableStateOf("") }
     var newModelId by remember { mutableStateOf("") }
     var showAddProvider by remember { mutableStateOf(false) }
+    var showImportProvider by remember { mutableStateOf(false) }
+    var showCreateCharacter by remember { mutableStateOf(false) }
+    var newCharacterName by remember { mutableStateOf("") }
+    var providerQuery by remember { mutableStateOf("") }
     var newProviderName by remember { mutableStateOf("") }
     var newProviderType by remember { mutableStateOf(IosProviderType.OPENAI) }
     var themeId by remember(state.appearance.themeId) { mutableStateOf(state.appearance.themeId) }
@@ -3212,7 +3298,9 @@ private fun SettingsPage(
                     if (section == IosSettingsSection.Home) {
                         ""
                     } else if (section == IosSettingsSection.Assistant && characterPane == "list") {
-                        "Characters"
+                        ""
+                    } else if (section == IosSettingsSection.Provider && selectedProviderId == null) {
+                        ""
                     } else if (section == IosSettingsSection.Assistant && characterPane == "detail") {
                         ""
                     } else if (section == IosSettingsSection.Assistant) {
@@ -3239,6 +3327,17 @@ private fun SettingsPage(
                     },
                     fontWeight = FontWeight.SemiBold,
                 )
+            },
+            actions = {
+                if (section == IosSettingsSection.Assistant && characterPane == "list") {
+                    IconButton(onClick = {
+                        platformHaptics.perform(PlatformHapticPattern.Pop)
+                        newCharacterName = ""
+                        showCreateCharacter = true
+                    }) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Add")
+                    }
+                }
             },
             navigationIcon = {
                 if (!useWideLayout) {
@@ -3288,6 +3387,38 @@ private fun SettingsPage(
                             "Tts" -> openSettingsDestination("Tts", "Text-to-speech")
                         }
                     },
+                    actions = {
+                        if (section == IosSettingsSection.Provider && selectedProviderId == null) {
+                            Surface(
+                                onClick = {
+                                    platformHaptics.perform(PlatformHapticPattern.Pop)
+                                    showImportProvider = true
+                                },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.size(56.dp),
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.AutoMirrored.Rounded.Input, contentDescription = "Import")
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    platformHaptics.perform(PlatformHapticPattern.Pop)
+                                    newProviderName = ""
+                                    newProviderType = IosProviderType.OPENAI
+                                    showAddProvider = true
+                                },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(56.dp),
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Add")
+                                }
+                            }
+                        }
+                    },
                 )
             }
         },
@@ -3298,11 +3429,26 @@ private fun SettingsPage(
                 .padding(padding)
                 .navigationBarsPadding()
                 .then(
-                    if (section == IosSettingsSection.Home) Modifier
-                    else Modifier.padding(16.dp)
+                    if (
+                        section == IosSettingsSection.Home ||
+                        (section == IosSettingsSection.Assistant && characterPane == "list") ||
+                        (section == IosSettingsSection.Provider && selectedProviderId == null)
+                    ) {
+                        Modifier
+                    } else {
+                        Modifier.padding(16.dp)
+                    }
                 ),
             verticalArrangement = Arrangement.spacedBy(
-                if (section == IosSettingsSection.Home) 0.dp else 10.dp
+                if (
+                    section == IosSettingsSection.Home ||
+                    (section == IosSettingsSection.Assistant && characterPane == "list") ||
+                    (section == IosSettingsSection.Provider && selectedProviderId == null)
+                ) {
+                    0.dp
+                } else {
+                    10.dp
+                }
             ),
         ) {
             if (section == IosSettingsSection.Home) {
@@ -3488,16 +3634,6 @@ private fun SettingsPage(
                                 characterPane = "detail"
                             },
                             onCopy = onDuplicateAssistant,
-                            onAdd = {
-                                onNewAssistant()
-                                characterPane = "detail"
-                            },
-                            onImport = {
-                                onPickAvatarFile { result ->
-                                    val picked = result.getOrNull() ?: return@onPickAvatarFile
-                                    onImportCharacterCard(picked.storagePath, picked.displayName)
-                                }
-                            },
                             platformHaptics = platformHaptics,
                         )
                     }
@@ -4335,34 +4471,25 @@ private fun SettingsPage(
                 }
                 if (editingProvider == null) {
                     item {
-                        LastChatSettingsGroup(
-                            title = "Providers",
-                            horizontalPadding = 0.dp,
-                            titleStartPadding = 0.dp,
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            LastChatFormItem(
-                                label = { Text("View") },
-                                tail = {
-                                    IconButton(
-                                        onClick = {
-                                            val next = if (providerViewMode == IosProviderViewMode.LIST) {
-                                                IosProviderViewMode.GRID
-                                            } else {
-                                                IosProviderViewMode.LIST
-                                            }
-                                            persistAppearance { copy(providerViewMode = next) }
-                                        },
-                                    ) {
-                                        Icon(
-                                            if (providerViewMode == IosProviderViewMode.LIST) {
-                                                Icons.Rounded.GridView
-                                            } else {
-                                                Icons.AutoMirrored.Rounded.ViewList
-                                            },
-                                            contentDescription = "Toggle provider view",
-                                        )
-                                    }
-                                },
+                            Text(
+                                "Model Providers",
+                                style = MaterialTheme.typography.headlineLarge,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+                            )
+                            OutlinedTextField(
+                                value = providerQuery,
+                                onValueChange = { providerQuery = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                shape = AppShapes.SearchField,
+                                placeholder = { Text("Search providers...") },
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                             )
                             val openProviderEditor: (ProviderSetting) -> Unit = { provider ->
                                 selectedProviderId = provider.id.toString()
@@ -4386,38 +4513,42 @@ private fun SettingsPage(
                                 providerApiKey = ""
                                 newModelId = ""
                             }
-                            if (providerViewMode == IosProviderViewMode.GRID) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                            val visibleProviders = state.providers.filter { provider ->
+                                providerQuery.isBlank() || provider.name.contains(providerQuery, ignoreCase = true)
+                            }
+                            if (visibleProviders.isEmpty()) {
+                                Card(
+                                    shape = AppShapes.CardLarge,
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (darkTheme) {
+                                            MaterialTheme.colorScheme.surfaceContainerLow
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHighest
+                                        },
+                                    ),
                                 ) {
-                                    state.providers.forEach { provider ->
-                                        Surface(
-                                            onClick = {
-                                                platformHaptics.perform(PlatformHapticPattern.Pop)
-                                                openProviderEditor(provider)
-                                            },
-                                            shape = AppShapes.CardSmall,
-                                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                            modifier = Modifier.width(148.dp).height(96.dp),
-                                        ) {
-                                            Column(
-                                                modifier = Modifier.fillMaxSize().padding(12.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Icon(Icons.Rounded.Cloud, null)
-                                                Text(
-                                                    provider.name,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(32.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Cloud,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(48.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                        )
+                                        Text("No providers yet", style = MaterialTheme.typography.titleMedium)
+                                        Text(
+                                            "Tap + to add your first AI provider and start chatting",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        )
                                     }
                                 }
                             } else {
-                                state.providers.forEach { provider ->
+                                visibleProviders.forEach { provider ->
                                     LastChatSettingGroupItem(
                                         title = provider.name,
                                         darkTheme = darkTheme,
@@ -4428,18 +4559,6 @@ private fun SettingsPage(
                                     )
                                 }
                             }
-                            LastChatSettingGroupItem(
-                                title = "Add provider",
-                                darkTheme = darkTheme,
-                                icon = { Icon(Icons.Rounded.Add, null, Modifier.size(20.dp)) },
-                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-                                onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
-                                onClick = {
-                                    newProviderName = ""
-                                    newProviderType = IosProviderType.OPENAI
-                                    showAddProvider = true
-                                },
-                            )
                         }
                     }
                 } else {
@@ -5565,9 +5684,7 @@ private fun SettingsPage(
                                 }
                                 LastChatFormItem(
                                     label = { Text("Dynamic Color") },
-                                    description = {
-                                        Text("Wallpaper colors stay on Android. Turning this on hides the preset theme, the same way Android does.")
-                                    },
+                                    description = { Text("Use a dynamic color palette") },
                                     tail = {
                                         Switch(
                                             checked = dynamicColor,
@@ -5606,25 +5723,6 @@ private fun SettingsPage(
                                         }
                                     }
                                 }
-                                LastChatFormItem(
-                                    label = { Text("AMOLED dark surfaces") },
-                                    description = {
-                                        Text("Dark mode uses true black for background and surface, matching Android's always-on OLED canvas. Compose Multiplatform applies this without Material You.")
-                                    },
-                                    tail = {
-                                        Switch(checked = true, onCheckedChange = { }, enabled = false)
-                                    },
-                                )
-                                LastChatFormItem(
-                                    label = { Text("Developer mode") },
-                                    description = { Text("Unlocks the Developer destination for overlay and analytics diagnostics") },
-                                    tail = {
-                                        Switch(
-                                            checked = state.appearance.developerMode,
-                                            onCheckedChange = onSaveDeveloperMode,
-                                        )
-                                    },
-                                )
                             }
                             LastChatSettingGroupItem(
                                 title = "Fonts",
@@ -5713,7 +5811,7 @@ private fun SettingsPage(
                                 LastChatFormItem(
                                     label = { Text("Check for updates") },
                                     description = {
-                                        Text("Fetches GitHub releases/latest with the same Accept header Android uses")
+                                        Text("Look for a newer LastChat release")
                                     },
                                     tail = {
                                         Switch(
@@ -6115,6 +6213,7 @@ private fun SettingsPage(
                         deviceIcon = Icons.Rounded.PhoneIphone,
                         architectureSubtitle = platformInfo.architecture,
                         architectureIcon = Icons.Rounded.Memory,
+                        logoSize = 112.dp,
                         onSourceCode = {
                             openIosExternalUrl("https://github.com/Cocolalilal/LastChat")
                         },
@@ -6398,6 +6497,67 @@ private fun SettingsPage(
                     TextButton(onClick = { showAddProvider = false }) { Text("Cancel") }
                 },
             )
+        }
+        if (showImportProvider) {
+            AlertDialog(
+                onDismissRequest = { showImportProvider = false },
+                title = { Text("Import provider") },
+                text = { Text("Choose a LastChat provider export or backup file.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showImportProvider = false
+                        onPickBackupFile { result ->
+                            val picked = result.getOrNull() ?: return@onPickBackupFile
+                            pendingBackupRestorePath = picked.storagePath
+                        }
+                    }) { Text("Choose file") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showImportProvider = false }) { Text("Cancel") }
+                },
+            )
+        }
+        if (showCreateCharacter) {
+            ModalBottomSheet(onDismissRequest = { showCreateCharacter = false }) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    OutlinedTextField(
+                        value = newCharacterName,
+                        onValueChange = { newCharacterName = it },
+                        label = { Text("Name") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = AppShapes.InputField,
+                        singleLine = true,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            showCreateCharacter = false
+                            onPickAvatarFile { result ->
+                                val picked = result.getOrNull() ?: return@onPickAvatarFile
+                                onImportCharacterCard(picked.storagePath, picked.displayName)
+                                characterPane = "detail"
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                        Text("Import character")
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        TextButton(onClick = { showCreateCharacter = false }) { Text("Cancel") }
+                        TextButton(onClick = {
+                            onNewAssistant(newCharacterName.ifBlank { "New assistant" })
+                            showCreateCharacter = false
+                            characterPane = "detail"
+                        }) { Text("Save") }
+                    }
+                }
+            }
         }
         if (showAddRpStyleRuleDialog || editingRpStyleRule != null) {
             val existingRule = editingRpStyleRule

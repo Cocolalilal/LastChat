@@ -8,23 +8,21 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DataObject
-import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -49,29 +47,16 @@ internal fun IosCharacterList(
     onQueryChange: (String) -> Unit,
     onOpen: (String) -> Unit,
     onCopy: (String) -> Unit,
-    onAdd: () -> Unit,
-    onImport: () -> Unit,
     platformHaptics: PlatformHaptics,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = {
-                platformHaptics.perform(PlatformHapticPattern.Pop)
-                onImport()
-            }) {
-                Icon(Icons.Rounded.FileOpen, contentDescription = "Import character")
-            }
-            IconButton(onClick = {
-                platformHaptics.perform(PlatformHapticPattern.Pop)
-                onAdd()
-            }) {
-                Icon(Icons.Rounded.Add, contentDescription = "Add")
-            }
-        }
+        Text(
+            "Characters",
+            style = MaterialTheme.typography.headlineLarge,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+        )
         OutlinedTextField(
             value = query,
             onValueChange = onQueryChange,
@@ -132,24 +117,18 @@ private fun IosCharacterRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (assistant.systemPrompt.isNotBlank()) {
-                Text(
-                    assistant.systemPrompt,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
         Icon(
             Icons.Rounded.ContentCopy,
             contentDescription = "Clone",
-            modifier = Modifier.clickable(onClick = onCopy),
+            modifier = Modifier.size(20.dp).clickable(onClick = onCopy),
+            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
         )
-        IconButton(onClick = onOpen) {
-            Icon(Icons.Rounded.Settings, contentDescription = "Settings")
-        }
+        Icon(
+            Icons.Rounded.DragIndicator,
+            contentDescription = null,
+            modifier = Modifier.size(24.dp),
+        )
     }
 }
 

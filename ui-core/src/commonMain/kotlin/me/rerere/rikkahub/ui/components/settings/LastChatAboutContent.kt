@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import me.rerere.rikkahub.ui.core.generated.resources.Res
 import me.rerere.rikkahub.ui.core.generated.resources.ic_launcher_lastchat_foreground
@@ -52,6 +53,7 @@ fun LastChatAboutContent(
     deviceIcon: ImageVector,
     architectureSubtitle: String,
     architectureIcon: ImageVector,
+    logoSize: Dp = 240.dp,
     onSourceCode: () -> Unit,
     onVersionLongPress: (() -> Unit)? = null,
     onHaptic: () -> Unit = {},
@@ -60,11 +62,11 @@ fun LastChatAboutContent(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(if (logoSize < 160.dp) 8.dp else 32.dp))
         Image(
             painter = painterResource(Res.drawable.ic_launcher_lastchat_foreground),
             contentDescription = null,
-            modifier = Modifier.size(240.dp),
+            modifier = Modifier.size(logoSize),
         )
         Text(
             text = appName,

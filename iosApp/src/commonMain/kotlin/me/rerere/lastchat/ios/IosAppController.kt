@@ -422,7 +422,7 @@ enum class IosSearchProviderType {
 
 @Serializable
 data class IosSearchPreferences(
-    val enabled: Boolean = false,
+    val enabled: Boolean = true,
     val provider: IosSearchProviderType = IosSearchProviderType.KEYLESS,
     val resultSize: Int = 5,
     val searxngUrl: String = "",
@@ -2652,8 +2652,8 @@ class IosAppController(
         }
     }
 
-    fun newAssistant() {
-        val assistant = IosAssistantPreferences(name = "New assistant")
+    fun newAssistant(name: String = "New assistant") {
+        val assistant = IosAssistantPreferences(name = name.ifBlank { "New assistant" })
         val conversation = IosConversation(assistantId = assistant.id)
         mutableState.update { current ->
             current.copy(

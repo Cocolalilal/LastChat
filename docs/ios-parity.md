@@ -66,13 +66,13 @@ models, and the DI graph. iOS calls the shared provider stack directly instead.
 | Chat (`ChatPage`) | Compose chat in `LastChatIosApp` | partial | Shared composer, bubbles, attachment strip, and drawer button live in `:ui-core`. The `+` button opens Camera / Photos / Files. Keyboard overlap is measured from `UIKeyboard` frame changes, and opening the drawer clears focus. Streaming uses `ProviderManager` (OpenAI, Google, Claude). Not screenshot-compared on a device yet. |
 | Menu / drawer (`MenuPage`) | Modal drawer | partial | Android also has a full `Screen.Menu` route. iOS opens the shared modal sheet. Statistics on Android are inside the menu; iOS also has a separate statistics route. |
 | Setup (`OnboardingPage`) | none | missing | Fresh Android installs can show setup. Screenshot launches skip it via `lastchat_screenshot`. iOS starts in chat. |
-| Assistant list and detail | Characters list, detail cards, profile editor | partial | List rows, search, add, import, and copy match the Android Characters screen. Detail home uses the same Configuration / Capabilities / Other cards. Profile, prompt, UI, and regex open the existing editor. Lorebooks, models, memory, and tools open those settings and return to the character. Not screenshot-compared yet. |
+| Assistant list and detail | Characters list, detail cards, profile editor | partial | List chrome is a back arrow and add button, a large centered Characters title, search, and name-only rows with copy and a drag handle. Import lives in the add sheet. Detail home uses the same Configuration / Capabilities / Other cards. Drag reorder is visual only. Not screenshot-compared yet. |
 | Image generation (`ImageGenPage`) | `IosImageGenerationPage` | partial | OpenAI, Google, and ComfyUI workflow fields, gallery, image-to-image input. Not rendered here. |
 | Share handler | Share extension | partial | Extension target is in the Xcode project. Not run on a device. |
 | Web view | local web server + SPA bundle | partial | Ktor host and `web-ui` copy task exist. In-app WebView route is not ported. |
-| Display, fonts, UI customization, roleplay style | Advanced Settings hub | partial | Landing groups are Theme Settings, Basic Settings, and Advanced, including color mode, dynamic-color toggle (preset theme hides while it is on; wallpaper tint stays Android-only), long-paste mode, new chat on start, notifications, update check, catalog refresh, TTS autoplay, and roleplay optimizations. Fonts and UI customization remain sub-screens. Not screenshot-compared yet. |
+| Display, fonts, UI customization, roleplay style | Advanced Settings hub | partial | Landing groups are Theme Settings, Basic Settings, and Advanced: color mode, dynamic color, preset themes, fonts, UI customization, long-paste mode, new chat on start, notifications, update check, catalog refresh, TTS autoplay, and roleplay optimizations. Not screenshot-compared yet. |
 | Default model | Model picker | partial | Searchable picker over persisted providers. Full catalog favorites UI is thinner than Android. |
-| Providers and provider detail | Provider editor | partial | OpenAI, Google, Claude, plus ComfyUI for images. Keychain secrets. Shared `KeyRoulette` applies when a secret contains several keys separated by whitespace or commas; the iOS field is one string, not Android's key router UI. |
+| Providers and provider detail | Provider list and editor | partial | The list is a large Model Providers title, search, an empty-state card, and import / add buttons on the bottom pill. The editor covers OpenAI, Google, Claude, plus ComfyUI for images. Keychain secrets. Not screenshot-compared yet. |
 | Search | Search settings | partial | Portable search services compile for iOS. SearXNG advanced auth is still thin. |
 | Text-to-speech | TTS settings + AVFoundation player | partial | Eight cloud providers. Android system TTS maps to `AVSpeechSynthesizer`. |
 | Speech-to-text | Speech section + recorder adapter | partial | Cloud STT contract is shared. On-device Sherpa is Android-only. |
@@ -114,7 +114,7 @@ Earlier GitHub-hosted macOS jobs on `macos-latest` and `macos-14` were not
 acquired (`macos-14-arm64-us-default` is not a supported configuration, and
 `macos-latest` stayed queued until GitHub reported that no hosted runner
 acquired the job). Codemagic's free personal Mac minutes are now spent, so
-`.github/workflows/ios-build.yml` runs the unsigned iOS job on `macos-15`
+`.github/workflows/ios-build.yml` runs the unsigned iOS job on `macos-14`
 (ARM64) for pushes to `ios-port` and for `workflow_dispatch`. A newer push
 cancels the in-progress run. The job uploads `ios-parity-screenshots` and
 `ios-unsigned-ipa` (`LastChat-ios-unsigned.ipa`). It does not publish a
