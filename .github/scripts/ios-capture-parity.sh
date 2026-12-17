@@ -2,6 +2,8 @@
 # Capture LastChat simulator screens without simctl openurl.
 # Launch arguments (--screen=) are the only navigation signal, so iOS does
 # not present the "Open in LastChat?" dialog.
+# Extra screens: assistants (Characters list), display (Advanced Settings),
+# providers, and attachments (chat Camera / Photos / Files sheet).
 set -euo pipefail
 
 APP=${1:?app bundle}
