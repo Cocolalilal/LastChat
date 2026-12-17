@@ -140,7 +140,6 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PhoneIphone
@@ -264,6 +263,8 @@ import me.rerere.rikkahub.ui.components.settings.LastChatAboutContent
 import me.rerere.rikkahub.ui.components.ui.LastChatAttachmentButtonShapes
 import me.rerere.rikkahub.ui.components.ui.LastChatAttachmentIconButton
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import me.rerere.rikkahub.ui.components.ui.LastChatBrandIcon
+import me.rerere.rikkahub.ui.components.ui.LastChatModelCard
 import me.rerere.rikkahub.ui.components.ui.LastChatOneUITopAppBar
 import me.rerere.rikkahub.ui.components.ui.LastChatPickerRow
 import me.rerere.rikkahub.ui.components.ui.LastChatPresetThemeSwatches
@@ -2096,58 +2097,6 @@ private fun Modifier.iosKeyboardPadding(): Modifier {
 }
 
 @Composable
-private fun IosModelCapabilityPills(model: me.rerere.ai.provider.Model) {
-    val info = androidx.compose.ui.graphics.Color(195, 231, 254)
-    val infoText = androidx.compose.ui.graphics.Color(17, 75, 163)
-    val success = androidx.compose.ui.graphics.Color(175, 240, 181)
-    val successText = androidx.compose.ui.graphics.Color(0, 102, 34)
-    val warning = androidx.compose.ui.graphics.Color(255, 228, 186)
-    val warningText = androidx.compose.ui.graphics.Color(166, 69, 0)
-    val iconSize = 14.dp
-    val hasImage = model.inputModalities.any { it.name == "IMAGE" } ||
-        model.outputModalities.any { it.name == "IMAGE" }
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IosCapabilityPill(info) {
-            Text(
-                model.type.name.lowercase().replaceFirstChar { it.uppercase() },
-                color = infoText,
-                style = MaterialTheme.typography.labelSmall,
-            )
-        }
-        IosCapabilityPill(success) {
-            Icon(Icons.Rounded.Title, null, Modifier.size(iconSize), tint = successText)
-            if (hasImage) {
-                Icon(Icons.Rounded.Image, null, Modifier.size(iconSize), tint = successText)
-            }
-            Icon(Icons.Rounded.ChevronRight, null, Modifier.size(iconSize), tint = successText)
-            Icon(Icons.Rounded.Title, null, Modifier.size(iconSize), tint = successText)
-        }
-        if (model.abilities.any { it.name == "TOOL" }) {
-            IosCapabilityPill(warning) {
-                Icon(Icons.Rounded.Build, null, Modifier.size(iconSize), tint = warningText)
-            }
-        }
-        if (model.abilities.any { it.name == "REASONING" }) {
-            IosCapabilityPill(info) {
-                Icon(Icons.Rounded.Lightbulb, null, Modifier.size(iconSize), tint = infoText)
-            }
-        }
-    }
-}
-
-@Composable
-private fun IosCapabilityPill(
-    background: androidx.compose.ui.graphics.Color,
-    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
-) {
-    Row(
-        modifier = Modifier.clip(AppShapes.Tag).background(background).padding(horizontal = 6.dp, vertical = 1.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        content = content,
-    )
-}
-
-@Composable
 private fun IosChatAttachmentSheet(
     modelTitle: String,
     modelSubtitle: String,
@@ -3172,7 +3121,7 @@ private fun SettingsPage(
     var providerDetailTab by remember { mutableStateOf("Models") }
     LaunchedEffect(screenshotScreen, state.providers) {
         if (screenshotScreen == "provider-detail") {
-            val id = state.providers.firstOrNull { it.name == "Arena AI" }?.id?.toString()
+            val id = state.providers.firstOrNull { it.name == "OpenCode Go" }?.id?.toString()
             if (id != null) {
                 selectedProviderId = id
                 providerDetailTab = "Models"
@@ -3575,10 +3524,16 @@ private fun SettingsPage(
                                     modifier = Modifier.weight(1f),
                                     style = MaterialTheme.typography.bodySmall,
                                 )
-                                TextButton(onClick = {
-                                    onRestoreAssistant(undone)
-                                    deletedCharacter = null
-                                }) { Text("Undo") }
+                                TextButton(
+                                    onClick = {
+                                        onRestoreAssistant(undone)
+                                        deletedCharacter = null
+                                    },
+                                    modifier = Modifier.height(32.dp),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
+                                ) {
+                                    Text("Undo", style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
                     }
@@ -3591,11 +3546,10 @@ private fun SettingsPage(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp),
-                            tint = MaterialTheme.colorScheme.primary,
+                        LastChatBrandIcon(
+                            name = editingHeader.name,
+                            size = 22.dp,
+                            tint = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
                             editingHeader.name,
@@ -3791,7 +3745,9 @@ private fun SettingsPage(
                     if (
                         section == IosSettingsSection.Home ||
                         (section == IosSettingsSection.Assistant && characterPane == "list") ||
-                        (section == IosSettingsSection.Provider && selectedProviderId == null)
+                        (section == IosSettingsSection.Provider && selectedProviderId == null) ||
+                        (section == IosSettingsSection.Provider && selectedProviderId != null) ||
+                        (section == IosSettingsSection.Appearance && activeDestinationId.isEmpty())
                     ) {
                         Modifier
                     } else {
@@ -3802,7 +3758,9 @@ private fun SettingsPage(
                 if (
                     section == IosSettingsSection.Home ||
                     (section == IosSettingsSection.Assistant && characterPane == "list") ||
-                    (section == IosSettingsSection.Provider && selectedProviderId == null)
+                    (section == IosSettingsSection.Provider && selectedProviderId == null) ||
+                    (section == IosSettingsSection.Provider && selectedProviderId != null) ||
+                    (section == IosSettingsSection.Appearance && activeDestinationId.isEmpty())
                 ) {
                     0.dp
                 } else {
@@ -5125,7 +5083,7 @@ private fun SettingsPage(
                     }
                     if (providerDetailTab == "Models") item {
                         Column(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                                     if (editingProvider.models.isEmpty()) {
@@ -5147,54 +5105,18 @@ private fun SettingsPage(
                                                 onHaptic = { platformHaptics.perform(PlatformHapticPattern.Pop) },
                                                 onDelete = { onRemoveModel(editingProvider.id.toString(), model.id.toString()) },
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    Icon(
-                                                        Icons.Rounded.AutoAwesome,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(32.dp),
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                    )
-                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                        Text(
-                                                            model.displayName.ifBlank { model.modelId },
-                                                            style = MaterialTheme.typography.titleSmall,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                        IosModelCapabilityPills(model)
-                                                    }
-                                                    Icon(Icons.Rounded.DragIndicator, contentDescription = null)
-                                                }
+                                                LastChatModelCard(
+                                                    name = model.displayName.ifBlank { model.modelId },
+                                                    iconName = "${editingProvider.name} ${model.displayName}",
+                                                    darkTheme = darkTheme,
+                                                    typeLabel = "Chat",
+                                                    showInputImage = model.inputModalities.any { it.name == "IMAGE" },
+                                                    showOutputImage = model.outputModalities.any { it.name == "IMAGE" },
+                                                    tool = model.abilities.any { it.name == "TOOL" },
+                                                    reasoning = model.abilities.any { it.name == "REASONING" },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
                                             }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(4.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        OutlinedTextField(
-                                            value = newModelId,
-                                            onValueChange = { newModelId = it },
-                                            placeholder = { Text("Model ID (e.g. gpt-4o)") },
-                                            modifier = Modifier.weight(1f),
-                                            shape = AppShapes.InputField,
-                                            singleLine = true,
-                                        )
-                                        IconButton(
-                                            onClick = {
-                                                if (newModelId.isNotBlank()) {
-                                                    onAddModel(editingProvider.id.toString(), newModelId.trim())
-                                                    newModelId = ""
-                                                }
-                                            },
-                                        ) {
-                                            Icon(Icons.Rounded.Add, "Add model")
                                         }
                                     }
                         }

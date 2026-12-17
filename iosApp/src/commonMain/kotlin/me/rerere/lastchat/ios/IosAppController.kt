@@ -889,23 +889,25 @@ class IosAppController(
             }
             "provider-detail" -> {
                 val models = listOf(
-                    "Claude Sonnet 5 5" to "claude-sonnet-5",
-                    "DeepSeek 4.1 Flash 1214" to "deepseek-4.1-flash-1214",
-                    "Kimi K3" to "kimi-k3",
-                    "GLM 5p3" to "glm-5p3",
-                    "GLM 5p3 Flash" to "glm-5p3-flash",
-                    "Qwen4 Max" to "qwen4-max",
-                ).map { (name, id) ->
+                    Triple("DeepSeek V4 Pro", "deepseek-v4-pro", false),
+                    Triple("DeepSeek V4.1 Flash", "deepseek-v4.1-flash", true),
+                    Triple("GLM 5.3", "glm-5.3", false),
+                    Triple("GLM 5.3 Flash", "glm-5.3-flash", true),
+                    Triple("Qwen3.8 Flash", "qwen3.8-flash", true),
+                    Triple("Step 5", "step-5", true),
+                    Triple("Hy4", "hy4", false),
+                    Triple("Mimo V2.6 Pro", "mimo-v2.6-pro", true),
+                ).map { (name, id, image) ->
                     Model(
                         modelId = id,
                         displayName = name,
                         type = ModelType.CHAT,
-                        inputModalities = listOf(Modality.TEXT, Modality.IMAGE),
+                        inputModalities = if (image) listOf(Modality.TEXT, Modality.IMAGE) else listOf(Modality.TEXT),
                         outputModalities = listOf(Modality.TEXT),
                         abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING),
                     )
                 }
-                val provider = ProviderSetting.OpenAI(name = "Arena AI", models = models)
+                val provider = ProviderSetting.OpenAI(name = "OpenCode Go", models = models)
                 mutableState.value = current.copy(
                     providers = listOf(provider),
                     selectedChatModelId = models.first().id.toString(),

@@ -72,7 +72,7 @@ models, and the DI graph. iOS calls the shared provider stack directly instead.
 | Web view | local web server + SPA bundle | partial | Ktor host and `web-ui` copy task exist. In-app WebView route is not ported. |
 | Display, fonts, UI customization, roleplay style | Advanced Settings hub | partial | The hub uses Android's large title, `Select` dropdown pills, Material You copy, and circular preset swatches. Fonts and UI customization sub-screens are still iOS forms. Not screenshot-compared yet. |
 | Default model | Model picker | partial | Searchable picker over persisted providers. Full catalog favorites UI is thinner than Android. |
-| Providers and provider detail | Provider list and editor | partial | The list is a large Model Providers title, search, an empty-state card, and import / add buttons on the bottom pill. The editor covers OpenAI, Google, Claude, plus ComfyUI for images. Keychain secrets. Not screenshot-compared yet. |
+| Providers and provider detail | Provider list and editor | partial | The list is a large Model Providers title, search, an empty-state card, and import / add buttons on the bottom pill. Model rows use the shared `LastChatModelCard` and the 126 catalog SVGs in `ui-core` compose resources (`LastChatBrandIcon`). The editor still does not include Android's Edit Model, usage, or reload-models sheets. Not screenshot-compared yet. |
 | Search | Search settings | partial | Portable search services compile for iOS. SearXNG advanced auth is still thin. |
 | Text-to-speech | TTS settings + AVFoundation player | partial | Eight cloud providers. Android system TTS maps to `AVSpeechSynthesizer`. |
 | Speech-to-text | Speech section + recorder adapter | partial | Cloud STT contract is shared. On-device Sherpa is Android-only. |
@@ -195,6 +195,9 @@ device archive is `Payload/LastChatIOS.app` inside
 screen is marked done until those artifacts are compared side by side.
 The iOS capture also launches `assistants-swipe`, `display`, `display-on`,
 `provider-detail`, and `attachments-full`. Those shots are not compared yet.
+`provider-detail` seeds generic OpenCode Go models so the shared catalog
+icons can be checked. Android pages still own their Compose files; iOS
+calls the shared model card instead of a sparkle placeholder.
 
 `.github/workflows/ios-build.yml` still builds the Android debug APK on
 Ubuntu and captures `chat`, `menu`, `settings`, `statistics`, `image`,

@@ -18,6 +18,11 @@ val prepareSharedResources by tasks.registering(Sync::class) {
     from(rootProject.file("app/src/main/res/mipmap-xxxhdpi/ic_launcher_lastchat_foreground.png")) {
         into("drawable")
     }
+    from(rootProject.file("catalog/icons")) {
+        include("*.svg")
+        into("files/icons")
+        rename { name -> name.replace('-', '_').lowercase() }
+    }
     into(generatedComposeResources)
 }
 
