@@ -135,6 +135,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Notes
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
@@ -2232,7 +2233,18 @@ private fun IosChatAttachmentSheet(
         )
         if (showContext) {
             LastChatPickerRow(
-                icon = { Icon(Icons.AutoMirrored.Rounded.Notes, null, Modifier.size(24.dp)) },
+                icon = {
+                    Icon(
+                        Icons.Rounded.Notes,
+                        null,
+                        Modifier.size(24.dp),
+                        tint = if (contextCount > 0) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                },
                 title = "Additional context",
                 subtitle = "$contextCount active",
                 onClick = onContext,
