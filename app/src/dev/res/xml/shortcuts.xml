@@ -3,6 +3,7 @@
     Static shortcut declarations for the dev flavour. Same as src/main/res/xml/shortcuts.xml
     except the literal targetPackage carries the dev applicationId (.dev) — resource
     references do not work for targetPackage, so the whole file is overridden per flavour.
+    Manifest shortcuts are immutable; do not reuse these IDs in dynamic shortcuts.
 -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
 

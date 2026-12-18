@@ -24,7 +24,6 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.RouteActivity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
-import me.rerere.rikkahub.ui.activity.ShortcutActionActivity
 import me.rerere.rikkahub.ui.activity.ShortcutHandlerActivity
 import org.koin.core.context.GlobalContext
 import kotlin.uuid.Uuid
@@ -33,61 +32,21 @@ private const val TAG = "AppShortcutManager"
 private const val PREFS = "lastchat_app_shortcuts"
 private const val KEY_SIGNATURE = "published_signature"
 private const val CATEGORY_QUICK_ACTION = "me.rerere.rikkahub.category.QUICK_ACTION"
+private const val MANIFEST_SHORTCUT_COUNT = 5
 
 /**
- * Manages the app's dynamic shortcuts: the fixed quick actions plus recently used assistants.
- * These shortcuts appear when long-pressing the app icon, and the quick-action IDs match the
- * static declarations in res/xml/shortcuts.xml (APK-parsing pickers only see those).
+ * Manages the app's dynamic shortcuts: the recently used assistants.
+ *
+ * The five fixed quick actions (Ask LastChat, Android Assistant, New Chat, Studio,
+ * Library) are static manifest shortcuts declared in res/xml/shortcuts.xml. Android
+ * rejects setDynamicShortcuts() calls that contain a manifest shortcut ID ("Manifest
+ * shortcut ID=... may not be manipulated via APIs"), so the dynamic set only holds the
+ * assistant shortcuts, ranked after the manifest five. Launchers get both sets from
+ * ShortcutManager.getShortcuts(), APK-parsing pickers (Sensu) see only the manifest XML.
  */
 class AppShortcutManager(
     private val context: Context,
 ) {
-    private data class CoreShortcutSpec(
-        val id: String,
-        val shortLabelRes: Int,
-        val longLabelRes: Int,
-        val iconRes: Int,
-        val action: String,
-    )
-
-    private val coreShortcutSpecs = listOf(
-        CoreShortcutSpec(
-            id = "ask_lastchat",
-            shortLabelRes = R.string.shortcut_ask_lastchat_short,
-            longLabelRes = R.string.shortcut_ask_lastchat_long,
-            iconRes = R.drawable.ic_shortcut_ask_lastchat,
-            action = ShortcutActionActivity.ACTION_ASK_LASTCHAT,
-        ),
-        CoreShortcutSpec(
-            id = "android_assistant",
-            shortLabelRes = R.string.shortcut_android_assistant_short,
-            longLabelRes = R.string.shortcut_android_assistant_long,
-            iconRes = R.drawable.ic_shortcut_android_assistant,
-            action = ShortcutActionActivity.ACTION_ANDROID_ASSISTANT,
-        ),
-        CoreShortcutSpec(
-            id = "new_chat",
-            shortLabelRes = R.string.shortcut_new_chat_short,
-            longLabelRes = R.string.shortcut_new_chat_long,
-            iconRes = R.drawable.ic_shortcut_new_chat,
-            action = ShortcutActionActivity.ACTION_NEW_CHAT,
-        ),
-        CoreShortcutSpec(
-            id = "open_studio",
-            shortLabelRes = R.string.shortcut_studio_short,
-            longLabelRes = R.string.shortcut_studio_long,
-            iconRes = R.drawable.ic_shortcut_studio,
-            action = ShortcutActionActivity.ACTION_OPEN_STUDIO,
-        ),
-        CoreShortcutSpec(
-            id = "open_library",
-            shortLabelRes = R.string.shortcut_library_short,
-            longLabelRes = R.string.shortcut_library_long,
-            iconRes = R.drawable.ic_shortcut_library,
-            action = ShortcutActionActivity.ACTION_OPEN_LIBRARY,
-        ),
-    )
-
     private val shortcutManager: ShortcutManager? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
             context.getSystemService(ShortcutManager::class.java)
@@ -95,10 +54,9 @@ class AppShortcutManager(
     }
 
     /**
-     * Publishes the dynamic shortcuts: the five quick actions ranked first (same IDs as the
-     * static shortcuts.xml entries), then the recently used assistants if the device allows
-     * more slots. Safe to call from the foreground: when nothing changed this returns after
-     * a cheap signature check without rebuilding avatar icons.
+     * Publishes the dynamic assistant shortcuts for the recently used assistants.
+     * Safe to call from the foreground: when nothing changed this returns after a cheap
+     * signature check without rebuilding avatar icons.
      *
      * @param recentlyUsedIds List of assistant IDs in order of most recent use
      * @param assistants List of all available assistants
@@ -109,21 +67,12 @@ class AppShortcutManager(
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return
 
-        val coreShortcuts = buildCoreShortcuts()
-        val maxShortcuts = ShortcutManagerCompat.getMaxShortcutCountPerActivity(context)
-            .let { if (it <= 0) 5 else it }
-        val assistantSlots = (maxShortcuts - coreShortcuts.size).coerceAtLeast(0)
         val assistantSpecs = recentlyUsedIds
             .take(3)
             .mapNotNull { id -> assistants.find { it.id == id } }
-            .take(assistantSlots)
 
-        val signature = buildString {
-            append(coreShortcuts.joinToString(",") { it.id })
-            append('|')
-            append(assistantSpecs.joinToString(",") { "${it.id}:${it.name}:${it.avatar}" })
-        }
-        val desiredIds = coreShortcuts.map { it.id } + assistantSpecs.map { "assistant_${it.id}" }
+        val signature = assistantSpecs.joinToString(",") { "${it.id}:${it.name}:${it.avatar}" }
+        val desiredIds = assistantSpecs.map { "assistant_${it.id}" }
 
         // Cheap skip when the published set is unchanged and still present in the system.
         // The signature is only written after a successful publish (see below), so a
@@ -136,7 +85,7 @@ class AppShortcutManager(
             return
         }
 
-        val assistantShortcuts = assistantSpecs.mapIndexed { index, assistant ->
+        val shortcuts = assistantSpecs.mapIndexed { index, assistant ->
             val name = assistant.name.ifEmpty { "Assistant" }
             val intent = Intent(context, ShortcutHandlerActivity::class.java).apply {
                 action = Intent.ACTION_VIEW
@@ -149,11 +98,10 @@ class AppShortcutManager(
                 .setIntent(intent)
                 .setActivity(ComponentName(context, RouteActivity::class.java))
                 .setCategories(setOf(CATEGORY_QUICK_ACTION))
-                .setRank(coreShortcuts.size + index)
+                .setRank(MANIFEST_SHORTCUT_COUNT + index)
                 .build()
         }
 
-        val shortcuts = coreShortcuts + assistantShortcuts
         val applied = try {
             ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts)
         } catch (e: Exception) {
@@ -163,31 +111,13 @@ class AppShortcutManager(
         }
         if (!applied) {
             // Rate-limited or rejected: do NOT cache the signature, so the next foreground
-            // refresh republishes instead of staying empty.
+            // refresh republishes instead of staying stale.
             Log.w(TAG, "Dynamic shortcut publish rejected (rate limited?)")
             return
         }
 
         prefs.edit().putString(KEY_SIGNATURE, signature).apply()
-        Log.i(TAG, "Published ${shortcuts.size} dynamic shortcuts")
-    }
-
-    private fun buildCoreShortcuts(): List<ShortcutInfoCompat> {
-        return coreShortcutSpecs.mapIndexed { index, spec ->
-            ShortcutInfoCompat.Builder(context, spec.id)
-                .setShortLabel(context.getString(spec.shortLabelRes))
-                .setLongLabel(context.getString(spec.longLabelRes))
-                .setIcon(IconCompat.createWithResource(context, spec.iconRes))
-                .setIntent(
-                    Intent(context, ShortcutActionActivity::class.java)
-                        .setAction(spec.action)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                )
-                .setActivity(ComponentName(context, RouteActivity::class.java))
-                .setCategories(setOf(CATEGORY_QUICK_ACTION))
-                .setRank(index)
-                .build()
-        }
+        Log.i(TAG, "Published ${shortcuts.size} dynamic assistant shortcuts")
     }
 
     /**

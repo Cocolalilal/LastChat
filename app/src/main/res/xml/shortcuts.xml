@@ -3,9 +3,11 @@
     Static shortcut declarations. Sensu (and any other panel app that parses APKs instead
     of querying ShortcutManager) only ever sees these, so every action has to exist here.
 
-    IDs match the dynamic shortcuts published by AppShortcutManager: a dynamic shortcut
-    with the same ID replaces the manifest one, so launchers show one entry per action
-    while APK-parsing pickers still find the full list.
+    These are the ONLY shortcuts APK-parsing pickers (Sensu) can see. They are immutable
+    manifest shortcuts: Android rejects setDynamicShortcuts() calls that contain one of
+    these IDs ("Manifest shortcut ID=... may not be manipulated via APIs"), so
+    AppShortcutManager publishes the recent-assistant shortcuts dynamically with
+    separate IDs, ranked after these five. Launchers read both sets from ShortcutManager.
 
     The targetPackage is a literal on purpose (getNonResourceString, resource refs don't
     work) and is overridden per flavour: src/dev/res/xml/shortcuts.xml carries the .dev id.
