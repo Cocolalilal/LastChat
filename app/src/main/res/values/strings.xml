@@ -1333,6 +1333,7 @@
     <string name="assistant_overlay_open_in_app">Open in app</string>
     <string name="assistant_overlay_hint">Ask %1$s</string>
     <string name="assistant_overlay_listening">Listening…</string>
+    <string name="assistant_overlay_accessibility_desc">Lets the Android Assistant shortcut capture the screen it opens over when "Attach current screen" is on.</string>
     <string name="text_selection_preview">Preview</string>
     <string name="text_selection_assistant">Character</string>
     <string name="text_selection_use_default">Use default character</string>

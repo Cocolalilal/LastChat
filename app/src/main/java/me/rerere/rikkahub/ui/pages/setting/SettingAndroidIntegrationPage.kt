@@ -81,6 +81,7 @@ import me.rerere.rikkahub.data.datastore.resolveTextSelectionAssistant
 import me.rerere.rikkahub.data.model.DEFAULT_TEXT_SELECTION_ACTIONS
 import me.rerere.rikkahub.data.model.TextSelectionAction
 import me.rerere.rikkahub.data.model.TextSelectionConfig
+import me.rerere.rikkahub.service.assist.LastChatAccessibilityService
 import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.nav.OneUITopAppBar
@@ -128,6 +129,7 @@ fun SettingAndroidIntegrationPage(
     var isNewAction by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
     var showWaveOriginPicker by remember { mutableStateOf(false) }
+    var showCustomInstructionsDialog by remember { mutableStateOf(false) }
 
     fun updateTextSelectionConfig(transform: (TextSelectionConfig) -> TextSelectionConfig) {
         scope.launch {
@@ -154,6 +156,44 @@ fun SettingAndroidIntegrationPage(
                         )
                     }
                 }
+            },
+        )
+    }
+
+    if (showCustomInstructionsDialog) {
+        var draft by remember { mutableStateOf(settings.assistantOverlayConfig.customInstructions) }
+        AlertDialog(
+            onDismissRequest = { showCustomInstructionsDialog = false },
+            title = { Text("Custom instructions") },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 140.dp),
+                    placeholder = { Text("Extra instructions for the assistant overlay…") },
+                    minLines = 5,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            settingsStore.update {
+                                it.copy(
+                                    assistantOverlayConfig = it.assistantOverlayConfig.copy(
+                                        customInstructions = draft.trim()
+                                    )
+                                )
+                            }
+                        }
+                        showCustomInstructionsDialog = false
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomInstructionsDialog = false }) { Text("Cancel") }
             },
         )
     }
@@ -218,6 +258,28 @@ fun SettingAndroidIntegrationPage(
                 item {
                     val overlayConfig = settings.assistantOverlayConfig
                     val isDefaultAssistant = remember(settings) { isLastChatDefaultAssistant(context) }
+                    val overlayDefaultAssistant = settings.assistants.find { it.name == "Generical" }
+                        ?: settings.assistants.firstOrNull()
+                    val overlayModel = overlayConfig.modelId?.let(settings::findModelById)
+                    val reasoningOptions = listOf("default", "off", "auto", "low", "medium", "high", "max")
+                    val currentReasoningKey = when (overlayConfig.reasoningBudget) {
+                        null -> "default"
+                        0 -> "off"
+                        -1 -> "auto"
+                        1024 -> "low"
+                        16_000 -> "medium"
+                        32_000 -> "high"
+                        64_000 -> "max"
+                        else -> "default"
+                    }
+                    fun updateOverlayConfig(transform: (me.rerere.rikkahub.data.model.AssistantOverlayConfig) -> me.rerere.rikkahub.data.model.AssistantOverlayConfig) {
+                        scope.launch {
+                            settingsStore.update {
+                                it.copy(assistantOverlayConfig = transform(it.assistantOverlayConfig))
+                            }
+                        }
+                    }
+                    val screenCaptureEnabled = LastChatAccessibilityService.isEnabled(context)
                     SettingsGroup(title = stringResource(R.string.assistant_overlay_section)) {
                         SettingGroupItem(
                             title = stringResource(R.string.assistant_overlay_set_default),
@@ -243,8 +305,6 @@ fun SettingAndroidIntegrationPage(
                             }
                         )
 
-                        val overlayDefaultAssistant = settings.assistants.find { it.name == "Generical" }
-                            ?: settings.assistants.firstOrNull()
                         SettingGroupItem(
                             title = stringResource(R.string.assistant_overlay_assistant),
                             subtitle = settings.assistants.find { it.id == overlayConfig.assistantId }?.name
@@ -254,11 +314,7 @@ fun SettingAndroidIntegrationPage(
                                     options = settings.assistants.map { it.id },
                                     selectedOption = overlayConfig.assistantId ?: overlayDefaultAssistant?.id,
                                     onOptionSelected = { selected ->
-                                        scope.launch {
-                                            settingsStore.update {
-                                                it.copy(assistantOverlayConfig = it.assistantOverlayConfig.copy(assistantId = selected))
-                                            }
-                                        }
+                                        updateOverlayConfig { it.copy(assistantId = selected) }
                                     },
                                     optionToString = { id ->
                                         settings.assistants.find { it.id == id }?.name ?: "Unknown"
@@ -268,17 +324,137 @@ fun SettingAndroidIntegrationPage(
                         )
 
                         SettingGroupItem(
-                            title = stringResource(R.string.assistant_overlay_auto_stt),
-                            subtitle = stringResource(R.string.assistant_overlay_auto_stt_desc),
+                            title = "Default model",
+                            subtitle = overlayModel?.displayName ?: "Use assistant default",
+                            trailing = {
+                                ModelSelector(
+                                    modelId = overlayModel?.id,
+                                    providers = settings.providers,
+                                    type = ModelType.CHAT,
+                                    allowClear = true,
+                                    onSelect = { selectedModel ->
+                                        updateOverlayConfig {
+                                            it.copy(modelId = settings.findModelById(selectedModel.id)?.id)
+                                        }
+                                    }
+                                )
+                            }
+                        )
+
+                        SettingGroupItem(
+                            title = "Reasoning effort",
+                            subtitle = "Thinking budget used by the overlay's model",
+                            trailing = {
+                                Select(
+                                    options = reasoningOptions,
+                                    selectedOption = currentReasoningKey,
+                                    onOptionSelected = { key ->
+                                        val budget: Int? = when (key) {
+                                            "off" -> 0
+                                            "auto" -> -1
+                                            "low" -> 1024
+                                            "medium" -> 16_000
+                                            "high" -> 32_000
+                                            "max" -> 64_000
+                                            else -> null
+                                        }
+                                        updateOverlayConfig { it.copy(reasoningBudget = budget) }
+                                    },
+                                    optionToString = { key ->
+                                        when (key) {
+                                            "default" -> "Assistant default"
+                                            "off" -> "Off"
+                                            "auto" -> "Auto"
+                                            "low" -> "Low"
+                                            "medium" -> "Medium"
+                                            "high" -> "High"
+                                            "max" -> "Max"
+                                            else -> key
+                                        }
+                                    },
+                                )
+                            }
+                        )
+
+                        SettingGroupItem(
+                            title = "Include assistant system prompt",
+                            subtitle = "Prepend the assistant's persona/system instructions",
                             trailing = {
                                 HapticSwitch(
-                                    checked = overlayConfig.autoStartStt,
+                                    checked = overlayConfig.inheritAssistantSystemPrompt,
                                     onCheckedChange = { checked ->
-                                        scope.launch {
-                                            settingsStore.update {
-                                                it.copy(assistantOverlayConfig = it.assistantOverlayConfig.copy(autoStartStt = checked))
-                                            }
+                                        updateOverlayConfig { it.copy(inheritAssistantSystemPrompt = checked) }
+                                    }
+                                )
+                            }
+                        )
+
+                        SettingGroupItem(
+                            title = "Custom instructions",
+                            subtitle = overlayConfig.customInstructions.takeIf { it.isNotBlank() }
+                                ?.take(80)
+                                ?.replace("\n", " ")
+                                ?: "Extra instructions injected alongside the rest of the context",
+                            onClick = { showCustomInstructionsDialog = true }
+                        )
+
+                        SettingGroupItem(
+                            title = "Read memories & memory summary",
+                            subtitle = "Inject stored memories and memory summary before answering (adds latency)",
+                            trailing = {
+                                HapticSwitch(
+                                    checked = overlayConfig.enableMemoryRead,
+                                    onCheckedChange = { checked ->
+                                        updateOverlayConfig { it.copy(enableMemoryRead = checked) }
+                                    }
+                                )
+                            }
+                        )
+
+                        SettingGroupItem(
+                            title = "Allow tool execution",
+                            subtitle = "Allow Search, MCP, Workspace and skill tools during the overlay",
+                            trailing = {
+                                HapticSwitch(
+                                    checked = overlayConfig.enableTools,
+                                    onCheckedChange = { checked ->
+                                        updateOverlayConfig {
+                                            it.copy(
+                                                enableTools = checked,
+                                                enableMemoryWrite = if (checked) it.enableMemoryWrite else false,
+                                            )
                                         }
+                                    }
+                                )
+                            }
+                        )
+
+                        SettingGroupItem(
+                            title = "Allow saving new memories",
+                            subtitle = if (overlayConfig.enableTools) {
+                                "Let the overlay create, edit, or delete assistant memories"
+                            } else {
+                                "Enable tool execution above to allow memory writes"
+                            },
+                            trailing = {
+                                HapticSwitch(
+                                    checked = overlayConfig.enableMemoryWrite && overlayConfig.enableTools,
+                                    enabled = overlayConfig.enableTools,
+                                    onCheckedChange = { checked ->
+                                        updateOverlayConfig { it.copy(enableMemoryWrite = checked) }
+                                    }
+                                )
+                            }
+                        )
+
+                        SettingGroupItem(
+                            title = "Include global prompt injections",
+                            subtitle = "Include Custom Instructions, Skills, Lorebooks, Artifacts, TMDB, and Time Awareness",
+                            trailing = {
+                                HapticSwitch(
+                                    checked = overlayConfig.enableExtraPromptInjections,
+                                    onCheckedChange = { checked ->
+                                        updateOverlayConfig { it.copy(enableExtraPromptInjections = checked) }
                                     }
                                 )
                             }
@@ -291,11 +467,7 @@ fun SettingAndroidIntegrationPage(
                                 HapticSwitch(
                                     checked = overlayConfig.autoSendOnSttFinish,
                                     onCheckedChange = { checked ->
-                                        scope.launch {
-                                            settingsStore.update {
-                                                it.copy(assistantOverlayConfig = it.assistantOverlayConfig.copy(autoSendOnSttFinish = checked))
-                                            }
-                                        }
+                                        updateOverlayConfig { it.copy(autoSendOnSttFinish = checked) }
                                     }
                                 )
                             }
@@ -308,11 +480,7 @@ fun SettingAndroidIntegrationPage(
                                 HapticSwitch(
                                     checked = overlayConfig.autoReadReply,
                                     onCheckedChange = { checked ->
-                                        scope.launch {
-                                            settingsStore.update {
-                                                it.copy(assistantOverlayConfig = it.assistantOverlayConfig.copy(autoReadReply = checked))
-                                            }
-                                        }
+                                        updateOverlayConfig { it.copy(autoReadReply = checked) }
                                     }
                                 )
                             }
@@ -325,14 +493,20 @@ fun SettingAndroidIntegrationPage(
                                 HapticSwitch(
                                     checked = overlayConfig.attachScreenshot,
                                     onCheckedChange = { checked ->
-                                        scope.launch {
-                                            settingsStore.update {
-                                                it.copy(assistantOverlayConfig = it.assistantOverlayConfig.copy(attachScreenshot = checked))
-                                            }
-                                        }
+                                        updateOverlayConfig { it.copy(attachScreenshot = checked) }
                                     }
                                 )
                             }
+                        )
+
+                        SettingGroupItem(
+                            title = "Screen capture access",
+                            subtitle = if (screenCaptureEnabled) {
+                                "Accessibility service is on — the shortcut attaches the current screen"
+                            } else {
+                                "Enable the accessibility service to attach the current screen from the shortcut"
+                            },
+                            onClick = { openAccessibilityDetails(context) }
                         )
 
                         SettingGroupItem(
@@ -1354,4 +1528,20 @@ private fun isLastChatDefaultAssistant(context: Context): Boolean {
         )
         !value.isNullOrBlank() && value.contains(context.packageName)
     }.getOrDefault(false)
+}
+
+private fun openAccessibilityDetails(context: Context) {
+    val component = LastChatAccessibilityService.componentName(context).flattenToString()
+    val detailsIntent = Intent(AndroidSettings.ACTION_ACCESSIBILITY_DETAILS_SETTINGS).apply {
+        putExtra(Intent.EXTRA_COMPONENT_NAME, component)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(detailsIntent) }.onFailure {
+        runCatching {
+            context.startActivity(
+                Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
 }

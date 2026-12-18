@@ -2,9 +2,16 @@ package me.rerere.rikkahub.ui.activity
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import me.rerere.rikkahub.RouteActivity
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.service.assist.AssistScreenHolder
+import me.rerere.rikkahub.service.assist.LastChatAccessibilityService
+import org.koin.core.context.GlobalContext
 
 /**
  * Invisible trampoline behind every launcher shortcut.
@@ -26,6 +33,11 @@ class ShortcutActionActivity : Activity() {
         const val ACTION_NEW_CHAT = "me.rerere.rikkahub.action.NEW_CHAT"
         const val ACTION_OPEN_STUDIO = "me.rerere.rikkahub.action.OPEN_STUDIO"
         const val ACTION_OPEN_LIBRARY = "me.rerere.rikkahub.action.OPEN_LIBRARY"
+
+        // Time for the invisible trampoline window to leave the screen before the shutter
+        // fires, and the upper bound the overlay waits for the capture.
+        private const val CAPTURE_SETTLE_MS = 200L
+        private const val CAPTURE_TIMEOUT_MS = 1800L
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,17 +87,47 @@ class ShortcutActionActivity : Activity() {
     }
 
     /**
-     * Opens the full Android assistant overlay directly. A launcher shortcut has no
-     * trigger-time screenshot, so any leftover frame from a previous assist gesture is
-     * cleared first - the overlay must not show or attach a stale screen.
+     * Opens the full Android assistant overlay directly.
+     *
+     * When "Attach current screen" is on and the optional accessibility service is
+     * connected, the display is captured right here (200ms settle so our invisible
+     * window is gone) and stored in [AssistScreenHolder] before the overlay starts -
+     * exactly the frame the assist gesture would have handed over. Otherwise any
+     * leftover frame from a previous summon is cleared so the overlay never shows or
+     * attaches a stale screen.
      */
     private fun openAndroidAssistant() {
-        AssistScreenHolder.clear()
-        startActivity(
-            Intent(this, AssistantOverlayActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+        val attachScreenshot = runCatching {
+            GlobalContext.get().get<SettingsStore>().settingsFlow.value
+                .assistantOverlayConfig.attachScreenshot
+        }.getOrDefault(true)
+        val service = LastChatAccessibilityService.instance
+        if (attachScreenshot && service != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val handler = Handler(Looper.getMainLooper())
+            var launched = false
+            val launch: (Bitmap?) -> Unit = { bitmap ->
+                if (!launched) {
+                    launched = true
+                    if (bitmap != null) AssistScreenHolder.store(bitmap) else AssistScreenHolder.clear()
+                    startOverlayActivity()
+                }
             }
-        )
+            handler.postDelayed({ launch(null) }, CAPTURE_TIMEOUT_MS)
+            handler.postDelayed({ service.captureScreen { bitmap -> launch(bitmap) } }, CAPTURE_SETTLE_MS)
+        } else {
+            AssistScreenHolder.clear()
+            startOverlayActivity()
+        }
+    }
+
+    private fun startOverlayActivity() {
+        runCatching {
+            applicationContext.startActivity(
+                Intent(applicationContext, AssistantOverlayActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+                }
+            )
+        }
     }
 
     private fun openRoute(intent: Intent) {
