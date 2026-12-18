@@ -1016,6 +1016,17 @@
     <string name="share_handler_page_title">Share with character</string>
     <string name="shortcut_take_picture">Take Picture</string>
     <string name="shortcut_chat_with">Chat with %s</string>
+    <string name="shortcut_disabled">LastChat shortcut unavailable</string>
+    <string name="shortcut_ask_lastchat_short">Ask LastChat</string>
+    <string name="shortcut_ask_lastchat_long">Open Ask LastChat</string>
+    <string name="shortcut_android_assistant_short">Assistant</string>
+    <string name="shortcut_android_assistant_long">Open Android assistant</string>
+    <string name="shortcut_new_chat_short">New Chat</string>
+    <string name="shortcut_new_chat_long">Start a new chat</string>
+    <string name="shortcut_studio_short">Studio</string>
+    <string name="shortcut_studio_long">Open Studio Hub</string>
+    <string name="shortcut_library_short">Library</string>
+    <string name="shortcut_library_long">Open Creations Library</string>
     <string name="widget_assistant_name">Character Shortcut</string>
     <string name="widget_assistant_description">Quick access to chat with a character</string>
     <string name="widget_config_title">Select Character</string>

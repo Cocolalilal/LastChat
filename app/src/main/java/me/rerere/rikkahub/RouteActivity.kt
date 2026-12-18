@@ -321,6 +321,8 @@ class RouteActivity : ComponentActivity() {
     private var pendingShareIntent by mutableStateOf<ResolvedSharePayload?>(null)
     private var pendingOpenStudio by mutableStateOf(false)
     private var pendingStudioItemId by mutableStateOf<String?>(null)
+    private var pendingOpenLibrary by mutableStateOf(false)
+    private var pendingNewChat by mutableStateOf(false)
     private var initialChatScreen by mutableStateOf<Screen.Chat?>(null)
     private var hasSuccessfulReplyBeforeSetup by mutableStateOf<Boolean?>(null)
 
@@ -364,6 +366,12 @@ class RouteActivity : ComponentActivity() {
             if (intent?.getBooleanExtra(EXTRA_OPEN_STUDIO, false) == true) {
                 pendingOpenStudio = true
                 pendingStudioItemId = intent?.getStringExtra(EXTRA_STUDIO_ITEM_ID)
+            }
+            if (intent?.getBooleanExtra(EXTRA_OPEN_LIBRARY, false) == true) {
+                pendingOpenLibrary = true
+            }
+            if (intent?.getBooleanExtra(EXTRA_NEW_CHAT, false) == true) {
+                pendingNewChat = true
             }
             pendingTextSelection = intent?.readQuickAskContinuationData()
             pendingShareIntent = intent?.readResolvedSharePayload()
@@ -417,6 +425,20 @@ class RouteActivity : ComponentActivity() {
                                 }
                             }
                         }
+                        LaunchedEffect(pendingOpenLibrary) {
+                            if (pendingOpenLibrary) {
+                                pendingOpenLibrary = false
+                                navStack.navigate(Screen.Library) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
+                        LaunchedEffect(pendingNewChat) {
+                            if (pendingNewChat) {
+                                pendingNewChat = false
+                                navigateToChatPage(navStack, chatId = Uuid.random())
+                            }
+                        }
                     }
                 }
             }
@@ -443,6 +465,23 @@ class RouteActivity : ComponentActivity() {
             }
         } catch (e: Exception) {
             android.util.Log.e(TAG, "Fatal error in RouteActivity.onCreate", e)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Republish dynamic shortcuts on every foreground visit. ShortcutManagerCompat
+        // rate-limits background callers, so the foreground is the one place a rejected
+        // (or launcher-dropped) publish can be retried safely - and when nothing changed
+        // AppShortcutManager skips the work in a cheap signature check.
+        lifecycleScope.launch {
+            val settings = settingsStore.settingsFlow.value
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    me.rerere.rikkahub.utils.AppShortcutManager(applicationContext)
+                        .updateAssistantShortcuts(settings.recentlyUsedAssistants, settings.assistants)
+                }
+            }.onFailure { android.util.Log.w(TAG, "Shortcut republish failed", it) }
         }
     }
 
@@ -655,6 +694,14 @@ class RouteActivity : ComponentActivity() {
             pendingOpenStudio = true
             return
         }
+        if (intent.getBooleanExtra(EXTRA_OPEN_LIBRARY, false)) {
+            pendingOpenLibrary = true
+            return
+        }
+        if (intent.getBooleanExtra(EXTRA_NEW_CHAT, false)) {
+            pendingNewChat = true
+            return
+        }
         intent.toSpontaneousNotificationData()?.let { notification ->
             lifecycleScope.launch {
                 resolveSpontaneousChatTarget(notification)?.let { target ->
@@ -716,6 +763,8 @@ class RouteActivity : ComponentActivity() {
         const val EXTRA_ASSISTANT_ID = "assistantId"
         const val EXTRA_OPEN_STUDIO = "openStudio"
         const val EXTRA_STUDIO_ITEM_ID = "studioItemId"
+        const val EXTRA_OPEN_LIBRARY = "openLibrary"
+        const val EXTRA_NEW_CHAT = "newChat"
     }
 
     @Composable

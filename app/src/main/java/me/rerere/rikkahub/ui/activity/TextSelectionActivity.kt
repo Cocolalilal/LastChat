@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.activity
 
+import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -32,18 +33,24 @@ class TextSelectionActivity : ComponentActivity() {
     private val settingsStore by inject<SettingsStore>()
     private val viewModel: TextSelectionVM by viewModel()
     private var isContinuingInApp = false
+    private var clipboardChecked = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        // The launcher shortcut launches this activity directly, with no selected text.
+        // In that mode the sheet opens empty and picks up clipboard text once focused.
+        val isShortcutAsk = intent?.action == ShortcutActionActivity.ACTION_ASK_LASTCHAT
         val selectedText = intent?.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty()
-        if (selectedText.isBlank()) {
+        if (selectedText.isBlank() && !isShortcutAsk) {
             finish()
             return
         }
 
-        viewModel.updateInput(QuickAskInputData(text = selectedText))
+        if (selectedText.isNotBlank()) {
+            viewModel.updateInput(QuickAskInputData(text = selectedText))
+        }
 
         setContent {
             val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
@@ -96,6 +103,28 @@ class TextSelectionActivity : ComponentActivity() {
                     AppToasterHost(state = toastState)
                 }
             }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus || clipboardChecked) return
+        clipboardChecked = true
+        if (intent?.action != ShortcutActionActivity.ACTION_ASK_LASTCHAT) return
+        if (viewModel.selectedText.isNotBlank()) return
+
+        // Clipboard reads are only allowed while the app has focus; the invisible shortcut
+        // trampoline never gets focus, this window does.
+        val clipText = runCatching {
+            getSystemService(ClipboardManager::class.java)
+                ?.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)
+                ?.coerceToText(this)
+                ?.toString()
+        }.getOrNull()
+        if (!clipText.isNullOrBlank()) {
+            viewModel.updateInput(QuickAskInputData(text = clipText))
         }
     }
 }

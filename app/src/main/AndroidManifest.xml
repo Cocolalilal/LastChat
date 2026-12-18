@@ -109,6 +109,17 @@
         </intent-filter>
     </activity>
 
+    <!-- Invisible trampoline behind every launcher shortcut (static and dynamic).
+         Only reads the intent action and dispatches; never draws a window. -->
+    <activity
+        android:name=".ui.activity.ShortcutActionActivity"
+        android:exported="true"
+        android:excludeFromRecents="true"
+        android:noHistory="true"
+        android:taskAffinity=""
+        android:theme="@style/Theme.Rikkahub.Invisible"
+        tools:ignore="Instantiatable" />
+
     <activity
         android:name=".ui.activity.McpOAuthRedirectActivity"
         android:exported="true"

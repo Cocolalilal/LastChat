@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Static shortcut declarations for the dev flavour. Same as src/main/res/xml/shortcuts.xml
+    except the literal targetPackage carries the dev applicationId (.dev) — resource
+    references do not work for targetPackage, so the whole file is overridden per flavour.
+-->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <shortcut
+        android:shortcutId="ask_lastchat"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_ask_lastchat"
+        android:shortcutShortLabel="@string/shortcut_ask_lastchat_short"
+        android:shortcutLongLabel="@string/shortcut_ask_lastchat_long"
+        android:shortcutDisabledMessage="@string/shortcut_disabled">
+        <intent
+            android:action="me.rerere.rikkahub.action.ASK_LASTCHAT"
+            android:targetPackage="lastchat.rikkafork.velvet.dev"
+            android:targetClass="me.rerere.rikkahub.ui.activity.ShortcutActionActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="android_assistant"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_android_assistant"
+        android:shortcutShortLabel="@string/shortcut_android_assistant_short"
+        android:shortcutLongLabel="@string/shortcut_android_assistant_long"
+        android:shortcutDisabledMessage="@string/shortcut_disabled">
+        <intent
+            android:action="me.rerere.rikkahub.action.ANDROID_ASSISTANT"
+            android:targetPackage="lastchat.rikkafork.velvet.dev"
+            android:targetClass="me.rerere.rikkahub.ui.activity.ShortcutActionActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="new_chat"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_new_chat"
+        android:shortcutShortLabel="@string/shortcut_new_chat_short"
+        android:shortcutLongLabel="@string/shortcut_new_chat_long"
+        android:shortcutDisabledMessage="@string/shortcut_disabled">
+        <intent
+            android:action="me.rerere.rikkahub.action.NEW_CHAT"
+            android:targetPackage="lastchat.rikkafork.velvet.dev"
+            android:targetClass="me.rerere.rikkahub.ui.activity.ShortcutActionActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="open_studio"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_studio"
+        android:shortcutShortLabel="@string/shortcut_studio_short"
+        android:shortcutLongLabel="@string/shortcut_studio_long"
+        android:shortcutDisabledMessage="@string/shortcut_disabled">
+        <intent
+            android:action="me.rerere.rikkahub.action.OPEN_STUDIO"
+            android:targetPackage="lastchat.rikkafork.velvet.dev"
+            android:targetClass="me.rerere.rikkahub.ui.activity.ShortcutActionActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="open_library"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_library"
+        android:shortcutShortLabel="@string/shortcut_library_short"
+        android:shortcutLongLabel="@string/shortcut_library_long"
+        android:shortcutDisabledMessage="@string/shortcut_disabled">
+        <intent
+            android:action="me.rerere.rikkahub.action.OPEN_LIBRARY"
+            android:targetPackage="lastchat.rikkafork.velvet.dev"
+            android:targetClass="me.rerere.rikkahub.ui.activity.ShortcutActionActivity" />
+    </shortcut>
+
+</shortcuts>
