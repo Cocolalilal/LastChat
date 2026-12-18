@@ -1532,7 +1532,9 @@ private fun isLastChatDefaultAssistant(context: Context): Boolean {
 
 private fun openAccessibilityDetails(context: Context) {
     val component = LastChatAccessibilityService.componentName(context).flattenToString()
-    val detailsIntent = Intent(AndroidSettings.ACTION_ACCESSIBILITY_DETAILS_SETTINGS).apply {
+    // ACTION_ACCESSIBILITY_DETAILS_SETTINGS is not in the public SDK; the action string is
+    // the documented system settings deep link (API 26+), with the fallback below.
+    val detailsIntent = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS").apply {
         putExtra(Intent.EXTRA_COMPONENT_NAME, component)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
