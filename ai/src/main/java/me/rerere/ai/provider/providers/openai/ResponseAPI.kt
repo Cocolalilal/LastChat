@@ -220,7 +220,7 @@ class ResponseAPI(
                                 return@collect
                             }
                             if (type == "response.completed") completed = true
-                            val chunk = parseResponseDelta(eventJson)
+                            val chunk = parseResponseDelta(eventJson, reasoningScope(providerSetting, params))
                             if (chunk != null) {
                                 hasEmittedChunk = true
                                 send(chunk)
@@ -289,7 +289,7 @@ class ResponseAPI(
             val encryptedHistory = providerSetting?.subscriptionUsesCodex == true || providerSetting?.subscriptionAccount == SubscriptionAccountType.GROK ||
                 (providerSetting != null && me.rerere.ai.provider.providers.opencode.OpenCodeEndpoint.from(providerSetting.baseUrl) != null &&
                     (params.model.modelId.startsWith("gpt-", true) || params.model.modelId.startsWith("grok-", true)))
-            put("input", buildMessages(messages, encryptedHistory))
+            put("input", buildMessages(messages, if (encryptedHistory) reasoningScope(providerSetting, params) else null))
             if (encryptedHistory) {
                 put("store", false)
                 put("include", buildJsonArray { add(JsonPrimitive("reasoning.encrypted_content")) })
@@ -340,7 +340,11 @@ class ResponseAPI(
         }
     }
 
-    private fun buildMessages(messages: List<UIMessage>, encryptedReasoning: Boolean = false) = buildJsonArray {
+    // Encrypted items are opaque to other providers. Keep provenance outside the wire item.
+    private fun reasoningScope(setting: ProviderSetting.OpenAI?, params: TextGenerationParams): String? =
+        setting?.let { "${it.id}:${it.subscriptionAccount?.name}:${it.subscriptionUsesCodex}:${params.model.modelId}" }
+
+    private fun buildMessages(messages: List<UIMessage>, scope: String?) = buildJsonArray {
         val uploadable = messages.filter {
             it.isValidToUpload() && it.role != MessageRole.SYSTEM
         }
@@ -402,9 +406,12 @@ class ResponseAPI(
                 continue
             }
 
-            if (encryptedReasoning && message.role == MessageRole.ASSISTANT) {
+            if (scope != null && message.role == MessageRole.ASSISTANT) {
                 message.parts.filterIsInstance<UIMessagePart.Reasoning>().mapNotNull {
-                    it.metadata?.get("openai_reasoning_item") as? JsonObject
+                    val metadata = it.metadata ?: return@mapNotNull null
+                    // Skip untagged history from older builds rather than guessing its origin.
+                    if (metadata["lastchat_reasoning_scope"] != JsonPrimitive(scope)) return@mapNotNull null
+                    metadata["openai_reasoning_item"] as? JsonObject
                 }.filter { it["encrypted_content"]?.jsonPrimitive?.contentOrNull?.isNotBlank() == true }
                     .distinctBy { it["id"] }.forEach { add(it) }
             }
@@ -498,7 +505,9 @@ class ResponseAPI(
         }
     }
 
-    fun parseResponseDelta(jsonObject: JsonObject): MessageChunk? {
+    fun parseResponseDelta(jsonObject: JsonObject): MessageChunk? = parseResponseDelta(jsonObject, null)
+
+    private fun parseResponseDelta(jsonObject: JsonObject, scope: String?): MessageChunk? {
         val chunkType = jsonObject["type"]?.jsonPrimitive?.content ?: error("chunk type not found")
 
         when (chunkType) {
@@ -594,6 +603,7 @@ class ResponseAPI(
                                             metadata = buildJsonObject {
                                                 put("reasoning_kind", "summary")
                                                 put("openai_reasoning_item", item)
+                                                if (scope != null) put("lastchat_reasoning_scope", scope)
                                             }
                                         )
                                     )
