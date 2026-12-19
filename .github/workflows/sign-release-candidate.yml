@@ -1,8 +1,12 @@
 name: Build and sign LastChat candidate
-run-name: ${{ inputs.private_s24 && 'LastChat S24 private APK (43)' || inputs.migration_test && 'LastChat 1.4.9 key migration test' || 'Build and sign LastChat candidate' }}
+run-name: ${{ inputs.signed_test && 'LastChat signed ARM64 test' || inputs.private_s24 && 'LastChat S24 private APK (43)' || inputs.migration_test && 'LastChat 1.4.9 key migration test' || 'Build and sign LastChat candidate' }}
 on:
   workflow_dispatch:
     inputs:
+      signed_test:
+        description: 'Sign an ARM64 test APK with versionCode + 1 in CI only. Standard artifact, not encrypted. No release.'
+        type: boolean
+        default: false
       migration_test:
         description: 'Test the 1.4.9 key migration on an emulator without uploading a signed APK'
         type: boolean
@@ -23,7 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Reject conflicting modes
-        if: ${{ inputs.migration_test && inputs.private_s24 }}
+        if: ${{ (inputs.migration_test && inputs.private_s24) || (inputs.signed_test && (inputs.migration_test || inputs.private_s24)) }}
         run: exit 1
       - name: Mark migration test mode
         if: ${{ inputs.migration_test }}
@@ -45,6 +49,7 @@ jobs:
         if: ${{ !inputs.migration_test }}
         shell: bash
         env:
+          SIGNED_TEST: ${{ inputs.signed_test }}
           PRIVATE_S24: ${{ inputs.private_s24 }}
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
@@ -64,12 +69,19 @@ jobs:
               if s.count(old_code) != 1:
                   raise SystemExit("Private candidate baseline changed; do not reuse version code 43.")
               s = s.replace(old_code, "        versionCode = 43\n", 1)
+          elif os.environ.get("SIGNED_TEST") == "true":
+              import re
+              pattern = r"(?m)^        versionCode = ([0-9]{1,9})$"
+              codes = re.findall(pattern, s)
+              if len(codes) != 1 or not 42 <= int(codes[0]) < 999999999:
+                  raise SystemExit("Unexpected versionCode; check the test build baseline.")
+              s = re.sub(pattern, f"        versionCode = {int(codes[0]) + 1}", s)
           p.write_text(s)
           PY
           chmod +x gradlew
           splits=false
           apk_pattern='*.apk'
-          if [[ "$PRIVATE_S24" == true ]]; then
+          if [[ "$PRIVATE_S24" == true || "$SIGNED_TEST" == true ]]; then
             splits=true
             apk_pattern='*arm64-v8a*.apk'
           fi
@@ -117,6 +129,7 @@ jobs:
         shell: bash
         env:
           MIGRATION_TEST: ${{ inputs.migration_test }}
+          SIGNED_TEST: ${{ inputs.signed_test }}
           PRIVATE_S24: ${{ inputs.private_s24 }}
           OLD_KEYSTORE_B64: ${{ secrets.OLD_KEYSTORE_B64 }}
           OLD_STORE_PASSWORD: ${{ secrets.OLD_STORE_PASSWORD }}
@@ -160,8 +173,8 @@ jobs:
             fi
           fi
 
-          if [[ "$PRIVATE_S24" == true ]]; then
-            [[ "$version" == 43 ]]
+          if [[ "$PRIVATE_S24" == true || "$SIGNED_TEST" == true ]]; then
+            if [[ "$PRIVATE_S24" == true ]]; then [[ "$version" == 43 ]]; fi
             grep -Fxq "native-code: 'arm64-v8a'" <<< "$badging"
           fi
 
@@ -252,7 +265,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !inputs.migration_test && !inputs.private_s24 }}
         with:
-          name: signed-${{ github.sha }}
+          name: ${{ inputs.signed_test && 'signed-test' || 'signed' }}-${{ github.sha }}
           path: signed/
           if-no-files-found: error
           retention-days: 7
