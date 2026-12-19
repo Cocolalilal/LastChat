@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
@@ -152,7 +153,8 @@ class TextSelectionVM(
 
         currentJob = viewModelScope.launch {
             try {
-                val settings = settingsStore.settingsFlow.value
+                // The startup cache does not include integration preferences.
+                val settings = settingsStore.settingsFlow.first { !it.init }
                 val assistant = resolveAssistant(settings)
                 val actionConfig = settings.findTextSelectionAction(action.actionId)
                 val model = settings.getTextSelectionActionModel(

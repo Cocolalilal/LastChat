@@ -76,6 +76,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.ModelType
 import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.resolveAssistantOverlayAssistant
+import me.rerere.rikkahub.data.datastore.resolveTextSelectionAssistant
 import me.rerere.rikkahub.data.datastore.getTextSelectionActionModel
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -230,16 +232,12 @@ fun SettingAndroidIntegrationPage(
                             }
                         )
 
-                        val overlayDefaultAssistant = settings.assistants.find { it.name == "Generical" }
-                            ?: settings.assistants.firstOrNull()
                         SettingGroupItem(
                             title = stringResource(R.string.assistant_overlay_assistant),
-                            subtitle = settings.assistants.find { it.id == overlayConfig.assistantId }?.name
-                                ?: overlayDefaultAssistant?.name ?: "None",
                             trailing = {
                                 Select(
                                     options = settings.assistants.map { it.id },
-                                    selectedOption = overlayConfig.assistantId ?: overlayDefaultAssistant?.id,
+                                    selectedOption = settings.resolveAssistantOverlayAssistant().id,
                                     onOptionSelected = { selected ->
                                         scope.launch {
                                             settingsStore.update {
@@ -330,25 +328,19 @@ fun SettingAndroidIntegrationPage(
                     }
                 }
 
-            // Settings Section
+                // Ask LastChat (text selection and sharing)
                 item {
-                    SettingsGroup(title = stringResource(R.string.settings)) {
-                        // Assistant picker - default to Generical
-                        val defaultAssistant = settings.assistants.find { it.name == "Generical" }
-                            ?: settings.assistants.firstOrNull()
-                        
+                    SettingsGroup(title = stringResource(R.string.text_selection_menu_label)) {
                         SettingGroupItem(
                             title = stringResource(R.string.text_selection_assistant),
-                            subtitle = settings.assistants.find { it.id == config.assistantId }?.name
-                                ?: defaultAssistant?.name ?: "None",
                             trailing = {
                                 Select(
                                     options = settings.assistants.map { it.id },
-                                    selectedOption = config.assistantId ?: defaultAssistant?.id,
+                                    selectedOption = settings.resolveTextSelectionAssistant().id,
                                     onOptionSelected = { selected ->
                                         scope.launch {
                                             settingsStore.update {
-                                                it.copy(textSelectionConfig = config.copy(assistantId = selected))
+                                                it.copy(textSelectionConfig = it.textSelectionConfig.copy(assistantId = selected))
                                             }
                                         }
                                     },
@@ -370,7 +362,7 @@ fun SettingAndroidIntegrationPage(
                                     onOptionSelected = { lang ->
                                         scope.launch {
                                             settingsStore.update {
-                                                it.copy(textSelectionConfig = config.copy(translateLanguage = lang))
+                                                it.copy(textSelectionConfig = it.textSelectionConfig.copy(translateLanguage = lang))
                                             }
                                         }
                                     },
@@ -405,7 +397,7 @@ fun SettingAndroidIntegrationPage(
                                             }
                                         }
                                         settingsStore.update {
-                                            it.copy(textSelectionConfig = config.copy(actions = newActions))
+                                            it.copy(textSelectionConfig = it.textSelectionConfig.copy(actions = newActions))
                                         }
                                     }
                                 },
@@ -434,7 +426,7 @@ fun SettingAndroidIntegrationPage(
                         if (it.id == updated.id) updated else it
                     }
                     settingsStore.update {
-                        it.copy(textSelectionConfig = config.copy(actions = newActions))
+                        it.copy(textSelectionConfig = it.textSelectionConfig.copy(actions = newActions))
                     }
                 }
                 editingAction = null
@@ -454,7 +446,7 @@ fun SettingAndroidIntegrationPage(
                         val oldActions = config.actions
                         scope.launch {
                             settingsStore.update {
-                                it.copy(textSelectionConfig = config.copy(
+                                it.copy(textSelectionConfig = it.textSelectionConfig.copy(
                                     actions = DEFAULT_TEXT_SELECTION_ACTIONS
                                 ))
                             }

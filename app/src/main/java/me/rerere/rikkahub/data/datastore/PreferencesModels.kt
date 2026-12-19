@@ -519,15 +519,19 @@ fun Settings.getChatModelForAssistant(assistant: Assistant): Model? {
     return findModelById(assistant.chatModelId ?: chatModelId)
 }
 
-fun Settings.resolveTextSelectionAssistant(): Assistant {
-    return textSelectionConfig.assistantId?.let { getAssistantById(it) }
-        ?: getCurrentAssistant()
-}
+fun Settings.resolveTextSelectionAssistant(): Assistant =
+    integrationAssistant(textSelectionConfig.assistantId)
 
-fun Settings.resolveAssistantOverlayAssistant(): Assistant {
-    return assistantOverlayConfig.assistantId?.let { getAssistantById(it) }
-        ?: getCurrentAssistant()
-}
+fun Settings.resolveAssistantOverlayAssistant(): Assistant =
+    integrationAssistant(assistantOverlayConfig.assistantId)
+
+// External actions must not inherit the character from the foreground chat.
+private fun Settings.integrationAssistant(selected: Uuid?): Assistant =
+    selected?.let { getAssistantById(it) }
+        ?: getAssistantById(DEFAULT_ASSISTANT_ID)
+        ?: assistants.firstOrNull { it.name == "Generical" }
+        ?: assistants.firstOrNull()
+        ?: DEFAULT_ASSISTANTS.first()
 
 fun Settings.findTextSelectionAction(actionId: String): TextSelectionAction? {
     return textSelectionConfig.actions.find { it.id == actionId }
