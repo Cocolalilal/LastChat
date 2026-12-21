@@ -119,10 +119,13 @@ class DefaultSummaryLlmExecutor(
             UIMessage.system(systemPrompt),
             UIMessage.user(userPrompt),
         )
-        val params = settings.buildSummarizerGenerationParams(
+        val baseParams = settings.buildSummarizerGenerationParams(
             model = model,
             temperature = 0.2f,
         )
+        val params = assistant.memorySummaryThinkingBudget?.let { override ->
+            baseParams.copy(thinkingBudget = override)
+        } ?: baseParams
 
         val responseBuilder = StringBuilder()
         val reasoningBuilder = StringBuilder()

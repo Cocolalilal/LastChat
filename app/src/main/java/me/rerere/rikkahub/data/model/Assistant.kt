@@ -73,6 +73,7 @@ data class Assistant(
     val memorySummaryTokenBudget: Int = 2048, // 200 - 10000 tokens
     val memorySummaryCadence: MemorySummaryCadence = MemorySummaryCadence.IMMEDIATE,
     val customMemorySummaryPrompt: String? = null,
+    val memorySummaryThinkingBudget: Int? = null, // Null inherits global summarizerThinkingBudget; 0=Off, -1=Auto, >0=tokens
     val notificationStartHour: Int = 7, // Hour when spontaneous messages can start (0-23)
     val notificationEndHour: Int = 22, // Hour when spontaneous messages must stop (0-23)
     val notificationFrequencyHours: Int = 4, // Minimum hours between spontaneous messages

@@ -190,6 +190,7 @@ fun MemorySummaryPage(
         assistantId = assistantId,
         uiState = uiState,
         currentCadence = assistant.memorySummaryCadence,
+        currentThinkingBudget = assistant.memorySummaryThinkingBudget,
         isAutoSyncEnabled = assistant.enableMemory && assistant.enableMemorySummary,
         snackbarMessage = snackbarMsg,
         onClearSnackbarMessage = { vm.clearSnackbarMessage() },
@@ -198,6 +199,7 @@ fun MemorySummaryPage(
         onAskOrUpdate = { prompt -> vm.askOrUpdateMemorySummary(prompt) },
         onClearAgentState = { vm.clearAgentState() },
         onUpdateCadence = { cadence -> vm.updateSummaryCadence(cadence) },
+        onUpdateThinkingBudget = { budget -> vm.updateSummaryThinkingBudget(budget) },
         onDiveDeeperClick = { action ->
             val prompt = action.prompt.ifBlank { action.displayTitle() }.trim()
             if (prompt.isNotEmpty()) {
@@ -227,6 +229,7 @@ fun MemorySummaryPage(
     assistantId: String,
     uiState: MemorySummaryUiState,
     currentCadence: MemorySummaryCadence = MemorySummaryCadence.IMMEDIATE,
+    currentThinkingBudget: Int? = null,
     isAutoSyncEnabled: Boolean = true,
     snackbarMessage: String? = null,
     onClearSnackbarMessage: () -> Unit = {},
@@ -235,6 +238,7 @@ fun MemorySummaryPage(
     onAskOrUpdate: (String) -> Unit,
     onClearAgentState: () -> Unit = {},
     onUpdateCadence: (MemorySummaryCadence) -> Unit = {},
+    onUpdateThinkingBudget: (Int?) -> Unit = {},
     onDiveDeeperClick: (DiveDeeperAction) -> Unit = {},
     onSaveManualEdit: (title: String, subtitle: String, sectionsMarkdown: String) -> Unit,
     onInspectReceipt: (Int) -> Unit,
@@ -248,6 +252,7 @@ fun MemorySummaryPage(
     var showOptionsMenu by remember { mutableStateOf(false) }
     var showAgentInspector by remember { mutableStateOf(false) }
     var showCadenceSheet by remember { mutableStateOf(false) }
+    var showThinkingEffortSheet by remember { mutableStateOf(false) }
     var expandedLineKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Manual editor local draft state (preserved across configuration changes and tablet rotation)
@@ -411,6 +416,16 @@ fun MemorySummaryPage(
                                         },
                                     )
                                     DropdownMenuItem(
+                                        text = { Text("Thinking Effort...") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Psychology, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showOptionsMenu = false
+                                            showThinkingEffortSheet = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("Live Agent Stream") },
                                         leadingIcon = {
                                             Icon(Icons.Rounded.Psychology, contentDescription = null)
@@ -557,8 +572,10 @@ fun MemorySummaryPage(
                                 revision = uiState.revision,
                                 tokenCount = uiState.tokenCount,
                                 currentCadence = currentCadence,
+                                currentThinkingBudget = currentThinkingBudget,
                                 isAutoSyncEnabled = isAutoSyncEnabled,
                                 onCadenceClick = { showCadenceSheet = true },
+                                onThinkingEffortClick = { showThinkingEffortSheet = true },
                             )
                         }
 
@@ -647,6 +664,18 @@ fun MemorySummaryPage(
         )
     }
 
+    if (showThinkingEffortSheet) {
+        SummaryThinkingEffortPickerSheet(
+            currentThinkingBudget = currentThinkingBudget,
+            onSelectThinkingBudget = { budget ->
+                haptics.perform(HapticPattern.Pop)
+                onUpdateThinkingBudget(budget)
+                showThinkingEffortSheet = false
+            },
+            onDismiss = { showThinkingEffortSheet = false },
+        )
+    }
+
     if (showDiscardDialog) {
         AlertDialog(
             onDismissRequest = { showDiscardDialog = false },
@@ -692,8 +721,10 @@ private fun SummaryHeroMetadataCard(
     revision: Long,
     tokenCount: Int,
     currentCadence: MemorySummaryCadence,
+    currentThinkingBudget: Int?,
     isAutoSyncEnabled: Boolean,
     onCadenceClick: () -> Unit,
+    onThinkingEffortClick: () -> Unit,
 ) {
     val relativeTime = remember(lastUpdatedMs) {
         if (lastUpdatedMs > 0L) {
@@ -785,6 +816,46 @@ private fun SummaryHeroMetadataCard(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                }
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                    val hasOverride = currentThinkingBudget != null && currentThinkingBudget != 0
+                    Surface(
+                        onClick = onThinkingEffortClick,
+                        shape = RoundedCornerShape(50),
+                        color = if (hasOverride) {
+                            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.78f)
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+                        },
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Psychology,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = if (hasOverride) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                },
+                            )
+                            Text(
+                                text = formatSummaryThinkingEffortLabel(currentThinkingBudget),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (hasOverride) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                },
                             )
                         }
                     }
@@ -1301,6 +1372,179 @@ private fun SyncCadencePickerSheet(
                             )
                             Text(
                                 text = description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Selected",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatSummaryThinkingEffortLabel(thinkingBudget: Int?): String = when {
+    thinkingBudget == null -> "Thinking: Default"
+    thinkingBudget == 0 -> "Thinking: Off"
+    thinkingBudget < 0 -> "Thinking: Auto"
+    thinkingBudget <= 1_024 -> "Thinking: Low"
+    thinkingBudget <= 4_096 -> "Thinking: Medium"
+    thinkingBudget <= 16_384 -> "Thinking: High"
+    thinkingBudget <= 32_768 -> "Thinking: Max"
+    else -> "Thinking: ${thinkingBudget}t"
+}
+
+private data class SummaryThinkingPreset(
+    val budget: Int?,
+    val label: String,
+    val description: String,
+)
+
+private val SUMMARY_THINKING_PRESETS = listOf(
+    SummaryThinkingPreset(
+        budget = null,
+        label = "Default",
+        description = "Follow the global summarizer thinking setting",
+    ),
+    SummaryThinkingPreset(
+        budget = 0,
+        label = "Off",
+        description = "Fastest updates with reasoning disabled",
+    ),
+    SummaryThinkingPreset(
+        budget = -1,
+        label = "Auto",
+        description = "Let the provider choose how much to think",
+    ),
+    SummaryThinkingPreset(
+        budget = 1_024,
+        label = "Low (1K tokens)",
+        description = "Light reasoning for quick memory diffs",
+    ),
+    SummaryThinkingPreset(
+        budget = 4_096,
+        label = "Medium (4K tokens)",
+        description = "Balanced synthesis across memory sections",
+    ),
+    SummaryThinkingPreset(
+        budget = 16_384,
+        label = "High (16K tokens)",
+        description = "Deeper organization and conflict resolution",
+    ),
+    SummaryThinkingPreset(
+        budget = 32_768,
+        label = "Max (32K tokens)",
+        description = "Maximum reasoning budget for full regenerations",
+    ),
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SummaryThinkingEffortPickerSheet(
+    currentThinkingBudget: Int?,
+    onSelectThinkingBudget: (Int?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Psychology,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Thinking Effort",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Reasoning budget used when regenerating or updating this summary.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(2.dp))
+
+            SUMMARY_THINKING_PRESETS.forEach { preset ->
+                val selected = currentThinkingBudget == preset.budget
+                Surface(
+                    onClick = { onSelectThinkingBudget(preset.budget) },
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    border = BorderStroke(
+                        width = if (selected) 1.dp else 0.5.dp,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        },
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = preset.label,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                            Text(
+                                text = preset.description,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (selected) {
                                     MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)

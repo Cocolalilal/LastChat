@@ -566,6 +566,13 @@ class AssistantDetailVM(
         }
     }
 
+    fun updateSummaryThinkingBudget(thinkingBudget: Int?) {
+        val current = assistant.value
+        if (current.memorySummaryThinkingBudget != thinkingBudget) {
+            update(current.copy(memorySummaryThinkingBudget = thinkingBudget))
+        }
+    }
+
     /** Apply a per-character lorebook exception against the current default, without stale snapshots. */
     fun setLorebookAssignment(lorebookId: Uuid, enabled: Boolean) {
         settingsStore.enqueueUpdate { it.withLorebookAssignment(lorebookId, assistantId, enabled) }
