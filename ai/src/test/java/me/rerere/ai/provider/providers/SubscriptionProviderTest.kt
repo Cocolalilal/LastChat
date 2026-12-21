@@ -213,6 +213,19 @@ class SubscriptionProviderTest {
         provider.generateText(setting, history, TextGenerationParams(model))
         val input = json.parseToJsonElement(requests.last().body!!.decodeToString()).jsonObject["input"]!!.jsonArray
         assertTrue(input.any { it.jsonObject["encrypted_content"] == JsonPrimitive("opaque-ciphertext") })
+
+        val grok = setting.copy(subscriptionAccount = SubscriptionAccountType.GROK)
+        val grokParams = TextGenerationParams(model.copy(modelId = "grok-4"))
+        fun lastInput() = json.parseToJsonElement(requests.last().body!!.decodeToString()).jsonObject["input"]!!.jsonArray
+        val reply = provider.generateText(grok, history, grokParams).choices.single().message!!
+        assertFalse("Codex reasoning leaked into Grok", lastInput().toString().contains("opaque-ciphertext"))
+        assertTrue(lastInput().toString().contains("OK"))
+        val continued = history + reply + UIMessage.user("Again")
+        provider.generateText(grok, continued, grokParams)
+        assertTrue(lastInput().any { it.jsonObject["encrypted_content"] == JsonPrimitive("opaque-ciphertext") })
+        assertFalse(lastInput().toString().contains("lastchat_reasoning_scope"))
+        provider.generateText(setting, listOf(reply, UIMessage.user("Back")), TextGenerationParams(model))
+        assertFalse(lastInput().toString().contains("opaque-ciphertext"))
     }
 
 }

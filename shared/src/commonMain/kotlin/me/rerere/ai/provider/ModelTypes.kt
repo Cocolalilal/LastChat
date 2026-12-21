@@ -44,3 +44,19 @@ sealed class BuiltInTools {
     data object UrlContext : BuiltInTools()
 }
 
+@Serializable
+enum class ModelPrivacyTier {
+    @SerialName("e2ee")
+    E2EE,
+
+    @SerialName("tee")
+    TEE,
+
+    @SerialName("private")
+    PRIVATE,
+
+    @SerialName("anonymized")
+    ANONYMIZED,
+}
+
+

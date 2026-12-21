@@ -171,10 +171,12 @@ private fun List<MessageNode>.messageNodesSignature(): Long {
                     is me.rerere.ai.ui.UIMessagePart.ToolCall ->
                         (hash xor 2L xor part.toolCallId.hashCode().toLong()
                             xor part.arguments.length.toLong()) * 1099511628211L
-                    is me.rerere.ai.ui.UIMessagePart.ToolResult ->
-                        // Use toolCallId + toolName only; never compare content/arguments JsonElement.
+                    is me.rerere.ai.ui.UIMessagePart.ToolResult -> {
+                        // Use toolCallId + toolName + O(1) A2UI metadata presence flag; never deep-compare JsonElement.
+                        val hasA2ui = if (part.metadata?.containsKey(me.rerere.rikkahub.data.ai.a2ui.A2UI_SURFACE_METADATA_KEY) == true) 1L else 0L
                         (hash xor 3L xor part.toolCallId.hashCode().toLong()
-                            xor part.toolName.hashCode().toLong()) * 1099511628211L
+                            xor part.toolName.hashCode().toLong() xor (hasA2ui shl 31)) * 1099511628211L
+                    }
                     is me.rerere.ai.ui.UIMessagePart.Reasoning ->
                         (hash xor 4L xor part.reasoning.length.toLong()) * 1099511628211L
                     else ->
@@ -321,6 +323,8 @@ fun ChatList(
     onDelete: (UIMessage) -> Unit = {},
     onUpdateMessage: (MessageNode) -> Unit = {},
     onJumpToMessage: (Int) -> Unit = {},
+    onGenerativeUiAction: (String) -> Unit = {},
+    onRequestGenerativeUiTurn: (suspend (surfaceId: String, prompt: String, stateJson: kotlinx.serialization.json.JsonElement?) -> Result<kotlinx.serialization.json.JsonElement>)? = null,
 ) {
     SharedTransitionLayout {
         AnimatedContent(
@@ -358,6 +362,8 @@ fun ChatList(
                     onForkMessage = onForkMessage,
                     onDelete = onDelete,
                     onUpdateMessage = onUpdateMessage,
+                    onGenerativeUiAction = onGenerativeUiAction,
+                    onRequestGenerativeUiTurn = onRequestGenerativeUiTurn,
                     animatedVisibilityScope = this@AnimatedContent,
                 )
             }
@@ -382,6 +388,8 @@ private fun SharedTransitionScope.ChatListNormal(
     onForkMessage: (UIMessage) -> Unit,
     onDelete: (UIMessage) -> Unit,
     onUpdateMessage: (MessageNode) -> Unit,
+    onGenerativeUiAction: (String) -> Unit,
+    onRequestGenerativeUiTurn: (suspend (surfaceId: String, prompt: String, stateJson: kotlinx.serialization.json.JsonElement?) -> Result<kotlinx.serialization.json.JsonElement>)?,
     animatedVisibilityScope: AnimatedVisibilityScope,
 ) {
     val scope = rememberCoroutineScope()
@@ -763,7 +771,7 @@ private fun SharedTransitionScope.ChatListNormal(
         }
         val onModeClick = remember(navController) {
             { mode: me.rerere.ai.ui.UsedMode ->
-                navController.navigate(Screen.SettingSkills(scrollToSkillId = mode.modeId))
+                navController.navigate(Screen.SettingSkillDetail(mode.modeId))
             }
         }
         val onMemoryClick = remember(navController, conversation.assistantId) {
@@ -816,15 +824,15 @@ private fun SharedTransitionScope.ChatListNormal(
                             isPendingAssistantTurn = needsPhantomLoadingTurn && index == displayGroups.lastIndex,
                         )
                     },
-                    contentType = { _, group ->
-                        // Distinguish tool-bearing assistant turns (heavy composition subtrees)
-                        // from text-only turns so Compose reuses the most appropriate slot.
-                        if (group.role == me.rerere.ai.core.MessageRole.USER) {
-                            "user"
-                        } else if (group.nodes.any { it.role == me.rerere.ai.core.MessageRole.TOOL }) {
-                            "assistant_tools"
-                        } else {
-                            "assistant_text"
+                    contentType = { index, group ->
+                        // Keep the latest assistant turn on a stable contentType so adding tool
+                        // nodes mid-turn (e.g. reasoning -> first tool call) never disposes and
+                        // remounts the active turn's pill/avatar/animations.
+                        when {
+                            group.role == me.rerere.ai.core.MessageRole.USER -> "user"
+                            index == displayGroups.lastIndex -> "assistant_last"
+                            group.nodes.any { it.role == me.rerere.ai.core.MessageRole.TOOL } -> "assistant_tools"
+                            else -> "assistant_text"
                         }
                     },
                 ) { index, group ->
@@ -865,7 +873,8 @@ private fun SharedTransitionScope.ChatListNormal(
                                 group = group,
                                 isLastTurn = isLastTurn,
                                 onCitationClick = onCitationClick,
-                                model = group.lastNode.currentMessage.modelId?.let(modelById::get),
+                                model = (group.filteredNodes.lastOrNull { it.currentMessage.modelId != null }
+                                    ?: group.actionTargetNode).currentMessage.modelId?.let(modelById::get),
                                 assistant = assistant,
                                 loading = loading && isLastTurn,
                                 onRegenerate = onRegenerateNode,
@@ -878,6 +887,8 @@ private fun SharedTransitionScope.ChatListNormal(
                                 onMemoryClick = onMemoryClick,
                                 showRegenerate = showRegenerate,
                                 onExpandedStreamingCodeBlockChanged = null,
+                                onGenerativeUiAction = onGenerativeUiAction,
+                                onRequestGenerativeUiTurn = onRequestGenerativeUiTurn,
                                 modifier = Modifier,
                             )
                             }

@@ -51,7 +51,6 @@ fun AnimatedMarkAvatar(
     /** Generical eye bottom shade on/off (glides between the two). */
     eyeShade: Boolean = true,
     /** Character traits; null = sensible default for the eye style. */
-    personality: Personality? = null,
     calmPreview: Boolean = false,
     /**
      * False = static (older chat messages): eases to the rest pose and stops; flipping
@@ -134,7 +133,8 @@ fun AnimatedMarkAvatar(
     if (!frozen) {
         motionState.stage = stage
         motionState.stageId = stageId
-        motionState.personality = personality ?: Personality.defaultFor(eyeType)
+        motionState.personality = Personality.defaultFor(eyeType)
+        motionState.isGrok = isGrok
         DisposableEffect(stageId) {
             onDispose { stage.remove(stageId) }
         }
@@ -277,6 +277,8 @@ internal const val GROK_SLIT = 0.12f
 /** Clear margin kept between the eyes and the silhouette edge (fraction of mark radius). */
 internal const val GROK_EDGE_MARGIN = 0.20f
 internal const val GEN_EDGE_MARGIN = 0.21f
+/** Smaller silhouette-clip guard margin for Generical nudge / per-eye horizontal squash. */
+internal const val GEN_CLIP_MARGIN = 0.05f
 
 /** Harness: a raw clip pose as a frame (expression from the clip, eyes open). */
 private fun frameFromClip(c: ClipSample): MotionFrame = MotionFrame(
@@ -297,8 +299,8 @@ private fun frameFromClip(c: ClipSample): MotionFrame = MotionFrame(
 /**
  * Character-moment spins (engine12b) are real soft-3D rotations: the spin is added to the
  * solid's yaw after the per-shape turn cap, the ring mesh is projected at that angle, and the
- * eyes are seated rigidly on the rotated surface (same mesh projection, no safe-region squeeze,
- * no drift); an eye disappears when its surface point turns past the limb, and the silhouette
+ * eyes keep their live gaze and follow-through on the rotated surface. Surface constraints fade
+ * around the front-facing pose; an eye disappears past the limb, and the silhouette
  * clip occludes any part beyond the edge. The body stays one flat fill.
  */
 internal fun DrawScope.drawMark(
@@ -335,14 +337,16 @@ private fun DrawScope.drawMarkInner(
     val bodyKind = shape.solid.kind
 
     // Head look (gaze) is an euler add-on on body + eyes (desktop setGaze → Ou).
-    // Screen y (+down) → pitch (+down).
-    val look = WhSphereEyes.ou(bodyKind, f.headLookX, -f.headLookY)
+    // Screen y (+down) → pitch (+down). LOOK_TURN_GAIN lets glances read as visible body turns.
+    val look = WhSphereEyes.ou(bodyKind, f.headLookX * LOOK_TURN_GAIN, -f.headLookY * LOOK_TURN_GAIN)
     // Visual turn cap (engine10): total body + head turn is soft-limited per shape so the
     // silhouette stays recognisable (the heart's 3D projection lumps past ~14°) and the
     // eyes keep their inset. tanh keeps it springy instead of a hard stop.
     val (yawCap, pitchCap) = turnCapFor(shape.id, bodyKind)
     val pitch = softCap(f.body.pitch + look.pitchDeg, pitchCap) + f.spinPitch
-    val spinning = kotlin.math.abs(f.spinYaw) >= 0.5f || kotlin.math.abs(f.spinPitch) >= 0.5f || kotlin.math.abs(f.spinRoll) >= 0.5f
+    // Surface guards fade away over the first 35° and return as the turn settles.
+    // A binary "spinning" flag used to change eye seating at 0.5° in a single frame.
+    val safety = spinSafetyWeight(f.spinYaw, f.spinPitch, f.spinRoll)
     val yaw = softCap(f.body.yaw + look.yawDeg, yawCap) + f.spinYaw
     val roll = f.body.roll + f.spinRoll
     val clip = ClipSample(
@@ -412,9 +416,14 @@ private fun DrawScope.drawMarkInner(
         val popG = 1f + f.eyePop * (1f - closedW.coerceIn(0f, 1f))
         val lidForPair = (if (bodyKind == "sphere") lidOpenG * f.eyeScale.coerceIn(0.5f, 1.2f) else lidOpenG) * popG
         val symFace = f.face.grokSymmetric()
-        val pair = (if (ws != null) WhSphereEyes.morphWeighted(ws, lidForPair)
+        val ordinaryPair = (if (ws != null) WhSphereEyes.morphWeighted(ws, lidForPair)
             else WhSphereEyes.morphPair(f.exprFrom, f.exprTo, f.exprT, lidForPair, f.exprTop, f.exprTopT))
             .mapIndexed { i, e -> FaceRig.shapeCapsule(e, i, symFace.eye(i)) }
+        // Both expressions meet at exactly the same closed shape before the hidden swap.
+        val maskK = MotionDirector.smootherstep(f.maskBlink / 0.85f)
+        val pair = if (maskK <= 0f) ordinaryPair else WhSphereEyes.blendPairs(
+            ordinaryPair, WhSphereEyes.expressionPair("neutral", GROK_SLIT), maskK,
+        )
         val safeBody = EyeSafeRegion.Body(projected)
         // The turn applied to the eyes is scaled down only as far as needed to keep
         // them inside the silhouette (body turn itself is untouched).
@@ -422,7 +431,7 @@ private fun DrawScope.drawMarkInner(
         // gap; that centre spacing is baked in for every expression and pose, and expressions
         // only get the tiny never-touch guard below (no widening by tilts or wide arcs).
         val neutralExtra = NEUTRAL_GAP_CACHE.getOrPut("$shapeId|$bodyKind|$he|${f.eyeGap}|${f.eyeScale}") {
-            val np = WhSphereEyes.morphPair("Neutral", "Neutral", 1f, 1f).mapIndexed { i, e -> FaceRig.shapeCapsule(e, i, f.face.eye(i)) }
+            val np = WhSphereEyes.morphPair("Neutral", "Neutral", 1f, 1f)
             val (l0, r0) = WhEyeSeat.buildSeatedGrokEyes(
                 pickerId = shapeId, solidKind = bodyKind, he = he, gazeX = 0f, gazeY = 0f, lid = 1f,
                 eyeGap = f.eyeGap * 0.92f * WhEyeSeat.grokGapFix(shapeId), eyeScale = f.eyeScale,
@@ -433,19 +442,20 @@ private fun DrawScope.drawMarkInner(
             val (dl, dr) = GrokEyeGap.separation(l0, r0, he, WhEyeSeat.grokGapFix(shapeId))
             ((dr.x - dl.x) / 2f / he).coerceAtLeast(0f)
         }
+        val seatingLid = lidOpenG + (GROK_SLIT - lidOpenG) * maskK
         fun seatGrok(k: Float, yawOverride: Float? = null, extra: Float = neutralExtra) = WhEyeSeat.buildSeatedGrokEyes(
             pickerId = shapeId,
             solidKind = bodyKind,
             he = he,
             gazeX = 0f,
             gazeY = 0f,
-            lid = lidOpenG,
+            lid = seatingLid,
             eyeGap = f.eyeGap * 0.92f * WhEyeSeat.grokGapFix(shapeId),
             eyeScale = f.eyeScale,
             timeSec = f.timeSec,
-            awake = if (calm || spinning) 0f else 1f,
-            yawDeg = yawOverride ?: (yaw * k),
-            pitchDeg = pitch * k,
+            awake = if (calm) 0f else 1f,
+            yawDeg = yawOverride ?: (MarkClipEngine.wrap180(yaw) * k),
+            pitchDeg = MarkClipEngine.wrap180(pitch) * k,
             rollDeg = roll,
             shape = shape,
             bodyPath = bodyCentered,
@@ -456,59 +466,54 @@ private fun DrawScope.drawMarkInner(
             leadY = f.leadY * k,
             extraHalfGap = extra,
         )
-        // Rigid spin: take the spacing the gap pass gives the un-spun face and bake it into the
-        // surface seating, so the eyes stay on fixed surface points for the whole turn.
-        fun seatSpin(): Pair<Path, Path> {
-            if (bodyKind == "sphere") return seatGrok(1f)
-            // The face is frozen during a spin, so the baked spacing is computed once per spin.
-            return seatGrok(1f)
-        }
-        var (left, right) = if (spinning) seatSpin() else if (bodyKind == "sphere") seatGrok(1f)
-            else EyeSafeRegion.fit(safeBody, he * GROK_EDGE_MARGIN, ::seatGrok) { listOf(it.first, it.second) }
+        var (left, right) = if (bodyKind == "sphere" || safety <= 0f) seatGrok(1f)
+            else EyeSafeRegion.fit(safeBody, he * GROK_EDGE_MARGIN, ::seatGrok,
+                { listOf(it.first, it.second) }, strength = safety)
         // Reject only empty / degenerate seating, never valid capsules.
         fun ok(p: Path): Boolean {
             if (p.isEmpty) return false
             val b = p.getBounds()
             return b.width >= he * 0.02f && b.height >= he * 0.005f && b.width <= he * 1.6f && b.height <= he * 1.6f
         }
-        if (!(ok(left) && ok(right)) && bodyKind == "sphere") {
+        // Only fall back when front-facing and both eyes failed — during a spin one eye
+        // legitimately wraps behind the sphere limb and must not snap the other eye to neutral.
+        if (!ok(left) && !ok(right) && bodyKind == "sphere" && safety >= 0.99f) {
             val ss = WhSphereEyes.projectPair(WhSphereEyes.expressionPair("neutral", lidForPair), pitch, yaw, roll, he)
             left = ss.first; right = ss.second
         }
         // Never let the eyes touch or overlap (Sad ^ ^, closed arcs, mid-morph, turned).
-        // A spin is a rigid rotation of the face: the projected gap narrows with the surface, so
-        // the gap pass (which would push the eyes off their surface points) is skipped then.
+        // Let perspective narrow the gap during a turn; restore surface constraints gradually.
         // Engine21.2: never two eyes leaning the same way (// or \\) — blends, accents on a face
-        // and a diagonal gaze's perspective included (head roll is kept). Rigid while spinning.
-        if (ok(left) && ok(right) && !spinning) TiltGuard.grok(left, right, roll).let { left = it.first; right = it.second }
-        if (ok(left) && ok(right) && !spinning) {
-            GrokEyeGap.shrinkInPlace(left, right, he, 1f, GrokEyeGap.TOUCH_GAP).let { left = it.first; right = it.second }
-            val (dl, dr) = GrokEyeGap.separation(left, right, he, 1f, GrokEyeGap.TOUCH_GAP)
+        // and a diagonal gaze's perspective included (head roll is kept).
+        if (ok(left) && ok(right) && safety > 0f) TiltGuard.grok(left, right, roll, strength = safety).let { left = it.first; right = it.second }
+        if (ok(left) && ok(right) && safety > 0f) {
+            GrokEyeGap.shrinkInPlace(left, right, he, 1f, GrokEyeGap.TOUCH_GAP * safety, minK = 1f - 0.28f * safety).let { left = it.first; right = it.second }
+            val (dl, dr) = GrokEyeGap.separation(left, right, he, 1f, GrokEyeGap.TOUCH_GAP * safety)
             if (dl != androidx.compose.ui.geometry.Offset.Zero) {
-                left = Path().apply { addPath(left, dl) }
-                right = Path().apply { addPath(right, dr) }
+                left = Path().apply { addPath(left, dl * safety) }
+                right = Path().apply { addPath(right, dr * safety) }
             }
         }
-        if (ok(left) && ok(right) && !spinning) {
+        if (ok(left) && ok(right) && safety > 0f) {
             val (k, c) = EyeSafeRegion.shrink(safeBody, listOf(left, right), he * GROK_EDGE_MARGIN)
             if (k < 1f) {
                 // Shrinking about the pair centre narrows the gap a little, so the gap
                 // constraint runs again afterwards.
-                left = EyeSafeRegion.scalePath(left, k, c)
-                right = EyeSafeRegion.scalePath(right, k, c)
-                val (dl, dr) = GrokEyeGap.separation(left, right, he, 1f, GrokEyeGap.TOUCH_GAP)
+                left = EyeSafeRegion.scalePath(left, 1f + (k - 1f) * safety, c)
+                right = EyeSafeRegion.scalePath(right, 1f + (k - 1f) * safety, c)
+                val (dl, dr) = GrokEyeGap.separation(left, right, he, 1f, GrokEyeGap.TOUCH_GAP * safety)
                 if (dl != androidx.compose.ui.geometry.Offset.Zero) {
-                    left = Path().apply { addPath(left, dl) }
-                    right = Path().apply { addPath(right, dr) }
+                    left = Path().apply { addPath(left, dl * safety) }
+                    right = Path().apply { addPath(right, dr * safety) }
                 }
             }
         }
         // Shrink first (keeps the pair centre, so gaze motion survives), then slide in.
-        if (ok(left) && ok(right) && !spinning) {
+        if (ok(left) && ok(right) && safety > 0f) {
             val n = EyeSafeRegion.nudge(safeBody, listOf(left, right), he * GROK_EDGE_MARGIN)
             if (n != androidx.compose.ui.geometry.Offset.Zero) {
-                left = Path().apply { addPath(left, n) }
-                right = Path().apply { addPath(right, n) }
+                left = Path().apply { addPath(left, n * safety) }
+                right = Path().apply { addPath(right, n * safety) }
             }
         }
         if (AvatarDebugMetrics.enabled && ok(left) && ok(right)) {
@@ -523,11 +528,8 @@ private fun DrawScope.drawMarkInner(
             }
             return
         }
-        // While spinning, clip to the rotated silhouette so an eye rolling over the edge wraps away.
-        if (spinning) Soft3DMark.withBodyClip(this, clip, projected, sizePx, he, morph, false) {
-            if (ok(left)) { drawPath(left, eye); with(ContrastGuard) { eyeOutline(left, he) } }
-            if (ok(right)) { drawPath(right, eye); with(ContrastGuard) { eyeOutline(right, he) } }
-        } else Soft3DMark.withBodyTransform(this, clip, sizePx, he, morph, false) {
+        // One clipping path throughout: no transform-mode switch at spin entry/exit.
+        Soft3DMark.withBodyClip(this, clip, projected, sizePx, he, morph, false) {
             if (ok(left)) { drawPath(left, eye); with(ContrastGuard) { eyeOutline(left, he) } }
             if (ok(right)) { drawPath(right, eye); with(ContrastGuard) { eyeOutline(right, he) } }
         }
@@ -537,8 +539,22 @@ private fun DrawScope.drawMarkInner(
     // Generical: morph → seat on the surface → eye-colour fill fading into the surface tint.
     val closure = (1f - lid).coerceIn(0f, 1f)
     val wsG = f.exprWeights
-    val lo = (if (wsG != null) GenericalFace.outlineWeighted(0, wsG, closure) else GenericalFace.outline(0, f.exprFrom, f.exprTo, f.exprT, closure, f.exprTop, f.exprTopT)) ?: return
-    val ro = (if (wsG != null) GenericalFace.outlineWeighted(1, wsG, closure) else GenericalFace.outline(1, f.exprFrom, f.exprTo, f.exprT, closure, f.exprTop, f.exprTopT)) ?: return
+    // Ordinary Generical blinks retain each expression's centre. A hidden Happy swap
+    // needs one shared closed endpoint, otherwise its closed bars jump at the swap.
+    val genMask = MotionDirector.smootherstep(f.maskBlink / 0.85f)
+    fun maskedOutline(side: Int): GenericalFace.Outline? {
+        val ordinary = (if (wsG != null) GenericalFace.outlineWeighted(side, wsG, closure)
+            else GenericalFace.outline(side, f.exprFrom, f.exprTo, f.exprT, closure, f.exprTop, f.exprTopT)) ?: return null
+        if (genMask <= 0f) return ordinary
+        val closed = GenericalFace.outlineWeighted(side, listOf("Neutral" to 1f), 1f) ?: return ordinary
+        if (genMask >= 1f) return closed
+        return GenericalFace.Outline(
+            FloatArray(GenericalFace.N) { ordinary.x[it] + (closed.x[it] - ordinary.x[it]) * genMask },
+            FloatArray(GenericalFace.N) { ordinary.y[it] + (closed.y[it] - ordinary.y[it]) * genMask },
+        )
+    }
+    val lo = maskedOutline(0) ?: return
+    val ro = maskedOutline(1) ?: return
     // Engine21.1: the reopen settle — a hair taller (from the bottom, like the lid) and wider.
     fun popped(e: EyeShape) = if (f.eyePop == 0f) e else e.copy(sx = e.sx * (1f + 0.4f * f.eyePop), sy = e.sy * (1f + f.eyePop))
     FaceRig.shapeOutline(lo.x, lo.y, 0, popped(f.face.left))
@@ -557,25 +573,30 @@ private fun DrawScope.drawMarkInner(
         fit = fit,
         leadX = f.leadX * k,
         leadY = f.leadY * k,
-        pitchDeg = pitch * k,
-        yawDeg = yaw * k,
+        pitchDeg = MarkClipEngine.wrap180(pitch) * k,
+        yawDeg = MarkClipEngine.wrap180(yaw) * k,
         rollDeg = roll,
     )
     val genBody = EyeSafeRegion.Body(projected)
-    var (le, re) = if (bodyKind == "sphere" || calm || spinning) seatGen(1f)
-        else EyeSafeRegion.fit(genBody, he * GEN_EDGE_MARGIN, ::seatGen) { listOfNotNull(it.first?.path, it.second?.path) }
-    if (!calm && !spinning) {
-        val (k, c) = EyeSafeRegion.shrink(genBody, listOfNotNull(le?.path, re?.path), he * GEN_EDGE_MARGIN)
-        if (k < 1f) {
-            fun sc(o: Offset) = c + (o - c) * k
-            fun sh(e: GenericalSeat.SeatedEye?) = e?.let { GenericalSeat.SeatedEye(EyeSafeRegion.scalePath(it.path, k, c), sc(it.gradStart), sc(it.gradEnd)) }
-            le = sh(le); re = sh(re)
-        }
-        val n = EyeSafeRegion.nudge(genBody, listOfNotNull(le?.path, re?.path), he * GEN_EDGE_MARGIN)
+    var (le, re) = if (bodyKind == "sphere" || calm || safety <= 0f) seatGen(1f)
+        else EyeSafeRegion.fit(genBody, he * GEN_EDGE_MARGIN, ::seatGen,
+            { listOfNotNull(it.first?.path, it.second?.path) }, strength = safety)
+    if (!calm && safety > 0f) {
+        val clipMargin = he * GEN_CLIP_MARGIN
+        val n = EyeSafeRegion.nudge(genBody, listOfNotNull(le?.path, re?.path), clipMargin)
         if (n != androidx.compose.ui.geometry.Offset.Zero) {
-            fun mv(e: GenericalSeat.SeatedEye?) = e?.let { GenericalSeat.SeatedEye(Path().apply { addPath(it.path, n) }, it.gradStart + n, it.gradEnd + n) }
+            fun mv(e: GenericalSeat.SeatedEye?) = e?.let { GenericalSeat.SeatedEye(Path().apply { addPath(it.path, n * safety) }, it.gradStart + n * safety, it.gradEnd + n * safety) }
             le = mv(le); re = mv(re)
         }
+        fun shX(e: GenericalSeat.SeatedEye?): GenericalSeat.SeatedEye? {
+            if (e == null) return null
+            val (rawK, c) = EyeSafeRegion.shrinkX(genBody, e.path, clipMargin)
+            val kx = 1f + (rawK - 1f) * safety
+            if (kx >= 1f) return e
+            fun scX(o: Offset) = Offset(c.x + (o.x - c.x) * kx, o.y)
+            return GenericalSeat.SeatedEye(EyeSafeRegion.scalePathX(e.path, kx, c), scX(e.gradStart), scX(e.gradEnd))
+        }
+        le = shX(le); re = shX(re)
     }
     if (AvatarDebugMetrics.enabled) {
         val ps = listOfNotNull(le?.path, re?.path)
@@ -600,11 +621,17 @@ private fun DrawScope.drawMarkInner(
 }
 
 
+/** Gain applied to head look so glancing around turns the 3D body ~15–20% more without breaking the silhouette. */
+private const val LOOK_TURN_GAIN = 1.2f
+
 /** Max visual (yaw, pitch) in degrees per shape. */
 internal fun turnCapFor(shapeId: String, bodyKind: String): Pair<Float, Float> = when {
+    // Heart's 3D projection lumps past ~14° and upper lobes narrow quickly; kept conservative.
     shapeId.contains("heart", ignoreCase = true) -> 13f to 10f
-    bodyKind == "sphere" -> 22f to 15f
-    else -> 17f to 12f
+    // Sphere allows more turn (+3° yaw / +2° pitch) without silhouette distortion.
+    bodyKind == "sphere" -> 25f to 17f
+    // Non-sphere shapes get modest headroom (+2.5° yaw / +2° pitch) so glances read as turns.
+    else -> 19.5f to 14f
 }
 
 internal fun softCap(v: Float, cap: Float): Float = cap * kotlin.math.tanh(v / cap)

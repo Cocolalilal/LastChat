@@ -142,14 +142,11 @@ import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.ast.LeafASTNode
 import org.intellij.markdown.flavours.gfm.GFMElementTypes
-import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 import org.intellij.markdown.parser.MarkdownParser
 
 private val flavour by lazy {
-    GFMFlavourDescriptor(
-        makeHttpsAutoLinks = true, useSafeLinks = true
-    )
+    ChatMarkdownFlavour()
 }
 
 private val parser by lazy {
@@ -165,33 +162,46 @@ private val parser by lazy {
 private const val SYNC_PARSE_MAX_LENGTH = 200_000
 
 private const val MARKDOWN_AST_CACHE_SIZE = 64
+// Bound both source and preprocessed strings when expansion creates multiple prefixes.
+private const val MARKDOWN_AST_CACHE_CHAR_BUDGET = 512_000
+private const val MARKDOWN_AST_CACHE_MAX_ENTRY_LENGTH = 64_000
+private var markdownAstCacheChars = 0
 
 /**
  * Process-wide LRU cache of parsed markdown ASTs keyed by the raw (pre-`preProcess`) content.
  *
  * This lets [MarkdownBlock] parse a complete message synchronously on first composition (so the
- * item has its correct height immediately, avoiding a scroll-anchor "jump") while paying the parse
- * cost at most once per unique message — repeated compositions (e.g. scrolling a turn off screen
- * and back) reuse the cached AST instantly.
+ * item has its correct height immediately, avoiding a scroll-anchor "jump"). Repeated compositions
+ * reuse cached ASTs for bounded message content; very large expanded messages are excluded to keep
+ * them from displacing the previews of the rest of the conversation.
  */
-private val markdownAstCache = object : LinkedHashMap<String, Pair<String, ASTNode>>(
+private val markdownAstCache = LinkedHashMap<String, Pair<String, ASTNode>>(
     16, 0.75f, /* accessOrder = */ true
-) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, ASTNode>>): Boolean {
-        return size > MARKDOWN_AST_CACHE_SIZE
-    }
-}
+)
 
 private fun parseMarkdownCached(content: String): Pair<String, ASTNode> {
     synchronized(markdownAstCache) { markdownAstCache[content] }?.let { return it }
     // Parsing a large edited message must not hold the cache lock while another
     // message animates on the UI thread. Each parse owns its parser state.
     val preprocessed = preProcess(content)
-    val astTree = MarkdownParser(GFMFlavourDescriptor(makeHttpsAutoLinks = true, useSafeLinks = true))
+    val astTree = MarkdownParser(ChatMarkdownFlavour())
         .buildMarkdownTreeFromString(preprocessed)
     val result = preprocessed to astTree
+    if (content.length > MARKDOWN_AST_CACHE_MAX_ENTRY_LENGTH) return result
     return synchronized(markdownAstCache) {
-        markdownAstCache[content] ?: result.also { markdownAstCache[content] = it }
+        markdownAstCache[content] ?: result.also {
+            markdownAstCache[content] = it
+            markdownAstCacheChars += content.length + preprocessed.length
+            val entries = markdownAstCache.entries.iterator()
+            while (entries.hasNext() &&
+                (markdownAstCache.size > MARKDOWN_AST_CACHE_SIZE ||
+                    markdownAstCacheChars > MARKDOWN_AST_CACHE_CHAR_BUDGET)
+            ) {
+                val entry = entries.next()
+                markdownAstCacheChars -= entry.key.length + entry.value.first.length
+                entries.remove()
+            }
+        }
     }
 }
 
@@ -1787,6 +1797,13 @@ private fun MarkdownNode(
             var reservedInfo by remember(imageModel) {
                 mutableStateOf(resolveImageDisplayInfo(imageContext, imageModel))
             }
+            val isRemoteImage = imageModel.startsWith("http://", ignoreCase = true) ||
+                imageModel.startsWith("https://", ignoreCase = true)
+            var remoteLoadFailed by remember(imageModel) { mutableStateOf(false) }
+
+            if (isRemoteImage && remoteLoadFailed) {
+                return
+            }
 
             val paragraphSpacing = LocalMarkdownParagraphSpacing.current
             // Block-level images only: an inline image inside a paragraph must not gain gaps.
@@ -1846,6 +1863,11 @@ private fun MarkdownNode(
                             reservedInfo = newInfo
                         }
                     },
+                    onError = {
+                        if (isRemoteImage) {
+                            remoteLoadFailed = true
+                        }
+                    },
                 )
             }
         }
@@ -1900,10 +1922,27 @@ private fun MarkdownNode(
 
         // 代码块
         MarkdownElementTypes.CODE_FENCE -> {
+            val language =
+                node.findChildOfTypeRecursive(MarkdownTokenTypes.FENCE_LANG)?.getTextInNode(content) ?: "plaintext"
+            val isInlineUiFence = me.rerere.rikkahub.data.ai.a2ui.isInlineA2uiFenceLanguage(language)
+            val hasEnd = node.findChildOfTypeRecursive(MarkdownTokenTypes.CODE_FENCE_END) != null
+            val paragraphSpacing = LocalMarkdownParagraphSpacing.current
+
             // 这里不能直接取CODE_FENCE_CONTENT的内容，因为首行indent没有包含在内
             // 因此，需要往上找到最后一个EOL元素，用它来作为代码块的起始offset
             val contentStartIndex = node.children.indexOfFirst { it.type == MarkdownTokenTypes.CODE_FENCE_CONTENT }
-            if (contentStartIndex == -1) return
+            if (contentStartIndex == -1) {
+                if (isInlineUiFence && !hasEnd) {
+                    me.rerere.rikkahub.ui.components.a2ui.A2uiStreamingPlaceholderCard(
+                        title = null,
+                        subtitle = null,
+                        modifier = modifier
+                            .mediaEdgePadding(node, paragraphSpacing)
+                            .fillMaxWidth(),
+                    )
+                }
+                return
+            }
             val eolElement =
                 node.children.subList(0, contentStartIndex).findLast { it.type == MarkdownTokenTypes.EOL } ?: return
             val codeContentStartOffset = eolElement.endOffset
@@ -1913,8 +1952,6 @@ private fun MarkdownNode(
                 codeContentStartOffset, codeContentEndOffset
             ).trimIndent()
 
-            val language =
-                node.findChildOfTypeRecursive(MarkdownTokenTypes.FENCE_LANG)?.getTextInNode(content) ?: "plaintext"
             val normalizedLanguage = normalizeCodeBlockLanguage(language)
             val hasEnd = node.findChildOfTypeRecursive(MarkdownTokenTypes.CODE_FENCE_END) != null
             val paragraphSpacing = LocalMarkdownParagraphSpacing.current
@@ -1923,9 +1960,61 @@ private fun MarkdownNode(
             val tmdbSetting = LocalSettings.current.tmdbSetting
             val isMediaDeckFence = normalizedLanguage in listOf("media_deck", "showcase", "movie_deck")
 
-            // Mermaid diagrams, media decks and in-world artifacts: render directly without HighlightCodeBlock wrapper
+            // Inline LastChat A2UI blocks, Mermaid diagrams, media decks and in-world artifacts: render directly without HighlightCodeBlock wrapper
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                if (hasEnd && normalizedLanguage == "mermaid") {
+                if (isInlineUiFence) {
+                    var lastStreamingSurface by remember {
+                        mutableStateOf<me.rerere.rikkahub.data.ai.a2ui.A2uiSurfaceState?>(null)
+                    }
+                    val parsedNow = remember(code, hasEnd) {
+                        if (hasEnd) {
+                            me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.parseRawText(code)
+                        } else {
+                            me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.parseStreamingText(code)
+                        }
+                    }
+                    val activeSurface = if (hasEnd) {
+                        parsedNow
+                    } else {
+                        parsedNow ?: lastStreamingSurface
+                    }
+                    if (!hasEnd && parsedNow != null && parsedNow.isRenderable) {
+                        androidx.compose.runtime.SideEffect {
+                            lastStreamingSurface = parsedNow
+                        }
+                    }
+
+                    if (activeSurface != null && activeSurface.isRenderable) {
+                        me.rerere.rikkahub.ui.components.a2ui.A2uiSurfaceCard(
+                            initialSurface = activeSurface,
+                            isStreaming = !hasEnd,
+                            modifier = modifier
+                                .mediaEdgePadding(node, paragraphSpacing)
+                                .fillMaxWidth(),
+                        )
+                    } else if (!hasEnd) {
+                        val (streamTitle, streamSubtitle) = remember(code) {
+                            me.rerere.rikkahub.data.ai.a2ui.A2uiPayloadParser.extractStreamingHeader(code)
+                        }
+                        me.rerere.rikkahub.ui.components.a2ui.A2uiStreamingPlaceholderCard(
+                            title = streamTitle,
+                            subtitle = streamSubtitle,
+                            modifier = modifier
+                                .mediaEdgePadding(node, paragraphSpacing)
+                                .fillMaxWidth(),
+                        )
+                    } else {
+                        HighlightCodeBlock(
+                            code = code,
+                            language = "json",
+                            modifier = modifier
+                                .mediaEdgePadding(node, paragraphSpacing)
+                                .fillMaxWidth(),
+                            onExpandedStreamingContentChanged = onExpandedStreamingCodeBlockChanged,
+                            completeCodeBlock = true,
+                        )
+                    }
+                } else if (hasEnd && normalizedLanguage == "mermaid") {
                     Mermaid(
                         code = code,
                         modifier = modifier

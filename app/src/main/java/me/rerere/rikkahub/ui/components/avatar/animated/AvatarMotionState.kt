@@ -65,6 +65,8 @@ data class MotionFrame(
     val eyeScale: Float = 1f,
     /** Engine21.1: microscopic reopen settle (fraction of eye height, ±~1.5 %), 0 at rest. */
     val eyePop: Float = 0f,
+    /** Full expression mask uses a shared closed-eye shape. */
+    val maskBlink: Float = 0f,
     val timeSec: Float = 0f,
     /** Parametric per-eye shaping on top of the expression (see [FaceRig]). */
     val face: FaceParams = FaceParams.ID,
@@ -225,7 +227,7 @@ internal class GazeDirector(
         }
     }
 
-    fun update(dt: Float, life: MarkLifecycle, drowsy: Boolean) {
+    fun update(dt: Float, life: MarkLifecycle, drowsy: Boolean, allowIdle: Boolean = true) {
         bigShift = false
         sinceShift += dt
         if (pending && sinceShift >= SHIFT_REFRACTORY && pursuitT >= 1f) setTarget(pendX, pendY, pendHead)
@@ -237,7 +239,7 @@ internal class GazeDirector(
             }
         } else {
             holdLeft -= dt
-            if (holdLeft <= 0f) chooseFixation(life, drowsy)
+            if (holdLeft <= 0f && allowIdle) chooseFixation(life, drowsy)
         }
         // Smooth pursuit: target glides with an ease-in-out.
         if (returning) {
@@ -447,6 +449,7 @@ internal class ExpressionDirector(@Suppress("unused") private val rng: Random) {
         val t = normalize(raw)
         val h = hint
         hint = null
+        swapLeft = 0f
         if (t == target) return
         val from = target
         target = t
@@ -460,6 +463,7 @@ internal class ExpressionDirector(@Suppress("unused") private val rng: Random) {
     /** Snap the face to [raw] with no motion (static avatars / tests). */
     fun jump(raw: String) {
         val t = normalize(raw)
+        swapLeft = 0f
         names.clear(); x.clear(); v.clear()
         names += t; x += 1f; v += 0f; target = t
     }
@@ -482,8 +486,8 @@ internal class ExpressionDirector(@Suppress("unused") private val rng: Random) {
         if (dt <= 0f) return false
         if (swapLeft > 0f) {
             swapLeft -= dt
-            if (lidsClosed >= 0.9f) {
-                // Lids shut: the new face is simply there when they open.
+            if (lidsClosed >= 0.95f) {
+                // Canonical closed mask is fully active: swap invisibly behind the shut lids.
                 val t = target
                 names.clear(); x.clear(); v.clear(); names += t; x += 1f; v += 0f
                 swapLeft = 0f; swaps++
@@ -615,7 +619,29 @@ internal class Blinker(private val rng: Random) {
 
     /** Start a blink right now if one may start (no deferral). True when it started. */
     /** Engine21: a full blink is closing right now — a face change can ride it. */
+    val fullBlinkActive: Boolean get() = phase >= 0f && depth >= 0.99f
+
     val closingFull: Boolean get() = phase >= 0f && phase < closeT && depth >= 0.99f
+
+    /** True only right at the start of a full blink, so attaching a mask never jumps maskBlink. */
+    val startingFull: Boolean get() = phase >= 0f && phase < closeT && depth >= 0.99f && closed <= 0.02f
+
+    /** Smoothly abort an in-flight blink into a brisk reopen from its exact current closure. */
+    fun openFast() {
+        repeats = 0
+        gapLeft = -1f
+        deferred = -1
+        if (phase < 0f) return
+        if (closed <= 1e-4f) {
+            phase = -1f
+            closed = 0f
+            return
+        }
+        val ratio = (closed / depth.coerceAtLeast(1e-4f)).coerceIn(0f, 1f)
+        val u = 1f - kotlin.math.cbrt(ratio.toDouble()).toFloat()
+        openT = min(openT, 0.06f)
+        phase = closeT + holdT + u * openT
+    }
 
     fun tryNow(minGap: Float = 1.2f): Boolean {
         if (quiet > 0f || phase >= 0f || gapLeft >= 0f || sinceLast < max(minGap, MIN_REQUEST_GAP) || !allow()) return false
@@ -782,6 +808,11 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         settle = 1f
     }
 
+    var isGrok: Boolean = false
+    private val happyTransition = HappyTransitionCoordinator()
+    /** Stays true through reopening whenever wantBehindBlink rides a full blink. */
+    private var blinkMaskActive = false
+
     val lifecycle: MarkLifecycle get() = director.lifecycle
 
     internal val director = MotionDirector(rng)
@@ -826,9 +857,8 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
     // ---- engine18: the mind
     internal val mind = MindDirector()
     internal val stm = ShortTermMemory()
-    /** Personality knobs for the mind (LC Smart Core API); null = derived from [personality]. */
-    var mindKnobs: MindKnobs? = null
-    val knobs: MindKnobs get() = mindKnobs ?: MindKnobs.fromPersonality(personality)
+    /** Fixed style temperament for the original procedural engine; no model overrides. */
+    val knobs: MindKnobs get() = MindKnobs.fromPersonality(personality)
     /** Cause + priority of whatever is being handled right now (set at every entry point). */
     private var why = "unspecified"
     private var whyPrio = MindRules.P_IDLE
@@ -853,6 +883,22 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
     private fun negativeNow(): Boolean =
         negativeName(expr.to) || negativeName(expr.from) || negativeName(expr.top) || negativeName(reaction) ||
             rig.accent in MindRules.NEGATIVE_ACCENTS || mood.valence < -0.25f || time - lastNegativeAt < 2f
+
+    private val crossFaces = setOf("Angry", "pouty")
+    private fun isCrossFace(name: String?): Boolean =
+        name != null && (name in crossFaces || ExpressionDirector.normalize(name) in crossFaces)
+
+    /**
+     * True when the face currently on screen or scheduled is in the angry family (Angry, pouty,
+     * Annoyed accent, cross reaction, or clearly negative mood from being annoyed).
+     */
+    internal fun crossNow(): Boolean =
+        isCrossFace(mind.owner) || isCrossFace(expr.to) || isCrossFace(expr.from) || isCrossFace(expr.top) ||
+            isCrossFace(reaction) || isCrossFace(reactionQueue?.first) ||
+            rig.accent == FaceAccent.Annoyed || mind.owner == "Annoyed" ||
+            forgiveIn > 0f || mood.valence < -0.25f
+
+    internal fun debugMoodNudge(dv: Float, da: Float = 0f) = mood.nudge(dv, da)
 
     // Smoothed pose knobs (never switch instantly with lifecycle).
     private var lidKnob = 1f
@@ -1063,11 +1109,16 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
                 // a small one, or none (they just look) — less often once it is used to pokes.
                 director.gesture(MotionDirector.Gesture.Recoil)
                 val usedToIt = stm.pokeFamiliar > 5.5f && pokeWindow <= 0f
-                val er = rng.nextFloat() * (if (usedToIt) 1.4f else 1f)
-                when {
-                    er < 0.45f -> because("poke reflex", MindRules.P_USER) { accent(FaceAccent.Startled, if (usedToIt) 0.2f else 0.32f, force = true) }
-                    er < 0.72f -> because("poke reflex", MindRules.P_USER) { accent(FaceAccent.Startled, 0.14f, force = true) }
-                    else -> log("poke reflex: body only")
+                val baseFaceNow = ExpressionDirector.normalize(expr.to)
+                if (baseFaceNow != "Surprised") {
+                    val bounceSec = when {
+                        baseFaceNow != "Neutral" -> 0.22f
+                        usedToIt -> 0.20f
+                        else -> 0.30f
+                    }
+                    because("poke reflex", MindRules.P_USER) { accent(FaceAccent.Startled, bounceSec, force = true) }
+                } else {
+                    log("poke reflex: already Surprised")
                 }
                 repeat(pendingPokes) { stimulus(Stimulus("poke", 0f, 0f, 0.9f, direct = true), { r -> because("poke", MindRules.P_USER) { onPoke(r) } }, allowNone = false) }
             }
@@ -1108,6 +1159,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
 
         // ---- body ----
         val body = director.update(dt)
+        if (director.takeSpinRequest() && live) trySpin("director spin")
         if (director.clipBlink) blink.request()
         director.takeGazeCue()?.let { c ->
             // A busy beat asked to look somewhere (turn, the pill, the text, away in thought).
@@ -1132,7 +1184,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         }
 
         // ---- gaze ----
-        gaze.update(dt, director.lifecycle, drowsy)
+        gaze.update(dt, director.lifecycle, drowsy, allowIdle = spT < 0f)
         // Big eye jumps often carry a blink (people blink as they look somewhere new).
         if (gaze.bigShift) blink.saccade()
         gaze.takeEvent()?.let { ev -> if (live) attentionEvent(ev) }
@@ -1157,6 +1209,8 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         spinningFace = spinFace
         run {
             val target = faceTarget()
+            val normalizedTarget = ExpressionDirector.normalize(target)
+            if (!animate || normalizedTarget == expr.to || (!isGrok && normalizedTarget != "Neutral")) happyTransition.cancel()
             if (target != lastShownTarget) {
                 // Every face change is logged with its cause (reactions log their own).
                 if (reaction == null || reaction != target) log("face ${lastShownTarget}→$target cause=" + when {
@@ -1209,9 +1263,22 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
                     val tgtN = ExpressionDirector.normalize(target)
                     val dEmo = TransitionRules.distance(expr.to, tgtN)
                     val maskKind = TransitionRules.mask(expr.to, tgtN, expr.hint == ExpressionDirector.Style.Snap, prio >= MindRules.P_USER)
-                    val hide = animate && maskKind == TransitionRules.Mask.Blink && !drowsy && spT < 0f &&
-                        rng.nextFloat() < TransitionRules.maskChance(dEmo) && (blink.closingFull || blink.tryNow(minGap = TransitionRules.MASK_MIN_GAP))
-                    if (hide) { expr.wantBehindBlink(target); log("face change behind a blink → $target") } else {
+                    val topologyMask = animate && (isGrok || tgtN == "Neutral") && happyTransition.request(
+                        expr.weights, expr.to, tgtN,
+                        urgent = expr.hint == ExpressionDirector.Style.Snap || prio >= MindRules.P_USER || ctxForced,
+                    )
+                    // Only attach a blink mask right as a fresh full blink begins (closed <= 0.02),
+                    // so maskBlink never jumps from 0 into the middle of an existing blink.
+                    val hide = !topologyMask && animate && settle <= 0.01f && startleHoldT <= 0f &&
+                        maskKind == TransitionRules.Mask.Blink && !drowsy && spT < 0f &&
+                        rng.nextFloat() < TransitionRules.maskChance(dEmo) &&
+                        (blink.startingFull || blink.tryNow(minGap = TransitionRules.MASK_MIN_GAP))
+                    if (topologyMask) { log("Happy transition waits for blink → $target") }
+                    else if (hide) {
+                        blinkMaskActive = true
+                        expr.wantBehindBlink(target)
+                        log("face change behind a blink → $target")
+                    } else {
                         if (animate) log("face morph direct → $target (${maskKind.name.lowercase()}, d=${"%.2f".format(dEmo)})")
                         expr.want(target)
                     }
@@ -1231,11 +1298,33 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         mind.pump(Lane.Spin) { !negativeNow() && spT < 0f && !drowsy }
         if (negativeName(expr.to) || negativeName(expr.from) || rig.accent in MindRules.NEGATIVE_ACCENTS) lastNegativeAt = time
         if (MotionDirector.isBusy(director.lifecycle)) busySec += dt
-        expr.update(dt, blink.closed)
+
+        // ---- blink + lids (run before expression commit so maskBlink matches this exact frame) ----
+        // Startle window: eyes open briskly and stay open (~0.55 s) without hard-cutting mid-blink.
+        if (director.startling && !wasStartling) {
+            startleHoldT = 0.6f
+            blink.openFast()
+        }
+        wasStartling = director.startling
+        startleHoldT -= dt
+        val inStartle = startleHoldT > 0f
+        if (animate && settle <= 0.01f && !inStartle && happyTransition.awaitingBlink && spT < 0f &&
+            (blink.startingFull || blink.tryNow(minGap = TransitionRules.MASK_MIN_GAP))) {
+            happyTransition.beginMask()
+        }
+        blink.update(dt, director.lifecycle, drowsy)
+        // Blend toward the static rest pose (weight eased so it starts and lands softly).
+        val w = MotionDirector.easeInOutCubic(settle)
+        val keep = 1f - w
+        val maskBlinkNow = if (happyTransition.maskActive || blinkMaskActive) blink.closed * keep else 0f
+        // Only commit a hidden expression swap when the canonical closed-eye mask is 100% opaque
+        // on this rendered frame (smootherstep(0.95 / 0.85) == 1f).
+        val commitClosure = if (maskBlinkNow >= 0.95f) maskBlinkNow else 0f
+        expr.update(dt, commitClosure)
+        happyTransition.update(commitClosure, blink.busy)?.let { expr.jump(it) }
+        if (!blink.busy) blinkMaskActive = false
         director.exprMorphing = expr.morphing
 
-        // ---- blink + lids ----
-        blink.update(dt, director.lifecycle, drowsy)
         val pose = MarkLifecycleMapper.pose(director.lifecycle)
         val k = 1f - exp(-dt / 0.35f)
         lidKnob += (pose.lid - lidKnob) * k
@@ -1243,13 +1332,8 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         scaleKnob += (pose.eyeScale - scaleKnob) * k
         val drowsyTarget = if (drowsy) 0.55f else 1f
         drowsyLid += (drowsyTarget - drowsyLid) * (1f - exp(-dt / if (drowsy) 2.5f else 0.3f))
-        // Startle window: eyes snap wide open and stay open (~0.55 s) — no blink, no droop.
-        if (director.startling && !wasStartling) startleHoldT = 0.6f
-        wasStartling = director.startling
-        startleHoldT -= dt
-        val inStartle = startleHoldT > 0f
         // Engine19: the held lid (everything but the blink) is one spring; a startle retargets
-        // it wide open instead of stepping it, and the blink rides on top unchanged.
+        // it wide open instead of stepping it, and blink.openFast() smoothly opens any active blink.
         val lidHeldTarget = if (inStartle) 1f
             else (lidKnob.coerceAtMost(1f) * body.lidOpen * drowsyLid * momentLid * restLid * slowBlinkLid() * shakeLid).coerceIn(0f, 1f)
         run {
@@ -1258,7 +1342,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
             val e = lidHeldX - lidHeldTarget; val c = lidHeldV + w0 * e
             lidHeldX = lidHeldTarget + (e + c * dt) * kk; lidHeldV = (lidHeldV - w0 * c * dt) * kk
         }
-        val lid = if (inStartle) lidHeldX.coerceIn(0f, 1f) else (lidHeldX * (1f - blink.closed)).coerceIn(0f, 1f)
+        val lid = (lidHeldX * (1f - blink.closed)).coerceIn(0f, 1f)
 
         // ---- mood + parametric face ----
         hourCheckIn -= dt
@@ -1271,6 +1355,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         director.moodValence = mood.valence
         director.moodArousal = mood.arousal
         val busyNow = MotionDirector.isBusy(director.lifecycle)
+        val neutralWeight = expr.weights.firstOrNull { it.first == "Neutral" }?.second ?: 0f
         val faceLive = rig.update(
             dt,
             gaze.evx, gaze.evy,
@@ -1278,13 +1363,11 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
             valence = if (live) mood.valence * (if (busyNow) 0.5f else 1f) else 0f,
             arousal = if (live) mood.arousal else 0.5f,
             still = live && !gaze.bigShift && social == null,
+            neutralWeight = neutralWeight,
         )
 
         stage?.setCalm(stageId, calmLife && social == null && reaction == null && !drowsy)
 
-        // Blend toward the static rest pose (weight eased so it starts and lands softly).
-        val w = MotionDirector.easeInOutCubic(settle)
-        val keep = 1f - w
         val awakeLife = if (drowsy || director.lifecycle == MarkLifecycle.Sleeping) 0.5f else 1f
         humanUpdate(dt, live)
         // Breathing: slow sinusoid (≈ 4.2 s, slower when calm / tired), barely visible.
@@ -1332,9 +1415,9 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         }
         val lifeK = lifeX * keep
         var bodyOut = bodyBase.copy(
-            posY = bodyBase.posY + 0.3f * lifeK - 0.008f * br + 0.012f * sighK - 0.03f * stK * keep + 0.4f * spinCrouchK - 0.02f * yawnK() * keep + 0.012f * restK * keep,
-            squashX = bodyBase.squashX * (1f + 0.5f * lifeK - 0.008f * br + 0.018f * sighK - 0.06f * stK * keep + 0.6f * spinCrouchK - 0.04f * yawnK() * keep + 0.012f * restK * keep),
-            squashY = bodyBase.squashY * (1f - 0.8f * lifeK + 0.012f * br - 0.03f * sighK + 0.1f * stK * keep - spinCrouchK + 0.07f * yawnK() * keep - 0.015f * restK * keep),
+            posY = bodyBase.posY + 0.3f * lifeK - 0.008f * br + 0.012f * sighK - 0.03f * stK * keep - 0.02f * yawnK() * keep + 0.012f * restK * keep,
+            squashX = bodyBase.squashX * (1f + 0.5f * lifeK - 0.008f * br + 0.018f * sighK - 0.06f * stK * keep - 0.04f * yawnK() * keep + 0.012f * restK * keep),
+            squashY = bodyBase.squashY * (1f - 0.8f * lifeK + 0.012f * br - 0.03f * sighK + 0.1f * stK * keep + 0.07f * yawnK() * keep - 0.015f * restK * keep),
         )
         momentLid = (1f - 0.75f * stK.coerceAtLeast(0f) - 0.45f * drK - 0.85f * yawnK()).coerceIn(0f, 1f)
         var hx = (gaze.headX * keep).coerceIn(-1f, 1f)
@@ -1342,12 +1425,27 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         // Eyes lag a head shake a touch (secondary motion) and lag a wiggle.
         var lx = ((gaze.eyeX - gaze.headX) * 0.07f + gaze.eyeX * 0.03f) * keep - (shakeYaw * 0.004f + wig * 0.003f) * keep
         var ly = ((gaze.eyeY - gaze.headY) * 0.06f + gaze.eyeY * 0.025f) * keep
-        // Dumbfounded freeze: snap, then rigid (stylistic stiffness) — the whole look holds.
+        // Dumbfounded freeze: hold rigid while active, then thaw smoothly so body and gaze
+        // never hard-cut back to where the underlying springs moved.
         if (freezeLeft > 0f) {
-            val fz = frozen
-            if (fz == null) frozen = FrozenLook(bodyOut, hx, hy, lx, ly)
-            else { bodyOut = fz.body.copy(squashX = fz.body.squashX, squashY = fz.body.squashY); hx = fz.hx; hy = fz.hy; lx = fz.lx; ly = fz.ly }
-        } else frozen = null
+            if (frozen == null) frozen = FrozenLook(bodyOut, hx, hy, lx, ly)
+            freezeAlpha = (freezeAlpha + dt / 0.06f).coerceAtMost(1f)
+            director.holdBeats(0.2f)
+        } else if (freezeAlpha > 0f) {
+            freezeAlpha = (freezeAlpha - dt / 0.35f).coerceAtLeast(0f)
+            if (freezeAlpha <= 0f) frozen = null
+        } else {
+            frozen = null
+        }
+        val fz = frozen
+        if (fz != null && freezeAlpha > 0f) {
+            val fk = MotionDirector.smootherstep(freezeAlpha)
+            bodyOut = bodyOut.lerpTo(fz.body, fk)
+            hx += (fz.hx - hx) * fk
+            hy += (fz.hy - hy) * fk
+            lx += (fz.lx - lx) * fk
+            ly += (fz.ly - ly) * fk
+        }
         // Up-right is a glance, never a rest: after ~0.75 s the up component eases out.
         val upNow = bodyOut.yaw + 18f * hx > 3f && bodyOut.pitch + 14f * hy < -2f
         upRightPause -= dt
@@ -1378,62 +1476,20 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
             exprT = expr.eased,
             exprTop = expr.top,
             exprTopT = expr.topEased,
-            exprWeights = if (w > 0.999f) null else expr.weights,
+            exprWeights = expr.weights,
             lifecycle = director.lifecycle,
             eyeGap = gapKnob + (REST_FRAME.eyeGap - gapKnob) * w,
             eyeScale = scaleKnob + (REST_FRAME.eyeScale - scaleKnob) * w,
-            eyePop = if (Blinker.settleEnabled && live) blink.settle * keep else 0f,
+            eyePop = if (Blinker.settleEnabled) blink.settle * keep else 0f,
+            maskBlink = maskBlinkNow,
             timeSec = time,
             face = lerpFace(faceLive, w),
             spinYaw = spinAngles().first * keep,
             spinPitch = spinAngles().second * keep,
             spinRoll = spinAngles().third * keep,
         )
-        // During a spin the face is rigid: gaze, head look, lead, lids and expression hold the
-        // values they had when the spin began, so the eyes ride the surface with no drift.
-        val spinningNow = abs(spinYaw) > 0.5f || abs(spinV) > 1f
-        if (spinningNow) {
-            var held = spinHeld ?: frame.also { spinHeld = it }
-            // A blink that was under way when the spin began finishes opening (never spin
-            // with shut eyes); after that the lid holds.
-            if (built.lid > held.lid) { held = held.copy(lid = built.lid); spinHeld = held }
-            frame = built.copy(
-                // No other layer adds or fights rotation while it spins.
-                body = built.body.copy(yaw = held.body.yaw, pitch = held.body.pitch, roll = held.body.roll),
-                headLookX = held.headLookX, headLookY = held.headLookY,
-                leadX = held.leadX, leadY = held.leadY, lid = held.lid,
-                face = held.face, eyeGap = held.eyeGap, eyeScale = held.eyeScale,
-                timeSec = held.timeSec,
-            )
-            spinRelease = 0f
-        } else {
-            val held = spinHeld
-            if (held != null && spinRelease == 0f && keep > 0.5f) {
-                // Invert the composition above (hx = headX·keep, lead from eye − head) so the live
-                // gaze continues exactly from the held look.
-                val ghx = held.headLookX / keep; val ghy = held.headLookY / keep
-                val ex = (held.leadX / keep + 0.07f * ghx) / 0.1f
-                val ey = (held.leadY / keep + 0.06f * ghy) / 0.085f
-                gaze.adoptVisible(ghx, ghy, ex.coerceIn(-1f, 1f), ey.coerceIn(-1f, 1f))
-            }
-            if (held != null && spinRelease < 1f) {
-                // Hand back to the live layers smoothly (no pop after the spin).
-                spinRelease = (spinRelease + dt / 0.35f).coerceAtMost(1f)
-                val k = MotionVocab.easeInOutSine(spinRelease)
-                fun l(a: Float, b: Float) = a + (b - a) * k
-                frame = built.copy(
-                    body = built.body.copy(yaw = l(held.body.yaw, built.body.yaw), pitch = l(held.body.pitch, built.body.pitch), roll = l(held.body.roll, built.body.roll)),
-                    headLookX = l(held.headLookX, built.headLookX), headLookY = l(held.headLookY, built.headLookY),
-                    leadX = l(held.leadX, built.leadX), leadY = l(held.leadY, built.leadY), lid = l(held.lid, built.lid),
-                    face = lerpFaceParams(held.face, built.face, k),
-                )
-                if (spinRelease >= 1f) spinHeld = null
-            } else {
-                spinHeld = null
-                frame = built
-            }
-        }
-        withFollow()
+        frame = built
+        withFollow(keep)
         trace?.let { tr ->
             val f = frame
             tr.add(TraceRow(
@@ -1445,17 +1501,15 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
             ))
         }
     }
-    private var spinHeld: MotionFrame? = null
-    private fun withFollow() {
+    private fun withFollow(keep: Float) {
         if (spinFollowX == 0f) return
         // The face keeps sliding a touch along the spin direction (vertical for a flip).
-        frame = if (spPath == SpinPath.Flip) frame.copy(leadY = frame.leadY + spinFollowX * 0.8f)
-            else frame.copy(leadX = frame.leadX + spinFollowX)
+        frame = if (spPath == SpinPath.Flip) frame.copy(leadY = frame.leadY + spinFollowX * 0.8f * keep)
+            else frame.copy(leadX = frame.leadX + spinFollowX * keep)
     }
     private fun spinAngles(): Triple<Float, Float, Float> =
         if (abs(spinYaw) < 1e-4f) ZERO3 else spPath.angles(spinYaw / (360f * spDir), spDir)
     private val ZERO3 = Triple(0f, 0f, 0f)
-    private var spinRelease = 1f
 
     private var breathPh = 0f
     private var startleHoldT = 0f
@@ -1499,16 +1553,14 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         }
     }
     private var spT = -1f; private var spDir = 1f
-    private var spRun = 0f; private var spRunDeg = 0f; private var spCrouch = 0f
+    private var spRun = 0f; private var spRunDeg = 0f
     private var spMain = 1.2f
-    private var spFollow = 0f; private var spFollowOut = 0.2f; private var spFollowBack = 0.5f
+    private var spFollow = 0f
     private var spShake = false; private var spShakeDelay = 0.15f; private var spShakeAmp = 5f
-    private var spShakeHz = 4.5f; private var spShakeCycles = 2.5f
     private var spLastRun = false; private var spLastShake = false
     private var spDirRun = 0
-    private var spinCrouchK = 0f
     private var spinFollowX = 0f
-    private val FOLLOW_PRE = 0.5f
+    private var spinTrajectory: SpinTrajectory? = null
     private var shakeYaw = 0f
     private var forceRun: Boolean? = null; private var forceShake: Boolean? = null
     private var forcePath: SpinPath? = null
@@ -1534,33 +1586,32 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
     private fun startSpin(playful: Boolean) {
         fun rr(a: Float, b: Float) = a + (b - a) * rng.nextFloat()
         // Direction: random, but never three the same way in a row.
-        var dir = if (rng.nextBoolean()) 1f else -1f
+        val attentionSide = 0.7f * gaze.headX + 0.3f * gaze.eyeX
+        var dir = if (abs(attentionSide) > 0.18f && rng.nextFloat() < 0.8f) kotlin.math.sign(attentionSide)
+            else if (rng.nextBoolean()) 1f else -1f
         if (abs(spDirRun) >= 2 && kotlin.math.sign(dir) == kotlin.math.sign(spDirRun.toFloat())) dir = -dir
         spDirRun = if (dir > 0f) (if (spDirRun > 0) spDirRun + 1 else 1) else (if (spDirRun < 0) spDirRun - 1 else -1)
         spDir = dir
         // History-aware variant choice: what happened last time is less likely now.
         val pRun = (if (playful) 0.6f else 0.45f) * (if (spLastRun) 0.55f else 1.25f)
-        // Engine20: every spin winds up — a small counter-turn and crouch (anticipation), then a
-        // springy launch. Only its size varies (bigger when it is a deliberate run-up).
-        val run = forceRun ?: (rng.nextFloat() < pRun)
-        spRun = if (run) rr(0.3f, 0.42f) else rr(0.22f, 0.3f)
-        spRunDeg = if (run) rr(4f, 7f) else rr(2.5f, 4f)
-        spCrouch = if (run) rr(0.022f, 0.035f) else rr(0.014f, 0.022f)
-        // engine14.1: weighty spin, 360° in ~1.8–1.98s, peak ~280–320°/s.
-        spMain = if (playful) rr(2.05f, 2.15f) else rr(2.1f, 2.3f) // engine17: longer glide, same weight
+        // A small counter-turn loads momentum; the same oscillator carries through launch.
+        var run = forceRun ?: (rng.nextFloat() < pRun)
+        spRun = if (run) rr(0.36f, 0.46f) else rr(0.3f, 0.36f)
+        spRunDeg = if (run) rr(9f, 13f) else rr(6f, 9f)
+        // Personality sets the oscillator's tempo, rather than a fixed spin curve.
+        spMain = if (playful) rr(1.55f, 1.7f) else rr(1.7f, 1.85f)
         spFollow = rr(0.075f, 0.11f) * (1.6f - 0.3f * spMain) // eyes carry on past the stop (faster spin → more)
-        spFollowOut = rr(0.2f, 0.3f); spFollowBack = rr(0.5f, 0.75f)
         val pShake = (0.18f + 0.22f * (if (playful) 1f else 0f) + 0.15f * (1f - temper.energy)) * (if (spLastShake) 0.45f else 1.2f)
         spShake = forceShake ?: (rng.nextFloat() < pShake)
-        spShakeDelay = rr(0.05f, 0.25f); spShakeAmp = rr(3.5f, 6.5f); spShakeHz = rr(4f, 5.2f); spShakeCycles = rr(2f, 3f)
+        spShakeDelay = rr(0.05f, 0.25f); spShakeAmp = rr(3.5f, 6.5f)
         // Never the same way twice in a row: if the variant would repeat, change one thing.
         if (forceRun == null && forceShake == null && run == spLastRun && spShake == spLastShake && rng.nextFloat() < 0.8f) {
             if (rng.nextBoolean()) { spShake = !spShake } else {
-                val r2 = !run
-                spRun = if (r2) rr(0.3f, 0.42f) else rr(0.22f, 0.3f); spRunDeg = if (r2) rr(4f, 7f) else rr(2.5f, 4f); spCrouch = if (r2) rr(0.022f, 0.035f) else rr(0.014f, 0.022f)
+                run = !run
+                spRun = if (run) rr(0.36f, 0.46f) else rr(0.3f, 0.36f)
+                spRunDeg = if (run) rr(9f, 13f) else rr(6f, 9f)
             }
         }
-        spPeakAt = rr(0.24f, 0.36f)
         // Engine16: the axis / path varies (never the same path twice in a row).
         spPath = forcePath ?: run {
             val opts = SpinPath.entries.map { it to it.weight * (if (it == spLastPath) 0.1f else if (it in spPathHist) 0.6f else 1f) }
@@ -1571,88 +1622,32 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         forcePath = null
         // Flips and cartwheels carry more visible mass: a touch slower.
         if (spPath == SpinPath.Flip) spMain *= rr(0.94f, 1.0f).let { 1f / it }.coerceAtMost(1.06f)
-        spLastRun = spRun > 0f; spLastShake = spShake
+        spLastRun = run; spLastShake = spShake
         forceRun = null; forceShake = null
+        spinTrajectory = SpinTrajectory(spRun, spMain, spRunDeg, rr(6f, 10f), spFollow)
+        director.holdBeats(spinTrajectory?.duration ?: 4f)
         spT = 0f
         log("spin path=$spPath dir=${dir.toInt()} runUp=${spRun > 0f} shake=$spShake main=${"%.2f".format(spMain)}")
     }
 
-    private var spPeakAt = 0.3f
-    private val SPIN_RISE = 0.22f
-    private val SPIN_GLIDE = 0.4f
-
-    /**
-     * Engine17: normalised turn progress with mass. Velocity follows a smooth asymmetric
-     * bump v(u) ∝ u^1.5·(1-u)^3.2 — eases out of rest, peaks around a third of the way,
-     * then a long frictional glide to a dead stop. No constant-speed (linear) plateau.
-     */
-    private fun spinCurve(u: Float, @Suppress("UNUSED_PARAMETER") a0: Float): Float {
-        if (u <= 0f) return 0f
-        if (u >= 1f) return 1f
-        val x = u * (SPIN_CDF.size - 1)
-        val i = x.toInt().coerceAtMost(SPIN_CDF.size - 2)
-        val f = x - i
-        return SPIN_CDF[i] + (SPIN_CDF[i + 1] - SPIN_CDF[i]) * f
-    }
-
-    private val SPIN_CDF: FloatArray = run {
-        val n = 512
-        val v = DoubleArray(n + 1) { k -> val u = k / n.toDouble(); Math.pow(u, 1.5) * Math.pow(1 - u, 3.2) }
-        val c = FloatArray(n + 1); var acc = 0.0
-        for (k in 1..n) { acc += (v[k] + v[k - 1]) * 0.5; c[k] = acc.toFloat() }
-        for (k in 0..n) c[k] /= acc.toFloat()
-        c
-    }
-
-    /** Advances the spin timeline. */
+    /** The trajectory runs through its settle before the whole-turn angle is rebased. */
     private fun spinUpdate(dt: Float) {
-        var prev = spinYaw
-        spinCrouchK = 0f; spinFollowX = 0f; shakeYaw = 0f
-        if (spT >= 0f) {
+        val prev = spinYaw
+        spinFollowX = 0f; shakeYaw = 0f
+        val trajectory = spinTrajectory
+        if (spT >= 0f && trajectory != null) {
             spT += dt
-            val tRun = spRun; val tMain = tRun + spMain
-            val tFol = tMain + spFollowOut + spFollowBack
-            val tShake = tFol + spShakeDelay
-            val shakeDur = spShakeCycles / spShakeHz
-            when {
-                spT < tRun -> {
-                    val u = MotionVocab.easeInOutSine(spT / tRun)
-                    spinYaw = -spDir * spRunDeg * u
-                    spinCrouchK = spCrouch * u
-                }
-                spT < tMain -> {
-                    val u = ((spT - tRun) / spMain).coerceIn(0f, 1f)
-                    // Starts from rest, peaks early, long smooth deceleration to a dead stop.
-                    val c = spinCurve(u, spPeakAt)
-                    val from = -spDir * spRunDeg
-                    spinYaw = from + (spDir * 360f - from) * c
-                    // Crouch releases quickly as the turn begins.
-                    // Launch: the crouch springs out into a brief stretch (the bounce), then settles.
-                    val lk = ((spT - tRun) / 0.32f).coerceIn(0f, 1f)
-                    spinCrouchK = spCrouch * (1f - MotionVocab.easeOutCubic((lk / 0.45f).coerceAtMost(1f))) -
-                        spCrouch * 0.7f * sin(PI.toFloat() * lk) * (1f - lk)
-                    // Engine20 follow-through: as the body brakes, the eyes carry on (inertia) —
-                    // the lead builds through the deceleration and continues past the stop.
-                    val q = ((u - 0.55f) / 0.45f).coerceIn(0f, 1f)
-                    spinFollowX = spDir * spFollow * FOLLOW_PRE * q * q * (1.5f - 0.5f * q) // still rising at the stop (no flat spot)
-                }
-                else -> {
-                    if (abs(spinYaw) > 1f) { spinYaw = 0f; prev = 0f; log("spin stop") } // 360° ≡ rest pose
-                    val ft = spT - tMain
-                    spinFollowX = spDir * spFollow * when {
-                        ft < spFollowOut -> FOLLOW_PRE + (1f - FOLLOW_PRE) * sin(0.5f * PI.toFloat() * (ft / spFollowOut))
-                        // Back with a soft spring: a hair past rest, then home.
-                        ft < spFollowOut + spFollowBack -> ((ft - spFollowOut) / spFollowBack).let { q ->
-                            1f - MotionVocab.easeInOutSine(q) - 0.12f * sin(PI.toFloat() * q) * q }
-                        else -> 0f
-                    }
-                    // Engine17.1: the shake-off is the one shared head shake.
-                    if (spShake && spT >= tShake) { wakeShake(spShakeAmp, cause = "spin shake-off"); spT = -1f }
-                    else if (!spShake && spT >= tFol) { spT = -1f; beginRecover() }
-                }
+            trajectory.sample(spT)
+            spinYaw = spDir * trajectory.angle
+            spinFollowX = spDir * trajectory.eyeLead
+            if (spT >= trajectory.duration + (if (spShake) spShakeDelay else 0f)) {
+                spinYaw = 0f // exact whole turn, after all displacement and velocity have settled
+                spT = -1f
+                spinTrajectory = null
+                if (spShake) wakeShake(spShakeAmp, cause = "spin shake-off") else beginRecover()
             }
         }
-        spinV = if (dt > 0f) (spinYaw - prev) / dt else 0f
+        spinV = if (dt > 0f) MarkClipEngine.wrap180(spinYaw - prev) / dt else 0f
     }
     private var wiggleU = 1f; private var wiggleA = 0f; private var wiggleDur = 0.9f
     private var stretchU = 1f; private var stretchDur = 2.6f
@@ -1714,10 +1709,10 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
                 if (rng.nextFloat() < 0.5f) accent(FaceAccent.Curious, peekLeft)
             }
             Moment.Stretch -> {
-                stretchU = 0f; stretchDur = rr(2.3f, 3f)
+                if (stretchU >= 1f) { stretchU = 0f; stretchDur = rr(2.3f, 3f) }
             }
             Moment.SleepyDrift -> {
-                driftU = 0f; driftDur = rr(3.5f, 5f); driftDepth = rr(7f, 11f)
+                if (driftU >= 1f) { driftU = 0f; driftDur = rr(3.5f, 5f); driftDepth = rr(7f, 11f) }
             }
             Moment.NoticePill -> {
                 val pill = targetCenter(AvatarStage.Target.ActivityPill)
@@ -1727,7 +1722,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
                 if (rng.nextFloat() < 0.35f) accent(FaceAccent.Glee, rr(0.9f, 1.4f))
             }
             Moment.Wiggle -> {
-                wiggleU = 0f; wiggleA = rr(3f, 5f) * side; wiggleDur = rr(0.7f, 0.95f)
+                if (wiggleU >= 1f) { wiggleU = 0f; wiggleA = rr(3f, 5f) * side; wiggleDur = rr(0.7f, 0.95f) }
                 remember("nice")
                 setReaction("Happy", rr(1.3f, 2f), ExpressionDirector.Style.Snap, cause = "nice message")
             }
@@ -1788,6 +1783,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
     private class FrozenLook(val body: BodyPose, val hx: Float, val hy: Float, val lx: Float, val ly: Float)
     private var frozen: FrozenLook? = null
     private var freezeLeft = 0f
+    private var freezeAlpha = 0f
     private var sighU = 1f
     private var sighIn = 40f
     private var fidgetIn = 12f
@@ -1958,16 +1954,27 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
     /** Play a parametric look (with a cooldown so faces don't pile up) and let neighbours see it. */
     private fun accent(a: FaceAccent, sec: Float, force: Boolean = false): Boolean {
         if (!force && (accentCooldown > 0f || rig.active)) return false
+        val shapeAccent = a != FaceAccent.None && a != FaceAccent.Dizzy
+        val baseFace = ExpressionDirector.normalize(expr.to)
+        val allowTransientStartle = a == FaceAccent.Startled && baseFace != "Surprised"
+        if (shapeAccent && baseFace != "Neutral" && !allowTransientStartle) {
+            log("accent $a dropped: base expression $baseFace owns eye shape")
+            return false
+        }
         val prio = if (force) maxOf(whyPrio, MindRules.P_EVENT) else whyPrio
         val cause = why
         val busy = MotionDirector.isBusy(director.lifecycle)
         if (spinningFace && a in MindRules.NEGATIVE_ACCENTS) return false
         if (a.name in MindRules.APPRAISED_NEGATIVE_ACCENTS && !MindRules.hasEventCause(prio, cause)) { log("accent $a dropped: no appraised cause ($cause)"); return false }
         if (!ContextRules.accentOk(ctx, a)) { log("accent $a dropped: not in context $ctx"); return false }
-        @Suppress("NAME_SHADOWING") val sec = if (prio >= MindRules.P_EVENT) sec else max(sec, MindRules.minDwell(a.name)) // spontaneous: full dwell
+        @Suppress("NAME_SHADOWING") var sec = if (prio >= MindRules.P_EVENT) sec else max(sec, MindRules.minDwell(a.name)) // spontaneous: full dwell
+        if (allowTransientStartle && baseFace != "Neutral") sec = min(sec, 0.24f)
         if (!mind.faceSafe(prio, expr.morphing) || (!force && !mind.budgetOk(prio, busy, mood.arousal))) {
             mind.propose(Intention(Lane.Face, "accent:$a", prio, cause, mind.now, if (force) 2.5f else 1.2f) {
-                rig.play(a, sec); mind.landAccent(a.name, prio, cause, sec); log("accent $a cause=$cause (after waiting)")
+                val curBase = ExpressionDirector.normalize(expr.to)
+                if (shapeAccent && curBase != "Neutral" && !(a == FaceAccent.Startled && curBase != "Surprised")) return@Intention
+                val effSec = if (a == FaceAccent.Startled && curBase != "Neutral") min(sec, 0.24f) else sec
+                rig.play(a, effSec); mind.landAccent(a.name, prio, cause, effSec); log("accent $a cause=$cause (after waiting)")
             })
             accentCooldown = sec + 1.5f
             return true
@@ -1975,7 +1982,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         mind.landAccent(a.name, prio, cause, sec)
         log("accent $a cause=$cause sec=${"%.2f".format(sec)}")
         rig.play(a, sec)
-        accentCooldown = sec + 1.5f + rng.nextFloat() * 2f
+        accentCooldown = if (cause == "poke reflex") sec else sec + 1.5f + rng.nextFloat() * 2f
         stage?.let { st ->
             st.entry(stageId)?.let { me -> st.emit(AvatarStage.EventKind.AvatarAccent, at = me.center, source = stageId, extra = a.ordinal) }
         }
@@ -2215,6 +2222,14 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
             return
         }
         reactionPrio = prio; reactionCause = cause; reactionWait = 0f
+        val normTarget = ExpressionDirector.normalize(e0)
+        if (normTarget != "Neutral") {
+            when (rig.accent) {
+                FaceAccent.Startled -> if (normTarget == "Surprised") rig.clear() else rig.capAccentLeft(0.20f)
+                FaceAccent.Dizzy, FaceAccent.None -> Unit
+                else -> rig.clear()
+            }
+        }
         log("expr $from→$e0 cause=$cause")
         remember("face:$e0")
         // Confused has a left/right variant: the raised brow goes on the side it is looking
@@ -2284,7 +2299,9 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
         reactionQueue?.let { (e, sec) ->
             reactionQueueIn -= dt
             if (reactionQueueIn <= 0f) {
-                because("$rqWhy (follow-up)", rqPrio) { setReaction(e, sec) }
+                if (!(crossNow() && (e == "Happy" || ExpressionDirector.normalize(e) == "Happy"))) {
+                    because("$rqWhy (follow-up)", rqPrio) { setReaction(e, sec) }
+                }
                 reactionQueue = null
             }
         }
@@ -2680,6 +2697,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
             meaning == Meaning.FedUp -> {
                 // Fine, you win: all is forgiven first; the spin comes only once the face is no
                 // longer cross (never spin while angry), or not at all.
+                if (reactionQueue?.first == "Happy") reactionQueue = null
                 pokeCount = 0
                 forgiveIn = 0.3f
                 if (lastSpinAgo > 30f) mind.propose(Intention(Lane.Spin, "spin", MindRules.P_USER, "poked a lot: fine, you win", mind.now, 6f) {
@@ -2691,28 +2709,60 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
                 blink.request(minGap = 0f)
             }
             meaning == Meaning.Amused && pokeCount == 1 -> {
-                accent(FaceAccent.Glee, 1.2f, force = true)
+                if (crossNow()) {
+                    blink.request(minGap = 0f)
+                    val crossFace = if (mind.owner == "Angry" || ExpressionDirector.normalize(expr.to) == "Angry") "Angry" else "pouty"
+                    setReaction(crossFace, 1.2f, cause = "poked while cross")
+                } else {
+                    accent(FaceAccent.Glee, 1.2f, force = true)
+                }
             }
             meaning == Meaning.Annoyed -> {
+                if (reactionQueue?.first == "Happy") reactionQueue = null
                 director.gesture(MotionDirector.Gesture.TurnAway)
                 setReaction("pouty", 1.6f, cause = "poked too much")
-                accent(FaceAccent.Annoyed, 1.8f, force = true)
                 mood.nudge(-0.12f, 0.05f)
                 forgiveIn = 2.6f + rng.nextFloat() * 1.5f
             }
-            pokeCount >= 2 -> {
-                setReaction("Surprised", 0.9f, cause = "poke")
+            pokeCount == 2 -> {
+                setReaction("Surprised", 0.75f, cause = "poke")
                 blink.request(minGap = 0.2f)
+            }
+            pokeCount > 2 -> {
+                // Mid-burst pokes before annoyance: stay playful/varied without locking eyes wide open.
+                when (pokeCount % 4) {
+                    3 -> { director.gesture(MotionDirector.Gesture.Tilt); blink.request(minGap = 0f) }
+                    0 -> if (rng.nextFloat() < 0.5f) setReaction("confused", 0.9f, cause = "poked repeatedly") else director.gesture(MotionDirector.Gesture.Nod)
+                    1 -> blink.request(double = true, minGap = 0f)
+                    else -> director.gesture(MotionDirector.Gesture.Tilt)
+                }
             }
             // First poke: not the same reaction every time.
             else -> when (r) {
                 Response.Startle -> {
+                    if (crossNow()) {
+                        val crossFace = if (mind.owner == "Angry" || ExpressionDirector.normalize(expr.to) == "Angry") "Angry" else "pouty"
+                        setReaction(crossFace, 1.2f, cause = "poked while cross")
+                    } else {
                         accent(FaceAccent.Startled, 0.45f, force = true)
-                    if (rng.nextFloat() < 0.4f) { reactionQueue = "Happy" to 1.2f; reactionQueueIn = 0.6f }
+                        if (rng.nextFloat() < 0.4f) {
+                            reactionQueue = "Happy" to 1.2f
+                            reactionQueueIn = 0.6f
+                        }
+                    }
                 }
                 Response.Freeze -> perform(Response.Freeze, Stimulus("poke", 0f, 0f, 0.9f))
-                Response.Smile -> { blink.request(minGap = 0f); accent(FaceAccent.Glee, 1.2f, force = true) }
-                Response.CuriousTilt -> { director.gesture(MotionDirector.Gesture.Tilt); accent(FaceAccent.Curious, 1.2f) }
+                Response.Smile -> {
+                    blink.request(minGap = 0f)
+                    if (crossNow()) {
+                        director.gesture(MotionDirector.Gesture.TurnAway)
+                        val crossFace = if (mind.owner == "Angry" || ExpressionDirector.normalize(expr.to) == "Angry") "Angry" else "pouty"
+                        setReaction(crossFace, 1.2f, cause = "poked while cross")
+                    } else {
+                        accent(FaceAccent.Glee, 1.2f, force = true)
+                    }
+                }
+                Response.CuriousTilt -> { director.gesture(MotionDirector.Gesture.Tilt); accent(FaceAccent.Curious, 1.2f, force = true) }
                 Response.Acknowledge -> director.gesture(MotionDirector.Gesture.Nod)
                 // A startling poke: the body pop is already playing; the eyes widen only sometimes.
                 else -> if (meaning == Meaning.Startled && rng.nextFloat() < 0.5f) {
@@ -2983,6 +3033,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
      * strength (3.5…6.5), mapped onto the new swing size.
      */
     private fun wakeShake(amp: Float, cause: String = "wake") {
+        if (wsT >= 0f) return
         wsT = 0f
         wsAmp = (7.5f + (amp - 3.5f) * 0.9f).coerceIn(7.5f, 11f) * (0.92f + 0.16f * rng.nextFloat())
         wsHz = 1.7f + 0.4f * rng.nextFloat()
@@ -3164,7 +3215,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
                 { director.gesture(MotionDirector.Gesture.Nod); if (mood.valence > 0.05f) accent(FaceAccent.Glee, 0.9f, force = true) },
             ))
             Episode.ContentSlowBlink -> tell("content", 0f to "slow blink", 0.25f to "soft smile", acts = listOf(
-                { sbT = 0f },
+                { if (sbT < 0f) sbT = 0f },
                 { accent(FaceAccent.Glee, 1.6f) },
             ))
             Episode.ConcernGlance -> {
@@ -3184,7 +3235,7 @@ class AvatarMotionState(private val rng: Random = Random.Default) {
                 { gaze.focus(0f, 0.02f, 1.4f, priority = 2) },
             ))
             Episode.Yawn -> {
-                yawnU = 0f; yawnDur = rr(2.6f, 3.2f)
+                if (yawnU >= 1f) { yawnU = 0f; yawnDur = rr(2.6f, 3.2f) }
                 val shake = rng.nextFloat() < 0.5f
                 val end = yawnDur
                 tell("yawn", 0.15f * end to "eyes squeeze", end * 0.98f to if (shake) "shake to wake up" else "eyes open slowly", end + 0.2f to if (shake) "squint" else "-", acts = listOf(

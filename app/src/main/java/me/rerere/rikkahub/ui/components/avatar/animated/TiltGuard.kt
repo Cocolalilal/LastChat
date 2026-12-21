@@ -51,11 +51,16 @@ object TiltGuard {
         val bins = 10
         val by = FloatArray(bins) { Float.MAX_VALUE }
         val x0 = minX + 0.2f * w; val bw = 0.6f * w / bins
-        for (i in 0 until n) {
-            if (x[i] < x0) continue
-            val b = ((x[i] - x0) / bw).toInt()
-            if (b !in 0 until bins) continue
-            if (y[i] < by[b]) by[b] = y[i]
+        // Intersect the outline at uniform x positions so topTilt varies continuously as vertices move.
+        for (b in 0 until bins) {
+            val sampleX = x0 + (b + 0.5f) * bw
+            for (i in 0 until n) {
+                val j = (i + 1) % n
+                val dx = x[j] - x[i]
+                if (abs(dx) < 1e-6f) continue
+                val t = (sampleX - x[i]) / dx
+                if (t in 0f..1f) by[b] = min(by[b], y[i] + (y[j] - y[i]) * t)
+            }
         }
         var sx = 0.0; var sy = 0.0; var sxx = 0.0; var sxy = 0.0; var k = 0
         for (b in 0 until bins) if (by[b] != Float.MAX_VALUE) {
@@ -150,12 +155,12 @@ object TiltGuard {
      * Grok: turns both pills about their own centres so they no longer share a lean (roll kept).
      * Returns the inputs unchanged when there is nothing to remove.
      */
-    fun grok(left: Path, right: Path, rollDeg: Float = 0f): Pair<Path, Path> {
+    fun grok(left: Path, right: Path, rollDeg: Float = 0f, strength: Float = 1f): Pair<Path, Path> {
         if (left.isEmpty || right.isEmpty) return left to right
         val nl = sample(left, lxs, lys, rollDeg); val nr = sample(right, rxs, rys, rollDeg)
         if (nl == 0 || nr == 0) return left to right
         val (tl, ul) = axis(lxs, lys, nl); val (tr, ur) = axis(rxs, rys, nr)
-        val m = common(tl, tr)
+        val m = common(tl, tr) * strength
         if (m == 0f) return left to right
         fun turn(p: Path, upright: Boolean): Path {
             val b = p.getBounds()

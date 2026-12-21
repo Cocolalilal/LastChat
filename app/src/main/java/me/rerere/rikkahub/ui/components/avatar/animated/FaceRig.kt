@@ -133,6 +133,7 @@ class FaceRig(private val rng: Random) {
     }
 
     fun clear() { accent = FaceAccent.None; accentLeft = 0f }
+    fun capAccentLeft(maxSec: Float) { if (accentLeft > maxSec) accentLeft = maxSec }
 
     /** The settled look of an accent (harness galleries). */
     internal fun staticFace(a: FaceAccent, time: Float = 0f): FaceParams =
@@ -143,24 +144,35 @@ class FaceRig(private val rng: Random) {
      * saccade. [blink] 0…1 closure — eyes squash wider as the lids meet.
      * [valence]/[arousal] from [MoodEngine]; [calm] false while busy (mood bias softer).
      */
-    fun update(dt: Float, eyeVx: Float, eyeVy: Float, blink: Float, valence: Float, arousal: Float, still: Boolean): FaceParams {
+    fun update(
+        dt: Float,
+        eyeVx: Float,
+        eyeVy: Float,
+        blink: Float,
+        valence: Float,
+        arousal: Float,
+        still: Boolean,
+        neutralWeight: Float = 1f,
+    ): FaceParams {
         t += dt
         if (accentLeft > 0f) {
             accentLeft -= dt
             if (accentLeft <= 0f) accent = FaceAccent.None
         }
+        val nw = neutralWeight.coerceIn(0f, 1f)
         for (side in 0..1) {
             val e = accentTarget(accent, side, t)
             val o = side * 8
             e.toArray(target, o)
             // Mood: happy lifts the lower lids a touch, low mood slants them worried,
             // high arousal opens the eyes a little, low arousal lowers the upper lids.
-            val pos = max(0f, valence); val neg = max(0f, -valence)
+            // Scaled by neutralWeight so authored non-Neutral Figma expressions stay pure.
+            val pos = max(0f, valence) * nw; val neg = max(0f, -valence) * nw
             target[o + 6] -= 0.1f * pos
             target[o + 7] -= 0.12f * neg
-            target[o + 0] *= 1f + 0.05f * (arousal - 0.5f)
-            target[o + 1] *= 1f + 0.07f * (arousal - 0.5f)
-            target[o + 5] -= 0.22f * ((0.38f - arousal) / 0.38f).coerceIn(0f, 1f)
+            target[o + 0] *= 1f + 0.05f * (arousal - 0.5f) * nw
+            target[o + 1] *= 1f + 0.07f * (arousal - 0.5f) * nw
+            target[o + 5] -= 0.22f * ((0.38f - arousal) / 0.38f).coerceIn(0f, 1f) * nw
             // Saccade stretch (along the motion) — a few percent at most.
             val sp = kotlin.math.hypot(eyeVx, eyeVy)
             if (sp > 0.5f) {
@@ -265,93 +277,11 @@ class FaceRig(private val rng: Random) {
         const val SLANT_DEG = 14f
 
         /**
-         * Shape a Generical outline (500 viewBox, y down) in place. [side] 0 = left.
-         *
-         * Engine21.1 eyelid model (Julian, from his Figma frames — Looking to the right,
-         * Bored, Suspicious, Angry, Happy):
-         *  - the upper lid comes down from the TOP; the eye's BOTTOM edge stays where it is,
-         *    level with the other eye. [slant] tilts the lid line across the eye.
-         *  - the lid flattens the corners it presses on: the top corners get smaller radii
-         *    (squashed vertically, pulled out toward the box), the bottom corners keep theirs.
-         *    Soft (sad / worried, slant < 0) lids flatten far less — those faces stay round.
-         *  - the lower lid (happy / glee squints) mirrors that from the bottom, top fixed.
-         *  - size changes grow / shrink the eye from its bottom edge, never from the centre.
+         * Shape a Generical outline (500 viewBox, y down) in place with unsqueezed
+         * Figma-smoothed squircle corners (see [SquircleEyeGeometry.shapeOutline]).
          */
         fun shapeOutline(xs: FloatArray, ys: FloatArray, side: Int, p: EyeShape) {
-            if (p.isIdentity()) return
-            val n = xs.size
-            var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
-            var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
-            var sumX = 0f
-            for (i in 0 until n) {
-                minX = min(minX, xs[i]); maxX = max(maxX, xs[i]); minY = min(minY, ys[i]); maxY = max(maxY, ys[i]); sumX += xs[i]
-            }
-            val cx = sumX / n
-            val h = max(1f, maxY - minY)
-            val hw = max(1f, (maxX - minX) / 2f)
-            val inward = if (side == 0) 1f else -1f
-            val soft = p.slant < -0.05f
-            // Lower lid first (top fixed), then the upper lid on the result (bottom fixed).
-            val fl = p.lower.coerceIn(0.05f, 1.2f)
-            var bottom = maxY
-            if (fl < 1f) {
-                bottom = minY + fl * h
-                val keep = min(0.42f * h, 0.8f * fl * h)
-                val yk = minY + keep
-                for (i in 0 until n) if (ys[i] > yk) {
-                    val w = ((ys[i] - yk) / (maxY - yk)).coerceIn(0f, 1f)
-                    ys[i] = yk + (ys[i] - yk) * (bottom - yk) / (maxY - yk)
-                    xs[i] = flattenX(xs[i] - cx, hw, (1f - fl) * (if (soft) 0.2f else 0.55f) * w) + cx
-                }
-            }
-            for (i in 0 until n) {
-                val xn = ((xs[i] - cx) / hw).coerceIn(-1f, 1f) * inward // +1 = inner corner
-                val f = (p.upper - p.slant * xn).coerceIn(0.05f, if (p.upper > 1f) 1.25f else 1f)
-                val hb = bottom - minY
-                if (f < 1f) {
-                    val top = bottom - f * hb
-                    val keep = min(0.42f * hb, 0.8f * f * hb)
-                    val yk = bottom - keep
-                    if (ys[i] < yk) {
-                        if (soft) {
-                            // Soft lids (sad / worried) slide the top down instead: the hand-made
-                            // round corners keep their radius, the straight sides shorten.
-                            // Tapered so the sides shorten smoothly (no pile-up notch at the keep line).
-                            val d = top - minY
-                            val u = ((yk - ys[i]) / (1.6f * d + 0.12f * hb)).coerceIn(0f, 1f)
-                            ys[i] = ys[i] + d * u * u * (3f - 2f * u) // smooth: no kink on the sides
-                        } else {
-                            val w = ((yk - ys[i]) / (yk - minY).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                            ys[i] = top + (ys[i] - minY) * (yk - top) / (yk - minY).coerceAtLeast(1f)
-                            xs[i] = flattenX(xs[i] - cx, hw, (1f - f) * 0.6f * w) + cx
-                        }
-                    }
-                } else if (f > 1f && ys[i] < bottom) {
-                    ys[i] = bottom - (bottom - ys[i]) * f
-                }
-            }
-            // Size from the bottom edge; rotation about the bottom centre.
-            val r = Math.toRadians(p.rot.toDouble()).toFloat()
-            val cr = cos(r); val sr = sin(r)
-            for (i in 0 until n) {
-                val x0 = (xs[i] - cx) * p.sx
-                val y0 = (ys[i] - bottom) * p.sy
-                xs[i] = cx + x0 * cr - y0 * sr + p.dx * 250f
-                ys[i] = bottom + x0 * sr + y0 * cr + p.dy * 250f
-            }
-        }
-
-        /**
-         * Pull a point near a pressed corner out toward the bounding box: the corner's
-         * horizontal radius shrinks with [k] (0 = untouched). Only the outer 55 % of the
-         * width moves, so straight edges stay straight.
-         */
-        private fun flattenX(x: Float, hw: Float, k: Float): Float {
-            if (k <= 0f) return x
-            val a = abs(x) / hw
-            val mask = ((a - 0.45f) / 0.55f).coerceIn(0f, 1f)
-            val target = if (x >= 0f) hw else -hw
-            return x + (target - x) * (k * mask).coerceIn(0f, 0.85f)
+            SquircleEyeGeometry.shapeOutline(xs, ys, side, p)
         }
 
         /** Shape a Grok capsule: stays a capsule (scale, offset, rotation, openness). */

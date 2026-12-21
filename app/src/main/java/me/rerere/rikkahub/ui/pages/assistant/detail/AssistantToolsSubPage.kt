@@ -126,6 +126,22 @@ fun AssistantToolsSubPage(
             .imePadding(),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
+        // GENERATIVE UI GROUP
+        SettingsGroup(title = stringResource(R.string.assistant_tools_generative_ui_group)) {
+            SettingGroupItem(
+                title = stringResource(R.string.assistant_tools_generative_ui_title),
+                subtitle = stringResource(R.string.assistant_tools_generative_ui_desc),
+                trailing = {
+                    HapticSwitch(
+                        checked = assistant.enableGenerativeUi,
+                        onCheckedChange = { enabled ->
+                            onUpdate(assistant.copy(enableGenerativeUi = enabled))
+                        }
+                    )
+                }
+            )
+        }
+
         // SEARCH GROUP
         SettingsGroup(title = stringResource(R.string.assistant_tools_search_group)) {
             // Build options list for Select
@@ -182,6 +198,8 @@ fun AssistantToolsSubPage(
 
         // LOCAL TOOLS GROUP
         SettingsGroup(title = stringResource(R.string.assistant_page_tab_local_tools)) {
+            me.rerere.rikkahub.phoneuse.PhoneUseSetting(assistant, onUpdate)
+
             // JavaScript Engine
             SettingGroupItem(
                 title = stringResource(R.string.assistant_page_local_tools_javascript_engine_title),

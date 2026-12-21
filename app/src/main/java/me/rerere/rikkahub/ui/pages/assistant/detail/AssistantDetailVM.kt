@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.flowOf
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.datastore.withLorebookAssignment
 import me.rerere.rikkahub.data.db.dao.ChatEpisodeDAO
 import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.db.entity.ChatEpisodeEntity
@@ -422,6 +423,42 @@ class AssistantDetailVM(
             scope = viewModelScope, started = SharingStarted.Lazily, initialValue = emptyList()
         )
 
+    fun setSkillAccess(skillId: Uuid, enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.update { latest ->
+                latest.copy(skills = latest.skills.map { skill ->
+                    if (skill.id != skillId) skill else if (skill.availableForAllAssistants) {
+                        skill.copy(availableExcludedAssistantIds = if (enabled) {
+                            skill.availableExcludedAssistantIds - assistantId
+                        } else skill.availableExcludedAssistantIds + assistantId)
+                    } else {
+                        skill.copy(availableAssistantIds = if (enabled) {
+                            skill.availableAssistantIds + assistantId
+                        } else skill.availableAssistantIds - assistantId)
+                    }
+                })
+            }
+        }
+    }
+
+    fun setAdditionalContextAccess(contextId: Uuid, enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.update { latest ->
+                latest.copy(additionalContexts = latest.additionalContexts.map { snippet ->
+                    if (snippet.id != contextId) snippet else if (snippet.allAssistants) {
+                        snippet.copy(excludedAssistantIds = if (enabled) {
+                            snippet.excludedAssistantIds - assistantId
+                        } else snippet.excludedAssistantIds + assistantId)
+                    } else {
+                        snippet.copy(assistantIds = if (enabled) {
+                            snippet.assistantIds + assistantId
+                        } else snippet.assistantIds - assistantId)
+                    }
+                })
+            }
+        }
+    }
+
     fun updateTags(tagIds: List<Uuid>, tags: List<Tag>) {
         viewModelScope.launch {
             // First, update the global tags list
@@ -527,6 +564,11 @@ class AssistantDetailVM(
         if (current.memorySummaryCadence != cadence) {
             update(current.copy(memorySummaryCadence = cadence))
         }
+    }
+
+    /** Apply a per-character lorebook exception against the current default, without stale snapshots. */
+    fun setLorebookAssignment(lorebookId: Uuid, enabled: Boolean) {
+        settingsStore.enqueueUpdate { it.withLorebookAssignment(lorebookId, assistantId, enabled) }
     }
 
     fun addMemory(memory: AssistantMemory) {

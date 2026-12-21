@@ -63,4 +63,45 @@ class McpOAuthDiscoveryTest {
         val defaultNames = resolveOAuthClientNames("https://mcp.linear.app/register")
         assertEquals(listOf("LastChat", "Claude", "Cursor"), defaultNames)
     }
+
+    @Test
+    fun extractsScopesAndResourceMetadataFromAuthChallenge() {
+        val challenge = parseMcpAuthChallenge(
+            mapOf(
+                "WWW-Authenticate" to listOf(
+                    """Bearer error="unauthorized", resource_metadata="https://connect.composio.dev/.well-known/oauth-protected-resource", scope="openid profile email""""
+                )
+            )
+        )
+
+        assertEquals(
+            "https://connect.composio.dev/.well-known/oauth-protected-resource",
+            challenge.resourceMetadataUrl,
+        )
+        assertEquals(listOf("openid", "profile", "email"), challenge.scopes)
+    }
+
+    @Test
+    fun allowsHttpsAndLoopbackHttpForOAuthUrls() {
+        assertTrue(isAllowedOAuthUrl("https://connect.composio.dev/mcp"))
+        assertTrue(isAllowedOAuthUrl("http://127.0.0.1:8080/mcp"))
+        assertTrue(isAllowedOAuthUrl("http://localhost:3000/mcp"))
+        assertFalse(isAllowedOAuthUrl("http://example.com/mcp"))
+        assertFalse(isAllowedOAuthUrl("ftp://example.com/mcp"))
+    }
+
+    @Test
+    fun selectsCompatibleTokenEndpointAuthMethod() {
+        assertEquals("none", selectTokenEndpointAuthMethod(listOf("client_secret_basic", "none")))
+        assertEquals("client_secret_post", selectTokenEndpointAuthMethod(listOf("client_secret_basic", "client_secret_post")))
+        assertEquals("client_secret_basic", selectTokenEndpointAuthMethod(listOf("client_secret_basic")))
+    }
+
+    @Test
+    fun buildsRfc6749BasicAuthHeader() {
+        assertEquals(
+            "Basic Y2xpZW50SWQ6c2VjcmV0JTJGVmFsdWU=",
+            buildBasicAuthHeader("clientId", "secret/Value"),
+        )
+    }
 }

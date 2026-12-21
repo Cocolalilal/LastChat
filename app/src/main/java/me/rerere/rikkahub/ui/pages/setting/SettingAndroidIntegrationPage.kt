@@ -70,6 +70,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.ModelType
+import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.resolveAssistantOverlayAssistant
+import me.rerere.rikkahub.data.datastore.resolveTextSelectionAssistant
+import me.rerere.rikkahub.data.datastore.getTextSelectionActionModel
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -307,12 +311,10 @@ fun SettingAndroidIntegrationPage(
 
                         SettingGroupItem(
                             title = stringResource(R.string.assistant_overlay_assistant),
-                            subtitle = settings.assistants.find { it.id == overlayConfig.assistantId }?.name
-                                ?: overlayDefaultAssistant?.name ?: "None",
                             trailing = {
                                 Select(
                                     options = settings.assistants.map { it.id },
-                                    selectedOption = overlayConfig.assistantId ?: overlayDefaultAssistant?.id,
+                                    selectedOption = settings.resolveAssistantOverlayAssistant().id,
                                     onOptionSelected = { selected ->
                                         updateOverlayConfig { it.copy(assistantId = selected) }
                                     },

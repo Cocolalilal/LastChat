@@ -26,7 +26,8 @@ import { useCurrentModel } from "~/hooks/use-current-model";
 import { ModelList } from "~/components/input/model-list";
 import { ReasoningPickerButton } from "~/components/input/reasoning-picker";
 import { SearchPickerButton } from "~/components/input/search-picker";
-import { InjectionPickerButton } from "~/components/input/injection-picker";
+import { ComposerOption, ComposerPopup } from "./composer-popup";
+import { LorebookPickerButton, SkillCommandPopup } from "~/components/input/injection-picker";
 import type { AskUserOption, AskUserQuestion } from "~/lib/tool-activity";
 import { useSettingsStore } from "~/stores";
 import { Button } from "~/components/ui/button";
@@ -59,7 +60,6 @@ export interface ChatInputProps {
   isEditing?: boolean;
   assistantId?: string | null;
   conversationId?: string | null;
-  conversationSkillIds?: string[] | null;
   pendingQuestionnaire?: PendingQuestionnaire | null;
   onValueChange: (value: string) => void;
   onAddParts: (parts: UIMessagePart[]) => void;
@@ -202,7 +202,6 @@ function ChatInputInner({
   isEditing = false,
   assistantId = null,
   conversationId = null,
-  conversationSkillIds = null,
   pendingQuestionnaire = null,
   onValueChange,
   onAddParts,
@@ -699,29 +698,7 @@ function ChatInputInner({
 
           <AnimatePresence initial={false}>
             {questionnaireActive && pendingQuestionnaire ? (
-              <motion.div
-                key="questionnaire-panel"
-                layout
-                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -10, height: 0 }}
-                animate={{
-                  opacity: 1,
-                  y: 0,
-                  height: "auto",
-                  transition: reducedMotion
-                    ? { duration: 0.01 }
-                    : {
-                        opacity: { duration: CHAT_MOTION_DURATION.fast, ease: "easeOut" },
-                        y: getChatLayoutTransition(false),
-                        height: getChatLayoutTransition(false),
-                      },
-                }}
-                exit={
-                  reducedMotion
-                    ? { opacity: 0 }
-                    : { opacity: 0, y: -6, height: 0, transition: { duration: 0.12 } }
-                }
-                className="overflow-hidden rounded-[var(--radius-card-inner)] border border-border/70 bg-secondary/50"
-              >
+              <ComposerPopup key="questionnaire-panel">
                 <QuestionnairePanel
                   question={activeQuestion}
                   currentIndex={questionIndex}
@@ -757,9 +734,23 @@ function ChatInputInner({
                     }
                   }}
                 />
-              </motion.div>
+              </ComposerPopup>
             ) : null}
           </AnimatePresence>
+
+          <SkillCommandPopup
+            key={conversationId ?? "draft"}
+            value={value}
+            assistantId={assistantId}
+            disabled={disabled || isGenerating || questionnaireActive}
+            onSelect={(name) => {
+              const body = value.startsWith("/")
+                ? value.replace(/^\/\S*\s*/, "")
+                : value.trimStart();
+              onValueChange(`/${name} ${body}`);
+              textareaRef.current?.focus();
+            }}
+          />
 
           <AnimatePresence initial={false}>
             {suggestions.length > 0 && !questionnaireActive ? (
@@ -1037,12 +1028,7 @@ function ChatInputInner({
                   <ModelList disabled={!canSwitchModel} className="max-w-64" />
                   <SearchPickerButton disabled={!canSwitchModel} />
                   <ReasoningPickerButton disabled={!canSwitchModel} />
-                  <InjectionPickerButton
-                    disabled={!canSwitchModel}
-                    assistantId={assistantId}
-                    conversationId={conversationId}
-                    conversationSkillIds={conversationSkillIds}
-                  />
+                  <LorebookPickerButton disabled={!canSwitchModel} assistantId={assistantId} />
                   <QuickMessageButton
                     quickMessages={quickMessages}
                     disabled={!canUseQuickMessage}
@@ -1201,24 +1187,13 @@ function QuestionnairePanel({
 
       <div className="space-y-2">
         {question.options.map((option) => (
-          <button
+          <ComposerOption
             key={option.label}
-            type="button"
-            onClick={() => {
-              onSelectOption(option);
-            }}
-            className={cn(
-              "w-full rounded-[var(--radius-card-inner)] border px-3 py-2 text-left transition active:scale-[0.97]",
-              selectedValue === option.label
-                ? "border-primary/30 bg-primary/10 text-primary"
-                : "border-border/70 bg-background/70 text-foreground hover:bg-accent",
-            )}
-          >
-            <div className="text-sm font-medium">{option.label}</div>
-            {option.description ? (
-              <div className="mt-1 text-muted-foreground text-xs">{option.description}</div>
-            ) : null}
-          </button>
+            label={option.label}
+            description={option.description}
+            selected={selectedValue === option.label}
+            onClick={() => onSelectOption(option)}
+          />
         ))}
       </div>
     </div>

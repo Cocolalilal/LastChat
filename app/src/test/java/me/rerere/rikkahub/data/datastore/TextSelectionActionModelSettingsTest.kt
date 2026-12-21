@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.datastore
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.AssistantOverlayConfig
 import me.rerere.rikkahub.data.model.AssistantSearchMode
 import me.rerere.rikkahub.data.model.DEFAULT_TEXT_SELECTION_ACTIONS
 import me.rerere.rikkahub.data.model.TextSelectionAction
@@ -16,6 +17,28 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class TextSelectionActionModelSettingsTest {
+    @Test fun integrationDefaultsDoNotFollowOpenChat() {
+        val open = Assistant(name = "Open")
+        val generic = Assistant(id = DEFAULT_ASSISTANT_ID, name = "Generical")
+        val settings = Settings(assistantId = open.id, assistants = listOf(open, generic))
+        assertEquals(generic.id, settings.resolveTextSelectionAssistant().id)
+        assertEquals(generic.id, settings.resolveAssistantOverlayAssistant().id)
+        val stale = settings.copy(textSelectionConfig = TextSelectionConfig(assistantId = Uuid.random()))
+        assertEquals(generic.id, stale.resolveTextSelectionAssistant().id)
+        assertEquals(open.id, settings.getCurrentAssistant().id)
+    }
+
+    @Test fun askLastChatAndSystemAssistantRespectIndependentChoices() {
+        val open = Assistant(name = "Open")
+        val ask = Assistant(name = "Ask")
+        val overlay = Assistant(name = "Overlay")
+        val settings = Settings(assistantId = open.id, assistants = listOf(open, ask, overlay),
+            textSelectionConfig = TextSelectionConfig(assistantId = ask.id),
+            assistantOverlayConfig = AssistantOverlayConfig(assistantId = overlay.id))
+        assertEquals(ask.id, settings.resolveTextSelectionAssistant().id)
+        assertEquals(overlay.id, settings.resolveAssistantOverlayAssistant().id)
+    }
+
 
     @Test
     fun getTextSelectionActionModel_prefersActionSpecificModel() {

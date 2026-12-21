@@ -68,6 +68,7 @@ import me.rerere.rikkahub.data.ai.prompts.DEFAULT_IN_WORLD_ARTIFACTS_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_LEARNING_MODE_PROMPT
 import me.rerere.rikkahub.data.ai.tools.parseJsonElementWithRecovery
 import me.rerere.rikkahub.data.ai.tools.recoverInlineAskUserToolCall
+import me.rerere.rikkahub.data.ai.transformers.promptPlaceholderResolver
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.MessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.OutputMessageTransformer
@@ -87,8 +88,6 @@ import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.LorebookActivationType
 import me.rerere.rikkahub.data.model.LorebookEntry
 import me.rerere.rikkahub.data.model.ModeAttachmentType
-import me.rerere.rikkahub.data.model.hasManualSkillSelectionOverride
-import me.rerere.rikkahub.data.model.withoutSkillSelectionOverride
 import me.rerere.rikkahub.data.repository.ChatAttachmentRepository
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
@@ -251,10 +250,7 @@ internal fun extractInjectedImageParts(
 internal fun shouldRegisterMemorySearchTool(assistant: Assistant): Boolean {
     return assistant.enableMemory && assistant.enableMemorySearchTool
 }
-private const val SKILL_REASON_ASSISTANT = "Enabled for assistant"
-private const val SKILL_REASON_CONVERSATION = "Enabled for chat"
 private const val SKILL_REASON_TURN = "Activated for this turn"
-private const val SKILL_REASON_ALWAYS = "Always enabled"
 
 /**
  * Result of building messages, includes both the messages and info about activated context sources.
@@ -308,7 +304,9 @@ internal fun selectSmartTools(
         val score = when {
             tool.name in recentlyUsedNames -> 10_000
             tool.name == "look_at_screen" -> 8_000
-            tool.name == SKILL_MANAGEMENT_TOOL_NAME || tool.name == "ask_user" -> 2_000
+            tool.name == SKILL_MANAGEMENT_TOOL_NAME ||
+                tool.name == "ask_user" ||
+                tool.name == me.rerere.rikkahub.data.ai.a2ui.RENDER_UI_TOOL_NAME -> 2_000
             else -> semanticHits * 100 - index
         }
         RankedTool(
@@ -346,72 +344,29 @@ internal data class SkillActivationOutcome(
     val activeSkillIds: Set<Uuid>,
 )
 
-internal fun resolveManualSkillIds(
-    assistantDefaultSkillIds: Set<Uuid>,
-    conversationSkillIds: Set<Uuid>,
-    allSkillIds: Set<Uuid>,
-): Set<Uuid> {
-    val baseSkillIds = if (conversationSkillIds.hasManualSkillSelectionOverride() || conversationSkillIds.isNotEmpty()) {
-        conversationSkillIds.withoutSkillSelectionOverride()
-    } else {
-        assistantDefaultSkillIds
-    }
-    return baseSkillIds.intersect(allSkillIds)
-}
-
-internal fun resolveActiveSkillIds(
-    assistantDefaultSkillIds: Set<Uuid>,
-    conversationSkillIds: Set<Uuid>,
-    turnScopedSkillIds: Set<Uuid>,
-    allSkillIds: Set<Uuid>,
-    alwaysEnabledSkillIds: Set<Uuid> = emptySet(),
-): Set<Uuid> {
-    val defaultEnabledSkillIds = if (conversationSkillIds.hasManualSkillSelectionOverride()) {
-        emptySet()
-    } else {
-        alwaysEnabledSkillIds
-    }
-    return (
-        resolveManualSkillIds(
-            assistantDefaultSkillIds = assistantDefaultSkillIds,
-            conversationSkillIds = conversationSkillIds,
-            allSkillIds = allSkillIds,
-        ) + turnScopedSkillIds + defaultEnabledSkillIds
-        ).intersect(allSkillIds)
-}
+internal fun resolveActiveSkillIds(turnScopedSkillIds: Set<Uuid>, allSkillIds: Set<Uuid>): Set<Uuid> =
+    turnScopedSkillIds.intersect(allSkillIds)
 
 internal fun buildSkillToolState(
     skills: List<me.rerere.rikkahub.data.model.Skill>,
     assistantId: Uuid,
-    assistantDefaultSkillIds: Set<Uuid>,
-    conversationSkillIds: Set<Uuid>,
     turnScopedSkillIds: Set<Uuid>,
 ): SkillToolState {
     val usableSkills = skills.filter { skill ->
-        skill.instructions.isNotBlank() && skill.isAvailableForAssistant(assistantId)
+        skill.isAvailableForAssistant(assistantId)
     }
     val allSkillIds = usableSkills.map { it.id }.toSet()
-    val alwaysEnabledSkillIds = usableSkills.filter { it.alwaysEnabled }.map { it.id }.toSet()
     val activeSkillIds = resolveActiveSkillIds(
-        assistantDefaultSkillIds = assistantDefaultSkillIds,
-        conversationSkillIds = conversationSkillIds,
         turnScopedSkillIds = turnScopedSkillIds,
         allSkillIds = allSkillIds,
-        alwaysEnabledSkillIds = alwaysEnabledSkillIds,
     )
-    // Always-enabled skills are invisible to the manage_skills tool:
-    // they cannot be toggled by the AI so they don't appear in any tool list.
-    // A skill may be enabled by the user but opt out of model-driven discovery.
-    // Keep it active when selected, while preventing the model from activating it.
-    val toggleableSkills = usableSkills.filterNot { it.disableModelInvocation }
-    val autonomousSkills = toggleableSkills.filter { skill ->
-        skill.canAssistantAutonomouslyToggle(assistantId)
-    }
+    // Character assignments control discovery; user-invoked skills remain active for the turn.
+    val autonomousSkills = usableSkills.filter { it.canActivateAutonomously(assistantId) }
 
     return SkillToolState(
-        activeSkills = autonomousSkills.filter { skill -> activeSkillIds.contains(skill.id) },
+        activeSkills = usableSkills.filter { skill -> activeSkillIds.contains(skill.id) },
         availableSkills = autonomousSkills.filterNot { skill -> activeSkillIds.contains(skill.id) },
-        blockedSkills = toggleableSkills.filterNot { skill -> skill.canAssistantAutonomouslyToggle(assistantId) },
+        blockedSkills = emptyList(),
         activeSkillIds = activeSkillIds,
     )
 }
@@ -472,36 +427,24 @@ internal fun activateSkillsForTurn(
 
 internal fun buildUsedModes(
     availableSkills: List<me.rerere.rikkahub.data.model.Skill>,
-    assistantDefaultSkillIds: Set<Uuid>,
-    conversationSkillIds: Set<Uuid>,
     turnScopedSkillIds: Set<Uuid>,
-    alwaysEnabledSkillIds: Set<Uuid> = availableSkills.filter { it.alwaysEnabled }.map { it.id }.toSet(),
 ): List<me.rerere.ai.ui.UsedMode> {
     val allSkillIds = availableSkills.map { it.id }.toSet()
     val activeSkillIds = resolveActiveSkillIds(
-        assistantDefaultSkillIds = assistantDefaultSkillIds,
-        conversationSkillIds = conversationSkillIds,
         turnScopedSkillIds = turnScopedSkillIds,
         allSkillIds = allSkillIds,
-        alwaysEnabledSkillIds = alwaysEnabledSkillIds,
     )
     val enabledSkills = availableSkills.filter { skill ->
         activeSkillIds.contains(skill.id)
     }
 
     return enabledSkills.mapIndexed { index, skill ->
-        val reason = when {
-            skill.alwaysEnabled -> SKILL_REASON_ALWAYS
-            turnScopedSkillIds.contains(skill.id) -> SKILL_REASON_TURN
-            conversationSkillIds.contains(skill.id) -> SKILL_REASON_CONVERSATION
-            else -> SKILL_REASON_ASSISTANT
-        }
         me.rerere.ai.ui.UsedMode(
             modeId = skill.id.toString(),
             modeName = skill.name,
             modeIcon = skill.icon,
             priority = enabledSkills.size - index,
-            activationReason = reason,
+            activationReason = SKILL_REASON_TURN,
         )
     }
 }
@@ -682,6 +625,7 @@ class GenerationHandler(
         enabledModeIds: Set<Uuid> = emptySet(),
         enabledLorebookIds: Set<Uuid>? = null,
         enabledInstructionIds: Set<Uuid>? = null,
+        enabledAdditionalContextIds: Set<Uuid>? = null,
         activeConversationId: Uuid? = null,
         contextSummary: String? = null,
         contextSummaryUpToIndex: Int = -1,
@@ -707,14 +651,10 @@ class GenerationHandler(
             .filter { it.instructions.isNotBlank() }
             .map { it.id }
             .toSet()
-        val assistantDefaultSkillIds = settings.skills
-            .filter { it.instructions.isNotBlank() && it.isAvailableForAssistant(assistant.id) }
-            .map { it.id }
-            .toSet()
-            .let { assistant.enabledSkillIds.intersect(it) }
-        val conversationSkillIds = enabledModeIds
-        var currentTurnScopedSkillIds = emptySet<Uuid>()
+        var currentTurnScopedSkillIds = resolveTurnScopedSkillIds(messages, settings.skills, assistant)
 
+        var phoneUseRecoveryRequested = false
+        var phoneUseRecoveryUsed = false
         for (stepIndex in 0 until maxSteps) {
             currentCoroutineContext().ensureActive()
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
@@ -771,7 +711,13 @@ class GenerationHandler(
                         },
                     )?.let(this::add)
                 }
-                addAll(tools)
+                addAll(tools.map { tool ->
+                    if (tool.name == "phone_use" && phoneUseRecoveryRequested) tool.copy(
+                        systemPrompt = { model, history ->
+                            tool.systemPrompt(model, history) + "\n" + PHONE_USE_CONTINUATION_PROMPT
+                        },
+                    ) else tool
+                })
             }
 
             generateInternal(
@@ -800,10 +746,11 @@ class GenerationHandler(
                 memories = memories ?: emptyList(),
                 truncateIndex = truncateIndex,
                 stream = assistant.streamOutput,
-                conversationEnabledModeIds = conversationSkillIds,
+                conversationEnabledModeIds = enabledModeIds,
                 turnScopedEnabledModeIds = currentTurnScopedSkillIds,
                 conversationEnabledLorebookIds = enabledLorebookIds,
                 conversationEnabledInstructionIds = enabledInstructionIds,
+                conversationEnabledAdditionalContextIds = enabledAdditionalContextIds,
                 activeConversationId = activeConversationId,
                 contextSummary = contextSummary,
                 contextSummaryUpToIndex = contextSummaryUpToIndex,
@@ -830,6 +777,17 @@ class GenerationHandler(
 
             val toolCalls = messages.last().getToolCalls()
             if (toolCalls.isEmpty()) {
+                if (!phoneUseRecoveryUsed && phoneUseNeedsCompletion(messages)) {
+                    phoneUseRecoveryUsed = true
+                    phoneUseRecoveryRequested = true
+                    // Retry an empty or premature final response once, without inventing a user message.
+                    if (messages.lastOrNull()?.role == MessageRole.ASSISTANT &&
+                        messages.last().toContentText().isBlank()) messages = messages.dropLast(1)
+                    continue
+                }
+                if (phoneUseRecoveryUsed && messages.lastOrNull()?.toContentText().isNullOrBlank()) {
+                    error("The model stopped without a reply after phone use. Open the conversation to continue.")
+                }
                 val stripped = messages.stripEphemeralToolImagePayloads()
                 if (stripped !== messages) {
                     messages = stripped
@@ -934,7 +892,8 @@ class GenerationHandler(
         maxBrowserScreenshots: Int = 4,
     ): List<UIMessage> {
         val supportsVision = model.inputModalities.contains(Modality.IMAGE)
-        val sanitizedResults = extractInjectedImagePayloads(results, supportsVision = supportsVision)
+        val withA2uiMetadata = me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurfacePayloads(results)
+        val sanitizedResults = extractInjectedImagePayloads(withA2uiMetadata, supportsVision = supportsVision)
         return me.rerere.rikkahub.data.browser.ScreenshotBudget.apply(
             messages + UIMessage(
                 role = MessageRole.TOOL,
@@ -956,6 +915,7 @@ class GenerationHandler(
         turnScopedEnabledModeIds: Set<Uuid> = emptySet(),
         conversationEnabledLorebookIds: Set<Uuid>? = null,
         conversationEnabledInstructionIds: Set<Uuid>? = null,
+        conversationEnabledAdditionalContextIds: Set<Uuid>? = null,
         activeConversationId: Uuid? = null,
         contextSummary: String? = null,
         contextSummaryUpToIndex: Int = -1,
@@ -963,6 +923,11 @@ class GenerationHandler(
         contextBudgetScale: Double = 1.0,
         quickAskIsolation: QuickAskIsolationOptions? = null,
     ): BuildMessagesResult {
+        val resolvePrompt = promptPlaceholderResolver(context, settings, assistant, model)
+        val resolvedSystemPrompt = resolvePrompt(assistant.systemPrompt)
+        val resolvedLearningPrompt = if (assistant.learningMode) {
+            resolvePrompt(settings.learningModePrompt.ifEmpty { DEFAULT_LEARNING_MODE_PROMPT })
+        } else ""
         fun estimateTokens(text: String) = ContextTokenEstimator.textTokens(text, model)
         fun estimateTokens(message: UIMessage) = ContextTokenEstimator.messageTokens(message, model)
 
@@ -981,7 +946,7 @@ class GenerationHandler(
                 messages = messages,
                 model = model,
                 customBudgetTokens = maxTokens,
-                systemPromptTokens = estimateTokens(assistant.systemPrompt),
+                systemPromptTokens = estimateTokens(resolvedSystemPrompt),
                 toolDefinitionTokens = tools.sumOf { ContextTokenEstimator.toolDefinitionTokens(it, model) },
             )
         } else null
@@ -1069,42 +1034,23 @@ class GenerationHandler(
         val recentMessagesForScan = messages.takeLast(10).map { it.toText() }
 
         val availableSkills = settings.skills.filter { skill ->
-            skill.enabled && skill.instructions.isNotBlank()
+            skill.isAvailableForAssistant(assistant.id) && skill.instructions.isNotBlank()
         }
         val allSkillIds = availableSkills.map { it.id }.toSet()
-        val assistantAvailableSkillIds = settings.skills
-            .filter { it.enabled && it.instructions.isNotBlank() && it.isAvailableForAssistant(assistant.id) }
-            .map { it.id }
-            .toSet()
-        val alwaysEnabledSkillIds = availableSkills
-            .filter { it.alwaysEnabled && assistantAvailableSkillIds.contains(it.id) }
-            .map { it.id }
-            .toSet()
-        val assistantDefaultSkillIds = settings.skills
-            .filter { it.enabled && it.instructions.isNotBlank() && it.isAvailableForAssistant(assistant.id) }
-            .map { it.id }
-            .toSet()
-            .let { assistant.enabledSkillIds.intersect(it) }
         val activeSkillIds = resolveActiveSkillIds(
-            assistantDefaultSkillIds = assistantDefaultSkillIds,
-            conversationSkillIds = conversationEnabledModeIds,
             turnScopedSkillIds = turnScopedEnabledModeIds,
             allSkillIds = allSkillIds,
-            alwaysEnabledSkillIds = alwaysEnabledSkillIds,
         )
         val enabledSkills = availableSkills.filter { activeSkillIds.contains(it.id) }
+            .map { it.copy(instructions = resolvePrompt(it.instructions)) }
         val usedModes = buildUsedModes(
             availableSkills = availableSkills,
-            assistantDefaultSkillIds = assistantDefaultSkillIds,
-            conversationSkillIds = conversationEnabledModeIds,
             turnScopedSkillIds = turnScopedEnabledModeIds,
-            alwaysEnabledSkillIds = alwaysEnabledSkillIds,
         )
 
         // Check if any lorebook entries use RAG activation
-        val activeLorebookIds = conversationEnabledLorebookIds ?: assistant.enabledLorebookIds
-        val lorebooksForAssistant = settings.lorebooks
-            .filter { it.enabled && activeLorebookIds.contains(it.id) }
+        val lorebooksForAssistant = me.rerere.rikkahub.data.model.resolveLorebooks(
+            settings.lorebooks, assistant, conversationEnabledLorebookIds)
         val hasRagEntries = lorebooksForAssistant.any { lorebook ->
             lorebook.entries.any { it.activationType == LorebookActivationType.RAG && it.enabled }
         }
@@ -1132,7 +1078,7 @@ class GenerationHandler(
                 lorebook.entries.mapIndexedNotNull { index, entry ->
                     val reason = getLorebookEntryActivationReason(entry, recentMessagesForScan, queryEmbedding)
                     if (reason != null) {
-                        ActivatedEntryWithLorebook(lorebook, entry, index, reason)
+                        ActivatedEntryWithLorebook(lorebook, entry.copy(prompt = resolvePrompt(entry.prompt)), index, reason)
                     } else null
                 }
             }
@@ -1161,12 +1107,18 @@ class GenerationHandler(
             )
         }
 
+        val additionalContexts = me.rerere.rikkahub.data.model.resolveAdditionalContexts(
+            settings.additionalContexts, assistant.id, conversationEnabledAdditionalContextIds)
+            .map { it.copy(prompt = resolvePrompt(it.prompt)) }
+        val promptInjections = enabledSkills + additionalContexts.map { it.asPromptInjection() }
+        val additionalContextIds = additionalContexts.map { it.id }.toSet()
+
         // Group injections by position
-        val beforeSystemSkills = enabledSkills.filter { it.injectionPosition == InjectionPosition.BEFORE_SYSTEM }
-        val afterSystemSkills = enabledSkills.filter { it.injectionPosition == InjectionPosition.AFTER_SYSTEM }
-        val topOfChatSkills = enabledSkills.filter { it.injectionPosition == InjectionPosition.TOP_OF_CHAT }
-        val beforeLatestSkills = enabledSkills.filter { it.injectionPosition == InjectionPosition.BEFORE_LATEST }
-        val depthSkills = enabledSkills.filter { it.injectionPosition == InjectionPosition.AT_DEPTH }
+        val beforeSystemSkills = promptInjections.filter { it.injectionPosition == InjectionPosition.BEFORE_SYSTEM }
+        val afterSystemSkills = promptInjections.filter { it.injectionPosition == InjectionPosition.AFTER_SYSTEM }
+        val topOfChatSkills = promptInjections.filter { it.injectionPosition == InjectionPosition.TOP_OF_CHAT }
+        val beforeLatestSkills = promptInjections.filter { it.injectionPosition == InjectionPosition.BEFORE_LATEST }
+        val depthSkills = promptInjections.filter { it.injectionPosition == InjectionPosition.AT_DEPTH }
         val beforeSystemEntries = activatedEntries.filter { it.injectionPosition == InjectionPosition.BEFORE_SYSTEM }
         val afterSystemEntries = activatedEntries.filter { it.injectionPosition == InjectionPosition.AFTER_SYSTEM }
         val topOfChatEntries = activatedEntries.filter { it.injectionPosition == InjectionPosition.TOP_OF_CHAT }
@@ -1196,14 +1148,14 @@ class GenerationHandler(
         }
         
         // Original system prompt  
-        if (assistant.systemPrompt.isNotBlank()) {
-            baseSystemPromptBuilder.append(assistant.systemPrompt)
+        if (resolvedSystemPrompt.isNotBlank()) {
+            baseSystemPromptBuilder.append(resolvedSystemPrompt)
         }
         
         // Learning mode (legacy - still supported)
         if (allowGlobalPromptInjections && assistant.learningMode) {
             baseSystemPromptBuilder.appendLine()
-            baseSystemPromptBuilder.append(settings.learningModePrompt.ifEmpty { DEFAULT_LEARNING_MODE_PROMPT })
+            baseSystemPromptBuilder.append(resolvedLearningPrompt)
             baseSystemPromptBuilder.appendLine()
         }
         
@@ -1221,6 +1173,11 @@ class GenerationHandler(
         if (toolSystemPromptText.isNotBlank()) {
             baseSystemPromptBuilder.appendLine()
             baseSystemPromptBuilder.append(toolSystemPromptText)
+        }
+
+        if (assistant.enableGenerativeUi) {
+            baseSystemPromptBuilder.appendLine()
+            baseSystemPromptBuilder.append(me.rerere.rikkahub.data.ai.a2ui.GENERATIVE_UI_SYSTEM_PROMPT)
         }
 
         val hasVisualTool = effectiveTools.any { it.name in VISUAL_TOOL_NAMES }
@@ -1538,7 +1495,7 @@ class GenerationHandler(
 
         // 4. Construct Final List
         // Collect all attachments from enabled skills
-        val skillAttachmentParts = enabledSkills.flatMap { skill ->
+        val skillAttachmentParts = promptInjections.flatMap { skill ->
             skill.attachments.map { attachment ->
                 when (attachment.type) {
                     ModeAttachmentType.IMAGE -> UIMessagePart.Image(url = attachment.url)
@@ -1599,7 +1556,13 @@ class GenerationHandler(
             }
 
             fun skillMessage(skill: me.rerere.rikkahub.data.model.Skill): UIMessage = UIMessage.user(
-                "<system>\n[Skill: ${skill.name}]\n${skill.instructions}\nSkill directory: ${skill.workspaceDirectory()}\n</system>"
+                buildString {
+                    appendLine("<system>")
+                    appendLine("[${if (skill.id in additionalContextIds) "Additional context" else "Skill"}: ${skill.name}]")
+                    appendLine(skill.instructions)
+                    if (skill.id !in additionalContextIds) appendLine("Skill directory: ${skill.workspaceDirectory()}")
+                    append("</system>")
+                }
             )
             fun lorebookMessage(entry: LorebookEntry): UIMessage = UIMessage.user(
                 "<system>\n${entry.prompt}\n</system>"
@@ -1798,6 +1761,7 @@ class GenerationHandler(
                             localSearchTokens += tokens
                             localSearchCount++
                         }
+
                     }
                 }
                 val toolMapEntries = buildList {
@@ -2001,6 +1965,7 @@ class GenerationHandler(
         turnScopedEnabledModeIds: Set<Uuid> = emptySet(),
         conversationEnabledLorebookIds: Set<Uuid>? = null,
         conversationEnabledInstructionIds: Set<Uuid>? = null,
+        conversationEnabledAdditionalContextIds: Set<Uuid>? = null,
         activeConversationId: Uuid? = null,
         contextSummary: String? = null,
         contextSummaryUpToIndex: Int = -1,
@@ -2021,6 +1986,7 @@ class GenerationHandler(
             turnScopedEnabledModeIds = turnScopedEnabledModeIds,
             conversationEnabledLorebookIds = conversationEnabledLorebookIds,
             conversationEnabledInstructionIds = conversationEnabledInstructionIds,
+            conversationEnabledAdditionalContextIds = conversationEnabledAdditionalContextIds,
             activeConversationId = activeConversationId,
             contextSummary = contextSummary,
             contextSummaryUpToIndex = contextSummaryUpToIndex,

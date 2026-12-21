@@ -36,8 +36,6 @@ sealed class Avatar {
         val eyeColorHex: String? = null,
         /** Generical eyes: soft shade toward the body colour at the bottom. */
         val eyeShade: Boolean = true,
-        /** Optional character trait overrides (trait name → 0…1); null = style default. */
-        val traits: Map<String, Float>? = null,
         /** Version of the stock colour choice; explicit editor saves opt out of old defaults. */
         val stockColorVersion: Int = 0,
     ) : Avatar() {
@@ -46,14 +44,16 @@ sealed class Avatar {
         companion object {
             const val GENERICAL_BLUE_HEX = "#0078D7"
             const val GENERICAL_BLUE_PRESET = "generical"
-            /** Generical's Windows stop-screen blue, with white eyes. */
+            const val GENERICAL_LIGHT_BLUE_HEX = "#009FE0"
+            const val GENERICAL_LIGHT_BLUE_PRESET = "azure"
+            /** Generical's light blue (azure), with white eyes. */
             fun defaultGenerical(
                 shape: String = "blob",
             ) = Animated(
                 shape = shape,
                 eyeType = "generical",
-                colorHex = GENERICAL_BLUE_HEX,
-                colorPreset = GENERICAL_BLUE_PRESET,
+                colorHex = GENERICAL_LIGHT_BLUE_HEX,
+                colorPreset = GENERICAL_LIGHT_BLUE_PRESET,
                 eyeColorHex = null,
                 stockColorVersion = 1,
             )

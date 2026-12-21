@@ -62,6 +62,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -77,6 +78,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
@@ -160,6 +164,12 @@ val SEARCH_SERVICE_PRESETS = listOf(
         name = "NanoGPT",
         descriptionRes = R.string.setting_search_preset_nanogpt_desc,
         createOptions = { SearchServiceOptions.NanoGPTOptions() },
+        hasScraping = true
+    ),
+    SearchServicePreset(
+        name = "Venice",
+        descriptionRes = R.string.setting_search_preset_venice_desc,
+        createOptions = { SearchServiceOptions.VeniceOptions() },
         hasScraping = true
     ),
     SearchServicePreset(
@@ -302,6 +312,7 @@ private fun SearchServiceDescription(service: SearchServiceOptions) {
         is SearchServiceOptions.PerplexityOptions -> apiKeyButton("https://www.perplexity.ai/settings/api")
         is SearchServiceOptions.TavilyOptions -> apiKeyButton("https://app.tavily.com/home")
         is SearchServiceOptions.ZhipuOptions -> apiKeyButton("https://bigmodel.cn/usercenter/proj-mgmt/apikeys")
+        is SearchServiceOptions.VeniceOptions -> apiKeyButton("https://venice.ai/settings/api")
     }
 }
 
@@ -666,6 +677,11 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                                     currentService = it
                                 }
                             }
+                            is SearchServiceOptions.VeniceOptions -> {
+                                VeniceSearchOptions(currentService as SearchServiceOptions.VeniceOptions) {
+                                    currentService = it
+                                }
+                            }
                         }
                         
                         if (currentService !is SearchServiceOptions.KeylessOptions) {
@@ -674,6 +690,7 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                                 SearchServiceDescription(currentService)
                             }
                         }
+                        SearchConnectionTest(currentService)
                     }
                 }
 
@@ -966,6 +983,7 @@ private fun SearchServiceEditorSheet(
                         is SearchServiceOptions.JinaOptions -> JinaOptions(currentService as SearchServiceOptions.JinaOptions) { currentService = it }
                         is SearchServiceOptions.BochaOptions -> BochaOptions(currentService as SearchServiceOptions.BochaOptions) { currentService = it }
                         is SearchServiceOptions.NanoGPTOptions -> NanoGPTOptions(currentService as SearchServiceOptions.NanoGPTOptions) { currentService = it }
+                        is SearchServiceOptions.VeniceOptions -> VeniceSearchOptions(currentService as SearchServiceOptions.VeniceOptions) { currentService = it }
                     }
 
                     if (currentService !is SearchServiceOptions.KeylessOptions) {
@@ -974,6 +992,7 @@ private fun SearchServiceEditorSheet(
                             SearchServiceDescription(currentService)
                         }
                     }
+                    SearchConnectionTest(currentService)
                 }
             }
 
@@ -997,6 +1016,56 @@ private fun SearchServiceEditorSheet(
                     Text(stringResource(R.string.chat_page_save))
                 }
             }
+        }
+    }
+}
+
+private enum class SearchConnectionStatus {
+    Idle, Testing, Success, Failed,
+}
+
+@Composable
+private fun SearchConnectionTest(service: SearchServiceOptions) {
+    var status by remember(service) { mutableStateOf(SearchConnectionStatus.Idle) }
+    if (status == SearchConnectionStatus.Testing) {
+        LaunchedEffect(service) {
+            status = if (testSearchProviderConnection(service)) {
+                SearchConnectionStatus.Success
+            } else {
+                SearchConnectionStatus.Failed
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        TextButton(
+            onClick = { status = SearchConnectionStatus.Testing },
+            enabled = status != SearchConnectionStatus.Testing,
+        ) {
+            Text(stringResource(R.string.setting_provider_page_test_connection))
+        }
+        Text(
+            text = stringResource(R.string.setting_search_test_disclosure, SEARCH_CONNECTION_TEST_QUERY),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (status != SearchConnectionStatus.Idle) {
+            val result = when (status) {
+                SearchConnectionStatus.Testing -> R.string.setting_search_test_running
+                SearchConnectionStatus.Success -> R.string.setting_search_test_success
+                SearchConnectionStatus.Failed -> R.string.setting_search_test_failed
+                SearchConnectionStatus.Idle -> error("Idle status has no result")
+            }
+            Text(
+                text = stringResource(result),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (status == SearchConnectionStatus.Failed) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
         }
     }
 }
@@ -2034,3 +2103,51 @@ private fun NanoGPTOptions(
         }
     )
 }
+
+@Composable
+private fun VeniceSearchOptions(
+    options: SearchServiceOptions.VeniceOptions,
+    onUpdateOptions: (SearchServiceOptions.VeniceOptions) -> Unit,
+) {
+    FormItem(
+        label = {
+            Text(stringResource(R.string.search_field_api_key))
+        }
+    ) {
+        OutlinedTextField(
+            value = options.apiKey,
+            onValueChange = {
+                onUpdateOptions(options.copy(apiKey = it))
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
+        )
+    }
+
+    FormItem(
+        label = {
+            Text(stringResource(R.string.search_field_venice_provider))
+        },
+        description = {
+            Text(stringResource(R.string.search_field_venice_provider_desc))
+        }
+    ) {
+        val backends = listOf("brave", "exa", "google")
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            backends.forEachIndexed { index, backend ->
+                SegmentedButton(
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = backends.size),
+                    onClick = {
+                        onUpdateOptions(options.copy(searchProvider = backend))
+                    },
+                    selected = options.searchProvider.equals(backend, ignoreCase = true)
+                ) {
+                    Text(backend.replaceFirstChar { it.uppercase() })
+                }
+            }
+        }
+    }
+}
+

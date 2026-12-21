@@ -44,6 +44,7 @@ interface SearchService<T : SearchServiceOptions> {
                 is SearchServiceOptions.BochaOptions -> BochaSearchService
                 is SearchServiceOptions.NanoGPTOptions -> NanoGPTSearchService
                 is SearchServiceOptions.GrokOptions -> GrokSearchService
+                is SearchServiceOptions.VeniceOptions -> VeniceSearchService
             } as SearchService<T>
         }
 

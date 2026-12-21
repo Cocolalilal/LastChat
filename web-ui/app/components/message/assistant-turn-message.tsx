@@ -12,6 +12,7 @@ import { ChatMessageActionsRow, ChatMessageNerdLineRow } from "~/components/mess
 import { ChatMessageAnnotationsRow } from "~/components/message/chat-message-annotations";
 import { ChatMessageAvatarRow } from "~/components/message/chat-message-avatar-row";
 import { MessageParts } from "~/components/message/message-part";
+import { A2uiSurfaceCard, extractA2uiSurfaceFromMetadata } from "~/components/message/parts/a2ui-surface";
 import { TypingIndicator } from "~/components/ui/typing-indicator";
 import {
   buildTimelineEntries,
@@ -149,8 +150,22 @@ export function AssistantTurnMessage({
     [loading, turn.allParts, turn.annotations],
   );
   const citationUrlMap = React.useMemo(() => buildCitationUrlMap(turn.allParts), [turn.allParts]);
+  const a2uiSurfaces = React.useMemo(
+    () =>
+      turn.allParts
+        .filter((part): part is Extract<UIMessagePart, { type: "tool" }> => part.type === "tool")
+        .map((part) => ({
+          key: part.toolCallId,
+          surface: extractA2uiSurfaceFromMetadata(part.metadata),
+        }))
+        .filter((entry): entry is { key: string; surface: NonNullable<ReturnType<typeof extractA2uiSurfaceFromMetadata>> } =>
+          Boolean(entry.surface),
+        ),
+    [turn.allParts],
+  );
   const statsMessage = React.useMemo(() => buildStatsMessage(turn), [turn]);
-  const hasMessageContent = turn.contentParts.some(hasRenderableContentPart) || activityState.type !== "hidden";
+  const hasMessageContent =
+    turn.contentParts.some(hasRenderableContentPart) || a2uiSurfaces.length > 0 || activityState.type !== "hidden";
   const allowLayoutAnimation = !loading;
   const latestToolActivityType = React.useMemo(
     () => {
@@ -253,6 +268,14 @@ export function AssistantTurnMessage({
           resetKey={timelineResetKey}
           onToolApproval={onToolApproval}
         />
+
+        {a2uiSurfaces.length > 0 ? (
+          <motion.div layout={allowLayoutAnimation} className="flex w-full flex-col gap-2">
+            {a2uiSurfaces.map((entry) => (
+              <A2uiSurfaceCard key={entry.key} surface={entry.surface} />
+            ))}
+          </motion.div>
+        ) : null}
 
         {turn.contentParts.some(hasRenderableContentPart) ? (
           <motion.div layout={allowLayoutAnimation} className="flex w-full justify-start">

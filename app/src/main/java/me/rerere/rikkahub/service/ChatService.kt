@@ -133,6 +133,8 @@ import kotlinx.coroutines.sync.withPermit
 
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.AssistantSearchMode
+import me.rerere.rikkahub.data.ai.transformers.AndroidPlaceholderRuntimeValues
+import me.rerere.rikkahub.data.ai.transformers.promptPlaceholderResolver
 import me.rerere.rikkahub.data.model.getInitialMessageNodes
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.ai.ui.MessageNode
@@ -565,6 +567,7 @@ internal fun mergeLiveMessagesIfIncomingIsStale(
         isPinned = incomingConversation.isPinned,
         enabledModeIds = incomingConversation.enabledModeIds,
         enabledLorebookIds = incomingConversation.enabledLorebookIds,
+        enabledAdditionalContextIds = incomingConversation.enabledAdditionalContextIds,
         updateAt = liveConversation.updateAt,
         isConsolidated = incomingConversation.isConsolidated,
         contextSummary = incomingConversation.contextSummary,
@@ -574,6 +577,13 @@ internal fun mergeLiveMessagesIfIncomingIsStale(
         lastRefreshTime = incomingConversation.lastRefreshTime,
         isFork = incomingConversation.isFork,
     )
+}
+
+internal fun shouldApplyGeneratedTitle(
+    currentTitle: String,
+    force: Boolean,
+): Boolean {
+    return force || currentTitle.isBlank()
 }
 
 internal fun dropDanglingAutoToolCallNodes(messageNodes: List<MessageNode>): List<MessageNode> {
@@ -936,6 +946,15 @@ class ChatService(
     private fun launchGeneration(conversationId: Uuid, block: suspend () -> Unit) {
         generationTasks.launch(conversationId, onCompletion = {
             appScope.launch {
+                if (getGenerationJob(conversationId) == null) {
+                    getConversationState(conversationId)?.value?.let { conversation ->
+                        val reply = conversation.currentMessages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }
+                            ?.toContentText().orEmpty()
+                        localTools.phoneUseManager.generationSettled(
+                            conversationId, conversation.hasPendingToolApprovals(), reply,
+                        )
+                    }
+                }
                 delay(500)
                 checkAllConversationsReferences()
             }
@@ -966,10 +985,10 @@ class ChatService(
             updateConversation(conversationId, conversation)
         } else {
             // 新建对话, 并添加预设消息
-            val currentSettings = settingsStore.settingsFlowRaw.first()
+            val currentSettings = settingsStore.settingsFlow.first { !it.init }
             val assistant = currentSettings.getCurrentAssistant()
             
-            var initialNodes = assistant.getInitialMessageNodes()
+            var initialNodes = assistant.getInitialMessageNodes(promptPlaceholderResolver(context, currentSettings, assistant))
             if (assistant.cycleIntrosOnNewChat) {
                 val introCount = initialNodes.firstOrNull()?.messages?.size ?: 0
                 if (introCount > 1) {
@@ -1000,7 +1019,7 @@ class ChatService(
     suspend fun createConversation(assistantId: Uuid): Conversation {
         val settings = settingsStore.settingsFlow.value
         val assistant = settings.getAssistantById(assistantId) ?: settings.getCurrentAssistant()
-        var initialNodes = assistant.getInitialMessageNodes()
+        var initialNodes = assistant.getInitialMessageNodes(promptPlaceholderResolver(context, settings, assistant))
         if (assistant.cycleIntrosOnNewChat) {
             val introCount = initialNodes.firstOrNull()?.messages?.size ?: 0
             if (introCount > 1) {
@@ -1158,7 +1177,20 @@ class ChatService(
 
     suspend fun getConversationSnapshot(conversationId: Uuid): Conversation? {
         val currentState = getConversationState(conversationId)?.value
-        return currentState ?: withContext(Dispatchers.IO) {
+        if (currentState != null) {
+            if (currentState.title.isBlank()) {
+                val persistedTitle = withContext(Dispatchers.IO) {
+                    conversationRepo.getConversationById(conversationId)?.title
+                }
+                if (!persistedTitle.isNullOrBlank()) {
+                    val updated = currentState.copy(title = persistedTitle)
+                    updateConversation(conversationId, updated)
+                    return updated
+                }
+            }
+            return currentState
+        }
+        return withContext(Dispatchers.IO) {
             conversationRepo.getConversationById(conversationId)
         }?.let(::normalizeConversation)
     }
@@ -1766,6 +1798,7 @@ class ChatService(
                 truncateIndex = conversation.truncateIndex,
                 enabledModeIds = conversation.enabledModeIds,
                 enabledLorebookIds = conversation.enabledLorebookIds,
+                enabledAdditionalContextIds = conversation.enabledAdditionalContextIds,
                 activeConversationId = conversation.id,
                 contextSummary = conversation.contextSummary,
                 contextSummaryUpToIndex = conversation.contextSummaryUpToIndex,
@@ -1788,6 +1821,9 @@ class ChatService(
                     _contextUsage.value = current + (conversationId to usage)
                 },
             ).onCompletion { cause ->
+                if (cause != null && cause !is CancellationException) {
+                    localTools.phoneUseManager.setError(conversationId, cause.message ?: "Phone use interrupted")
+                }
                 withContext(NonCancellable) {
                     if (conversationDeletionLedger.isTombstoned(conversationId)) {
                         LogUtil.i(TAG, "generation onCompletion: skipping persist for tombstoned $conversationId")
@@ -1857,6 +1893,7 @@ class ChatService(
                         !cleanedConversation.hasPendingToolApprovals() &&
                         cleanedConversation.currentMessages.lastOrNull()?.hasDurableAssistantProgress() == true &&
                         !suppressCompletionNotification &&
+                        !localTools.phoneUseManager.ownsCompletion(conversationId) &&
                         !isForeground.value &&
                         settings.displaySetting.enableNotificationOnMessageGeneration
                     ) {
@@ -2043,6 +2080,8 @@ class ChatService(
             val hasWebSearch = useBuiltInSearch || assistant.searchMode is AssistantSearchMode.Provider
             addAll(
                 localTools.getTools(
+                    supportsVision = me.rerere.ai.provider.Modality.IMAGE in model.inputModalities,
+                    stopGeneration = { stopGeneration(conversation.id) },
                     options = effectiveLocalTools,
                     assistantId = assistant.id,
                     conversationId = conversation.id,
@@ -2068,6 +2107,10 @@ class ChatService(
                 )
             }
 
+            if (assistant.enableGenerativeUi) {
+                add(me.rerere.rikkahub.data.ai.a2ui.createGenerativeUiTool())
+            }
+
             mcpManager.getAvailableTools(assistant).forEach { (serverId, tool) ->
                 add(
                     Tool(
@@ -2078,8 +2121,19 @@ class ChatService(
                             val contextAwareCharacterLimit = (
                                 (model.contextCapacityTokens?.toLong() ?: 16_000L) * 2L
                                 ).coerceIn(2_000L, 32_000L).toInt()
-                            mcpManager.callTool(serverId, tool.name, it.jsonObject)
-                                .truncateLargeJsonText(contextAwareCharacterLimit)
+                            val argsObj = (it as? JsonObject) ?: JsonObject(emptyMap())
+                            if (assistant.enableGenerativeUi) {
+                                mcpManager.callToolWithUiSupport(
+                                    serverId = serverId,
+                                    toolName = tool.name,
+                                    args = argsObj,
+                                    uiResourceUriHint = tool.uiResourceUri,
+                                    truncateContent = { content -> content.truncateLargeJsonText(contextAwareCharacterLimit) },
+                                )
+                            } else {
+                                mcpManager.callTool(serverId, tool.name, argsObj)
+                                    .truncateLargeJsonText(contextAwareCharacterLimit)
+                            }
                         },
                     )
                 )
@@ -2276,7 +2330,7 @@ class ChatService(
                     - You can use the search_web tool to search the internet for the latest news, weather, sports, or to confirm some facts.
                     - You can perform multiple search if needed
                     - Generate keywords based on the user's question. For live data, prefer a `topic` of `weather`, `news`, `sports`, or `images` when it is obvious.
-                    - Today is {{cur_date}}
+                    - Today is ${AndroidPlaceholderRuntimeValues.from(context).currentDate}
                     - Trust structured weather `answer` fields over encyclopedia snippets.
                     - For news, prefer items with recent `publishedAt` dates. Do not treat Wikipedia as live news.
                     - Search results are private behind-the-scenes data for your eyes only. The user CANNOT see them and did NOT provide or upload them.
@@ -2438,16 +2492,120 @@ class ChatService(
                 params = settings.buildTitleGenerationParams(model),
             )
 
-            // 生成完，conversation可能不是最新了，因此需要重新获取
-            getConversationSnapshot(conversationId)?.let {
-                saveConversation(
-                    conversationId = conversationId,
-                    conversation = it.copy(title = result.choices[0].message?.toContentText()?.trim() ?: ""),
-                    preserveConsolidation = true,
-                )
+            val generatedTitle = result.choices.firstOrNull()?.message?.toContentText()?.trim().orEmpty()
+            if (generatedTitle.isBlank()) {
+                LogUtil.d(TAG, "generateTitle: dropped blank generated title for conversation $conversationId")
+                return
             }
+
+            // 生成完，conversation可能不是最新了，因此需要重新获取
+            val snapshot = getConversationSnapshot(conversationId)
+            if (snapshot == null) {
+                Log.w(TAG, "generateTitle: conversation not found for $conversationId")
+                return
+            }
+
+            if (!shouldApplyGeneratedTitle(currentTitle = snapshot.title, force = force)) {
+                LogUtil.d(
+                    TAG,
+                    "generateTitle: dropped generated title '$generatedTitle' because title changed to '${snapshot.title}' (force=$force)"
+                )
+                return
+            }
+
+            saveConversation(
+                conversationId = conversationId,
+                conversation = snapshot.copy(title = generatedTitle),
+                preserveConsolidation = true,
+            )
         }.onFailure {
             Log.e(TAG, "generateTitle failed: ${it.message}", it)
+        }
+    }
+
+    /**
+     * Executes a fast, in-place AI turn directly for a live interactive Generative UI surface
+     * (e.g., playing an opponent move in Chess/Tic-Tac-Toe, updating a live game/simulator,
+     * or answering a widget action without spamming duplicate chat bubbles).
+     */
+    suspend fun executeGenerativeUiTurn(
+        conversationId: Uuid,
+        surfaceId: String,
+        prompt: String,
+        currentState: JsonElement? = null,
+    ): Result<JsonElement> = withContext(Dispatchers.IO) {
+        runCatching {
+            val settings = settingsStore.settingsFlow.first()
+            val conversation = getConversationSnapshot(conversationId)
+                ?: getConversationFlow(conversationId).value
+            val conversationContext = settings.resolveConversationContext(conversation)
+            val assistant = conversationContext.assistant
+            val model = conversationContext.chatModel
+                ?: error("No chat model configured for this assistant")
+            val provider = model.findProvider(settings.providers)
+                ?: error("No provider configured for model ${model.displayName}")
+            val providerHandler = providerManager.getProviderByType(provider)
+
+            val personaSnippet = assistant.systemPrompt.trim().take(1200)
+            val systemText = buildString {
+                if (personaSnippet.isNotBlank()) {
+                    appendLine(personaSnippet)
+                    appendLine()
+                }
+                appendLine("You are responding directly inside a live interactive UI widget (surfaceId=\"$surfaceId\").")
+                appendLine("Respond concisely and stay in character where appropriate.")
+                append("If the prompt asks for JSON, output ONLY valid JSON with no markdown code fences or extra text.")
+            }
+
+            val recentContext = conversation.currentMessages
+                .takeLast(4)
+                .mapNotNull { msg ->
+                    val txt = msg.toContentText().trim()
+                    if (txt.isBlank()) null else "${msg.role.name.lowercase()}: ${txt.take(400)}"
+                }
+                .joinToString("\n")
+
+            val userPrompt = buildString {
+                if (recentContext.isNotBlank()) {
+                    appendLine("Recent conversation context:")
+                    appendLine(recentContext)
+                    appendLine()
+                }
+                if (currentState != null && currentState != kotlinx.serialization.json.JsonNull) {
+                    appendLine("Current UI state:")
+                    appendLine(currentState.toString().take(8000))
+                    appendLine()
+                }
+                append(prompt)
+            }
+
+            val result = providerHandler.generateText(
+                providerSetting = provider,
+                messages = listOf(
+                    UIMessage.system(systemText),
+                    UIMessage.user(userPrompt),
+                ),
+                params = TextGenerationParams(
+                    model = model,
+                    temperature = assistant.temperature ?: 0.5f,
+                    maxTokens = 1024,
+                    thinkingBudget = 0,
+                ),
+            )
+            val raw = result.choices.firstOrNull()?.message?.toContentText()?.trim().orEmpty()
+            val unwrapped = Regex("^```(?:json)?\\s*([\\s\\S]*?)\\s*```$", RegexOption.IGNORE_CASE)
+                .find(raw)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.trim()
+                ?: raw
+            runCatching { me.rerere.rikkahub.utils.JsonInstant.parseToJsonElement(unwrapped) }
+                .getOrElse {
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("text", JsonPrimitive(raw))
+                        put("comment", JsonPrimitive(raw))
+                    }
+                }
         }
     }
 

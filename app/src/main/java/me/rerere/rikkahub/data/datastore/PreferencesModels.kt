@@ -103,6 +103,7 @@ data class Settings(
     val lorebooks: List<Lorebook> = emptyList(),
     val skills: List<Skill> = emptyList(),
     val instructions: List<InstructionItem> = emptyList(),
+    val additionalContexts: List<me.rerere.rikkahub.data.model.AdditionalContext> = emptyList(),
     val chatStorage: ChatStorageSettings = ChatStorageSettings(),
     val textSelectionConfig: TextSelectionConfig = TextSelectionConfig(),
     val assistantOverlayConfig: AssistantOverlayConfig = AssistantOverlayConfig(),
@@ -404,6 +405,18 @@ internal fun FontSettings.normalize(): FontSettings {
 }
 
 @Serializable
+enum class LongTextPasteMode {
+    ASK, TEXT, ATTACHMENT;
+
+    val label: String
+        get() = when (this) {
+            ASK -> "Ask every time"
+            TEXT -> "Paste as text"
+            ATTACHMENT -> "Attach as file"
+        }
+}
+
+@Serializable
 data class DisplaySetting(
     val userAvatar: Avatar = Avatar.Dummy,
     val userNickname: String = "",
@@ -415,6 +428,7 @@ data class DisplaySetting(
     val showContextTokenSummary: Boolean = true,
     val autoCloseThinking: Boolean = true,
     val reasoningPreviewEnabled: Boolean = false,
+    val showSearchSiteIcons: Boolean = true,
     val checkForUpdates: Boolean = true,
     val showMessageJumper: Boolean = false,
     val messageJumperOnLeft: Boolean = false,
@@ -441,6 +455,7 @@ data class DisplaySetting(
     val newChatShowAvatar: Boolean = true,
     val chatToolbarAtBottom: Boolean = false,
     val sttReplaceModelIcon: Boolean = false,
+    val longTextPasteMode: LongTextPasteMode = LongTextPasteMode.ASK,
 )
 
 internal fun DisplaySetting.normalizeFontSettings(): DisplaySetting {
@@ -631,17 +646,28 @@ internal fun Settings.migrateAssistantSummarizerToGlobal(): Settings {
 
 /**
  * Generical's old default picture → its animated mark. Only touches the default
- * Generical character while it still has the untouched stock picture; any avatar the
- * user picked stays as it is.
+ * Generical character while it still has the untouched stock picture or an older stock
+ * animated mark; any avatar the user picked stays as it is.
  */
 internal fun Settings.migrateGenericalDefaultAvatar(): Settings {
     val stock = Avatar.Resource(R.drawable.default_generical_pfp)
     val oldMark = Avatar.Animated(colorHex = "#7C5CFF", colorPreset = "indigo")
+    val oldStockBlue = Avatar.Animated(
+        colorHex = Avatar.Animated.GENERICAL_BLUE_HEX,
+        colorPreset = Avatar.Animated.GENERICAL_BLUE_PRESET,
+        stockColorVersion = 1,
+    )
+    val oldBlueMark = Avatar.Animated(
+        colorHex = Avatar.Animated.GENERICAL_BLUE_HEX,
+        colorPreset = Avatar.Animated.GENERICAL_BLUE_PRESET,
+    )
     var changed = false
     val updated = assistants.map { assistant ->
         val isGenerical = assistant.id == DEFAULT_ASSISTANT_ID || assistant.name == "Generical"
-        if (isGenerical && (assistant.avatar == stock ||
-            (assistant.id == DEFAULT_ASSISTANT_ID && assistant.avatar == oldMark))) {
+        val isOldStockMark = (assistant.id == DEFAULT_ASSISTANT_ID && assistant.avatar == oldMark) ||
+            assistant.avatar == oldStockBlue ||
+            assistant.avatar == oldBlueMark
+        if (isGenerical && (assistant.avatar == stock || isOldStockMark)) {
             changed = true
             assistant.copy(avatar = Avatar.Animated.defaultGenerical())
         } else {
@@ -677,10 +703,8 @@ fun Settings.getChatModelForAssistant(assistant: Assistant): Model? {
     return findModelById(assistant.chatModelId ?: chatModelId)
 }
 
-fun Settings.resolveTextSelectionAssistant(): Assistant {
-    return textSelectionConfig.assistantId?.let { getAssistantById(it) }
-        ?: getCurrentAssistant()
-}
+fun Settings.resolveTextSelectionAssistant(): Assistant =
+    integrationAssistant(textSelectionConfig.assistantId)
 
 fun Settings.isTextSelectionFollowingActiveAssistant(): Boolean {
     val configuredId = textSelectionConfig.assistantId ?: return true
@@ -691,6 +715,14 @@ fun Settings.resolveAssistantOverlayAssistant(): Assistant {
     return assistantOverlayConfig.assistantId?.let { getAssistantById(it) }
         ?: getCurrentAssistant()
 }
+
+// External actions must not inherit the character from the foreground chat.
+private fun Settings.integrationAssistant(selected: Uuid?): Assistant =
+    selected?.let { getAssistantById(it) }
+        ?: getAssistantById(DEFAULT_ASSISTANT_ID)
+        ?: assistants.firstOrNull { it.name == "Generical" }
+        ?: assistants.firstOrNull()
+        ?: DEFAULT_ASSISTANTS.first()
 
 fun Settings.findTextSelectionAction(actionId: String): TextSelectionAction? {
     return textSelectionConfig.actions.find { it.id == actionId }
@@ -758,6 +790,7 @@ fun Settings.getEffectiveDisplaySetting(assistant: Assistant? = null): DisplaySe
         showAssistantBubbles = ui.showAssistantBubbles ?: displaySetting.showAssistantBubbles,
         showTokenUsage = ui.showTokenUsage ?: displaySetting.showTokenUsage,
         autoCloseThinking = ui.autoCloseThinking ?: displaySetting.autoCloseThinking,
+        showSearchSiteIcons = ui.showSearchSiteIcons ?: displaySetting.showSearchSiteIcons,
         showMessageJumper = ui.showMessageJumper ?: displaySetting.showMessageJumper,
         messageJumperOnLeft = ui.messageJumperOnLeft ?: displaySetting.messageJumperOnLeft,
         fontSizeRatio = ui.fontSizeRatio ?: displaySetting.fontSizeRatio,
@@ -960,6 +993,7 @@ internal val DEFAULT_ASSISTANTS = listOf(
         temperature = 0.6f,
         uiSettings = me.rerere.rikkahub.data.model.AssistantUISettings(newChatShowAvatar = false),
         enableTimeAwareness = true,
+        enableGenerativeUi = true,
         searchMode = AssistantSearchMode.Provider(0),
         systemPrompt = """
             You are the best generic assistant, called {{char}}. {{char}} is a really nice guy. He doesn't use emojis though. Use the search tool when looking for factual info. You can have opinions if the user asks you for one. 

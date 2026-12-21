@@ -150,6 +150,7 @@ fun mergeSettingsEdit(base: Settings, edited: Settings, latest: Settings): Setti
         lorebooks = mergeSettingsValue(base.lorebooks, edited.lorebooks, latest.lorebooks),
         skills = mergeSettingsValue(base.skills, edited.skills, latest.skills),
         instructions = mergeSettingsValue(base.instructions, edited.instructions, latest.instructions),
+        additionalContexts = mergeSettingsValue(base.additionalContexts, edited.additionalContexts, latest.additionalContexts),
         chatStorage = mergeSettingsValue(base.chatStorage, edited.chatStorage, latest.chatStorage),
         textSelectionConfig = mergeSettingsValue(
             base.textSelectionConfig,

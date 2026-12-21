@@ -94,6 +94,7 @@ sealed class SearchServiceOptions {
             BochaOptions::class to "博查",
             NanoGPTOptions::class to "NanoGPT",
             GrokOptions::class to "Grok",
+            VeniceOptions::class to "Venice",
         )
     }
 
@@ -218,5 +219,13 @@ sealed class SearchServiceOptions {
         override val id: Uuid = Uuid.random(),
         val apiKey: String = "",
         val model: String = "grok-4-1212"
+    ) : SearchServiceOptions()
+
+    @Serializable
+    @SerialName("venice")
+    data class VeniceOptions(
+        override val id: Uuid = Uuid.random(),
+        val apiKey: String = "",
+        val searchProvider: String = "brave",
     ) : SearchServiceOptions()
 }

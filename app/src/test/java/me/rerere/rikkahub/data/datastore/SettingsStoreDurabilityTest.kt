@@ -54,6 +54,23 @@ class SettingsStoreDurabilityTest {
     private fun persisted(): Settings = runBlocking { withTimeout(20_000) { store.settingsFlowRaw.first() } }
 
     @Test
+    fun additionalContextAssignmentsSurvivePersistence() = runBlocking {
+        val character = store.settingsFlow.value.assistants.first().id
+        val snippet = me.rerere.rikkahub.data.model.AdditionalContext(
+            name = "Writing style", prompt = "Keep replies concise", assistantIds = setOf(character),
+        )
+        store.update { it.copy(additionalContexts = listOf(snippet)) }
+        store.awaitQueuedWrites()
+        assertEquals(listOf(snippet), persisted().additionalContexts)
+        assertEquals(listOf(snippet), store.settingsFlow.value.additionalContexts)
+        val second = snippet.copy(id = kotlin.uuid.Uuid.random(), name = "Story setting", prompt = "Coastal town")
+        store.update { it.copy(additionalContexts = listOf(snippet, second)) }
+        store.update { it.copy(additionalContexts = it.additionalContexts.reversed()) }
+        store.awaitQueuedWrites()
+        assertEquals(listOf(second, snippet), persisted().additionalContexts)
+    }
+
+    @Test
     fun hundredInterleavedConcurrentEditsAllPersist() = runBlocking {
         val before = store.settingsFlow.value
         val toggleStart = before.enableWebSearch

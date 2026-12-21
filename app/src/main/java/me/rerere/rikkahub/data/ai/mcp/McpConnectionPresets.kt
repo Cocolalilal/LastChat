@@ -32,6 +32,17 @@ data class McpConnectionPreset(
  */
 val POPULAR_MCP_CONNECTIONS = listOf(
     McpConnectionPreset(
+        id = "composio",
+        name = "Composio",
+        description = "Connect 1,500+ apps like Gmail, Slack, GitHub, Notion, and Google Calendar.",
+        url = "https://connect.composio.dev/mcp",
+        iconUri = "icons/composio.svg",
+        authMode = McpAuthMode.OAUTH,
+        badge = "OAuth",
+        documentationUrl = "https://docs.composio.dev/docs/composio-connect",
+        featured = true,
+    ),
+    McpConnectionPreset(
         id = "notion",
         name = "Notion",
         description = "Search, create, and update pages and databases.",

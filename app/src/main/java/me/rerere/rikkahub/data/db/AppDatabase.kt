@@ -538,6 +538,28 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_39_41 = object : Migration(39, 41) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val columns = db.query("PRAGMA table_info(`ConversationEntity`)").use { cursor ->
+                    buildSet {
+                        val nameIndex = cursor.getColumnIndexOrThrow("name")
+                        while (cursor.moveToNext()) add(cursor.getString(nameIndex))
+                    }
+                }
+                if ("enabled_additional_context_ids" !in columns) {
+                    db.execSQL("ALTER TABLE ConversationEntity ADD COLUMN enabled_additional_context_ids TEXT NOT NULL DEFAULT ''")
+                }
+            }
+        }
+
+        // v40 was already shipped with a different schema; never reuse its version number.
+        val MIGRATION_40_41 = object : Migration(40, 41) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_40_39.migrate(db)
+                MIGRATION_39_41.migrate(db)
+            }
+        }
+
         /**
          * A brief experiment shipped DB v40, then was reverted to v39. Without this path Room
          * cannot open a v40 file. Never use fallbackToDestructiveMigrationOnDowngrade.

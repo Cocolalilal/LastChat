@@ -221,6 +221,18 @@ fun SettingUICustomizationPage(vm: SettingVM = koinViewModel()) {
                         }
                     )
                     SettingGroupItem(
+                        title = stringResource(R.string.setting_ui_show_search_site_icons_title),
+                        subtitle = stringResource(R.string.setting_ui_show_search_site_icons_desc),
+                        trailing = {
+                            HapticSwitch(
+                                checked = displaySetting.showSearchSiteIcons,
+                                onCheckedChange = {
+                                    updateDisplaySetting(displaySetting.copy(showSearchSiteIcons = it))
+                                }
+                            )
+                        }
+                    )
+                    SettingGroupItem(
                         title = stringResource(R.string.setting_ui_show_context_stacks_title),
                         subtitle = stringResource(R.string.setting_ui_show_context_stacks_desc),
                         trailing = {

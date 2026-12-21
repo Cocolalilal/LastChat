@@ -198,7 +198,7 @@ fun AssistantMemorySettings(
             },
         )
     }
-    
+
     // Embedding progress dialog
     if (embeddingProgress != null && embeddingProgress.isRunning) {
         AlertDialog(
@@ -925,15 +925,15 @@ private fun MemoryStatisticsCard(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-                
+
                 // Show embeddings when RAG is enabled
                 ExpandableContent(visible = assistant.useRagMemoryRetrieval) {
                     StatItem(
                         value = withEmbeddings.toString(),
                         label = stringResource(R.string.assistant_memory_embedded),
-                        color = if (withEmbeddings < memories.size) 
-                            MaterialTheme.colorScheme.error 
-                        else 
+                        color = if (withEmbeddings < memories.size)
+                            MaterialTheme.colorScheme.error
+                        else
                             MaterialTheme.colorScheme.tertiary
                     )
                 }
@@ -1003,17 +1003,26 @@ private fun ManageMemoriesSection(
     LaunchedEffect(selectedTab, memorySearchQuery, sortOrder) {
         currentPage = 0
     }
-    
     // Auto-select tab when navigating from context sources
     LaunchedEffect(initialMemoryTab) {
         if (initialMemoryTab != null) {
             selectedTab = initialMemoryTab
         }
     }
-    
+
+    // Auto-open memory editor when navigating from context sources
+    LaunchedEffect(scrollToMemoryId, memories) {
+        if (scrollToMemoryId != null && memories.isNotEmpty()) {
+            val targetMemory = memories.find { it.id == scrollToMemoryId }
+            if (targetMemory != null) {
+                onEditMemory(targetMemory)
+            }
+        }
+    }
+
     val coreMemories = memories.filter { it.type == 0 }
     val episodicMemories = memories.filter { it.type == 1 }
-    
+
     // Filter and sort based on current settings
     val displayMemories = if (showMemoryTypes) {
         when (selectedTab) {
@@ -1121,7 +1130,7 @@ private fun ManageMemoriesSection(
                         }
                     }
                 }
-                
+
 
                 IconButton(onClick = onAddMemory) {
                     Icon(
@@ -1195,7 +1204,7 @@ private fun ManageMemoriesSection(
                     )
                 }
             }
-            
+
             if (displayMemories.isEmpty()) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1343,13 +1352,13 @@ private fun MemoryItem(
     val haptics = rememberPremiumHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    
+
     val scale by animateFloatAsState(
         targetValue = if (isPressed) 0.98f else 1f,
         animationSpec = spring(dampingRatio = 0.5f, stiffness = 400f),
         label = "scale"
     )
-    
+
     val topCorner by animateDpAsState(
         targetValue = when (position) {
             "ONLY", "FIRST" -> 24.dp
@@ -1366,12 +1375,12 @@ private fun MemoryItem(
         animationSpec = spring(dampingRatio = 0.8f, stiffness = 200f),
         label = "bottomCorner"
     )
-    
+
     if (showDeleteConfirmation) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirmation = false },
             title = { Text(stringResource(R.string.assistant_page_delete)) },
-            text = { 
+            text = {
                 Text(
                     text = stringResource(R.string.delete_memory_confirmation) + "\n\n\"${memory.content.take(100)}${if (memory.content.length > 100) "..." else ""}\""
                 )
@@ -1393,7 +1402,7 @@ private fun MemoryItem(
             }
         )
     }
-    
+
     Surface(
         onClick = { onEditMemory(memory) },
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1486,7 +1495,7 @@ private fun MemoryItem(
                         }
                     }
                 }
-                
+
                 Text(
                     text = memory.content,
                     maxLines = 4,
@@ -1494,12 +1503,12 @@ private fun MemoryItem(
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-            
+
             // Only show delete for core memories (user-created)
             if (memory.type == 0) {
-                IconButton(onClick = { 
+                IconButton(onClick = {
                     haptics.perform(HapticPattern.Pop)
-                    showDeleteConfirmation = true 
+                    showDeleteConfirmation = true
                 }) {
                     Icon(Icons.Rounded.Delete, stringResource(R.string.assistant_page_delete))
                 }
@@ -1528,7 +1537,7 @@ private fun MemoryDebugger(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

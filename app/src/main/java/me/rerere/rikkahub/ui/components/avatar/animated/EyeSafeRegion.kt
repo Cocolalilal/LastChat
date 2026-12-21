@@ -48,20 +48,20 @@ internal object EyeSafeRegion {
     }
 
     /** Largest k in 0..1 (k = 1 first) for which [seat](k) keeps the eyes inside. */
-    fun <T> fit(body: Body, margin: Float, seat: (Float) -> T, paths: (T) -> List<Path>): T {
+    fun <T> fit(body: Body, margin: Float, seat: (Float) -> T, paths: (T) -> List<Path>, strength: Float = 1f): T {
         val full = seat(1f)
         if (inside(body, paths(full), margin)) return full
         // Keep at least KMIN of the turn so gaze motion never dies on tight shapes; any
         // remaining overlap is fixed by nudge / shrink.
         var lo = KMIN; var hi = 1f
         var best = seat(KMIN)
-        if (!inside(body, paths(best), margin)) return best
+        if (!inside(body, paths(best), margin)) return seat(1f + (KMIN - 1f) * strength)
         repeat(5) {
             val mid = (lo + hi) / 2f
             val r = seat(mid)
             if (inside(body, paths(r), margin)) { lo = mid; best = r } else hi = mid
         }
-        return best
+        return if (strength >= 1f) best else seat(1f + (lo - 1f) * strength)
     }
 
     /**
@@ -105,6 +105,33 @@ internal object EyeSafeRegion {
     fun scalePath(p: Path, k: Float, c: androidx.compose.ui.geometry.Offset): Path = Path().apply {
         addPath(p)
         asAndroidPath().transform(android.graphics.Matrix().apply { setScale(k, k, c.x, c.y) })
+    }
+
+    /**
+     * Per-eye horizontal foreshortening after [nudge]: scales a single eye along the
+     * turn direction only (sx in [minK..1], sy = 1) about its own centre so a yaw never
+     * squashes eye height or scales the pair as one object.
+     */
+    fun shrinkX(
+        body: Body,
+        eye: Path,
+        margin: Float,
+        minK: Float = 0.80f,
+    ): Pair<Float, androidx.compose.ui.geometry.Offset> {
+        if (eye.isEmpty) return 1f to androidx.compose.ui.geometry.Offset.Zero
+        val c = eye.getBounds().center
+        val single = listOf(eye)
+        if (inside(body, single, margin)) return 1f to c
+        fun scaled(kx: Float) = listOf(scalePathX(eye, kx, c))
+        if (!inside(body, scaled(minK), margin)) return minK to c
+        var lo = minK; var hi = 1f
+        repeat(6) { val mid = (lo + hi) / 2f; if (inside(body, scaled(mid), margin)) lo = mid else hi = mid }
+        return lo to c
+    }
+
+    fun scalePathX(p: Path, kx: Float, c: androidx.compose.ui.geometry.Offset): Path = Path().apply {
+        addPath(p)
+        asAndroidPath().transform(android.graphics.Matrix().apply { setScale(kx, 1f, c.x, c.y) })
     }
 
     /** Smallest clear distance from the eye outlines to the body edge (debug metric). */

@@ -1,5 +1,18 @@
 # Avatar character engine
 
+> Selective rollback (2026-11-08): behavior is restored to `d0ad749a`, before
+> this chat's animation passes. Retained: continuous rotational spins with eye
+> follow-through, no clip camera zoom or spin squash, and shared Happy-to-Neutral
+> blink masking for Generical and Grok. Original gaze, lean, busy-motion and
+> spontaneous blink timing are restored. Avatar-only model/classifier code and
+> stored/exposed personality overrides remain removed; internal fixed style
+> temperament and mood are retained because they drive the original behavior.
+> Grok Sad/Worried, Angry and Pouty use full-height pills and stronger mirrored
+> tilts. Actual blinks may still close these eyes.
+>
+> The rejected intentional-attention rewrite is not active. See
+> [rollback validation](avatar-selective-rollback.md) for scope and checks.
+
 Animated avatars (Generical and Grok eye styles) are driven by three layers:
 
 1. **Motion director** (`MotionDirector`) – body pose: turns, look-arounds, tilts,
@@ -1341,7 +1354,7 @@ sign above 3°. Found in Engine21.1:
   the other upright and open a touch wider (sy 1.04). One tilted + one upright.
 * **Grok confused** redesigned (`WhSphereEyes.confusedPair`, explored on
   `grok_confused_options.png`): A "brow up" (chosen) — one neutral pill, the other a little
-  shorter (0.46) and raised so its top clears the other's: one raised eyebrow in pill language, nothing tipped. B "one
+  shorter (0.46) and raised so its top clears the other's: one raised eyebrow in pill language, nothing tipped. (Engine21.3: the shorter eye is now bottom-aligned — see below.) B "one
   squint", C "tipped brow" (one pill tipped 14°), D "soft lopsided" (mirrored 7°) remain
   selectable via `confusedVariant`. "confused left" is now the exact mirror (`reversed()`).
 * **`TiltGuard`** (general enforcement for everything in between): measures both eyes and
@@ -1359,3 +1372,83 @@ mid-morphs at t = 0.25 / 0.5 / 0.75, Grok gaze (pitch ±14 × yaw ±18) and head
 
 Caveat: the Generical seat/gaze perspective is not guarded (the guard runs on the flat outline,
 before seating); it is small on the Generical seat.
+
+## Engine21.3 — half-lidded eyes rest on the bottom edge, no grin on a cross poke, Generical in light blue, turns that read
+
+### Grok half-lidded eyes are bottom-aligned (`WhSphereEyes.bottomAligned`)
+When one eye of a pair is shorter than its partner (a squint / half-closed lid), the shorter pill used
+to be nudged *up* so the two **tops** met. It read as a small shape floated toward the ceiling rather
+than as a lid coming down. Rule now: the half-closed eye's **bottom** edge sits on the open eye's
+bottom edge — the lid is what moved. One helper, in eye-local units (+y up), tilt included:
+`offY_short = offY_open − (halfExtentDown(open) − halfExtentDown(short))`.
+Applies to `confused` and to `confusedPair` variants B / C / D (A is the one in use) and `playful`.
+Rendered check on the 8× audit sheet: the confused face's shorter eye went from top −6 px / bottom
+−21 px against the open eye to top −15 px / **bottom 0 px** — on every shape (heart / star keep ≤2 px
+of projection residue). A *closed* eye is not this pattern: the wink's ^ arc stays centred on the
+open eye, because parking that arc at the other eye's bottom edge read as a droop, not a wink.
+
+### A poke never pulls a happy face while it is cross (`AvatarMotionState.crossNow`)
+`Appraisal.poke` decides `Amused` from mood valence alone, so a poke taken while the face was still
+`Angry` / `pouty` could land a `Glee` accent, a queued `"Happy"` reaction or a smile. A poke now
+checks `crossNow()` — the angry family on the face lane (face owner, current reaction, queued
+reaction, the expression pair, an `Annoyed` accent) plus a clearly negative mood — and while it holds
+the poke answers with a cross beat (a refreshed glare, a turn-away, a flat blink), never a happy one.
+Not cross: unchanged, the 40 % happy-after-startle and the amused Glee still happen. The forgiveness
+beat ("can't stay cross for long" → blink, small smile, mood lift) is deliberately untouched: it is
+the moment it stops being cross, not a reaction to a poke.
+
+### Generical's default body colour is the light blue (`#009FE0`)
+The stock Generical animated avatar is now the **azure** swatch — the light blue immediately right of
+the old stock blue in the editor grid — instead of `#0078D7`. `MarkColors.PRESETS` keeps all 14
+swatches and the old blue stays selectable; `Avatar.Animated.defaultGenerical()` and
+`MarkColors.DEFAULT_GENERICAL_BODY_*` point at the new pair. `migrateGenericalDefaultAvatar()` also
+treats the untouched old blue pair as stock and moves it over on next start (idempotent); any avatar
+that picked its own colour is left alone.
+
+### Turns that read (`AnimatedMarkAvatar.LOOK_TURN_GAIN`)
+"Looking around" now turns the 3D body about 20 % more: the head-look euler gets `LOOK_TURN_GAIN =
+1.2`, and the per-shape soft caps give it room (sphere 25° / 17°, other shapes 19.5° / 14°; the heart
+stays 13° / 10° because its projection lumps past ~14°). Eye seating and the silhouette stay
+enforced by `EyeSafeRegion` / `GrokEyeGap`; the spin paths are untouched.
+
+## Engine21.4 — a turn foreshortens, it never scales the eyes down
+
+Reported: "when generical turns his head a little too much the eyes seem to become smaller — not a
+natural head turn, it just looks like they scale down from a certain point", and it happened on the
+circle too, sometimes.
+
+The seat was never the problem; the guard after it was. `EyeSafeRegion.shrink` inflated each eye
+outline by `GEN_EDGE_MARGIN` (21 % of the mark radius) and, if any of it fell outside the projected
+silhouette, applied ONE scalar to BOTH eyes about their common centroid. So a threshold angle turned
+into a pair-wide, uniform downscale — vertical included. Measured with `TurnSquashAuditTest` (eye
+height at yaw 24° vs 0°): heart 88.9 %, star 90.2 %, sparkle 93.9 %; and on the sphere, wide faces with
+a tilted head tripped it too — Surprised 91.0 %, Happy 90.7 % (which is why it looked
+shape-independent "sometimes").
+
+Now:
+* the clip guard has its own small margin, `GEN_CLIP_MARGIN = 0.05` (the 21 % margin stays what it was
+  for the turn cap — "stay well inside", not "we are about to clip");
+* `nudge` (slide the pair toward the body centre) runs FIRST — continuous, and it keeps the size the
+  perspective produced;
+* only then does each eye get `EyeSafeRegion.shrinkX`: a horizontal squash about its own centre
+  (floor 0.80), i.e. foreshortening along the turn axis. A yaw can no longer shorten an eye, and the
+  pair can never scale as one object. The Grok capsules keep the old path — measured, they never
+  trip it.
+
+After: 100 % eye height at every yaw on every shape (heart, star, sparkle included), 100 % for
+Surprised/Happy on the circle at yaw 24° with pitch ±10°. `TurnSquashAuditTest` is the gate: per-shape
+yaw sweep plus expression × yaw × pitch on blob/cloud, asserting eye height ≥ 97 %, the near eye never
+collapsing, the far eye never growing, and every eye inside the silhouette with the clip margin.
+
+### The character widget shows the animated mark
+A Glance widget can only show a static bitmap, so `WidgetAvatarRenderer` paints a real still frame
+with the mark engine (`drawMark` into a `CanvasDrawScope`, `calm = true`) at the widget's size:
+`render(context, avatar, seed, sizePx, variant, presetId)`. When adding an animated character,
+`WidgetConfigActivity` shows eight still previews: Calm, Happy, Cheerful, Curious, Surprised, Cute,
+Unimpressed, and Sleepy. Each `WidgetAvatarPreset` pairs an expression with a handpicked angle,
+scaled to the shape's turn cap. Preview and widget use the same renderer. The stable preset ID is
+saved per widget in both WidgetPrefs and Glance state; refreshes and restarts preserve that look.
+
+Existing widgets without a preset keep their random seed/variant behavior: a no-anger expression
+and settled attitude, with the variant advanced once per system update. Unknown preset IDs also
+fall back to this behavior. Other avatar types retain their existing configuration flow.

@@ -11,13 +11,21 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
-    alias(libs.plugins.google.services)
-    alias(libs.plugins.firebase.crashlytics)
+    alias(libs.plugins.google.services) apply false
+    alias(libs.plugins.firebase.crashlytics) apply false
+}
+
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+    apply(plugin = "com.google.firebase.crashlytics")
 }
 
 val enableReleaseShrinker = providers.gradleProperty("lastchat.release.minify")
     .map(String::toBoolean)
     .orElse(true)
+
+val releaseRuntimeTests = providers.gradleProperty("lastchat.releaseRuntimeTests")
+    .map(String::toBoolean).orElse(false)
 
 val webUiDir = rootProject.file("web-ui")
 val webUiBuildDir = File(webUiDir, "build/client")
@@ -69,6 +77,7 @@ android {
     compileSdk = 36
 
     sourceSets {
+        getByName("androidTest").java.srcDir("src/releaseRuntimeTest/java")
         getByName("main") {
             assets.srcDir("../web-ui/build/client")
             assets.srcDir(prepareBundledCatalogAssets.map { it.destinationDir })
@@ -174,7 +183,8 @@ android {
             isShrinkResources = enableReleaseShrinker.get()
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
+                "proguard-rules.pro",
+                "proguard-release-test-api.pro"
             )
             buildConfigField("String", "VERSION_NAME", "\"${android.defaultConfig.versionName}\"")
             buildConfigField("String", "VERSION_CODE", "\"${android.defaultConfig.versionCode}\"")
@@ -200,7 +210,9 @@ android {
             // Avatar render harness (Robolectric native graphics) needs assets/res.
             isIncludeAndroidResources = true
             all {
+                it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
                 it.systemProperty("lastchat.renderDir", System.getProperty("lastchat.renderDir") ?: "")
+                it.systemProperty("lastchat.rollbackPreviewDir", System.getProperty("lastchat.rollbackPreviewDir") ?: "")
                 it.systemProperty("lastchat.videoDir", System.getProperty("lastchat.videoDir") ?: "")
                 it.systemProperty("lastchat.videoOnly", System.getProperty("lastchat.videoOnly") ?: "")
                 it.systemProperty("lastchat.videoShapes", System.getProperty("lastchat.videoShapes") ?: "")
@@ -232,8 +244,6 @@ android {
         jniLibs {
             useLegacyPackaging = true
             pickFirsts += "lib/*/libtermux.so"
-            // sherpa-onnx and LC Smart Core both ship ONNX Runtime 1.27.0; keep one copy.
-            pickFirsts += "lib/*/libonnxruntime.so"
         }
     }
     androidResources {
@@ -293,6 +303,7 @@ kotlin {
 
 
 dependencies {
+    implementation("androidx.dynamicanimation:dynamicanimation:1.1.0")
     implementation(project(":ui-core"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -428,8 +439,6 @@ dependencies {
     // sherpa-onnx AAR must be provided at the app level because :speech uses compileOnly
     // (AGP forbids direct local AAR deps inside library modules)
     implementation(files(rootProject.file("speech/build/sherpa/sherpa-onnx-1.13.4.aar")))
-    // LC Smart Core (decision model) runtime; same ORT version as the sherpa-onnx AAR (1.27.0).
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.27.0")
     implementation(project(":common"))
     implementation(project(":workspace"))
     implementation(project(":local-llm"))
@@ -444,13 +453,20 @@ dependencies {
 
     // tests
     testImplementation(libs.junit)
+    testImplementation(libs.commons.compress)
+    testImplementation("com.squareup.okhttp3:mockwebserver:5.1.0")
     testImplementation(libs.androidx.ui.test.junit4)
     // Avatar render harness: Robolectric native-graphics screenshots of the mark.
     testImplementation("org.robolectric:robolectric:4.16")
     androidTestImplementation(libs.androidx.junit)
-    androidTestImplementation(libs.androidx.espresso.core)
-    androidTestImplementation(platform(libs.androidx.compose.bom))
-    androidTestImplementation(libs.androidx.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.runner)
+    // Keep app/test resolution aligned: AndroidX Test 1.7 requires SuspendToFutureAdapter.
+    implementation(libs.androidx.concurrent.futures.ktx)
+    if (!releaseRuntimeTests.get()) {
+        androidTestImplementation(libs.androidx.espresso.core)
+        androidTestImplementation(platform(libs.androidx.compose.bom))
+        androidTestImplementation(libs.androidx.ui.test.junit4)
+    }
     debugImplementation(libs.androidx.ui.tooling)
     debugImplementation(libs.androidx.ui.test.manifest)
 }

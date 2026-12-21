@@ -35,6 +35,9 @@ import androidx.compose.material3.Surface
 import me.rerere.rikkahub.ui.components.ui.HapticSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import me.rerere.rikkahub.ui.components.ui.PromptInput
+import me.rerere.rikkahub.ui.components.ui.PromptTokenCount
+import me.rerere.rikkahub.ui.components.ui.ExpandedPromptEditor as FullScreenSystemPromptEditor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -45,7 +48,11 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -108,10 +115,20 @@ fun AssistantPromptSubPage(
     onUpdate: (Assistant) -> Unit,
     vm: AssistantDetailVM
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val templateTransformer = koinInject<TemplateTransformer>()
-    var isFullScreen by remember { mutableStateOf(false) }
+    AssistantPromptSubPageContent(
+        assistant = assistant,
+        onUpdate = onUpdate,
+        estimateTokens = vm::estimateTokens,
+    )
+}
+
+@Composable
+internal fun AssistantPromptSubPageContent(
+    assistant: Assistant,
+    onUpdate: (Assistant) -> Unit,
+    estimateTokens: (String) -> Int = { it.length / 4 },
+) {
+    var isFullScreen by rememberSaveable(assistant.id.toString()) { mutableStateOf(false) }
     val fullScreenOpen = rememberUpdatedState(isFullScreen)
     val persistedAssistant = rememberUpdatedState(assistant)
     val currentOnUpdate = rememberUpdatedState(onUpdate)
@@ -127,6 +144,11 @@ fun AssistantPromptSubPage(
             // later flush cannot write an older snapshot of the other fields back.
             holder.replace(assistant)
             displayed = assistant
+            if (!isFullScreen && systemPromptValue.text.toString() != assistant.systemPrompt) {
+                systemPromptValue.edit {
+                    replace(0, length, assistant.systemPrompt)
+                }
+            }
         } else {
             val prompt = holder.assistant.systemPrompt
             val intros = holder.assistant.introTexts()
@@ -139,9 +161,34 @@ fun AssistantPromptSubPage(
         }
     }
 
+    LaunchedEffect(assistant.id, isFullScreen) {
+        if (!isFullScreen) {
+            snapshotFlow { systemPromptValue.text.toString() }.collectLatest { text ->
+                if (text != persistedAssistant.value.systemPrompt) {
+                    delay(300)
+                    holder.flush(
+                        systemPrompt = text,
+                        persisted = persistedAssistant.value,
+                        onUpdate = currentOnUpdate.value,
+                    )
+                }
+            }
+        }
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(assistant.id, lifecycleOwner) {
         fun flush() {
+            // The inline field is saveable; sync it with the expanded draft before lifecycle
+            // state is saved so recreation cannot restore older text over the expanded draft.
+            if (fullScreenOpen.value) {
+                val expandedText = holder.assistant.systemPrompt
+                if (systemPromptValue.text.toString() != expandedText) {
+                    systemPromptValue.edit {
+                        replace(0, length, expandedText)
+                    }
+                }
+            }
             holder.flush(
                 systemPrompt = if (fullScreenOpen.value) null else systemPromptValue.text.toString(),
                 persisted = persistedAssistant.value,
@@ -405,59 +452,16 @@ fun AssistantPromptSubPage(
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = me.rerere.rikkahub.ui.theme.AppShapes.CardLarge
+            SyncPromptDraft(state = systemPromptValue, enabled = !isFullScreen) { text ->
+                holder.applySystemPrompt(text)
+            }
+            PromptInput(
+                title = stringResource(R.string.assistant_page_system_prompt),
+                state = systemPromptValue,
+                tokenCount = { PromptTokenCount(systemPromptValue, estimateTokens) },
+                onExpand = { isFullScreen = !isFullScreen },
+                onFocusLost = { flushDraft() },
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // Title with token count. The count composable is the only thing that
-                    // reads the field each keystroke, so the rest of this page does not recompose.
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.assistant_page_system_prompt),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        PromptTokenCount(systemPromptValue, vm::estimateTokens)
-                        val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-                        Spacer(Modifier.weight(1f))
-                        IconButton(
-                            onClick = {
-                                focusManager.clearFocus()
-                                isFullScreen = !isFullScreen
-                            },
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(Icons.Rounded.Fullscreen, null)
-                        }
-                    }
-
-                    SyncPromptDraft(
-                        state = systemPromptValue,
-                        enabled = !isFullScreen,
-                    ) { text ->
-                        holder.applySystemPrompt(text)
-                    }
-                    OutlinedTextField(
-                        state = systemPromptValue,
-                        modifier = Modifier
-                            .fillMaxWidth(),
-                        trailingIcon = null,
-                        lineLimits = TextFieldLineLimits.MultiLine(
-                            minHeightInLines = 5,
-                            maxHeightInLines = 10,
-                        ),
-                        textStyle = MaterialTheme.typography.bodySmall,
-                        shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
-                    )
-
                     if (isFullScreen) {
                         FullScreenSystemPromptEditor(
                             systemPrompt = systemPromptValue.text.toString(),
@@ -539,7 +543,6 @@ fun AssistantPromptSubPage(
                             }
                         }
                     }
-                }
             }
         }
 
@@ -547,112 +550,6 @@ fun AssistantPromptSubPage(
     }
 }
 
-
-@Composable
-private fun FullScreenSystemPromptEditor(
-    systemPrompt: String,
-    onDraft: (String) -> Unit,
-    onUpdate: (String) -> Unit,
-    onDone: () -> Unit
-) {
-    // Use TextFieldState for stable, reliable text editing
-    // Initialize once with the current value - do NOT re-sync from parent
-    val textFieldState = rememberTextFieldState(initialText = systemPrompt)
-    val currentText = textFieldState.text.toString()
-    val draft = rememberUpdatedState(onDraft)
-    val commit = rememberUpdatedState(onUpdate)
-
-    // In-memory only. Writing the datastore here made typing hitch, and the
-    // debounce was cancelled when the dialog or the screen went away.
-    SideEffect {
-        draft.value(currentText)
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            draft.value(textFieldState.text.toString())
-        }
-    }
-
-    BasicAlertDialog(
-        onDismissRequest = {
-            val latest = textFieldState.text.toString()
-            draft.value(latest)
-            commit.value(latest)
-            onDone()
-        },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false
-        ),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize(),
-            verticalArrangement = Arrangement.Bottom
-        ) {
-            Surface(
-                modifier = Modifier
-                    .widthIn(max = 800.dp)
-                    .fillMaxHeight(0.9f),
-                shape = me.rerere.rikkahub.ui.theme.AppShapes.BottomSheet,
-                color = if (me.rerere.rikkahub.ui.theme.LocalDarkMode.current) {
-                    MaterialTheme.colorScheme.surfaceContainerLow
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-            ) {
-                Column(
-                    modifier = Modifier
-                        .padding(8.dp)
-                        .fillMaxSize(),
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        TextButton(
-                            onClick = {
-                                val latest = textFieldState.text.toString()
-                                draft.value(latest)
-                                commit.value(latest)
-                                onDone()
-                            }
-                        ) {
-                            Text(stringResource(R.string.assistant_page_save))
-                        }
-                    }
-                    OutlinedTextField(
-                        state = textFieldState,
-                        modifier = Modifier
-                            .imePadding()
-                            .fillMaxSize(),
-                        shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
-                        placeholder = {
-                            Text(stringResource(R.string.assistant_page_system_prompt))
-                        },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 20.sp
-                        ),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PromptTokenCount(
-    state: TextFieldState,
-    estimate: (String) -> Int,
-) {
-    Text(
-        text = "${estimate(state.text.toString())} tokens",
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.secondary,
-    )
-}
 
 @Composable
 private fun SyncPromptDraft(

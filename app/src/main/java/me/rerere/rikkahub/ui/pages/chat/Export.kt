@@ -833,10 +833,12 @@ private fun ExportedChatTurn(
     val isUser = turn.role == MessageRole.USER
     val textParts = turn.parts.filterIsInstance<UIMessagePart.Text>().filter { it.text.isNotBlank() }
     val imageParts = turn.parts.filterIsInstance<UIMessagePart.Image>().filter { it.url.isNotBlank() }
+    val showSearchSiteIcons = settings.displaySetting.showSearchSiteIcons
     val activityState = deriveActivityState(
         parts = turn.parts,
         annotations = turn.annotations,
-        loading = false
+        loading = false,
+        showSearchSiteIcons = showSearchSiteIcons,
     )
     val timelineEntries = buildTimelineEntries(
         parts = turn.parts,
@@ -873,6 +875,7 @@ private fun ExportedChatTurn(
                     connectsToBubbleBelow = false,
                     modifier = Modifier.widthIn(max = (EXPORT_WIDTH_DP * 0.82f).dp),
                     reasoningPreviewEnabled = false,
+                    showSearchSiteIcons = showSearchSiteIcons,
                     maxBubbleWidth = (EXPORT_WIDTH_DP * 0.82f).dp
                 )
             }

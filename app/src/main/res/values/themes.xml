@@ -14,6 +14,7 @@
         <item name="android:backgroundDimEnabled">false</item>
     </style>
 
+
     <!-- Shortcut trampoline: no splash preview, no dim, no animation. The window has to
          disappear without ever painting over the previous app. -->
     <style name="Theme.Rikkahub.Invisible" parent="android:Theme.Translucent.NoTitleBar">
@@ -22,5 +23,16 @@
         <item name="android:windowDisablePreview">true</item>
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowAnimationStyle">@null</item>
+    </style>
+    <!-- Exact-size accessibility window. Platform dialog minimum widths must not widen the pill. -->
+    <style name="Theme.Rikkahub.PhoneOverlay" parent="Theme.Rikkahub.Translucent">
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowMinWidthMajor">0dp</item>
+        <item name="android:windowMinWidthMinor">0dp</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+    <!-- A stable full-display host; the child card supplies floating geometry. -->
+    <style name="Theme.Rikkahub.PhoneOverlay.Fixed" parent="Theme.Rikkahub.PhoneOverlay">
+        <item name="android:windowIsFloating">false</item>
     </style>
 </resources>

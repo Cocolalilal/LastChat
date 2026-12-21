@@ -76,6 +76,9 @@ export interface AssistantUISettings {
 }
 
 export interface ModeInjectionProfile {
+  userInvocable?: boolean;
+  availableForAllAssistants?: boolean;
+  availableAssistantIds?: string[];
   id: string;
   name: string;
   description?: string;
@@ -112,6 +115,7 @@ export interface AssistantProfile {
   enableHistorySummarization?: boolean;
   autoRegenerateSummary?: boolean;
   maxHistoryMessages?: number | null;
+  enableGenerativeUi?: boolean;
   [key: string]: unknown;
 }
 

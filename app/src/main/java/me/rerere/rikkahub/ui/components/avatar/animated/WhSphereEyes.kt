@@ -145,6 +145,21 @@ object WhSphereEyes {
     }
 
     /**
+     * Seats [short] so its bottom edge (lowest spine point minus cap radius [EyeState.wid])
+     * lines up with [open]'s bottom edge in eye-local space (+y = up): a half-closed eye
+     * reads as a lid coming down from above rather than a small shape floated to the top.
+     */
+    private fun bottomAligned(open: EyeState, short: EyeState): EyeState {
+        fun halfExtentDown(e: EyeState): Float {
+            val l = cos(e.tilt)
+            val d = sin(e.tilt)
+            val minSpineY = e.pts.minOfOrNull { -d * it[0] + l * it[1] * e.lidY } ?: 0f
+            return e.wid - minSpineY
+        }
+        return short.copy(offY = open.offY - (halfExtentDown(open) - halfExtentDown(short)))
+    }
+
+    /**
      * Engine21.2 Grok confused, explored in pill language (sheet: grok_confused_options.png).
      * [left, right] for "confused"; "confused left" is the mirror. All keep the eyes apart and
      * never lean both the same way.
@@ -159,13 +174,14 @@ object WhSphereEyes {
 
     internal fun confusedPair(v: Char): List<EyeState> {
         fun up(e: EyeState, dy: Float) = e.copy(offY = e.offY + dy)
+        fun pair(open: EyeState, short: EyeState) = listOf(open, bottomAligned(open, short))
         return when (v) {
             // The Engine21.1 o_O, kept only for the comparison sheet.
             'O' -> listOf(en(UR, 0.64f, 0f, 0f), up(en(UR, 0.4f, -24f, 0f), 0.12f))
-            'B' -> listOf(en(UR, 0.57f, 0f, 0f), up(en(UR, 0.36f, 0f, 0f), -0.02f))
-            'C' -> listOf(en(UR, 0.57f, 0f, 0f), up(en(UR, 0.5f, 14f, 0f), 0.04f))
-            'D' -> listOf(en(UR, 0.6f, 7f, 0f), up(en(UR, 0.46f, 7f, 0f), 0.05f))
-            else -> listOf(en(UR, 0.57f, 0f, 0f), up(en(UR, 0.46f, 0f, 0f), 0.1f))
+            'B' -> pair(en(UR, 0.57f, 0f, 0f), en(UR, 0.36f, 0f, 0f))
+            'C' -> pair(en(UR, 0.57f, 0f, 0f), en(UR, 0.5f, 14f, 0f))
+            'D' -> pair(en(UR, 0.6f, 7f, 0f), en(UR, 0.46f, 7f, 0f))
+            else -> pair(en(UR, 0.57f, 0f, 0f), en(UR, 0.46f, 0f, 0f))
         }
     }
 
@@ -187,10 +203,8 @@ object WhSphereEyes {
                 listOf(e, e)
             }
             "sad" -> {
-                // Gentler inward tilt (was −28°) and set a touch wider, so the inner tops of
-                // the / \ pair read clearly apart at a glance. Engine21: a little lower too.
-                // Engine21.1 (Julian: far stronger tilts): inner tops raised hard, shorter, lower.
-                val e = en(UR, 0.46f, -30f, 0f).let { it.copy(offY = it.offY - 0.035f) }
+                // A full open pill with a pronounced mirrored lean; sadness is not a squint.
+                val e = en(UR, 0.62f, -51f, 0f).let { it.copy(offY = it.offY - 0.035f) }
                 listOf(e, e)
             }
             // Engine21: asleep = soft downward-curved pill strokes (relaxed lids).
@@ -212,18 +226,17 @@ object WhSphereEyes {
                 val e = en(UR, 0.5f, 90f, 0f).let { it.copy(offY = it.offY - 0.03f) }
                 listOf(e, e)
             }
-            // Engine21.1 pouty (Figma Angry/pouty): a sulk — short pills, a firm frown tilt,
-            // dropped low like a lowered head.
+            // Pouty keeps the same open pill language, with a pronounced sulking lean.
             "pouty" -> {
-                val e = en(UR, 0.42f, 18f, 0f).let { it.copy(offY = it.offY - 0.05f) }
+                val e = en(UR, 0.60f, 46f, 0f).let { it.copy(offY = it.offY - 0.05f) }
                 listOf(e, e)
             }
             // Confused: same eyes as every other face, one lid tilted, both on one level.
             // Same-size pills (like Sad, mirrored on one side only): one tilts, neither shrinks.
-            "confused" -> listOf(
-                en(UR, 0.6f, 0f, 0f),
-                en(UR, 0.58f, -18f, 0f),
-            )
+            "confused" -> {
+                val open = en(UR, 0.6f, 0f, 0f)
+                listOf(open, bottomAligned(open, en(UR, 0.58f, -18f, 0f)))
+            }
             // Engine17.1: concentrated / focused — calm, restrained: shorter pills with a
             // slight inward tilt (half of angry's), clearly not the flat bored bars.
             // Engine21: concentrating = clearly shorter pills (a squint), no tilt — distinct
@@ -239,17 +252,16 @@ object WhSphereEyes {
             "hm" -> confusedPair(confusedVariant)
             // The mirror: the same two eyes swapped (per-side tilt is mirrored already).
             "hmleft" -> confusedPair(confusedVariant).reversed()
-            // Mild cross: a small opposite tilt and a slightly lower lid line, nothing fierce
-            // (Julian: angry must stay gentle). Inner bottoms get a touch of spread.
+            // Strong mirrored frown, with open eyes rather than shortened or closed bars.
             "angry" -> {
-                val e = en(UR, 0.45f, 28f, 0f) // engine21.1: a real frown (was 15°, read as neutral)
+                val e = en(UR, 0.62f, 51f, 0f)
                 listOf(e, e)
             }
             // Playful (Group 3): one eye a hair shorter and tipped, the other open.
-            "playful" -> listOf(
-                en(UR, 0.6f, 0f, 0f),
-                en(UR, 0.5f, -10f, 0f),
-            )
+            "playful" -> {
+                val open = en(UR, 0.6f, 0f, 0f)
+                listOf(open, bottomAligned(open, en(UR, 0.5f, -10f, 0f)))
+            }
             // >< squeeze (dizzy).
             "dizzy" -> {
                 val e = pr(-0.1f, 0f, 0f, IU,
@@ -258,6 +270,8 @@ object WhSphereEyes {
             }
             // Playful wink: one soft closed arc, one open eye.
             // Engine21.1: the closed eye is the happy ^ pill (a cute squeeze), the other open.
+            // A wink's arc is a *closed* eye, not a half-lid: it stays centred on the open eye
+            // (a closed arc parked at the other eye's bottom edge read as a droop, not a wink).
             "wink" -> listOf(
                 pr(0f, 0.04f, 0f, HAPPY_W,
                     floatArrayOf(0.18f, -0.04f), floatArrayOf(0f, 0.12f), floatArrayOf(-0.18f, -0.04f)),
@@ -542,38 +556,46 @@ object WhSphereEyes {
         return n
     }
 
-    /** Capsule outline from spine + half-width (desktop sS) with rounded caps. */
+    /** Build the stroke after deforming its spine, so closing never flattens its round caps. */
     fun stadiumOutline(eye: EyeState): List<FloatArray> {
-        val c = eye.closeK
-        if (c <= 0.001f) return stadiumOpen(eye)
-        val open = stadiumOpen(eye.copy(closeK = 0f))
-        if (open.size < 3) return open
-        return lidSquash(open, eye.wid, c.coerceIn(0f, 1f))
+        if (eye.pts.size < 2) return emptyList()
+        val openness = eye.lidY.coerceIn(0.02f, 1.25f)
+        val isArc = curved(eye)
+        val open = eye.copy(
+            lidY = 1f, closeK = 0f,
+            pts = eye.pts.map { floatArrayOf(it[0], it[1] * if (isArc || openness > 1f) openness else 1f) },
+            // Already curved lids only thin; keep their ends circular as well.
+            wid = eye.wid * if (isArc) kotlin.math.sqrt(min(1f, openness)) else 1f,
+        )
+        val closure = 1f - (1f - eye.closeK.coerceIn(0f, 1f)) * if (isArc) 1f else min(1f, openness)
+        if (closure <= 0f) return stadiumOpen(open)
+        val outline = stadiumOpen(open)
+        val minX = outline.minOf { it[0] }; val maxX = outline.maxOf { it[0] }
+        val minY = outline.minOf { it[1] }; val maxY = outline.maxOf { it[1] }
+        val cx = (minX + maxX) / 2f
+        val lidLine = minY + (maxY - minY) * 0.4f
+        val radius = (eye.wid * 0.42f).coerceIn(0.035f, 0.06f)
+        val half = ((maxX - minX) * 0.61f - radius).coerceAtLeast(radius)
+        val k = closure * closure * (3f - 2f * closure)
+        fun ease(v: Float): Float = v.coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+        // Shorten the open spine before growing the lid sideways. A vertical eye must
+        // close through a round shape, rather than rotating diagonally into a bar.
+        val collapse = 1f - ease(k * 2f)
+        val expand = ease(k * 2f - 1f)
+        val cy = (minY + maxY) / 2f
+        val shaped = open.copy(
+            wid = open.wid + (radius - open.wid) * k * k * k,
+            pts = open.pts.mapIndexed { i, p ->
+                val u = i.toFloat() / open.pts.lastIndex * 2f - 1f
+                floatArrayOf(
+                    cx + (p[0] - cx) * collapse + half * u * expand,
+                    cy + (lidLine - cy) * k + (p[1] - cy) * collapse + 0.2f * half * u * u * expand,
+                )
+            },
+        )
+        return stadiumOpen(shaped)
     }
 
-    /**
-     * Engine17.1 blink: the eye squashes about its lid line (lids meet at the lower middle),
-     * widening a little, never thinner than a soft lid bar, and bends into a gentle ‿ only as
-     * it closes — the Grok cousin of Generical's closing eye. Shape stays smooth and convex.
-     */
-    private fun lidSquash(open: List<FloatArray>, wid: Float, c: Float): List<FloatArray> {
-        val minX = open.minOf { it[0] }; val maxX = open.maxOf { it[0] }
-        val minY = open.minOf { it[1] }; val maxY = open.maxOf { it[1] }
-        val h = (maxY - minY).coerceAtLeast(1e-4f)
-        val cx = (minX + maxX) / 2f
-        val yl = minY + h * 0.4f
-        val bar = 2f * (wid * 0.42f).coerceIn(0.035f, 0.06f)
-        val k = c * c * (3f - 2f * c)
-        val sy = max(1f - k, (bar / h).coerceAtMost(1f) * k + (1f - k))
-        val sx = 1f + 0.22f * k
-        val halfW = ((maxX - minX) / 2f * sx).coerceAtLeast(1e-4f)
-        val bend = 0.2f * halfW * k * k
-        return open.map { p ->
-            val x = cx + (p[0] - cx) * sx
-            val f = (x - cx) / halfW
-            floatArrayOf(x, yl + (p[1] - yl) * sy + bend * f * f)
-        }
-    }
 
     private fun stadiumOpen(eye: EyeState): List<FloatArray> {
         val pts = eye.pts
@@ -587,8 +609,8 @@ object WhSphereEyes {
             val p1 = pts[min(pts.lastIndex, i + 1)]
             var tx = p1[0] - p0[0]
             var ty = p1[1] - p0[1]
-            val L = hypot(tx, ty).coerceAtLeast(1e-6f)
-            tx /= L; ty /= L
+            val length = hypot(tx, ty)
+            if (length > 1e-6f) { tx /= length; ty /= length } else { tx = 1f; ty = 0f }
             tangents += floatArrayOf(tx, ty)
             val nx = -ty; val ny = tx
             left += floatArrayOf(pts[i][0] + nx * w, pts[i][1] + ny * w)
@@ -701,7 +723,7 @@ object WhSphereEyes {
         val h = eye.offX
         val f = eye.offY
         fun p(g: Float, y: Float): FloatArray {
-            val w = y * eye.lidY
+            val w = if (localOutline != null) y * eye.lidY else y
             val S = h + l * g + d * w
             val v = f - d * g + l * w
             val x = hypot(S, v)

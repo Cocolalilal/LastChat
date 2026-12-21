@@ -103,7 +103,10 @@ import me.rerere.rikkahub.ui.pages.setting.SettingArtifactsPage
 import me.rerere.rikkahub.ui.pages.setting.SettingTmdbPage
 import me.rerere.rikkahub.ui.pages.setting.SettingPromptInjectionsPage
 import me.rerere.rikkahub.ui.pages.setting.SettingLorebooksPage
+import me.rerere.rikkahub.ui.pages.setting.SettingAdditionalContextDetailPage
+import me.rerere.rikkahub.ui.pages.setting.SettingLorebookSettingsPage
 import me.rerere.rikkahub.ui.pages.setting.SettingLorebookDetailPage
+import me.rerere.rikkahub.ui.pages.setting.SettingSkillDetailPage
 import me.rerere.rikkahub.ui.pages.setting.SettingSkillsPage
 import me.rerere.rikkahub.ui.pages.setting.SettingInstructionsPage
 import me.rerere.rikkahub.ui.pages.assistant.media.AssistantMediaPage
@@ -124,6 +127,7 @@ import me.rerere.rikkahub.service.EXTRA_SPONTANEOUS_EVENT_ID
 import me.rerere.rikkahub.service.EXTRA_SPONTANEOUS_MESSAGE
 import me.rerere.rikkahub.service.EXTRA_SPONTANEOUS_RELATION
 import me.rerere.rikkahub.service.ChatPersistenceMode
+import me.rerere.rikkahub.data.ai.transformers.promptPlaceholderResolver
 import me.rerere.rikkahub.data.model.getInitialMessageNodes
 import me.rerere.rikkahub.ui.activity.QuickAskContinuationData
 import me.rerere.rikkahub.ui.activity.readQuickAskContinuationData
@@ -661,6 +665,10 @@ class RouteActivity : ComponentActivity() {
                         conversationId = conversationId,
                         assistantId = assistantId,
                         data = data,
+                        existingConversation = existingConvos.firstOrNull(),
+                        introNodes = assistant?.let {
+                            it.getInitialMessageNodes(promptPlaceholderResolver(this@RouteActivity, settings, it))
+                        }.orEmpty(),
                     )
                     if (persisted != null) {
                         chatService.saveConversation(conversationId, persisted)
@@ -1297,6 +1305,12 @@ class RouteActivity : ComponentActivity() {
                         }
                     }
 
+                    composable<Screen.SettingAdditionalContext> {
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.AdditionalContext) {
+                            SettingPromptInjectionsPage(initialPage = 1)
+                        }
+                    }
+
                     composable<Screen.SettingLorebooks>(
                         enterTransition = {
                             if (useWideSettingsLayout) {
@@ -1349,6 +1363,33 @@ class RouteActivity : ComponentActivity() {
                     ) {
                         AdaptiveSettingsScaffold(selected = SettingsDestination.Lorebooks) {
                             SettingLorebooksPage()
+                        }
+                    }
+
+                    composable<Screen.SettingSkillDetail> { backStackEntry ->
+                        val route = backStackEntry.toRoute<Screen.SettingSkillDetail>()
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.Skills) {
+                            SettingSkillDetailPage(id = route.id)
+                        }
+                    }
+
+                    composable<Screen.SettingAdditionalContextCreate> {
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.AdditionalContext) {
+                            SettingAdditionalContextDetailPage()
+                        }
+                    }
+
+                    composable<Screen.SettingAdditionalContextDetail> { backStackEntry ->
+                        val route = backStackEntry.toRoute<Screen.SettingAdditionalContextDetail>()
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.AdditionalContext) {
+                            SettingAdditionalContextDetailPage(id = route.id)
+                        }
+                    }
+
+                    composable<Screen.SettingLorebookSettings> { backStackEntry ->
+                        val route = backStackEntry.toRoute<Screen.SettingLorebookSettings>()
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.Lorebooks) {
+                            SettingLorebookSettingsPage(id = route.id)
                         }
                     }
 
@@ -1601,10 +1642,22 @@ sealed interface Screen {
     data object SettingPromptInjections : Screen
 
     @Serializable
+    data object SettingAdditionalContext : Screen
+
+    @Serializable
+    data class SettingAdditionalContextDetail(val id: String) : Screen
+
+    @Serializable
+    data object SettingAdditionalContextCreate : Screen
+
+    @Serializable
     data object SettingLorebooks : Screen
 
     @Serializable
     data class SettingLorebookDetail(val id: String, val scrollToEntryId: String? = null) : Screen
+
+    @Serializable
+    data class SettingLorebookSettings(val id: String? = null) : Screen
 
     @Serializable
     data object Developer : Screen
@@ -1620,6 +1673,9 @@ sealed interface Screen {
 
     @Serializable
     data class AssistantMediaDetail(val assistantId: String, val mediaId: Long, val mediaType: String) : Screen
+
+    @Serializable
+    data class SettingSkillDetail(val id: String? = null) : Screen
 
     @Serializable
     data object SettingAndroidIntegration : Screen

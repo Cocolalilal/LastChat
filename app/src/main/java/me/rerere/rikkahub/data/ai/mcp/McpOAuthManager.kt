@@ -82,6 +82,8 @@ private data class OAuthPendingSession(
     val clientSecret: String? = null,
     val resource: String,
     val issuer: String,
+    val tokenEndpointAuthMethod: String = "none",
+    val includeResourceParameter: Boolean = true,
 )
 
 @Serializable
@@ -97,6 +99,7 @@ private data class ProtectedResourceMetadata(
     val resource: String,
     val authorizationServer: String,
     val scopes: List<String>,
+    val includeResourceParameter: Boolean = true,
 )
 
 private data class AuthorizationServerMetadata(
@@ -218,10 +221,19 @@ class McpOAuthManager(
                 fields = buildMap {
                     put("grant_type", "refresh_token")
                     put("refresh_token", refreshToken)
-                    put("client_id", pending.clientId)
-                    pending.clientSecret?.let { put("client_secret", it) }
-                    put("resource", pending.resource)
+                    if (pending.tokenEndpointAuthMethod != "client_secret_basic" || pending.clientSecret.isNullOrBlank()) {
+                        put("client_id", pending.clientId)
+                        pending.clientSecret?.let { put("client_secret", it) }
+                    }
+                    if (pending.includeResourceParameter) {
+                        put("resource", pending.resource)
+                    }
                     tokens.scope?.let { put("scope", it) }
+                },
+                basicAuthHeader = if (pending.tokenEndpointAuthMethod == "client_secret_basic" && !pending.clientSecret.isNullOrBlank()) {
+                    buildBasicAuthHeader(pending.clientId, pending.clientSecret)
+                } else {
+                    null
                 },
             )
         }.getOrElse { error ->
@@ -240,18 +252,17 @@ class McpOAuthManager(
         secretKeyManager.removeMcpOAuthSecrets(serverId)
         synchronized(refreshLocks) { refreshLocks.remove(serverId) }
         setStatus(serverId, McpOAuthStatus.Idle)
+        _credentialChanges.tryEmit(serverId)
     }
 
     private suspend fun beginAuthorization(config: McpServerConfig) {
         require(config.commonOptions.authMode == McpAuthMode.OAUTH) {
             "This connection does not support automatic OAuth setup"
         }
+        val serverUrl = config.endpointUrl.trim()
+        require(serverUrl.isNotBlank()) { "MCP server URL is required" }
         setStatus(config.id, McpOAuthStatus.Discovering)
 
-        val serverUrl = when (config) {
-            is McpServerConfig.SseTransportServer -> config.url
-            is McpServerConfig.StreamableHTTPServer -> config.url
-        }
         val resourceMetadata = discoverProtectedResource(serverUrl)
         val serverMetadata = discoverAuthorizationServer(resourceMetadata.authorizationServer)
         val redirectUri = if (isNotionMcpResource(serverUrl)) {
@@ -263,11 +274,7 @@ class McpOAuthManager(
             ?: error("The authorization server does not support automatic client registration")
         val scopes = resourceMetadata.scopes.ifEmpty { serverMetadata.scopes }
         val registrationScope = scopes.joinToString(" ")
-        val tokenEndpointAuthMethod = when {
-            "none" in serverMetadata.tokenEndpointAuthMethods -> "none"
-            "client_secret_post" in serverMetadata.tokenEndpointAuthMethods -> "client_secret_post"
-            else -> error("The authorization server does not support a compatible token authentication method")
-        }
+        val tokenEndpointAuthMethod = selectTokenEndpointAuthMethod(serverMetadata.tokenEndpointAuthMethods)
         val registration = loadRegistration(config.id)
             ?.takeIf {
                 it.redirectUri == redirectUri &&
@@ -296,6 +303,8 @@ class McpOAuthManager(
             clientSecret = registration.clientSecret,
             resource = resourceMetadata.resource,
             issuer = serverMetadata.issuer,
+            tokenEndpointAuthMethod = registration.tokenEndpointAuthMethod,
+            includeResourceParameter = resourceMetadata.includeResourceParameter,
         )
         saveSession(config.id, session)
 
@@ -306,8 +315,10 @@ class McpOAuthManager(
             .appendQueryParameter("state", state)
             .appendQueryParameter("code_challenge", challenge)
             .appendQueryParameter("code_challenge_method", "S256")
-            .appendQueryParameter("resource", resourceMetadata.resource)
             .apply {
+                if (resourceMetadata.includeResourceParameter) {
+                    appendQueryParameter("resource", resourceMetadata.resource)
+                }
                 if (scopes.isNotEmpty()) {
                     appendQueryParameter("scope", scopes.joinToString(" "))
                 }
@@ -334,21 +345,31 @@ class McpOAuthManager(
             "OAuth state validation failed"
         }
         returnedIssuer?.let {
-            require(returnedIssuer == session.issuer) { "OAuth issuer validation failed" }
+            require(returnedIssuer.trimEnd('/') == session.issuer.trimEnd('/')) { "OAuth issuer validation failed" }
         }
         val authorizationCode = code ?: error("The authorization code is missing")
         setStatus(serverId, McpOAuthStatus.ExchangingCode)
 
+        val useBasicAuth = session.tokenEndpointAuthMethod == "client_secret_basic" && !session.clientSecret.isNullOrBlank()
         val tokens = requestTokens(
             endpoint = session.tokenEndpoint,
             fields = buildMap {
                 put("grant_type", "authorization_code")
                 put("code", authorizationCode)
                 put("redirect_uri", session.redirectUri)
-                put("client_id", session.clientId)
                 put("code_verifier", session.verifier)
-                session.clientSecret?.let { put("client_secret", it) }
-                put("resource", session.resource)
+                if (!useBasicAuth) {
+                    put("client_id", session.clientId)
+                    session.clientSecret?.let { put("client_secret", it) }
+                }
+                if (session.includeResourceParameter) {
+                    put("resource", session.resource)
+                }
+            },
+            basicAuthHeader = if (useBasicAuth) {
+                buildBasicAuthHeader(session.clientId, session.clientSecret!!)
+            } else {
+                null
             },
         )
         saveTokens(serverId, tokens)
@@ -441,29 +462,36 @@ class McpOAuthManager(
     }
 
     private suspend fun discoverProtectedResource(url: String): ProtectedResourceMetadata {
+        require(isAllowedOAuthUrl(url)) { "OAuth MCP connections must use HTTPS" }
         val uri = Uri.parse(url)
-        require(uri.scheme == "https") { "OAuth MCP connections must use HTTPS" }
         val origin = "${uri.scheme}://${uri.authority}"
         val path = uri.path.orEmpty().trimEnd('/')
+        val challenge = probeAuthChallenge(url)
         val candidates = buildList {
-            probeResourceMetadataUrl(url)?.let { add(it) }
+            challenge.resourceMetadataUrl?.let { add(it) }
             if (path.isNotBlank()) add("$origin/.well-known/oauth-protected-resource$path")
             add("$origin/.well-known/oauth-protected-resource")
         }.distinct()
         val json = candidates.firstNotNullOfOrNull { candidate -> getJsonOrNull(candidate) }
-            ?: error("This server did not publish MCP OAuth discovery metadata")
+            ?: return ProtectedResourceMetadata(
+                resource = url,
+                authorizationServer = origin,
+                scopes = challenge.scopes,
+                includeResourceParameter = false,
+            )
         val authorizationServers = json.arrayStrings("authorization_servers")
         return ProtectedResourceMetadata(
             resource = json.string("resource") ?: url,
             authorizationServer = authorizationServers.firstOrNull()
                 ?: error("OAuth discovery did not include an authorization server"),
-            scopes = json.arrayStrings("scopes_supported"),
+            scopes = challenge.scopes.ifEmpty { json.arrayStrings("scopes_supported") },
+            includeResourceParameter = true,
         )
     }
 
     private suspend fun discoverAuthorizationServer(issuerUrl: String): AuthorizationServerMetadata {
+        require(isAllowedOAuthUrl(issuerUrl)) { "The OAuth issuer must use HTTPS" }
         val uri = Uri.parse(issuerUrl)
-        require(uri.scheme == "https") { "The OAuth issuer must use HTTPS" }
         val origin = "${uri.scheme}://${uri.authority}"
         val path = uri.path.orEmpty().trim('/')
         val candidates = buildList {
@@ -474,7 +502,7 @@ class McpOAuthManager(
             add("$origin/.well-known/openid-configuration")
         }.distinct()
         val json = candidates.firstNotNullOfOrNull { candidate -> getJsonOrNull(candidate) }
-            ?: error("The OAuth authorization server did not publish discovery metadata")
+            ?: error("This server did not publish MCP OAuth discovery metadata")
         return AuthorizationServerMetadata(
             issuer = json.string("issuer") ?: issuerUrl,
             authorizationEndpoint = json.string("authorization_endpoint")
@@ -537,15 +565,23 @@ class McpOAuthManager(
         throw lastException ?: IllegalStateException("OAuth client registration failed")
     }
 
-    private suspend fun requestTokens(endpoint: String, fields: Map<String, String>): OAuthTokens {
+    private suspend fun requestTokens(
+        endpoint: String,
+        fields: Map<String, String>,
+        basicAuthHeader: String? = null,
+    ): OAuthTokens {
         val body = fields.entries.joinToString("&") { (key, value) ->
             "${key.urlEncode(spaceAsPlus = true)}=${value.urlEncode(spaceAsPlus = true)}"
+        }
+        val headers = buildMap {
+            put("Accept", "application/json")
+            basicAuthHeader?.let { put("Authorization", it) }
         }
         val response = client.execute(
             PlatformHttpRequest(
                 method = "POST",
                 url = endpoint,
-                headers = mapOf("Accept" to "application/json"),
+                headers = headers,
                 body = body.encodeToByteArray(),
                 mediaType = "application/x-www-form-urlencoded",
             )
@@ -582,8 +618,8 @@ class McpOAuthManager(
         }.getOrNull()
     }
 
-    private suspend fun probeResourceMetadataUrl(serverUrl: String): String? {
-        val response = runCatching {
+    private suspend fun probeAuthChallenge(serverUrl: String): McpAuthChallenge {
+        val getResponse = runCatching {
             client.execute(
                 PlatformHttpRequest(
                     method = "GET",
@@ -591,9 +627,28 @@ class McpOAuthManager(
                     headers = mapOf("Accept" to "application/json, text/event-stream"),
                 )
             )
-        }.getOrNull() ?: return null
-        if (response.statusCode != 401) return null
-        return parseMcpResourceMetadataHeader(response.headers)
+        }.getOrNull()
+        if (getResponse?.statusCode == 401) {
+            return parseMcpAuthChallenge(getResponse.headers)
+        }
+        // Some Streamable HTTP MCP servers only accept POST and respond 405 to GET.
+        if (getResponse?.statusCode == 405) {
+            val postResponse = runCatching {
+                client.execute(
+                    PlatformHttpRequest(
+                        method = "POST",
+                        url = serverUrl,
+                        headers = mapOf("Accept" to "application/json, text/event-stream"),
+                        body = "{}".encodeToByteArray(),
+                        mediaType = "application/json",
+                    )
+                )
+            }.getOrNull()
+            if (postResponse?.statusCode == 401) {
+                return parseMcpAuthChallenge(postResponse.headers)
+            }
+        }
+        return McpAuthChallenge()
     }
 
     private fun loadRegistration(serverId: Uuid): OAuthClientRegistration? =
@@ -640,8 +695,35 @@ class McpOAuthManager(
     }
 }
 
+internal data class McpAuthChallenge(
+    val resourceMetadataUrl: String? = null,
+    val scopes: List<String> = emptyList(),
+)
+
 internal fun isNotionMcpResource(resource: String): Boolean =
     resource.urlHostOrNull().equals("mcp.notion.com", ignoreCase = true)
+
+internal fun isAllowedOAuthUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    val schemeEnd = trimmed.indexOf("://")
+    if (schemeEnd <= 0) return false
+    val scheme = trimmed.substring(0, schemeEnd).lowercase()
+    val host = trimmed.urlHostOrNull()?.lowercase()?.trim('[', ']') ?: return false
+    if (host.isBlank()) return false
+    return scheme == "https" || (scheme == "http" && host in setOf("localhost", "127.0.0.1", "::1"))
+}
+
+internal fun selectTokenEndpointAuthMethod(supported: List<String>): String = when {
+    "none" in supported -> "none"
+    "client_secret_post" in supported -> "client_secret_post"
+    "client_secret_basic" in supported -> "client_secret_basic"
+    else -> error("The authorization server does not support a compatible token authentication method")
+}
+
+internal fun buildBasicAuthHeader(clientId: String, clientSecret: String): String {
+    val encoded = "${clientId.urlEncode()}:${clientSecret.urlEncode()}"
+    return "Basic ${Base64.getEncoder().encodeToString(encoded.encodeToByteArray())}"
+}
 
 internal fun resolveOAuthClientNames(endpoint: String): List<String> = buildList {
     if (endpoint.contains("figma", ignoreCase = true)) {
@@ -656,17 +738,30 @@ internal fun resolveOAuthClientNames(endpoint: String): List<String> = buildList
     }
 }.distinct()
 
-internal fun parseMcpResourceMetadataHeader(headers: Map<String, List<String>>): String? {
+internal fun parseMcpAuthChallenge(headers: Map<String, List<String>>): McpAuthChallenge {
     val challenge = headers.entries
         .filter { (name, _) -> name.equals("WWW-Authenticate", ignoreCase = true) }
         .flatMap { it.value }
         .joinToString(",")
-    if (challenge.isBlank()) return null
-    return Regex("""resource_metadata\s*=\s*(?:\"([^\"]+)\"|([^,\s]+))""", RegexOption.IGNORE_CASE)
+    if (challenge.isBlank()) return McpAuthChallenge()
+    val resourceMetadataUrl = Regex("""resource_metadata\s*=\s*(?:\"([^\"]+)\"|([^,\s]+))""", RegexOption.IGNORE_CASE)
         .find(challenge)
         ?.let { match -> match.groupValues[1].ifBlank { match.groupValues[2] } }
-        ?.takeIf { value -> value.startsWith("https://") }
+        ?.takeIf { value -> isAllowedOAuthUrl(value) }
+    val scopes = Regex("""\bscope\s*=\s*(?:\"([^\"]+)\"|([^,\s]+))""", RegexOption.IGNORE_CASE)
+        .find(challenge)
+        ?.let { match -> match.groupValues[1].ifBlank { match.groupValues[2] } }
+        ?.split(Regex("\\s+"))
+        ?.filter { it.isNotBlank() }
+        .orEmpty()
+    return McpAuthChallenge(
+        resourceMetadataUrl = resourceMetadataUrl,
+        scopes = scopes,
+    )
 }
+
+internal fun parseMcpResourceMetadataHeader(headers: Map<String, List<String>>): String? =
+    parseMcpAuthChallenge(headers).resourceMetadataUrl
 
 private fun JsonObject.string(key: String): String? =
     get(key)?.jsonPrimitive?.contentOrNull
