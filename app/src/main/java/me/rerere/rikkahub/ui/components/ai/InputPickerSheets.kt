@@ -64,6 +64,9 @@ import me.rerere.rikkahub.ui.theme.AppShapes
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.McpStatus
+import me.rerere.rikkahub.data.model.SKILL_SELECTION_OVERRIDE_ID
+import me.rerere.rikkahub.data.model.hasManualSkillSelectionOverride
+import me.rerere.rikkahub.data.model.withoutSkillSelectionOverride
 import me.rerere.rikkahub.data.model.resolveAdditionalContexts
 import me.rerere.rikkahub.data.model.isAssignedTo
 import me.rerere.rikkahub.data.model.Assistant

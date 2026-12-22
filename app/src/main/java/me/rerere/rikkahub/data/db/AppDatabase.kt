@@ -538,28 +538,6 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        val MIGRATION_39_41 = object : Migration(39, 41) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                val columns = db.query("PRAGMA table_info(`ConversationEntity`)").use { cursor ->
-                    buildSet {
-                        val nameIndex = cursor.getColumnIndexOrThrow("name")
-                        while (cursor.moveToNext()) add(cursor.getString(nameIndex))
-                    }
-                }
-                if ("enabled_additional_context_ids" !in columns) {
-                    db.execSQL("ALTER TABLE ConversationEntity ADD COLUMN enabled_additional_context_ids TEXT NOT NULL DEFAULT ''")
-                }
-            }
-        }
-
-        // v40 was already shipped with a different schema; never reuse its version number.
-        val MIGRATION_40_41 = object : Migration(40, 41) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                MIGRATION_40_39.migrate(db)
-                MIGRATION_39_41.migrate(db)
-            }
-        }
-
         /**
          * A brief experiment shipped DB v40, then was reverted to v39. Without this path Room
          * cannot open a v40 file. Never use fallbackToDestructiveMigrationOnDowngrade.
@@ -574,6 +552,15 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_39_41 = object : Migration(39, 41) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 Log.i(TAG, "migrate: start migrate from 39 to 41")
+                val columns = db.query("PRAGMA table_info(`ConversationEntity`)").use { cursor ->
+                    buildSet {
+                        val nameIndex = cursor.getColumnIndexOrThrow("name")
+                        while (cursor.moveToNext()) add(cursor.getString(nameIndex))
+                    }
+                }
+                if ("enabled_additional_context_ids" !in columns) {
+                    db.execSQL("ALTER TABLE ConversationEntity ADD COLUMN enabled_additional_context_ids TEXT NOT NULL DEFAULT ''")
+                }
                 db.execSQL(
                     """
                     CREATE TABLE IF NOT EXISTS `memory_summary` (
@@ -590,21 +577,12 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        // v40 was already shipped with a different schema; never reuse its version number.
         val MIGRATION_40_41 = object : Migration(40, 41) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 Log.i(TAG, "migrate: start migrate from 40 to 41")
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS `memory_summary` (
-                        `assistant_id` TEXT NOT NULL PRIMARY KEY,
-                        `summary_json` TEXT NOT NULL,
-                        `raw_markdown` TEXT NOT NULL,
-                        `updated_at` INTEGER NOT NULL,
-                        `token_count` INTEGER NOT NULL DEFAULT 0,
-                        `source_hash` TEXT
-                    )
-                    """.trimIndent()
-                )
+                MIGRATION_40_39.migrate(db)
+                MIGRATION_39_41.migrate(db)
                 Log.i(TAG, "migrate: migrate from 40 to 41 success")
             }
         }

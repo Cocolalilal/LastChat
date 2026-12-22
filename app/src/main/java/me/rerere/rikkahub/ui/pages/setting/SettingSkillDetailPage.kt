@@ -31,8 +31,10 @@ fun SettingSkillDetailPage(id: String?, vm: SettingVM = koinViewModel()) {
         )
     }
 
-    SkillEditorPage(
-        skill = skill, assistants = settings.assistants, isSaving = pendingSaves > 0,
+    SkillEditorSheet(
+        skill = skill,
+        assistants = settings.assistants,
+        onDismiss = { navController.popBackStack() },
         onSave = { persist(it, close = true) },
         onPackageMetadataChanged = { persist(it, synchronizePackage = false) },
         onAutoSave = { persist(it) },

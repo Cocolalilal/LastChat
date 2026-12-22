@@ -665,10 +665,6 @@ class RouteActivity : ComponentActivity() {
                         conversationId = conversationId,
                         assistantId = assistantId,
                         data = data,
-                        existingConversation = existingConvos.firstOrNull(),
-                        introNodes = assistant?.let {
-                            it.getInitialMessageNodes(promptPlaceholderResolver(this@RouteActivity, settings, it))
-                        }.orEmpty(),
                     )
                     if (persisted != null) {
                         chatService.saveConversation(conversationId, persisted)

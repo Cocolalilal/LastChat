@@ -1953,8 +1953,6 @@ private fun MarkdownNode(
             ).trimIndent()
 
             val normalizedLanguage = normalizeCodeBlockLanguage(language)
-            val hasEnd = node.findChildOfTypeRecursive(MarkdownTokenTypes.CODE_FENCE_END) != null
-            val paragraphSpacing = LocalMarkdownParagraphSpacing.current
             val inWorldArtifactsEnabled = LocalSettings.current.getEffectiveDisplaySetting().enableInWorldArtifacts
             val isArtifactFence = inWorldArtifactsEnabled && normalizedLanguage in listOf("artifact", "visual", "inworld")
             val tmdbSetting = LocalSettings.current.tmdbSetting

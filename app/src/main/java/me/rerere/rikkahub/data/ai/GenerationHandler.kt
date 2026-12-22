@@ -81,6 +81,8 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.hasManualSkillSelectionOverride
+import me.rerere.rikkahub.data.model.withoutSkillSelectionOverride
 import me.rerere.rikkahub.data.model.contextCompressionPolicy
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.InjectionPosition
@@ -344,29 +346,68 @@ internal data class SkillActivationOutcome(
     val activeSkillIds: Set<Uuid>,
 )
 
-internal fun resolveActiveSkillIds(turnScopedSkillIds: Set<Uuid>, allSkillIds: Set<Uuid>): Set<Uuid> =
-    turnScopedSkillIds.intersect(allSkillIds)
+internal fun resolveManualSkillIds(
+    assistantDefaultSkillIds: Set<Uuid>,
+    conversationSkillIds: Set<Uuid>,
+    allSkillIds: Set<Uuid>,
+): Set<Uuid> {
+    val baseSkillIds = if (conversationSkillIds.hasManualSkillSelectionOverride() || conversationSkillIds.isNotEmpty()) {
+        conversationSkillIds.withoutSkillSelectionOverride()
+    } else {
+        assistantDefaultSkillIds
+    }
+    return baseSkillIds.intersect(allSkillIds)
+}
+
+internal fun resolveActiveSkillIds(
+    assistantDefaultSkillIds: Set<Uuid>,
+    conversationSkillIds: Set<Uuid>,
+    turnScopedSkillIds: Set<Uuid>,
+    allSkillIds: Set<Uuid>,
+    alwaysEnabledSkillIds: Set<Uuid> = emptySet(),
+): Set<Uuid> {
+    val defaultEnabledSkillIds = if (conversationSkillIds.hasManualSkillSelectionOverride()) {
+        emptySet()
+    } else {
+        alwaysEnabledSkillIds
+    }
+    return (
+        resolveManualSkillIds(
+            assistantDefaultSkillIds = assistantDefaultSkillIds,
+            conversationSkillIds = conversationSkillIds,
+            allSkillIds = allSkillIds,
+        ) + turnScopedSkillIds + defaultEnabledSkillIds
+        ).intersect(allSkillIds)
+}
 
 internal fun buildSkillToolState(
     skills: List<me.rerere.rikkahub.data.model.Skill>,
     assistantId: Uuid,
+    assistantDefaultSkillIds: Set<Uuid>,
+    conversationSkillIds: Set<Uuid>,
     turnScopedSkillIds: Set<Uuid>,
 ): SkillToolState {
     val usableSkills = skills.filter { skill ->
-        skill.isAvailableForAssistant(assistantId)
+        skill.instructions.isNotBlank() && skill.isAvailableForAssistant(assistantId)
     }
     val allSkillIds = usableSkills.map { it.id }.toSet()
+    val alwaysEnabledSkillIds = usableSkills.filter { it.alwaysEnabled }.map { it.id }.toSet()
     val activeSkillIds = resolveActiveSkillIds(
+        assistantDefaultSkillIds = assistantDefaultSkillIds,
+        conversationSkillIds = conversationSkillIds,
         turnScopedSkillIds = turnScopedSkillIds,
         allSkillIds = allSkillIds,
+        alwaysEnabledSkillIds = alwaysEnabledSkillIds,
     )
-    // Character assignments control discovery; user-invoked skills remain active for the turn.
-    val autonomousSkills = usableSkills.filter { it.canActivateAutonomously(assistantId) }
+    val toggleableSkills = usableSkills.filterNot { it.disableModelInvocation }
+    val autonomousSkills = toggleableSkills.filter { skill ->
+        skill.canActivateAutonomously(assistantId)
+    }
 
     return SkillToolState(
-        activeSkills = usableSkills.filter { skill -> activeSkillIds.contains(skill.id) },
+        activeSkills = autonomousSkills.filter { skill -> activeSkillIds.contains(skill.id) },
         availableSkills = autonomousSkills.filterNot { skill -> activeSkillIds.contains(skill.id) },
-        blockedSkills = emptyList(),
+        blockedSkills = toggleableSkills.filterNot { skill -> skill.canActivateAutonomously(assistantId) },
         activeSkillIds = activeSkillIds,
     )
 }
@@ -695,6 +736,8 @@ class GenerationHandler(
                     ).let(this::addAll)
                 }
                 if (quickAskIsolation?.allowSkillTool != false) {
+                    val assistantDefaultSkillIds = assistant.enabledSkillIds.intersect(allSkillIds)
+                    val conversationSkillIds = enabledModeIds
                     createSkillManagementTool(
                         state = buildSkillToolState(
                             skills = settings.skills,
