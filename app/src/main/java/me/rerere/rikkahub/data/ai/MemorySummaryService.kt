@@ -121,15 +121,26 @@ class DefaultSummaryLlmExecutor(
         )
         val baseParams = settings.buildSummarizerGenerationParams(
             model = model,
-            temperature = 0.2f,
+            temperature = assistant.temperature ?: 0.7f,
+            maxTokens = assistant.maxTokens,
         )
-        val params = assistant.memorySummaryThinkingBudget?.let { override ->
-            baseParams.copy(thinkingBudget = override)
-        } ?: baseParams
+        val params = baseParams.copy(
+            temperature = assistant.temperature,
+            topP = assistant.topP,
+            maxTokens = assistant.maxTokens,
+            thinkingBudget = assistant.memorySummaryThinkingBudget ?: baseParams.thinkingBudget,
+            customHeaders = assistant.customHeaders + model.customHeaders,
+            customBody = assistant.customBodies + model.customBodies,
+        )
 
         val responseBuilder = StringBuilder()
         val reasoningBuilder = StringBuilder()
         onProgress?.invoke("Connecting to ${model.displayName}...", "", "")
+
+        var lastEmitAt = 0L
+        var hadAnyText = false
+        var hasUnflushed = false
+        val emitThrottleMs = 70L
 
         providerHandler.streamText(
             providerSetting = provider,
@@ -156,9 +167,21 @@ class DefaultSummaryLlmExecutor(
                 }
             }
             if (updatedReasoning || updatedText) {
-                val stage = if (responseBuilder.isNotEmpty()) "Synthesizing summary sections..." else "Thinking & analyzing memories..."
-                onProgress?.invoke(stage, reasoningBuilder.toString(), responseBuilder.toString())
+                hasUnflushed = true
+                val now = System.currentTimeMillis()
+                val transitioningToText = updatedText && !hadAnyText
+                if (updatedText) hadAnyText = true
+                if (transitioningToText || now - lastEmitAt >= emitThrottleMs) {
+                    val stage = if (responseBuilder.isNotEmpty()) "Synthesizing summary sections..." else "Thinking & analyzing memories..."
+                    onProgress?.invoke(stage, reasoningBuilder.toString(), responseBuilder.toString())
+                    lastEmitAt = now
+                    hasUnflushed = false
+                }
             }
+        }
+        if (hasUnflushed) {
+            val stage = if (responseBuilder.isNotEmpty()) "Synthesizing summary sections..." else "Thinking & analyzing memories..."
+            onProgress?.invoke(stage, reasoningBuilder.toString(), responseBuilder.toString())
         }
         val rawResponse = responseBuilder.toString()
         if (rawResponse.isBlank()) {

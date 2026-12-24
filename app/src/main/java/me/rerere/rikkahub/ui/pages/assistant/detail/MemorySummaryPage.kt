@@ -6,8 +6,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -54,6 +59,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Edit
@@ -121,8 +127,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -2059,6 +2067,27 @@ private fun ViewModeTogglePill(
     }
 }
 
+@Composable
+private fun StreamingPulseDot(color: Color) {
+    val transition = rememberInfiniteTransition(label = "stream_pulse")
+    val alpha by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 650),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "stream_pulse_alpha",
+    )
+    Box(
+        modifier = Modifier
+            .size(8.dp)
+            .graphicsLayer { this.alpha = alpha }
+            .clip(CircleShape)
+            .background(color),
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun MemoryAgentActivitySheet(
@@ -2068,14 +2097,41 @@ private fun MemoryAgentActivitySheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptics = rememberPremiumHaptics()
+    val clipboardManager = LocalClipboardManager.current
     var reasoningExpanded by rememberSaveable { mutableStateOf(true) }
     var showRawReasoning by rememberSaveable { mutableStateOf(false) }
     var showRawDraft by rememberSaveable { mutableStateOf(false) }
 
-    val activeStageIndex = remember(agentState) { resolveActivePipelineStage(agentState) }
+    val reasoningScrollState = rememberScrollState()
+    val draftScrollState = rememberScrollState()
+
+    val activeStageIndex = remember(
+        agentState.isWorking,
+        agentState.stage,
+        agentState.reasoning.isNotBlank(),
+        agentState.liveDelta.isNotBlank(),
+        agentState.answer != null,
+        agentState.error != null,
+    ) { resolveActivePipelineStage(agentState) }
     val parsedDeltaBlocks = remember(agentState.liveDelta) { parseLiveDeltaBlocks(agentState.liveDelta) }
+    val reasoningWords = remember(agentState.reasoning) { countWords(agentState.reasoning) }
+    val draftWords = remember(agentState.liveDelta) { countWords(agentState.liveDelta) }
+    val reasoningParagraphs = remember(agentState.reasoning) {
+        agentState.reasoning.trim().split(Regex("\\n{2,}")).filter { it.isNotBlank() }
+    }
     val isError = agentState.error != null
     val isDone = !agentState.isWorking && !isError && agentState.answer != null
+
+    LaunchedEffect(agentState.reasoning.length, reasoningExpanded) {
+        if (agentState.isWorking && reasoningExpanded && reasoningScrollState.value >= reasoningScrollState.maxValue - 160) {
+            reasoningScrollState.animateScrollTo(reasoningScrollState.maxValue)
+        }
+    }
+    LaunchedEffect(agentState.liveDelta.length) {
+        if (agentState.isWorking && draftScrollState.value >= draftScrollState.maxValue - 160) {
+            draftScrollState.animateScrollTo(draftScrollState.maxValue)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2202,7 +2258,7 @@ private fun MemoryAgentActivitySheet(
                 if (agentState.reasoning.isNotBlank()) {
                     InspectorTelemetryChip(
                         icon = Icons.Rounded.Psychology,
-                        label = "${countWords(agentState.reasoning)} thought words",
+                        label = "$reasoningWords thought words",
                         containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
@@ -2210,7 +2266,7 @@ private fun MemoryAgentActivitySheet(
                 if (agentState.liveDelta.isNotBlank()) {
                     InspectorTelemetryChip(
                         icon = Icons.Rounded.Description,
-                        label = "${countWords(agentState.liveDelta)} draft words",
+                        label = "$draftWords draft words",
                         containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
@@ -2326,6 +2382,20 @@ private fun MemoryAgentActivitySheet(
                                 )
                             }
                             if (reasoningExpanded) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.perform(HapticPattern.Tick)
+                                        clipboardManager.setText(AnnotatedString(agentState.reasoning))
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy thought process",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                                 ViewModeTogglePill(
                                     showRaw = showRawReasoning,
                                     onToggle = {
@@ -2344,8 +2414,8 @@ private fun MemoryAgentActivitySheet(
 
                     AnimatedVisibility(
                         visible = reasoningExpanded,
-                        enter = expandVertically(spring(dampingRatio = 0.8f, stiffness = 380f)) + fadeIn(),
-                        exit = shrinkVertically(spring(dampingRatio = 0.8f, stiffness = 380f)) + fadeOut(),
+                        enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = 320f)) + fadeIn(),
+                        exit = shrinkVertically(spring(dampingRatio = 0.85f, stiffness = 320f)) + fadeOut(),
                     ) {
                         Surface(
                             shape = RoundedCornerShape(
@@ -2358,43 +2428,57 @@ private fun MemoryAgentActivitySheet(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             SelectionContainer {
-                                if (showRawReasoning) {
-                                    Text(
-                                        text = agentState.reasoning,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(16.dp),
-                                    )
-                                } else {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        agentState.reasoning
-                                            .trim()
-                                            .split(Regex("\\n{2,}"))
-                                            .filter { it.isNotBlank() }
-                                            .forEach { paragraph ->
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                    verticalAlignment = Alignment.Top,
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .padding(top = 7.dp)
-                                                            .size(6.dp)
-                                                            .clip(CircleShape)
-                                                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)),
-                                                    )
-                                                    Text(
-                                                        text = paragraph.trim(),
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
-                                                        lineHeight = 21.sp,
-                                                    )
-                                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 260.dp)
+                                        .verticalScroll(reasoningScrollState)
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (showRawReasoning) {
+                                        Text(
+                                            text = agentState.reasoning,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            lineHeight = 19.sp,
+                                        )
+                                    } else {
+                                        reasoningParagraphs.forEach { paragraph ->
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.Top,
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .padding(top = 8.dp)
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)),
+                                                )
+                                                Text(
+                                                    text = paragraph.trim(),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                                                    lineHeight = 22.sp,
+                                                )
                                             }
+                                        }
+                                    }
+                                    if (agentState.isWorking && agentState.liveDelta.isBlank()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(top = 4.dp),
+                                        ) {
+                                            StreamingPulseDot(MaterialTheme.colorScheme.secondary)
+                                            Text(
+                                                text = "Streaming thought…",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2445,6 +2529,20 @@ private fun MemoryAgentActivitySheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            IconButton(
+                                onClick = {
+                                    haptics.perform(HapticPattern.Tick)
+                                    clipboardManager.setText(AnnotatedString(agentState.liveDelta))
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy draft output",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                             ViewModeTogglePill(
                                 showRaw = showRawDraft,
                                 onToggle = {
@@ -2462,16 +2560,43 @@ private fun MemoryAgentActivitySheet(
                     ) {
                         SelectionContainer {
                             if (showRawDraft || parsedDeltaBlocks.isEmpty()) {
-                                Text(
-                                    text = agentState.liveDelta,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(16.dp),
-                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 320.dp)
+                                        .verticalScroll(draftScrollState)
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = agentState.liveDelta,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        lineHeight = 19.sp,
+                                    )
+                                    if (agentState.isWorking) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(top = 4.dp),
+                                        ) {
+                                            StreamingPulseDot(MaterialTheme.colorScheme.primary)
+                                            Text(
+                                                text = "Writing…",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
                             } else {
                                 Column(
-                                    modifier = Modifier.padding(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 320.dp)
+                                        .verticalScroll(draftScrollState)
+                                        .padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     parsedDeltaBlocks.forEach { block ->
