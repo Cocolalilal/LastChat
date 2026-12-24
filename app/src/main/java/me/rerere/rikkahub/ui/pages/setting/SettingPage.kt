@@ -226,7 +226,6 @@ fun SettingPage(
                 ) {
                     SettingGroupItem(
                         title = "Security & Privacy",
-                        subtitle = "App lock, assistant lock, settings lock & recovery",
                         icon = { Icon(Icons.Rounded.Security, null, modifier = Modifier.size(20.dp)) },
                         contentPadding = mainSettingItemPadding,
                         onClick = { navController.navigate(Screen.SettingSecurity) }

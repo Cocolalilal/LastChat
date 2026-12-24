@@ -178,6 +178,9 @@ class SettingsStore(
         // Browser
         val BROWSER_SETTING = stringPreferencesKey("browser_setting")
 
+        // Security & AppLock
+        val SECURITY_SETTINGS = stringPreferencesKey("security_settings")
+
         // Local Models
         val DEVICE_PERFORMANCE_PROFILE = stringPreferencesKey("device_performance_profile")
     }
@@ -302,6 +305,10 @@ class SettingsStore(
                         preferences[BROWSER_SETTING],
                         BrowserSettings(),
                     ).normalized(),
+                    securitySettings = decodePreferenceValue(
+                        preferences[SECURITY_SETTINGS],
+                        me.rerere.rikkahub.ui.pages.security.SecuritySettings(),
+                    ),
                 ).normalizeThemeId()
             }.getOrElse {
                 Log.e(TAG, "Failed to parse settings", it)
@@ -779,6 +786,7 @@ class SettingsStore(
             preferences[SELECTED_SMART_MIC_PROFILE] = normalizedSettings.selectedSmartMicProfileId
             preferences[TMDB_SETTING] = JsonInstant.encodeToString(normalizedSettings.tmdbSetting)
             preferences[BROWSER_SETTING] = JsonInstant.encodeToString(normalizedSettings.browserSettings.normalized())
+            preferences[SECURITY_SETTINGS] = JsonInstant.encodeToString(normalizedSettings.securitySettings)
         }
         return saved
     }

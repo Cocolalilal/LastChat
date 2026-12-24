@@ -197,6 +197,11 @@ fun mergeSettingsEdit(base: Settings, edited: Settings, latest: Settings): Setti
             edited.browserSettings,
             latest.browserSettings,
         ),
+        securitySettings = mergeSettingsValue(
+            base.securitySettings,
+            edited.securitySettings,
+            latest.securitySettings,
+        ),
     )
 }
 
