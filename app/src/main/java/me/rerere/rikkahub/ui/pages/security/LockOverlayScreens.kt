@@ -108,13 +108,17 @@ fun AppLockOverlayGate(
     onClose: () -> Unit = {},
     onUnlocked: () -> Unit,
     onRecovered: () -> Unit = onUnlocked,
+    avatarContent: (@Composable () -> Unit)? = null,
     bottomContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var showForgotDialog by remember { mutableStateOf(false) }
+    val custom = securitySettings.customization
     val activeCredential = credential?.takeIf { it.hasCredential } ?: securitySettings.masterCredential
+    val effectiveSubtitle = if (custom.showSubtitle) subtitle else null
+    val effectiveForgot = custom.showForgotButton && securitySettings.hasRecoveryQuestion
 
-    if (showForgotDialog && securitySettings.hasRecoveryQuestion) {
+    if (showForgotDialog && effectiveForgot) {
         ForgotLockRecoveryDialog(
             question = securitySettings.securityQuestion,
             onDismiss = { showForgotDialog = false },
@@ -136,11 +140,13 @@ fun AppLockOverlayGate(
         LockType.PATTERN -> PatternLockOverlayScreen(
             modifier = modifier,
             title = title,
-            subtitle = subtitle,
+            subtitle = effectiveSubtitle,
+            showLockIcon = custom.showLockIcon,
+            avatarContent = if (custom.showAssistantAvatar) avatarContent else null,
             disableHaptics = securitySettings.disableHaptics,
             showCloseButton = showCloseButton,
             onClose = onClose,
-            showForgotButton = securitySettings.hasRecoveryQuestion,
+            showForgotButton = effectiveForgot,
             onForgotClick = { showForgotDialog = true },
             onPatternAttempt = attemptCallback,
             bottomContent = bottomContent,
@@ -149,10 +155,12 @@ fun AppLockOverlayGate(
         LockType.PASSWORD -> AlphanumericPasswordOverlayScreen(
             modifier = modifier,
             title = title,
-            subtitle = subtitle,
+            subtitle = effectiveSubtitle,
+            showLockIcon = custom.showLockIcon,
+            avatarContent = if (custom.showAssistantAvatar) avatarContent else null,
             showCloseButton = showCloseButton,
             onClose = onClose,
-            showForgotButton = securitySettings.hasRecoveryQuestion,
+            showForgotButton = effectiveForgot,
             onForgotClick = { showForgotDialog = true },
             onPasswordAttempt = attemptCallback,
             bottomContent = bottomContent,
@@ -161,12 +169,15 @@ fun AppLockOverlayGate(
         LockType.PIN -> PinLockOverlayScreen(
             modifier = modifier,
             title = title,
-            subtitle = subtitle,
+            subtitle = effectiveSubtitle,
+            showLockIcon = custom.showLockIcon,
+            avatarContent = if (custom.showAssistantAvatar) avatarContent else null,
+            compactKeypad = custom.compactKeypad,
             autoUnlock = securitySettings.autoUnlockEnabled,
             disableHaptics = securitySettings.disableHaptics,
             showCloseButton = showCloseButton,
             onClose = onClose,
-            showForgotButton = securitySettings.hasRecoveryQuestion,
+            showForgotButton = effectiveForgot,
             onForgotClick = { showForgotDialog = true },
             onPinAttempt = attemptCallback,
             bottomContent = bottomContent,
@@ -244,6 +255,9 @@ fun PinLockOverlayScreen(
     modifier: Modifier = Modifier,
     title: String,
     subtitle: String? = null,
+    showLockIcon: Boolean = true,
+    avatarContent: (@Composable () -> Unit)? = null,
+    compactKeypad: Boolean = false,
     autoUnlock: Boolean = true,
     disableHaptics: Boolean = false,
     showCloseButton: Boolean = false,
@@ -301,13 +315,18 @@ fun PinLockOverlayScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(32.dp),
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        if (avatarContent != null) {
+                            avatarContent()
+                            Spacer(modifier = Modifier.height(12.dp))
+                        } else if (showLockIcon) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(32.dp),
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                        }
                         Text(
                             text = title,
                             style = MaterialTheme.typography.titleLarge,
@@ -346,6 +365,7 @@ fun PinLockOverlayScreen(
                         passwordState = passwordState,
                         minLength = minLength,
                         disableHaptics = disableHaptics,
+                        compact = compactKeypad,
                         onPinAttempt = onPinAttempt,
                         onPasswordChange = {
                             showError = false
@@ -368,12 +388,16 @@ fun PinLockOverlayScreen(
                     val topSpacerHeight = if (screenHeightDp < 600.dp) 12.dp else 44.dp
                     Spacer(modifier = Modifier.height(topSpacerHeight))
 
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(36.dp),
-                    )
+                    if (avatarContent != null) {
+                        avatarContent()
+                    } else if (showLockIcon) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
 
                     Text(
                         text = title,
@@ -418,6 +442,7 @@ fun PinLockOverlayScreen(
                         passwordState = passwordState,
                         minLength = minLength,
                         disableHaptics = disableHaptics,
+                        compact = compactKeypad,
                         onPinAttempt = onPinAttempt,
                         onPasswordChange = {
                             showError = false
@@ -575,6 +600,7 @@ fun KeypadSection(
     passwordState: MutableState<String>,
     minLength: Int,
     disableHaptics: Boolean,
+    compact: Boolean = false,
     onPinAttempt: (String) -> Boolean,
     onPasswordChange: () -> Unit,
     onPinIncorrect: () -> Unit,
@@ -604,7 +630,8 @@ fun KeypadSection(
         } else {
             val widthBased = (screenWidthDp - horizontalPadding * 2 - buttonSpacing * 2) / 3.5f
             val heightBased = (availableHeight - buttonSpacing * 3) / 4f
-            minOf(widthBased, heightBased)
+            val base = minOf(widthBased, heightBased)
+            if (compact) base * 0.86f else base
         }
     }
 
@@ -756,6 +783,7 @@ fun KeypadRow(
                     containerColor = animatedContainerColor,
                     contentColor = contentColor,
                 ),
+                contentPadding = PaddingValues(0.dp),
                 elevation = ButtonDefaults.filledTonalButtonElevation(),
             ) {
                 if (hasIcon) {
@@ -784,6 +812,8 @@ fun PatternLockOverlayScreen(
     modifier: Modifier = Modifier,
     title: String,
     subtitle: String? = null,
+    showLockIcon: Boolean = true,
+    avatarContent: (@Composable () -> Unit)? = null,
     disableHaptics: Boolean = false,
     showCloseButton: Boolean = false,
     onClose: () -> Unit = {},
@@ -860,13 +890,18 @@ fun PatternLockOverlayScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(32.dp),
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        if (avatarContent != null) {
+                            avatarContent()
+                            Spacer(modifier = Modifier.height(12.dp))
+                        } else if (showLockIcon) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(32.dp),
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                        }
                         Text(
                             text = title,
                             style = MaterialTheme.typography.titleLarge,
@@ -926,13 +961,18 @@ fun PatternLockOverlayScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Spacer(modifier = Modifier.height(32.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(36.dp),
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
+                        if (avatarContent != null) {
+                            avatarContent()
+                            Spacer(modifier = Modifier.height(16.dp))
+                        } else if (showLockIcon) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(36.dp),
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
                         Text(
                             text = title,
                             style = MaterialTheme.typography.headlineMedium,
@@ -1013,6 +1053,8 @@ fun AlphanumericPasswordOverlayScreen(
     modifier: Modifier = Modifier,
     title: String,
     subtitle: String? = null,
+    showLockIcon: Boolean = true,
+    avatarContent: (@Composable () -> Unit)? = null,
     showCloseButton: Boolean = false,
     onClose: () -> Unit = {},
     showForgotButton: Boolean = false,
@@ -1060,13 +1102,18 @@ fun AlphanumericPasswordOverlayScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(36.dp),
-                )
-                Spacer(modifier = Modifier.height(16.dp))
+                if (avatarContent != null) {
+                    avatarContent()
+                    Spacer(modifier = Modifier.height(16.dp))
+                } else if (showLockIcon) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp),
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
                 Text(
                     text = title,
                     style = MaterialTheme.typography.headlineMediumEmphasized,

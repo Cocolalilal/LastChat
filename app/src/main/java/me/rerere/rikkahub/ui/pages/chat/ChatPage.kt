@@ -1431,13 +1431,22 @@ private fun ChatPageContent(
     initialSearchQuery: String? = null,
     renderBackground: Boolean = true,
     inheritedBlur: LastChatBlur? = null,
-) {    // Layer 2: Independent Assistant Lock Gate
+) {    // Layer 2: Independent Assistant Lock Gate (re-locks on exit according to per-assistant timeout)
     val assistantLockId = currentAssistant.id.toString()
-    val unlockedAssistantIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantIds.collectAsStateWithLifecycle()
     val securitySettings = setting.securitySettings
+    val latestSecuritySettings by androidx.compose.runtime.rememberUpdatedState(securitySettings)
+    androidx.compose.runtime.DisposableEffect(assistantLockId) {
+        me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantEntered(assistantLockId, latestSecuritySettings)
+        onDispose {
+            me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantExited(assistantLockId, latestSecuritySettings)
+        }
+    }
+    val unlockedAssistantIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantIds.collectAsStateWithLifecycle()
     if (securitySettings.isAssistantLocked(assistantLockId) && assistantLockId !in unlockedAssistantIds) {
         var showSwitchAssistantSheet by remember { mutableStateOf(false) }
+        val lockSwitchScope = rememberCoroutineScope()
         val otherAssistants = setting.assistants.filter { it.id != currentAssistant.id }
+        val showSwitcher = securitySettings.customization.showAssistantSwitcher && otherAssistants.isNotEmpty()
 
         if (showSwitchAssistantSheet) {
             ModalBottomSheet(
@@ -1464,10 +1473,13 @@ private fun ChatPageContent(
                                 .fillMaxWidth()
                                 .clickable {
                                     showSwitchAssistantSheet = false
-                                    vm.updateSettings { latest -> latest.copy(assistantId = candidate.id) }
-                                    navController.navigate(Screen.Chat(id = Uuid.random().toString())) {
-                                        popUpTo(navController.graph.startDestinationId) { inclusive = false }
-                                        launchSingleTop = true
+                                    lockSwitchScope.launch {
+                                        val newConversation = vm.createConversationForAssistant(candidate.id)
+                                        vm.updateSettings { latest -> latest.copy(assistantId = candidate.id) }
+                                        navigateToChatPage(
+                                            navController = navController,
+                                            chatId = newConversation.id,
+                                        )
                                     }
                                 },
                             shape = RoundedCornerShape(16.dp),
@@ -1476,14 +1488,20 @@ private fun ChatPageContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
+                                me.rerere.rikkahub.ui.components.ui.UIAvatar(
+                                    name = candidate.name.ifBlank { "Assistant" },
+                                    value = candidate.avatar,
+                                    modifier = Modifier.size(44.dp),
+                                )
                                 Text(
                                     text = candidate.name.ifBlank { "Unnamed Assistant" },
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
                                 )
                                 if (candidateLocked) {
                                     Icon(
@@ -1509,7 +1527,14 @@ private fun ChatPageContent(
             showCloseButton = false,
             onUnlocked = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistant(assistantLockId) },
             onRecovered = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistant(assistantLockId) },
-            bottomContent = if (otherAssistants.isNotEmpty()) {
+            avatarContent = {
+                me.rerere.rikkahub.ui.components.ui.UIAvatar(
+                    name = currentAssistant.name.ifBlank { "Assistant" },
+                    value = currentAssistant.avatar,
+                    modifier = Modifier.size(72.dp),
+                )
+            },
+            bottomContent = if (showSwitcher) {
                 {
                     TextButton(onClick = { showSwitchAssistantSheet = true }) {
                         Text("Use another assistant")

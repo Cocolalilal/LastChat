@@ -9,15 +9,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Manages the live in-memory unlocked state for the four independent lock layers:
+ * Manages the live in-memory unlocked state and per-target timeouts for the four independent lock layers:
  * 1. Primary app lock ([appUnlocked])
  * 2. Per-assistant chat lock ([unlockedAssistantIds])
  * 3. Per-assistant settings lock ([unlockedAssistantSettingsIds])
  * 4. Data import/export backup lock ([dataBackupUnlocked])
  *
- * Unlocking one layer never unlocks another layer.
+ * Unlocking one layer never unlocks another layer, and leaving a locked screen re-locks it
+ * immediately when its effective timeout is 0 (or after its configured timer expires).
  */
 object AppLockManager {
     private val _appUnlocked = MutableStateFlow(false)
@@ -38,6 +40,12 @@ object AppLockManager {
     @Volatile
     private var hasLeftAppOnce: Boolean = false
 
+    @Volatile
+    private var lastLeftDataBackupAtMs: Long = 0L
+
+    private val lastLeftAssistantAtMs = ConcurrentHashMap<String, Long>()
+    private val lastLeftAssistantSettingsAtMs = ConcurrentHashMap<String, Long>()
+
     fun unlockApp() {
         _appUnlocked.value = true
     }
@@ -47,26 +55,32 @@ object AppLockManager {
     }
 
     fun unlockAssistant(assistantId: String) {
+        lastLeftAssistantAtMs.remove(assistantId)
         _unlockedAssistantIds.update { it + assistantId }
     }
 
     fun lockAssistant(assistantId: String) {
+        lastLeftAssistantAtMs.remove(assistantId)
         _unlockedAssistantIds.update { it - assistantId }
     }
 
     fun unlockAssistantSettings(assistantId: String) {
+        lastLeftAssistantSettingsAtMs.remove(assistantId)
         _unlockedAssistantSettingsIds.update { it + assistantId }
     }
 
     fun lockAssistantSettings(assistantId: String) {
+        lastLeftAssistantSettingsAtMs.remove(assistantId)
         _unlockedAssistantSettingsIds.update { it - assistantId }
     }
 
     fun unlockDataBackup() {
+        lastLeftDataBackupAtMs = 0L
         _dataBackupUnlocked.value = true
     }
 
     fun lockDataBackup() {
+        lastLeftDataBackupAtMs = 0L
         _dataBackupUnlocked.value = false
     }
 
@@ -75,6 +89,68 @@ object AppLockManager {
         _unlockedAssistantIds.value = emptySet()
         _unlockedAssistantSettingsIds.value = emptySet()
         _dataBackupUnlocked.value = false
+        lastLeftAssistantAtMs.clear()
+        lastLeftAssistantSettingsAtMs.clear()
+        lastLeftDataBackupAtMs = 0L
+    }
+
+    private fun isExpired(leftAtMs: Long, timeoutMinutes: Int): Boolean {
+        if (timeoutMinutes == Int.MAX_VALUE) return false
+        if (timeoutMinutes <= 0) return true
+        if (leftAtMs == 0L) return false
+        return (System.currentTimeMillis() - leftAtMs) >= timeoutMinutes * 60_000L
+    }
+
+    fun onAssistantEntered(assistantId: String, securitySettings: SecuritySettings) {
+        val leftAt = lastLeftAssistantAtMs.remove(assistantId) ?: return
+        if (isExpired(leftAt, securitySettings.effectiveAssistantTimeoutMinutes(assistantId))) {
+            _unlockedAssistantIds.update { it - assistantId }
+        }
+    }
+
+    fun onAssistantExited(assistantId: String, securitySettings: SecuritySettings) {
+        val timeout = securitySettings.effectiveAssistantTimeoutMinutes(assistantId)
+        if (timeout <= 0) {
+            _unlockedAssistantIds.update { it - assistantId }
+            lastLeftAssistantAtMs.remove(assistantId)
+        } else {
+            lastLeftAssistantAtMs[assistantId] = System.currentTimeMillis()
+        }
+    }
+
+    fun onAssistantSettingsEntered(assistantId: String, securitySettings: SecuritySettings) {
+        val leftAt = lastLeftAssistantSettingsAtMs.remove(assistantId) ?: return
+        if (isExpired(leftAt, securitySettings.effectiveAssistantSettingsTimeoutMinutes(assistantId))) {
+            _unlockedAssistantSettingsIds.update { it - assistantId }
+        }
+    }
+
+    fun onAssistantSettingsExited(assistantId: String, securitySettings: SecuritySettings) {
+        val timeout = securitySettings.effectiveAssistantSettingsTimeoutMinutes(assistantId)
+        if (timeout <= 0) {
+            _unlockedAssistantSettingsIds.update { it - assistantId }
+            lastLeftAssistantSettingsAtMs.remove(assistantId)
+        } else {
+            lastLeftAssistantSettingsAtMs[assistantId] = System.currentTimeMillis()
+        }
+    }
+
+    fun onDataBackupEntered(securitySettings: SecuritySettings) {
+        val leftAt = lastLeftDataBackupAtMs
+        lastLeftDataBackupAtMs = 0L
+        if (isExpired(leftAt, securitySettings.effectiveDataBackupTimeoutMinutes())) {
+            _dataBackupUnlocked.value = false
+        }
+    }
+
+    fun onDataBackupExited(securitySettings: SecuritySettings) {
+        val timeout = securitySettings.effectiveDataBackupTimeoutMinutes()
+        if (timeout <= 0) {
+            _dataBackupUnlocked.value = false
+            lastLeftDataBackupAtMs = 0L
+        } else {
+            lastLeftDataBackupAtMs = System.currentTimeMillis()
+        }
     }
 
     fun onAppBackgrounded() {
@@ -89,12 +165,30 @@ object AppLockManager {
 
     fun onAppForegrounded(securitySettings: SecuritySettings) {
         if (!hasLeftAppOnce || lastBackgroundTimestampMs == 0L) return
-        val timeoutMinutes = securitySettings.unlockTimeoutMinutes
-        if (timeoutMinutes == Int.MAX_VALUE) return
-        val elapsedMs = System.currentTimeMillis() - lastBackgroundTimestampMs
-        val timeoutMs = timeoutMinutes * 60_000L
-        if (elapsedMs >= timeoutMs) {
-            lockAll()
+        val bgAt = lastBackgroundTimestampMs
+
+        if (isExpired(bgAt, securitySettings.effectiveAppTimeoutMinutes())) {
+            _appUnlocked.value = false
+        }
+
+        val currentAssistants = _unlockedAssistantIds.value
+        val remainingAssistants = currentAssistants.filterNot { id ->
+            isExpired(bgAt, securitySettings.effectiveAssistantTimeoutMinutes(id))
+        }.toSet()
+        if (remainingAssistants.size != currentAssistants.size) {
+            _unlockedAssistantIds.value = remainingAssistants
+        }
+
+        val currentSettings = _unlockedAssistantSettingsIds.value
+        val remainingSettings = currentSettings.filterNot { id ->
+            isExpired(bgAt, securitySettings.effectiveAssistantSettingsTimeoutMinutes(id))
+        }.toSet()
+        if (remainingSettings.size != currentSettings.size) {
+            _unlockedAssistantSettingsIds.value = remainingSettings
+        }
+
+        if (_dataBackupUnlocked.value && isExpired(bgAt, securitySettings.effectiveDataBackupTimeoutMinutes())) {
+            _dataBackupUnlocked.value = false
         }
     }
 }

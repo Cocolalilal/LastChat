@@ -221,9 +221,16 @@ fun AssistantDetailPage(
         vm.update(assistant)
     }
 
-    // Layer 3: Independent Assistant Settings Lock Gate
-    val unlockedSettingsIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantSettingsIds.collectAsStateWithLifecycle()
+    // Layer 3: Independent Assistant Settings Lock Gate (re-locks on exit according to timeout)
     val securitySettings = settings.securitySettings
+    val latestSecuritySettings by androidx.compose.runtime.rememberUpdatedState(securitySettings)
+    androidx.compose.runtime.DisposableEffect(id) {
+        me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantSettingsEntered(id, latestSecuritySettings)
+        onDispose {
+            me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantSettingsExited(id, latestSecuritySettings)
+        }
+    }
+    val unlockedSettingsIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantSettingsIds.collectAsStateWithLifecycle()
     if (securitySettings.isAssistantSettingsLocked(id) && id !in unlockedSettingsIds) {
         me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate(
             securitySettings = securitySettings,

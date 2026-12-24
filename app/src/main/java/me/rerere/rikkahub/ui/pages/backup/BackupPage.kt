@@ -137,8 +137,15 @@ fun BackupPage(
     val scope = rememberCoroutineScope()
     val useWideLayout = LocalSettingsWideLayout.current
     val currentTab = BackupTab.entries[pagerState.currentPage]
-    val dataBackupUnlocked by me.rerere.rikkahub.ui.pages.security.AppLockManager.dataBackupUnlocked.collectAsStateWithLifecycle()
     val securitySettings = settings.securitySettings
+    val latestSecuritySettings by androidx.compose.runtime.rememberUpdatedState(securitySettings)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        me.rerere.rikkahub.ui.pages.security.AppLockManager.onDataBackupEntered(latestSecuritySettings)
+        onDispose {
+            me.rerere.rikkahub.ui.pages.security.AppLockManager.onDataBackupExited(latestSecuritySettings)
+        }
+    }
+    val dataBackupUnlocked by me.rerere.rikkahub.ui.pages.security.AppLockManager.dataBackupUnlocked.collectAsStateWithLifecycle()
     val navController = me.rerere.rikkahub.ui.context.LocalNavController.current
 
     if (securitySettings.isDataBackupLocked() && !dataBackupUnlocked) {

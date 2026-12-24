@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.Pattern
 import androidx.compose.material.icons.rounded.Pin
@@ -63,6 +64,15 @@ import me.rerere.rikkahub.ui.pages.setting.components.SettingsGroup
 import me.rerere.rikkahub.utils.plus
 import org.koin.androidx.compose.koinViewModel
 
+private sealed interface TimeoutTarget {
+    data object Global : TimeoutTarget
+    data object AppLock : TimeoutTarget
+    data class AssistantChat(val assistantId: String, val name: String) : TimeoutTarget
+    data object GlobalAssistantSettings : TimeoutTarget
+    data class AssistantSettings(val assistantId: String, val name: String) : TimeoutTarget
+    data object DataBackup : TimeoutTarget
+}
+
 private sealed interface SetupTarget {
     data object Master : SetupTarget
     data object AppLock : SetupTarget
@@ -86,7 +96,8 @@ fun SettingSecurityPage(
     var setupTarget by remember { mutableStateOf<SetupTarget?>(null) }
     var setupInitialType by remember { mutableStateOf(security.lockType) }
     var verifyBeforeAction by remember { mutableStateOf<Pair<LockCredential, () -> Unit>?>(null) }
-    var showTimeoutDialog by remember { mutableStateOf(false) }
+    var timeoutTarget by remember { mutableStateOf<TimeoutTarget?>(null) }
+    var showCustomizationDialog by remember { mutableStateOf(false) }
     var showRecoveryDialog by remember { mutableStateOf(false) }
     var showRemoveConfirmDialog by remember { mutableStateOf(false) }
 
@@ -209,13 +220,50 @@ fun SettingSecurityPage(
         return
     }
 
-    if (showTimeoutDialog) {
+    val activeTimeout = timeoutTarget
+    if (activeTimeout != null) {
+        val (dialogTitle, currentVal, allowInherit) = when (activeTimeout) {
+            TimeoutTarget.Global -> Triple("Default auto-lock interval", security.unlockTimeoutMinutes as Int?, false)
+            TimeoutTarget.AppLock -> Triple("App Lock interval", security.appLockTimeoutMinutes, true)
+            is TimeoutTarget.AssistantChat -> Triple("${activeTimeout.name} interval", security.assistantTimeouts[activeTimeout.assistantId], true)
+            TimeoutTarget.GlobalAssistantSettings -> Triple("Assistant Settings interval", security.assistantSettingsGlobalTimeoutMinutes, true)
+            is TimeoutTarget.AssistantSettings -> Triple("${activeTimeout.name} settings interval", security.assistantSettingsTimeouts[activeTimeout.assistantId], true)
+            TimeoutTarget.DataBackup -> Triple("Data & Backup interval", security.dataBackupTimeoutMinutes, true)
+        }
         UnlockTimeoutDialog(
-            currentMinutes = security.unlockTimeoutMinutes,
-            onDismiss = { showTimeoutDialog = false },
+            title = dialogTitle,
+            currentMinutes = currentVal,
+            allowInheritGlobal = allowInherit,
+            globalDefaultMinutes = security.unlockTimeoutMinutes,
+            onDismiss = { timeoutTarget = null },
             onConfirm = { minutes ->
-                updateSecurity { it.copy(unlockTimeoutMinutes = minutes) }
-                showTimeoutDialog = false
+                when (activeTimeout) {
+                    TimeoutTarget.Global -> updateSecurity { it.copy(unlockTimeoutMinutes = minutes ?: 0) }
+                    TimeoutTarget.AppLock -> updateSecurity { it.copy(appLockTimeoutMinutes = minutes) }
+                    is TimeoutTarget.AssistantChat -> updateSecurity {
+                        val updated = if (minutes == null) it.assistantTimeouts - activeTimeout.assistantId
+                        else it.assistantTimeouts + (activeTimeout.assistantId to minutes)
+                        it.copy(assistantTimeouts = updated)
+                    }
+                    TimeoutTarget.GlobalAssistantSettings -> updateSecurity { it.copy(assistantSettingsGlobalTimeoutMinutes = minutes) }
+                    is TimeoutTarget.AssistantSettings -> updateSecurity {
+                        val updated = if (minutes == null) it.assistantSettingsTimeouts - activeTimeout.assistantId
+                        else it.assistantSettingsTimeouts + (activeTimeout.assistantId to minutes)
+                        it.copy(assistantSettingsTimeouts = updated)
+                    }
+                    TimeoutTarget.DataBackup -> updateSecurity { it.copy(dataBackupTimeoutMinutes = minutes) }
+                }
+                timeoutTarget = null
+            },
+        )
+    }
+
+    if (showCustomizationDialog) {
+        LockScreenCustomizationDialog(
+            customization = security.customization,
+            onDismiss = { showCustomizationDialog = false },
+            onChange = { updated ->
+                updateSecurity { it.copy(customization = updated) }
             },
         )
     }
@@ -344,7 +392,7 @@ fun SettingSecurityPage(
                         subtitle = formatTimeoutDuration(security.unlockTimeoutMinutes),
                         icon = { Icon(AppLockTimerIcon, null, modifier = Modifier.size(20.dp)) },
                         contentPadding = itemPadding,
-                        onClick = { showTimeoutDialog = true },
+                        onClick = { timeoutTarget = TimeoutTarget.Global },
                     )
 
                     SettingGroupItem(
@@ -381,6 +429,14 @@ fun SettingSecurityPage(
                         onClick = {
                             updateSecurity { it.copy(disableHaptics = !it.disableHaptics) }
                         },
+                    )
+
+                    SettingGroupItem(
+                        title = "Customize lock screen",
+                        subtitle = "Avatar, lock icon, subtitle, switcher, forgot link & compact keypad",
+                        icon = { Icon(Icons.Rounded.Palette, null, modifier = Modifier.size(20.dp)) },
+                        contentPadding = itemPadding,
+                        onClick = { showCustomizationDialog = true },
                     )
 
                     if (security.hasAnyCredential) {
@@ -430,6 +486,13 @@ fun SettingSecurityPage(
                                     Icon(
                                         Icons.Rounded.Tune,
                                         contentDescription = "Set custom App Lock",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                IconButton(onClick = { timeoutTarget = TimeoutTarget.AppLock }) {
+                                    Icon(
+                                        AppLockTimerIcon,
+                                        contentDescription = "Auto-lock interval",
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
@@ -602,6 +665,13 @@ fun SettingSecurityPage(
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
+                                IconButton(onClick = { timeoutTarget = TimeoutTarget.GlobalAssistantSettings }) {
+                                    Icon(
+                                        AppLockTimerIcon,
+                                        contentDescription = "Auto-lock interval",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                                 Switch(
                                     checked = globalActive,
                                     onCheckedChange = { enabled ->
@@ -748,6 +818,13 @@ fun SettingSecurityPage(
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
+                                IconButton(onClick = { timeoutTarget = TimeoutTarget.DataBackup }) {
+                                    Icon(
+                                        AppLockTimerIcon,
+                                        contentDescription = "Auto-lock interval",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                                 Switch(
                                     checked = dataLockActive,
                                     onCheckedChange = { enabled ->
@@ -812,24 +889,46 @@ fun SettingSecurityPage(
 
 @Composable
 fun UnlockTimeoutDialog(
-    currentMinutes: Int,
+    title: String = "Auto-lock interval",
+    currentMinutes: Int?,
+    allowInheritGlobal: Boolean = false,
+    globalDefaultMinutes: Int = 0,
     onDismiss: () -> Unit,
-    onConfirm: (Int) -> Unit,
+    onConfirm: (Int?) -> Unit,
 ) {
-    var selectedDuration by remember { mutableIntStateOf(currentMinutes) }
+    var selectedDuration by remember(currentMinutes) { mutableStateOf(currentMinutes) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text("Auto-lock interval") },
+        title = { Text(title) },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    text = "How long to keep locks unlocked after leaving LastChat.",
+                    text = "How long to keep this lock unlocked after leaving it.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
+                if (allowInheritGlobal) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedDuration = null }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = selectedDuration == null,
+                            onClick = { selectedDuration = null },
+                        )
+                        Text(
+                            text = "Use default (${formatTimeoutDuration(globalDefaultMinutes)})",
+                            modifier = Modifier.padding(start = 8.dp),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
                 LOCK_TIMEOUT_OPTIONS.forEach { duration ->
                     Row(
                         modifier = Modifier
@@ -862,6 +961,98 @@ fun UnlockTimeoutDialog(
             }
         },
     )
+}
+
+@Composable
+fun LockScreenCustomizationDialog(
+    customization: LockScreenCustomization,
+    onDismiss: () -> Unit,
+    onChange: (LockScreenCustomization) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Customize Lock Screen") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CustomizationToggleRow(
+                    title = "Show assistant avatar",
+                    subtitle = "Display profile picture or animated avatar on locked assistant screens",
+                    checked = customization.showAssistantAvatar,
+                    onCheckedChange = { onChange(customization.copy(showAssistantAvatar = it)) },
+                )
+                CustomizationToggleRow(
+                    title = "Show lock icon",
+                    subtitle = "Display the lock icon above the title when no avatar is shown",
+                    checked = customization.showLockIcon,
+                    onCheckedChange = { onChange(customization.copy(showLockIcon = it)) },
+                )
+                CustomizationToggleRow(
+                    title = "Show subtitle text",
+                    subtitle = "Show helper text below the lock screen heading",
+                    checked = customization.showSubtitle,
+                    onCheckedChange = { onChange(customization.copy(showSubtitle = it)) },
+                )
+                CustomizationToggleRow(
+                    title = "Show assistant switcher",
+                    subtitle = "Allow switching to another assistant from a locked chat screen",
+                    checked = customization.showAssistantSwitcher,
+                    onCheckedChange = { onChange(customization.copy(showAssistantSwitcher = it)) },
+                )
+                CustomizationToggleRow(
+                    title = "Show Forgot Lock link",
+                    subtitle = "Show recovery question option when configured",
+                    checked = customization.showForgotButton,
+                    onCheckedChange = { onChange(customization.copy(showForgotButton = it)) },
+                )
+                CustomizationToggleRow(
+                    title = "Compact keypad",
+                    subtitle = "Slightly smaller circular buttons on PIN screens",
+                    checked = customization.compactKeypad,
+                    onCheckedChange = { onChange(customization.copy(compactKeypad = it)) },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done")
+            }
+        },
+    )
+}
+
+@Composable
+private fun CustomizationToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
 }
 
 @Composable

@@ -24,6 +24,22 @@ data class LockCredential(
 }
 
 @Serializable
+data class LockScreenCustomization(
+    /** Show the locked assistant's profile picture or animated avatar on the lock screen. */
+    val showAssistantAvatar: Boolean = true,
+    /** Show the lock icon above the title. */
+    val showLockIcon: Boolean = true,
+    /** Show descriptive subtitle text below the title. */
+    val showSubtitle: Boolean = true,
+    /** Show the "Use another assistant" button on locked assistant screens. */
+    val showAssistantSwitcher: Boolean = true,
+    /** Show the "Forgot Lock?" recovery link when a security question is configured. */
+    val showForgotButton: Boolean = true,
+    /** Slightly smaller keypad buttons and tighter vertical spacing. */
+    val compactKeypad: Boolean = false,
+)
+
+@Serializable
 data class SecuritySettings(
     /** Master lock type & hash (used as fallback when a layer/assistant has no custom lock). */
     val lockType: LockType = LockType.PIN,
@@ -32,11 +48,14 @@ data class SecuritySettings(
     /** Layer 1: Locks the entire LastChat application. */
     val appLockEnabled: Boolean = false,
     val appLockCredential: LockCredential? = null,
+    val appLockTimeoutMinutes: Int? = null,
 
     /** Layer 2: Assistant IDs (UUID strings) that require unlocking before opening chat. */
     val lockedAssistantIds: Set<String> = emptySet(),
     /** Optional unique lock credential per assistant ID. */
     val assistantCredentials: Map<String, LockCredential> = emptyMap(),
+    /** Optional unique auto-lock timeout per assistant ID (0 = immediate, Int.MAX_VALUE = until screen off). */
+    val assistantTimeouts: Map<String, Int> = emptyMap(),
 
     /** Layer 3: Global toggle locking assistant settings pages for all assistants. */
     val lockAllAssistantSettings: Boolean = false,
@@ -44,14 +63,19 @@ data class SecuritySettings(
     val lockedAssistantSettingsIds: Set<String> = emptySet(),
     /** Optional unique lock credential for global assistant settings. */
     val assistantSettingsCredential: LockCredential? = null,
+    /** Optional unique timeout for global assistant settings. */
+    val assistantSettingsGlobalTimeoutMinutes: Int? = null,
     /** Optional unique lock credential per assistant settings page. */
     val assistantSettingsCredentials: Map<String, LockCredential> = emptyMap(),
+    /** Optional unique auto-lock timeout per assistant settings page. */
+    val assistantSettingsTimeouts: Map<String, Int> = emptyMap(),
 
     /** Layer 4: Locks the Data Backup / Import & Export page. */
     val dataBackupLockEnabled: Boolean = false,
     val dataBackupCredential: LockCredential? = null,
+    val dataBackupTimeoutMinutes: Int? = null,
 
-    /** Timeout duration in minutes before re-locking after leaving the app (0 = immediate, Int.MAX_VALUE = until screen off). */
+    /** Default global timeout duration in minutes (0 = immediate, Int.MAX_VALUE = until screen off). */
     val unlockTimeoutMinutes: Int = 0,
     /** Automatically unlock as soon as the entered PIN matches the stored credential. */
     val autoUnlockEnabled: Boolean = true,
@@ -61,6 +85,8 @@ data class SecuritySettings(
     val securityQuestion: String = "",
     /** Salted SHA-256 hash of the normalized recovery answer. */
     val securityAnswerHash: String = "",
+    /** Visual customization tweaks for lock screens. */
+    val customization: LockScreenCustomization = LockScreenCustomization(),
 ) {
     val masterCredential: LockCredential
         get() = LockCredential(lockType = lockType, credentialHash = credentialHash)
@@ -95,6 +121,24 @@ data class SecuritySettings(
 
     fun effectiveDataBackupCredential(): LockCredential {
         return dataBackupCredential?.takeIf { it.hasCredential } ?: masterCredential
+    }
+
+    fun effectiveAppTimeoutMinutes(): Int {
+        return appLockTimeoutMinutes ?: unlockTimeoutMinutes
+    }
+
+    fun effectiveAssistantTimeoutMinutes(assistantId: String): Int {
+        return assistantTimeouts[assistantId] ?: unlockTimeoutMinutes
+    }
+
+    fun effectiveAssistantSettingsTimeoutMinutes(assistantId: String): Int {
+        return assistantSettingsTimeouts[assistantId]
+            ?: assistantSettingsGlobalTimeoutMinutes
+            ?: unlockTimeoutMinutes
+    }
+
+    fun effectiveDataBackupTimeoutMinutes(): Int {
+        return dataBackupTimeoutMinutes ?: unlockTimeoutMinutes
     }
 
     fun isAppLockActive(): Boolean {
