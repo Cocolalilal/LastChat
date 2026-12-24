@@ -381,11 +381,11 @@ fun PinLockOverlayScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding()
-                        .padding(vertical = 24.dp),
+                        .padding(vertical = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val topSpacerHeight = if (screenHeightDp < 600.dp) 12.dp else 44.dp
+                    val topSpacerHeight = if (screenHeightDp < 600.dp) 8.dp else 20.dp
                     Spacer(modifier = Modifier.height(topSpacerHeight))
 
                     if (avatarContent != null) {
@@ -621,18 +621,19 @@ fun KeypadSection(
         if (isLandscape) screenHeightDp * 0.015f else screenWidthDp * 0.02f
     }
 
-    val availableHeight = screenHeightDp - 240.dp
-    val buttonSize = remember(screenWidthDp, screenHeightDp, isLandscape, buttonSpacing, horizontalPadding) {
-        if (isLandscape) {
-            val heightBased = (screenHeightDp * 0.8f - buttonSpacing * 3) / 4f
-            val widthBased = (screenWidthDp * 0.45f - buttonSpacing * 2) / 3f
-            minOf(heightBased, widthBased)
+    val availableHeight = (screenHeightDp - 360.dp).coerceAtLeast(220.dp)
+    val buttonSize = remember(screenWidthDp, screenHeightDp, isLandscape, buttonSpacing, horizontalPadding, compact) {
+        val raw = if (isLandscape) {
+            val heightBased = ((screenHeightDp - 96.dp) - buttonSpacing * 3) / 4f
+            val widthBased = (screenWidthDp * 0.42f - buttonSpacing * 2) / 3f
+            minOf(heightBased, widthBased, 84.dp)
         } else {
             val widthBased = (screenWidthDp - horizontalPadding * 2 - buttonSpacing * 2) / 3.5f
             val heightBased = (availableHeight - buttonSpacing * 3) / 4f
-            val base = minOf(widthBased, heightBased)
-            if (compact) base * 0.86f else base
+            minOf(widthBased, heightBased, 84.dp)
         }
+        val clamped = raw.coerceAtLeast(52.dp)
+        if (compact) clamped * 0.86f else clamped
     }
 
     val onDigitKeyClick: (String) -> Unit = { key ->
@@ -682,7 +683,7 @@ fun KeypadSection(
             Modifier
                 .padding(horizontal = horizontalPadding)
                 .navigationBarsPadding()
-                .padding(bottom = 8.dp)
+                .padding(bottom = 16.dp)
         },
     ) {
         KeypadRow(
@@ -773,7 +774,7 @@ fun KeypadRow(
                     if (!disableHaptics) vibrateLockFeedback(context, 40)
                     onKeyClick(key)
                 },
-                modifier = Modifier.size(buttonSize),
+                modifier = Modifier.size(buttonSize).aspectRatio(1f),
                 interactionSource = interactionSource,
                 shapes = ButtonShapes(
                     shape = CircleShape,

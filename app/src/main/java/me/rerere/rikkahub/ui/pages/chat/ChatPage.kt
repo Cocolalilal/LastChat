@@ -1081,6 +1081,108 @@ fun ChatPage(
         }
     }
 
+    // Layer 2: Independent Assistant Lock Gate — covers the entire screen (including left chat panel & drawer)
+    val topAssistantLockId = conversationAssistant.id.toString()
+    val topSecuritySettings = setting.securitySettings
+    LaunchedEffect(topAssistantLockId) {
+        me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantActive(topAssistantLockId, topSecuritySettings)
+    }
+    val topUnlockedAssistantIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantIds.collectAsStateWithLifecycle()
+    if (topSecuritySettings.isAssistantLocked(topAssistantLockId) && topAssistantLockId !in topUnlockedAssistantIds) {
+        var showSwitchAssistantSheet by remember { mutableStateOf(false) }
+        val otherAssistants = setting.assistants.filter { it.id != conversationAssistant.id }
+        val showSwitcher = topSecuritySettings.customization.showAssistantSwitcher && otherAssistants.isNotEmpty()
+
+        if (showSwitchAssistantSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showSwitchAssistantSheet = false },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Use another assistant",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    otherAssistants.forEach { candidate ->
+                        val candidateLocked = topSecuritySettings.isAssistantLocked(candidate.id.toString()) &&
+                            candidate.id.toString() !in topUnlockedAssistantIds
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showSwitchAssistantSheet = false
+                                    navigateToAssistantConversation(candidate)
+                                },
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                me.rerere.rikkahub.ui.components.ui.UIAvatar(
+                                    name = candidate.name.ifBlank { "Assistant" },
+                                    value = candidate.avatar,
+                                    modifier = Modifier.size(44.dp),
+                                )
+                                Text(
+                                    text = candidate.name.ifBlank { "Unnamed Assistant" },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (candidateLocked) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = "Locked",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+
+        me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate(
+            securitySettings = topSecuritySettings,
+            credential = topSecuritySettings.effectiveAssistantCredential(topAssistantLockId),
+            title = conversationAssistant.name.ifBlank { "Assistant Locked" },
+            subtitle = "Unlock this assistant to view or send messages",
+            showCloseButton = false,
+            onUnlocked = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistant(topAssistantLockId) },
+            onRecovered = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistant(topAssistantLockId) },
+            avatarContent = {
+                me.rerere.rikkahub.ui.components.ui.UIAvatar(
+                    name = conversationAssistant.name.ifBlank { "Assistant" },
+                    value = conversationAssistant.avatar,
+                    modifier = Modifier.size(72.dp),
+                )
+            },
+            bottomContent = if (showSwitcher) {
+                {
+                    TextButton(onClick = { showSwitchAssistantSheet = true }) {
+                        Text("Use another assistant")
+                    }
+                }
+            } else null,
+        )
+        return
+    }
+
     when {
         useWideLayout -> {
             AssistantChatTheme(assistant = conversationAssistant) {
@@ -1431,115 +1533,7 @@ private fun ChatPageContent(
     initialSearchQuery: String? = null,
     renderBackground: Boolean = true,
     inheritedBlur: LastChatBlur? = null,
-) {    // Layer 2: Independent Assistant Lock Gate (re-locks only when switching assistants or backgrounding/closing app)
-    val assistantLockId = currentAssistant.id.toString()
-    val securitySettings = setting.securitySettings
-    LaunchedEffect(assistantLockId) {
-        me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantActive(assistantLockId, securitySettings)
-    }
-    val unlockedAssistantIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantIds.collectAsStateWithLifecycle()
-    if (securitySettings.isAssistantLocked(assistantLockId) && assistantLockId !in unlockedAssistantIds) {
-        var showSwitchAssistantSheet by remember { mutableStateOf(false) }
-        val lockSwitchScope = rememberCoroutineScope()
-        val otherAssistants = setting.assistants.filter { it.id != currentAssistant.id }
-        val showSwitcher = securitySettings.customization.showAssistantSwitcher && otherAssistants.isNotEmpty()
-
-        if (showSwitchAssistantSheet) {
-            ModalBottomSheet(
-                onDismissRequest = { showSwitchAssistantSheet = false },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "Use another assistant",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
-                    otherAssistants.forEach { candidate ->
-                        val candidateLocked = securitySettings.isAssistantLocked(candidate.id.toString()) &&
-                            candidate.id.toString() !in unlockedAssistantIds
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    showSwitchAssistantSheet = false
-                                    lockSwitchScope.launch {
-                                        val newConversation = vm.createConversationForAssistant(candidate.id)
-                                        vm.updateSettings { latest -> latest.copy(assistantId = candidate.id) }
-                                        navigateToChatPage(
-                                            navController = navController,
-                                            chatId = newConversation.id,
-                                        )
-                                    }
-                                },
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                me.rerere.rikkahub.ui.components.ui.UIAvatar(
-                                    name = candidate.name.ifBlank { "Assistant" },
-                                    value = candidate.avatar,
-                                    modifier = Modifier.size(44.dp),
-                                )
-                                Text(
-                                    text = candidate.name.ifBlank { "Unnamed Assistant" },
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (candidateLocked) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Lock,
-                                        contentDescription = "Locked",
-                                        modifier = Modifier.size(18.dp),
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
-                }
-            }
-        }
-
-        me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate(
-            securitySettings = securitySettings,
-            credential = securitySettings.effectiveAssistantCredential(assistantLockId),
-            title = currentAssistant.name.ifBlank { "Assistant Locked" },
-            subtitle = "Unlock this assistant to view or send messages",
-            showCloseButton = false,
-            onUnlocked = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistant(assistantLockId) },
-            onRecovered = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistant(assistantLockId) },
-            avatarContent = {
-                me.rerere.rikkahub.ui.components.ui.UIAvatar(
-                    name = currentAssistant.name.ifBlank { "Assistant" },
-                    value = currentAssistant.avatar,
-                    modifier = Modifier.size(72.dp),
-                )
-            },
-            bottomContent = if (showSwitcher) {
-                {
-                    TextButton(onClick = { showSwitchAssistantSheet = true }) {
-                        Text("Use another assistant")
-                    }
-                }
-            } else null,
-        )
-        return
-    }
+) {
 
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
