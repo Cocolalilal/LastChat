@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
@@ -210,12 +211,6 @@ fun SettingPage(
                         onClick = { navController.navigate(Screen.Library) }
                     )
                     SettingGroupItem(
-                        title = stringResource(R.string.setting_page_data_backup),
-                        icon = { Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.size(20.dp)) },
-                        contentPadding = mainSettingItemPadding,
-                        onClick = { navController.navigate(Screen.Backup()) }
-                    )
-                    SettingGroupItem(
                         title = stringResource(R.string.setting_page_chat_storage),
                         icon = { Icon(Icons.Rounded.Storage, null, modifier = Modifier.size(20.dp)) },
                         contentPadding = mainSettingItemPadding,
@@ -224,34 +219,17 @@ fun SettingPage(
                 }
             }
 
-            // About Section
+            // Security Section
             item {
                 SettingsGroup(
-                    title = stringResource(R.string.setting_page_about)
+                    title = "Security"
                 ) {
                     SettingGroupItem(
-                        title = stringResource(R.string.setting_page_about),
-                        icon = { Icon(Icons.Rounded.Info, null, modifier = Modifier.size(20.dp)) },
+                        title = "Security & Privacy",
+                        subtitle = "App lock, assistant lock, settings lock & recovery",
+                        icon = { Icon(Icons.Rounded.Security, null, modifier = Modifier.size(20.dp)) },
                         contentPadding = mainSettingItemPadding,
-                        onClick = { navController.navigate(Screen.SettingAbout) }
-                    )
-                    
-                    val context = LocalContext.current
-                    SettingGroupItem(
-                        title = stringResource(R.string.buy_me_a_coffee),
-                        icon = { Icon(Icons.Rounded.Favorite, null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error) },
-                        contentPadding = mainSettingItemPadding,
-                        trailing = {
-                            Icon(
-                                Icons.Rounded.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        onClick = { 
-                            context.openUrl("https://buymeacoffee.com/cocolalilal")
-                        }
+                        onClick = { navController.navigate(Screen.SettingSecurity) }
                     )
                 }
             }

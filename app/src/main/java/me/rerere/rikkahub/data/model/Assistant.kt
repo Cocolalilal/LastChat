@@ -115,6 +115,10 @@ data class Assistant(
         me.rerere.ai.context.ContextCompressionStyle.BALANCED,
     val contextRecentTurns: Int? = null, // null = adapt to the model
     val contextSummaryInstructions: String = "",
+    /** Whether previous tool call/result payloads are kept in subsequent context. */
+    val toolCallRetentionEnabled: Boolean = true,
+    /** Max previous messages whose tool calls are retained (0 = unlimited). */
+    val toolCallRetentionMessages: Int = 0,
     val maxHistoryMessages: Int? = null, // null = unlimited (use token budgeting only)
     val enableHistorySummarization: Boolean = false, // Generate summaries of pruned messages
     val maxSearchResultsRetained: Int? = null, // null = keep all, e.g. 2 = keep last 2 search results

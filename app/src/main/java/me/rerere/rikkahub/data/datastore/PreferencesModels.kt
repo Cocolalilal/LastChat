@@ -114,6 +114,7 @@ data class Settings(
     val selectedSmartMicProfileId: String = "raw_dictation",
     val tmdbSetting: TmdbSetting = TmdbSetting(),
     val browserSettings: BrowserSettings = BrowserSettings(),
+    val securitySettings: me.rerere.rikkahub.ui.pages.security.SecuritySettings = me.rerere.rikkahub.ui.pages.security.SecuritySettings(),
 ) {
     companion object {
         fun dummy() = Settings(init = true)

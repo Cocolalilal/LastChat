@@ -221,6 +221,24 @@ fun AssistantDetailPage(
         vm.update(assistant)
     }
 
+    // Layer 3: Independent Assistant Settings Lock Gate
+    val unlockedSettingsIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantSettingsIds.collectAsStateWithLifecycle()
+    val securitySettings = settings.securitySettings
+    if (securitySettings.isAssistantSettingsLocked(id) && id !in unlockedSettingsIds) {
+        me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate(
+            securitySettings = securitySettings,
+            credential = securitySettings.effectiveAssistantSettingsCredential(id),
+            title = "Assistant Settings Locked",
+            subtitle = assistant.name.takeIf { it.isNotBlank() }?.let { "Unlock settings for $it" }
+                ?: "Unlock to edit system prompt, memory & tools",
+            showCloseButton = true,
+            onClose = { rootNavController.popBackStack() },
+            onUnlocked = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistantSettings(id) },
+            onRecovered = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistantSettings(id) },
+        )
+        return
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {

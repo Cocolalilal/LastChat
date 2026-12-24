@@ -413,12 +413,20 @@ fun LocalToolOption.toDefinitionPreviews(
         ),
         LocalToolDefinitionPreview(
             name = "studio_read_item",
-            description = "Read the full content, checklist entries, attachments, and metadata of a Studio Hub item by ID.",
+            description = "Read the full content of a Studio Hub item (note, task list, reminder, image note), voice memo (full transcript, summary, bullets, action items), or story project by ID. Supports optional offset/maxChars slicing for long texts.",
             schema = InputSchema.Obj(
                 properties = buildJsonObject {
                     put("id", buildJsonObject {
                         put("type", "string")
-                        put("description", "Studio item ID")
+                        put("description", "Studio item, voice memo, or story ID")
+                    })
+                    put("offset", buildJsonObject {
+                        put("type", "integer")
+                        put("description", "Optional character offset to start reading from (default 0)")
+                    })
+                    put("maxChars", buildJsonObject {
+                        put("type", "integer")
+                        put("description", "Optional maximum characters to return for body/transcript (omit for full text)")
                     })
                 },
                 required = listOf("id")
@@ -469,7 +477,7 @@ fun LocalToolOption.toDefinitionPreviews(
         ),
         LocalToolDefinitionPreview(
             name = "studio_update_item",
-            description = "Update an existing Studio Hub item's title, body, checklist entries, tags, reminder, pin, completion, or archive state.",
+            description = "Update an existing Studio Hub item. Prefer surgical edits (edits, appendBody, prependBody, add/toggle/remove checklist items) instead of rewriting the whole body to save tokens.",
             schema = InputSchema.Obj(
                 properties = buildJsonObject {
                     put("id", buildJsonObject {
@@ -482,7 +490,36 @@ fun LocalToolOption.toDefinitionPreviews(
                     })
                     put("body", buildJsonObject {
                         put("type", "string")
-                        put("description", "Updated body")
+                        put("description", "Full replacement body (use edits/appendBody/prependBody when making small changes)")
+                    })
+                    putJsonObject("edits") {
+                        put("type", "array")
+                        put("description", "Surgical find-and-replace edits applied to the existing body in order")
+                        putJsonObject("items") {
+                            put("type", "object")
+                            putJsonObject("properties") {
+                                putJsonObject("oldText") {
+                                    put("type", "string")
+                                    put("description", "Exact existing text substring to replace")
+                                }
+                                putJsonObject("newText") {
+                                    put("type", "string")
+                                    put("description", "Replacement text")
+                                }
+                            }
+                            putJsonArray("required") {
+                                add(JsonPrimitive("oldText"))
+                                add(JsonPrimitive("newText"))
+                            }
+                        }
+                    }
+                    put("appendBody", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Text to append to the end of the existing body")
+                    })
+                    put("prependBody", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Text to prepend to the start of the existing body")
                     })
                     putJsonObject("addChecklistItems") {
                         put("type", "array")
@@ -492,6 +529,11 @@ fun LocalToolOption.toDefinitionPreviews(
                     putJsonObject("toggleChecklistItemTexts") {
                         put("type", "array")
                         put("description", "Checklist item texts (exact or substring match) to toggle checked state")
+                        putJsonObject("items") { put("type", "string") }
+                    }
+                    putJsonObject("removeChecklistItemTexts") {
+                        put("type", "array")
+                        put("description", "Checklist item texts (exact or substring match) to remove")
                         putJsonObject("items") { put("type", "string") }
                     }
                     putJsonObject("tags") {
@@ -1383,14 +1425,30 @@ internal fun buildStudioHubTools(
         description = readDef.description,
         parameters = { readDef.schema },
         execute = { args ->
-            val id = args.jsonObject["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val params = args.jsonObject
+            val id = params["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val offset = (params["offset"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
+            val maxChars = params["maxChars"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+
+            fun sliceText(full: String): Triple<String, Boolean, Int> {
+                val safeStart = offset.coerceAtMost(full.length)
+                val end = if (maxChars != null) (safeStart + maxChars).coerceAtMost(full.length) else full.length
+                return Triple(full.substring(safeStart, end), end < full.length, end)
+            }
+
             val item = studioHubRepository.getItem(id)
             if (item != null) {
-                buildJsonObject {
+                val (bodySlice, truncated, nextOffset) = sliceText(item.body)
+                return@Tool buildJsonObject {
                     put("id", item.id)
                     put("type", item.type.name)
                     put("title", item.title)
-                    put("body", item.body)
+                    put("body", bodySlice)
+                    put("total_chars", item.body.length)
+                    if (truncated) {
+                        put("truncated", true)
+                        put("next_offset", nextOffset)
+                    }
                     put("brief_summary", item.briefSummary)
                     put("pinned", item.isPinned)
                     put("completed", item.isCompleted)
@@ -1412,10 +1470,56 @@ internal fun buildStudioHubTools(
                         }
                     }
                 }
-            } else {
-                buildJsonObject {
-                    put("error", "Studio item '$id' not found. Check /workspace/studio/index.json or call studio_list_items.")
+            }
+
+            val memo = voiceMemoRepository?.recordingsFlow?.value?.firstOrNull { it.id == id }
+            if (memo != null) {
+                val fullTranscript = memo.transcript.orEmpty()
+                val (transcriptSlice, truncated, nextOffset) = sliceText(fullTranscript)
+                return@Tool buildJsonObject {
+                    put("id", memo.id)
+                    put("type", "VOICE_MEMO")
+                    put("title", memo.title)
+                    put("created_at", formatIso(memo.createdAt))
+                    put("duration_ms", memo.durationMs)
+                    put("is_transcribed", memo.isTranscribed)
+                    put("is_summarized", memo.isSummarized)
+                    memo.summary?.let { put("summary", it) }
+                    put("transcript", transcriptSlice)
+                    put("total_transcript_chars", fullTranscript.length)
+                    if (truncated) {
+                        put("truncated", true)
+                        put("next_offset", nextOffset)
+                    }
+                    putJsonArray("bullet_points") { memo.bulletPoints.forEach { add(JsonPrimitive(it)) } }
+                    putJsonArray("action_items") { memo.actionItems.forEach { add(JsonPrimitive(it)) } }
+                    put("workspace_path", "/workspace/transcripts/${memo.id}.md")
                 }
+            }
+
+            val story = storyStudioRepository?.projectsFlow?.value?.firstOrNull { it.id == id }
+            if (story != null) {
+                val (premiseSlice, truncated, nextOffset) = sliceText(story.premise)
+                return@Tool buildJsonObject {
+                    put("id", story.id)
+                    put("type", "STORY")
+                    put("title", story.title)
+                    put("genre", story.genre)
+                    put("tone", story.tone)
+                    put("status", story.status.name)
+                    put("total_words", story.totalWords)
+                    put("target_words", story.targetWords)
+                    put("premise", premiseSlice)
+                    if (truncated) {
+                        put("truncated", true)
+                        put("next_offset", nextOffset)
+                    }
+                    put("workspace_path", "/workspace/studio/stories/${story.id}.md")
+                }
+            }
+
+            buildJsonObject {
+                put("error", "Studio item, voice memo, or story '$id' not found. Check /workspace/studio/index.json or call studio_list_items.")
             }
         }
     )
@@ -1491,7 +1595,36 @@ internal fun buildStudioHubTools(
             }
 
             val newTitle = params["title"]?.jsonPrimitive?.contentOrNull ?: existing.title
-            val newBody = params["body"]?.jsonPrimitive?.contentOrNull ?: existing.body
+            var newBody = params["body"]?.jsonPrimitive?.contentOrNull ?: existing.body
+            var editsApplied = 0
+            val missedEdits = mutableListOf<String>()
+
+            params["edits"]?.jsonArray?.forEach { el ->
+                val obj = el.jsonObject
+                val oldText = obj["oldText"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val newText = obj["newText"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (oldText.isNotEmpty() && newBody.contains(oldText)) {
+                    newBody = newBody.replaceFirst(oldText, newText)
+                    editsApplied++
+                } else if (oldText.isNotEmpty()) {
+                    missedEdits += oldText.take(60)
+                }
+            }
+            if (missedEdits.isNotEmpty()) {
+                return@Tool buildJsonObject {
+                    put("error", "One or more edit oldText snippets were not found in body; no changes applied.")
+                    putJsonArray("missing") { missedEdits.forEach { add(JsonPrimitive(it)) } }
+                }
+            }
+            params["prependBody"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { prefix ->
+                newBody = prefix + newBody
+                editsApplied++
+            }
+            params["appendBody"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { suffix ->
+                newBody = newBody + suffix
+                editsApplied++
+            }
+
             val addItems = params["addChecklistItems"]?.jsonArray?.mapNotNull {
                 it.jsonPrimitive.contentOrNull?.trim()?.takeIf { s -> s.isNotBlank() }?.let { txt ->
                     StudioChecklistEntry(text = txt)
@@ -1500,14 +1633,21 @@ internal fun buildStudioHubTools(
             val toggleTargets = params["toggleChecklistItemTexts"]?.jsonArray?.mapNotNull {
                 it.jsonPrimitive.contentOrNull?.trim()?.lowercase()?.takeIf { s -> s.isNotBlank() }
             }.orEmpty()
+            val removeTargets = params["removeChecklistItemTexts"]?.jsonArray?.mapNotNull {
+                it.jsonPrimitive.contentOrNull?.trim()?.lowercase()?.takeIf { s -> s.isNotBlank() }
+            }.orEmpty()
 
-            val updatedChecklist = (existing.checklist + addItems).map { entry ->
-                if (toggleTargets.any { target -> entry.text.lowercase().contains(target) }) {
-                    entry.copy(isChecked = !entry.isChecked)
-                } else {
-                    entry
+            val updatedChecklist = (existing.checklist + addItems)
+                .filterNot { entry ->
+                    removeTargets.any { target -> entry.text.lowercase().contains(target) }
                 }
-            }
+                .map { entry ->
+                    if (toggleTargets.any { target -> entry.text.lowercase().contains(target) }) {
+                        entry.copy(isChecked = !entry.isChecked)
+                    } else {
+                        entry
+                    }
+                }
 
             val newTags = params["tags"]?.jsonArray?.mapNotNull {
                 it.jsonPrimitive.contentOrNull?.trim()?.takeIf { t -> t.isNotBlank() }
@@ -1544,6 +1684,7 @@ internal fun buildStudioHubTools(
                 put("id", updated.id)
                 put("title", updated.title)
                 put("brief_summary", updated.briefSummary)
+                if (editsApplied > 0) put("edits_applied", editsApplied)
             }
         }
     )

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Public
@@ -82,7 +83,7 @@ enum class SettingsDestination {
     Lorebooks,
     Skills,
     AdditionalContext,
-    About,
+    Security,
     Fonts,
     UiCustomization,
     RpOptimizations,
@@ -363,9 +364,9 @@ private fun settingsPaneGroups(): List<SettingsPaneGroup> {
             )
         ),
         SettingsPaneGroup(
-            titleRes = R.string.setting_page_about,
+            titleRes = R.string.setting_page_security,
             entries = listOf(
-                SettingsPaneEntry(SettingsDestination.About, R.string.setting_page_about, null, Icons.Rounded.Info, Screen.SettingAbout),
+                SettingsPaneEntry(SettingsDestination.Security, R.string.setting_page_security_privacy, null, Icons.Rounded.Security, Screen.SettingSecurity),
             )
         ),
     )

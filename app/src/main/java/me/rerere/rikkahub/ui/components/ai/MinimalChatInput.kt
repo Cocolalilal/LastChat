@@ -2298,18 +2298,16 @@ private fun MinimalPickerContent(
         val artifactsEnabled = settings.displaySetting.enableInWorldArtifacts
         val tmdbEnabled = settings.tmdbSetting.enabled
         val browserEnabled = assistant.localTools.contains(LocalToolOption.Browser)
+        val studioHubEnabled = assistant.localTools.contains(LocalToolOption.StudioHub)
         val activeToolsCount = (if (enableSearch) 1 else 0) +
             (if (artifactsEnabled) 1 else 0) +
             (if (tmdbEnabled) 1 else 0) +
-            (if (browserEnabled) 1 else 0)
+            (if (browserEnabled) 1 else 0) +
+            (if (studioHubEnabled) 1 else 0)
         val isAnyToolActive = activeToolsCount > 0
-        val toolsSubtitle = when {
-            activeToolsCount >= 2 -> "$activeToolsCount active tools"
-            browserEnabled -> "Agent Browser active"
-            enableSearch -> stringResource(R.string.chat_tools_subtitle_search)
-            artifactsEnabled -> stringResource(R.string.chat_tools_subtitle_artifacts)
-            tmdbEnabled -> "Movies & TV active"
-            else -> stringResource(R.string.chat_tools_subtitle_none)
+        val toolsSubtitle = when (activeToolsCount) {
+            0 -> stringResource(R.string.chat_tools_subtitle_none)
+            else -> "$activeToolsCount enabled"
         }
         
         MinimalPickerItem(
@@ -2621,6 +2619,42 @@ private fun MinimalPickerContent(
                     )
                 }
 
+                // Creative Studio Hub Quick Toggle
+                val studioToolEnabled = assistant.localTools.contains(LocalToolOption.StudioHub)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AppShapes.ListItem)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (studioToolEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Creative Studio",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (studioToolEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HapticSwitch(
+                        checked = studioToolEnabled,
+                        onCheckedChange = { enabled ->
+                            haptics.perform(HapticPattern.Pop)
+                            val updatedTools = if (enabled) {
+                                (assistant.localTools + LocalToolOption.StudioHub).distinct()
+                            } else {
+                                assistant.localTools - LocalToolOption.StudioHub
+                            }
+                            onUpdateAssistant(assistant.copy(localTools = updatedTools))
+                        }
+                    )
+                }
+
                 // In-World Visual Artifacts Quick Toggle
                 Row(
                     modifier = Modifier
@@ -2639,7 +2673,7 @@ private fun MinimalPickerContent(
                     Text(
                         text = stringResource(R.string.setting_in_world_artifacts_title),
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = if (settings.displaySetting.enableInWorldArtifacts) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(
@@ -2689,7 +2723,7 @@ private fun MinimalPickerContent(
                     Text(
                         text = "Movies & TV Shows",
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = if (settings.tmdbSetting.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(

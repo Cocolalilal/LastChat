@@ -19,6 +19,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.Slider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -136,6 +137,42 @@ fun AssistantContextManagementSubPage(
                 icon = { Icon(Icons.Rounded.Book, null) },
                 onClick = onNavigateToLorebooks,
             )
+        }
+        SettingsGroup(title = "Tool Call History (Default)") {
+            SettingGroupItem(
+                title = "Keep tool calls in context",
+                subtitle = "Default for new chats (override per chat in Context Map)",
+                trailing = {
+                    Switch(
+                        checked = assistant.toolCallRetentionEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdate(assistant.copy(toolCallRetentionEnabled = enabled))
+                        },
+                    )
+                },
+                onClick = {
+                    onUpdate(assistant.copy(toolCallRetentionEnabled = !assistant.toolCallRetentionEnabled))
+                },
+            )
+            if (assistant.toolCallRetentionEnabled) {
+                val count = assistant.toolCallRetentionMessages.coerceIn(0, 20)
+                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                    Text(
+                        text = if (count == 0) "Unlimited (keep all previous tool calls)"
+                        else "Keep last $count ${if (count == 1) "message" else "messages"}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Slider(
+                        value = count.toFloat(),
+                        onValueChange = { value ->
+                            onUpdate(assistant.copy(toolCallRetentionMessages = value.toInt()))
+                        },
+                        valueRange = 0f..20f,
+                        steps = 19,
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(AppSpacing.xxl))
     }

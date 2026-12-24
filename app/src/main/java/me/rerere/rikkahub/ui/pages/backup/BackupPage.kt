@@ -137,6 +137,23 @@ fun BackupPage(
     val scope = rememberCoroutineScope()
     val useWideLayout = LocalSettingsWideLayout.current
     val currentTab = BackupTab.entries[pagerState.currentPage]
+    val dataBackupUnlocked by me.rerere.rikkahub.ui.pages.security.AppLockManager.dataBackupUnlocked.collectAsStateWithLifecycle()
+    val securitySettings = settings.securitySettings
+    val navController = me.rerere.rikkahub.ui.context.LocalNavController.current
+
+    if (securitySettings.isDataBackupLocked() && !dataBackupUnlocked) {
+        me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate(
+            securitySettings = securitySettings,
+            credential = securitySettings.effectiveDataBackupCredential(),
+            title = "Data & Backups Locked",
+            subtitle = "Unlock to import, export, or manage backups",
+            showCloseButton = true,
+            onClose = { navController.popBackStack() },
+            onUnlocked = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockDataBackup() },
+            onRecovered = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockDataBackup() },
+        )
+        return
+    }
 
     LaunchedEffect(initialTab) {
         if (pagerState.currentPage != initialTab.ordinal) {

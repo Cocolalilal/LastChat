@@ -82,6 +82,9 @@ import me.rerere.rikkahub.ui.pages.library.LibraryPage
 import me.rerere.rikkahub.ui.pages.menu.MenuPage
 import me.rerere.rikkahub.ui.pages.onboarding.OnboardingPage
 import me.rerere.rikkahub.ui.pages.setting.SettingAboutPage
+import me.rerere.rikkahub.ui.pages.security.AppLockManager
+import me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate
+import me.rerere.rikkahub.ui.pages.security.SettingSecurityPage
 import me.rerere.rikkahub.ui.pages.setting.SettingChatStoragePage
 import me.rerere.rikkahub.ui.pages.setting.SettingDisplayPage
 
@@ -472,8 +475,32 @@ class RouteActivity : ComponentActivity() {
         }
     }
 
+    private var screenOffReceiver: android.content.BroadcastReceiver? = null
+
+    override fun onStart() {
+        super.onStart()
+        if (screenOffReceiver == null) {
+            screenOffReceiver = object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+                    if (intent?.action == android.content.Intent.ACTION_SCREEN_OFF) {
+                        AppLockManager.onScreenOff()
+                    }
+                }
+            }
+            registerReceiver(screenOffReceiver, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF))
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            AppLockManager.onAppBackgrounded()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        AppLockManager.onAppForegrounded(settingsStore.settingsFlow.value.securitySettings)
         // Republish dynamic shortcuts on every foreground visit. ShortcutManagerCompat
         // rate-limits background callers, so the foreground is the one place a rejected
         // (or launcher-dropped) publish can be retried safely - and when nothing changed
@@ -490,6 +517,10 @@ class RouteActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        screenOffReceiver?.let {
+            runCatching { unregisterReceiver(it) }
+            screenOffReceiver = null
+        }
         if (!isChangingConfigurations) {
             ChatSessionDraftStore.clear()
         }
@@ -1135,8 +1166,14 @@ class RouteActivity : ComponentActivity() {
                         }
                     }
 
+                    composable<Screen.SettingSecurity> {
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.Security) {
+                            SettingSecurityPage()
+                        }
+                    }
+
                     composable<Screen.SettingAbout> {
-                        AdaptiveSettingsScaffold(selected = SettingsDestination.About) {
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.Security) {
                             SettingAboutPage()
                         }
                     }
@@ -1510,6 +1547,19 @@ class RouteActivity : ComponentActivity() {
                         WorkspaceTerminalPage(route.id)
                     }
                 }
+                // Layer 1: Primary App Lock Overlay
+                val appUnlocked by AppLockManager.appUnlocked.collectAsStateWithLifecycle()
+                val securitySettings = settings.securitySettings
+                if (securitySettings.isAppLockActive() && !appUnlocked) {
+                    AppLockOverlayGate(
+                        securitySettings = securitySettings,
+                        credential = securitySettings.effectiveAppCredential(),
+                        title = "Unlock LastChat",
+                        subtitle = "Enter your lock credential to continue",
+                        onUnlocked = { AppLockManager.unlockApp() },
+                        onRecovered = { AppLockManager.unlockApp() },
+                    )
+                }
                 // Toast host must be last so it renders on top of all content
                 AppToasterHost(state = toastState)
                 }
@@ -1603,6 +1653,9 @@ sealed interface Screen {
 
     @Serializable
     data object SettingAbout : Screen
+
+    @Serializable
+    data object SettingSecurity : Screen
 
     @Serializable
     data object SettingChatStorage : Screen

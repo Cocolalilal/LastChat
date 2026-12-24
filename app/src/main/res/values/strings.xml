@@ -650,6 +650,8 @@
     <string name="setting_model_page_translate_model_desc">Model for translation features</string>
     <string name="setting_model_page_translate_prompt_vars">Vars: Source: {source_text}, Target Lang: {target_lang}</string>
     <string name="setting_page_about">About</string>
+    <string name="setting_page_security">Security</string>
+    <string name="setting_page_security_privacy">Security &amp; Privacy</string>
     <string name="setting_page_about_desc">About this App</string>
     <string name="setting_page_assistant">Characters</string>
     <string name="setting_page_assistant_desc">Configure your characters</string>

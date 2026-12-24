@@ -685,6 +685,8 @@ class GenerationHandler(
         activeConversationId: Uuid? = null,
         contextSummary: String? = null,
         contextSummaryUpToIndex: Int = -1,
+        toolCallRetentionEnabled: Boolean? = null,
+        toolCallRetentionMessages: Int? = null,
         onContextUsage: suspend (ContextUsageBreakdown) -> Unit = {},
         contextUsageSourceKey: Int? = null,
         contextBudgetScale: Double = 1.0,
@@ -812,6 +814,8 @@ class GenerationHandler(
                 activeConversationId = activeConversationId,
                 contextSummary = contextSummary,
                 contextSummaryUpToIndex = contextSummaryUpToIndex,
+                toolCallRetentionEnabled = toolCallRetentionEnabled,
+                toolCallRetentionMessages = toolCallRetentionMessages,
                 onContextUsage = onContextUsage,
                 contextUsageSourceKey = contextUsageSourceKey,
                 contextBudgetScale = contextBudgetScale,
@@ -973,6 +977,8 @@ class GenerationHandler(
         turnScopedEnabledModeIds: Set<Uuid> = emptySet(),
         conversationEnabledLorebookIds: Set<Uuid>? = null,
         conversationEnabledInstructionIds: Set<Uuid>? = null,
+        toolCallRetentionEnabled: Boolean? = null,
+        toolCallRetentionMessages: Int? = null,
         conversationEnabledAdditionalContextIds: Set<Uuid>? = null,
         activeConversationId: Uuid? = null,
         contextSummary: String? = null,
@@ -1362,15 +1368,52 @@ class GenerationHandler(
                 } else historyLimitedMessages
             } else historyLimitedMessages
         } ?: historyLimitedMessages
+        val effectiveToolRetentionEnabled = toolCallRetentionEnabled ?: assistant.toolCallRetentionEnabled
+        val effectiveToolRetentionMessages = (toolCallRetentionMessages ?: assistant.toolCallRetentionMessages).coerceAtLeast(0)
+        val toolCallPrunedMessages = if (!effectiveToolRetentionEnabled) {
+            searchPrunedMessages.map { msg ->
+                val hasToolResult = msg.parts.any { it is UIMessagePart.ToolResult }
+                if (hasToolResult) {
+                    msg.copy(parts = msg.parts.map { part ->
+                        if (part is UIMessagePart.ToolResult) {
+                            part.copy(
+                                content = kotlinx.serialization.json.buildJsonObject {
+                                    put("note", kotlinx.serialization.json.JsonPrimitive("Tool output dropped to save context"))
+                                },
+                                inspectedImages = part.inspectedImages.map { it.copy(url = "") },
+                            )
+                        } else part
+                    })
+                } else msg
+            }
+        } else if (effectiveToolRetentionMessages > 0) {
+            val cutoffIndex = (searchPrunedMessages.size - effectiveToolRetentionMessages).coerceAtLeast(0)
+            searchPrunedMessages.mapIndexed { index, msg ->
+                if (index < cutoffIndex && msg.parts.any { it is UIMessagePart.ToolResult }) {
+                    msg.copy(parts = msg.parts.map { part ->
+                        if (part is UIMessagePart.ToolResult) {
+                            part.copy(
+                                content = kotlinx.serialization.json.buildJsonObject {
+                                    put("note", kotlinx.serialization.json.JsonPrimitive("Earlier tool output pruned to save context"))
+                                },
+                                inspectedImages = part.inspectedImages.map { it.copy(url = "") },
+                            )
+                        } else part
+                    })
+                } else msg
+            }
+        } else {
+            searchPrunedMessages
+        }
         val imageArchivedMessages = if (smartEnabled) {
             me.rerere.rikkahub.data.browser.ScreenshotBudget.apply(
-                searchPrunedMessages,
+                toolCallPrunedMessages,
                 maxScreenshots = settings.browserSettings.maxScreenshotsInContext,
             )
         } else {
             me.rerere.rikkahub.data.browser.ScreenshotBudget.apply(
                 archiveOldImageMessages(
-                    messages = searchPrunedMessages,
+                    messages = toolCallPrunedMessages,
                     assistant = assistant,
                 ),
                 maxScreenshots = settings.browserSettings.maxScreenshotsInContext,

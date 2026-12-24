@@ -1803,6 +1803,8 @@ class ChatService(
                 contextSummary = conversation.contextSummary,
                 contextSummaryUpToIndex = conversation.contextSummaryUpToIndex,
                 contextBudgetScale = contextBudgetScale,
+                toolCallRetentionEnabled = conversation.toolCallRetentionEnabled,
+                toolCallRetentionMessages = conversation.toolCallRetentionMessages,
                 contextUsageSourceKey = if (assistantRegeneration == null && messageRange == null) {
                     contextUsageSourceKey(
                         conversation = conversation,

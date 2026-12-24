@@ -69,6 +69,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -119,6 +120,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -1429,7 +1431,95 @@ private fun ChatPageContent(
     initialSearchQuery: String? = null,
     renderBackground: Boolean = true,
     inheritedBlur: LastChatBlur? = null,
-) {
+) {    // Layer 2: Independent Assistant Lock Gate
+    val assistantLockId = currentAssistant.id.toString()
+    val unlockedAssistantIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantIds.collectAsStateWithLifecycle()
+    val securitySettings = setting.securitySettings
+    if (securitySettings.isAssistantLocked(assistantLockId) && assistantLockId !in unlockedAssistantIds) {
+        var showSwitchAssistantSheet by remember { mutableStateOf(false) }
+        val otherAssistants = setting.assistants.filter { it.id != currentAssistant.id }
+
+        if (showSwitchAssistantSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showSwitchAssistantSheet = false },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Use another assistant",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    otherAssistants.forEach { candidate ->
+                        val candidateLocked = securitySettings.isAssistantLocked(candidate.id.toString()) &&
+                            candidate.id.toString() !in unlockedAssistantIds
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showSwitchAssistantSheet = false
+                                    vm.updateSettings { latest -> latest.copy(assistantId = candidate.id) }
+                                    navController.navigate(Screen.Chat(id = Uuid.random().toString())) {
+                                        popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                                        launchSingleTop = true
+                                    }
+                                },
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = candidate.name.ifBlank { "Unnamed Assistant" },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                if (candidateLocked) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = "Locked",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+
+        me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate(
+            securitySettings = securitySettings,
+            credential = securitySettings.effectiveAssistantCredential(assistantLockId),
+            title = currentAssistant.name.ifBlank { "Assistant Locked" },
+            subtitle = "Unlock this assistant to view or send messages",
+            showCloseButton = false,
+            onUnlocked = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistant(assistantLockId) },
+            onRecovered = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistant(assistantLockId) },
+            bottomContent = if (otherAssistants.isNotEmpty()) {
+                {
+                    TextButton(onClick = { showSwitchAssistantSheet = true }) {
+                        Text("Use another assistant")
+                    }
+                }
+            } else null,
+        )
+        return
+    }
+
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
     val context = LocalContext.current
@@ -2400,6 +2490,16 @@ private fun ChatPageContent(
                     onOpenContextManagement = {
                         showContextMapSheet = false
                         showContextManagementFromMap = true
+                    },
+                    chatToolCallRetentionEnabled = conversation.toolCallRetentionEnabled,
+                    chatToolCallRetentionMessages = conversation.toolCallRetentionMessages,
+                    onUpdateToolCallRetention = { enabled, maxMessages ->
+                        vm.updateConversation(
+                            conversation.copy(
+                                toolCallRetentionEnabled = enabled,
+                                toolCallRetentionMessages = maxMessages?.coerceAtLeast(0),
+                            )
+                        )
                     },
                     onOpenLimitEditor = {
                         showContextMapSheet = false

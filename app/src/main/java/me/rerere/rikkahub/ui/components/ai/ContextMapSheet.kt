@@ -52,6 +52,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Slider
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -119,6 +123,7 @@ private sealed interface ContextMapTarget {
     data class Route(val screen: Screen) : ContextMapTarget
     data object OpenContextManagement : ContextMapTarget
     data object OpenLimitEditor : ContextMapTarget
+    data object OpenToolCallRetention : ContextMapTarget
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -131,10 +136,14 @@ internal fun ContextMapSheet(
     onNavigate: (Screen) -> Unit,
     onOpenContextManagement: () -> Unit,
     onOpenLimitEditor: () -> Unit,
+    chatToolCallRetentionEnabled: Boolean? = null,
+    chatToolCallRetentionMessages: Int? = null,
+    onUpdateToolCallRetention: (enabled: Boolean?, maxMessages: Int?) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptics = rememberPremiumHaptics()
+    var showToolCallRetentionDialog by remember { mutableStateOf(false) }
     val reduceMotion = LocalMotionPolicy.current.reduceMotion
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val assistantId = assistant.id.toString()
@@ -166,7 +175,105 @@ internal fun ContextMapSheet(
             is ContextMapTarget.Route -> onNavigate(target.screen)
             ContextMapTarget.OpenContextManagement -> onOpenContextManagement()
             ContextMapTarget.OpenLimitEditor -> onOpenLimitEditor()
+            ContextMapTarget.OpenToolCallRetention -> showToolCallRetentionDialog = true
         }
+    }
+
+    if (showToolCallRetentionDialog) {
+        val isOverridden = chatToolCallRetentionEnabled != null || chatToolCallRetentionMessages != null
+        val effectiveEnabled = chatToolCallRetentionEnabled ?: assistant.toolCallRetentionEnabled
+        val effectiveMax = (chatToolCallRetentionMessages ?: assistant.toolCallRetentionMessages).coerceIn(0, 20)
+        var enabled by remember(effectiveEnabled) {
+            mutableStateOf(effectiveEnabled)
+        }
+        var maxMessages by remember(effectiveMax) {
+            mutableStateOf(effectiveMax.toFloat())
+        }
+
+        AlertDialog(
+            onDismissRequest = { showToolCallRetentionDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Tool Call History (This Chat)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = if (isOverridden) "Overriding assistant default for this chat only." else "Inheriting assistant default. Changes here apply to this chat only.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Keep tool calls in context",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Switch(
+                            checked = enabled,
+                            onCheckedChange = { enabled = it },
+                        )
+                    }
+                    if (isOverridden) {
+                        TextButton(
+                            onClick = {
+                                onUpdateToolCallRetention(null, null)
+                                showToolCallRetentionDialog = false
+                            }
+                        ) {
+                            Text("Reset to assistant default")
+                        }
+                    }
+                    if (enabled) {
+                        val intVal = maxMessages.toInt()
+                        Text(
+                            text = if (intVal == 0) "Unlimited (keep all previous tool calls)"
+                            else "Keep last $intVal ${if (intVal == 1) "message" else "messages"}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Slider(
+                            value = maxMessages,
+                            onValueChange = { maxMessages = it },
+                            valueRange = 0f..20f,
+                            steps = 19,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "0 (Unlimited)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "20 msgs",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onUpdateToolCallRetention(enabled, maxMessages.toInt())
+                        showToolCallRetentionDialog = false
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showToolCallRetentionDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     ModalBottomSheet(
@@ -796,11 +903,15 @@ private fun buildMapSections(
             ContextMapSectionUi(
                 category = ContextMapCategory.TOOL_CALLS,
                 title = "Tool Calls & Results",
-                subtitle = "In-chat tool outputs · Tap to manage context",
+                subtitle = when {
+                    !effectiveToolRetentionEnabled -> "Off · This chat"
+                    effectiveToolRetentionMessages == 0 -> "Unlimited · Tap to limit for this chat"
+                    else -> "Last $effectiveToolRetentionMessages messages · Tap to adjust"
+                },
                 icon = Icons.Rounded.DataObject,
                 tokens = usage.toolCallTokens,
                 items = entriesByCategory[ContextMapCategory.TOOL_CALLS].orEmpty(),
-                primaryAction = ContextMapTarget.OpenContextManagement,
+                primaryAction = ContextMapTarget.OpenToolCallRetention,
             )
         )
     }
@@ -907,7 +1018,10 @@ private fun resolveEntryTarget(
         )
     }
 
-    entry.id == "conversation" || entry.id == "tool_calls" || entry.id == "media" ->
+    entry.id == "tool_calls" ->
+        ContextMapTarget.OpenToolCallRetention
+
+    entry.id == "conversation" || entry.id == "media" ->
         ContextMapTarget.OpenContextManagement
 
     else -> ContextMapTarget.Route(
