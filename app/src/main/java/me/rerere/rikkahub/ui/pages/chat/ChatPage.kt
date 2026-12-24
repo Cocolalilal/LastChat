@@ -2319,9 +2319,6 @@ private fun ChatPageContent(
                             answer = answer,
                         )
                     },
-                    onNavigateToAdditionalContext = { contextId ->
-                        navController.navigate(Screen.SettingAdditionalContextDetail(contextId))
-                    },
                     onNavigateToLorebook = { lorebookId ->
                         navController.navigate(Screen.SettingLorebookDetail(lorebookId))
                     },

@@ -252,6 +252,9 @@ internal fun extractInjectedImageParts(
 internal fun shouldRegisterMemorySearchTool(assistant: Assistant): Boolean {
     return assistant.enableMemory && assistant.enableMemorySearchTool
 }
+private const val SKILL_REASON_ALWAYS = "Always enabled"
+private const val SKILL_REASON_ASSISTANT = "Assistant default"
+private const val SKILL_REASON_CONVERSATION = "Conversation override"
 private const val SKILL_REASON_TURN = "Activated for this turn"
 
 /**
@@ -468,24 +471,36 @@ internal fun activateSkillsForTurn(
 
 internal fun buildUsedModes(
     availableSkills: List<me.rerere.rikkahub.data.model.Skill>,
+    assistantDefaultSkillIds: Set<Uuid>,
+    conversationSkillIds: Set<Uuid>,
     turnScopedSkillIds: Set<Uuid>,
+    alwaysEnabledSkillIds: Set<Uuid> = availableSkills.filter { it.alwaysEnabled }.map { it.id }.toSet(),
 ): List<me.rerere.ai.ui.UsedMode> {
     val allSkillIds = availableSkills.map { it.id }.toSet()
     val activeSkillIds = resolveActiveSkillIds(
+        assistantDefaultSkillIds = assistantDefaultSkillIds,
+        conversationSkillIds = conversationSkillIds,
         turnScopedSkillIds = turnScopedSkillIds,
         allSkillIds = allSkillIds,
+        alwaysEnabledSkillIds = alwaysEnabledSkillIds,
     )
     val enabledSkills = availableSkills.filter { skill ->
         activeSkillIds.contains(skill.id)
     }
 
     return enabledSkills.mapIndexed { index, skill ->
+        val reason = when {
+            skill.alwaysEnabled -> SKILL_REASON_ALWAYS
+            turnScopedSkillIds.contains(skill.id) -> SKILL_REASON_TURN
+            conversationSkillIds.contains(skill.id) -> SKILL_REASON_CONVERSATION
+            else -> SKILL_REASON_ASSISTANT
+        }
         me.rerere.ai.ui.UsedMode(
             modeId = skill.id.toString(),
             modeName = skill.name,
             modeIcon = skill.icon,
             priority = enabledSkills.size - index,
-            activationReason = SKILL_REASON_TURN,
+            activationReason = reason,
         )
     }
 }
@@ -1080,15 +1095,23 @@ class GenerationHandler(
             skill.isAvailableForAssistant(assistant.id) && skill.instructions.isNotBlank()
         }
         val allSkillIds = availableSkills.map { it.id }.toSet()
+        val alwaysEnabledSkillIds = availableSkills.filter { it.alwaysEnabled }.map { it.id }.toSet()
+        val assistantDefaultSkillIds = assistant.enabledSkillIds.intersect(allSkillIds)
         val activeSkillIds = resolveActiveSkillIds(
+            assistantDefaultSkillIds = assistantDefaultSkillIds,
+            conversationSkillIds = conversationEnabledModeIds,
             turnScopedSkillIds = turnScopedEnabledModeIds,
             allSkillIds = allSkillIds,
+            alwaysEnabledSkillIds = alwaysEnabledSkillIds,
         )
         val enabledSkills = availableSkills.filter { activeSkillIds.contains(it.id) }
             .map { it.copy(instructions = resolvePrompt(it.instructions)) }
         val usedModes = buildUsedModes(
             availableSkills = availableSkills,
+            assistantDefaultSkillIds = assistantDefaultSkillIds,
+            conversationSkillIds = conversationEnabledModeIds,
             turnScopedSkillIds = turnScopedEnabledModeIds,
+            alwaysEnabledSkillIds = alwaysEnabledSkillIds,
         )
 
         // Check if any lorebook entries use RAG activation

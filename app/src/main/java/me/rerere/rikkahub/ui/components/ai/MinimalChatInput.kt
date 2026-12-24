@@ -276,6 +276,8 @@ fun MinimalChatInput(
     showScrollToBottomButton: Boolean = false,
     onScrollToBottomClick: () -> Unit = {},
     bottomPadding: androidx.compose.ui.unit.Dp = 24.dp,
+    applyBottomInsets: Boolean = true,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
     onInputFocusChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -673,9 +675,8 @@ fun MinimalChatInput(
     ) {
         Column(
             modifier = Modifier
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(bottom = bottomPadding, start = 16.dp, end = 16.dp)
+                .then(if (applyBottomInsets) Modifier.imePadding().navigationBarsPadding() else Modifier)
+                .padding(bottom = bottomPadding, start = horizontalPadding, end = horizontalPadding)
                 .verticalScroll(rememberScrollState(), enabled = isQuestionnaireActive || isToolApprovalActive),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
