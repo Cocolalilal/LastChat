@@ -160,12 +160,16 @@ internal fun ContextMapSheet(
         usage.mapEntries.groupBy { it.category }
     }
 
-    val sections = remember(usage, assistant, entriesByCategory) {
+    val effectiveToolRetentionEnabled = chatToolCallRetentionEnabled ?: assistant.toolCallRetentionEnabled
+    val effectiveToolRetentionMessages = (chatToolCallRetentionMessages ?: assistant.toolCallRetentionMessages).coerceAtLeast(0)
+    val sections = remember(usage, assistant, entriesByCategory, effectiveToolRetentionEnabled, effectiveToolRetentionMessages) {
         buildMapSections(
             usage = usage,
             assistant = assistant,
             assistantId = assistantId,
             entriesByCategory = entriesByCategory,
+            effectiveToolRetentionEnabled = effectiveToolRetentionEnabled,
+            effectiveToolRetentionMessages = effectiveToolRetentionMessages,
         )
     }
 
@@ -718,6 +722,8 @@ private fun buildMapSections(
     assistant: Assistant,
     assistantId: String,
     entriesByCategory: Map<ContextMapCategory, List<ContextMapEntry>>,
+    effectiveToolRetentionEnabled: Boolean = assistant.toolCallRetentionEnabled,
+    effectiveToolRetentionMessages: Int = assistant.toolCallRetentionMessages,
 ): List<ContextMapSectionUi> = buildList {
     val systemItems = entriesByCategory[ContextMapCategory.SYSTEM_PROMPT].orEmpty()
     add(
