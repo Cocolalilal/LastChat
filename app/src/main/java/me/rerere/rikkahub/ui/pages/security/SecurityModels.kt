@@ -85,6 +85,8 @@ data class SecuritySettings(
     val securityQuestion: String = "",
     /** Salted SHA-256 hash of the normalized recovery answer. */
     val securityAnswerHash: String = "",
+    /** Whether the recovery answer match is case-sensitive. */
+    val securityAnswerCaseSensitive: Boolean = false,
     /** Visual customization tweaks for lock screens. */
     val customization: LockScreenCustomization = LockScreenCustomization(),
 ) {
@@ -164,7 +166,7 @@ data class SecuritySettings(
 
     fun validateRecoveryAnswer(answer: String): Boolean {
         if (!hasRecoveryQuestion) return false
-        return SecurityUtils.verifyAnswer(answer, securityAnswerHash)
+        return SecurityUtils.verifyAnswer(answer, securityAnswerHash, securityAnswerCaseSensitive)
     }
 }
 

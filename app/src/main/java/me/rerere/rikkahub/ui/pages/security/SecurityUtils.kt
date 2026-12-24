@@ -23,8 +23,9 @@ object SecurityUtils {
     /**
      * Normalizes a security recovery answer for consistent case-insensitive matching.
      */
-    fun normalizeAnswer(input: String): String {
-        return sanitizePassword(input).trim().lowercase()
+    fun normalizeAnswer(input: String, caseSensitive: Boolean = false): String {
+        val trimmed = sanitizePassword(input).trim()
+        return if (caseSensitive) trimmed else trimmed.lowercase()
     }
 
     /**
@@ -57,8 +58,8 @@ object SecurityUtils {
         return "$saltBase64:$hashBase64"
     }
 
-    fun hashAnswer(answer: String): String {
-        return hashSecret(normalizeAnswer(answer))
+    fun hashAnswer(answer: String, caseSensitive: Boolean = false): String {
+        return hashSecret(normalizeAnswer(answer, caseSensitive))
     }
 
     fun isSaltedHash(value: String): Boolean {
@@ -96,7 +97,7 @@ object SecurityUtils {
         }
     }
 
-    fun verifyAnswer(input: String, storedSaltedHash: String): Boolean {
-        return verifySecret(normalizeAnswer(input), storedSaltedHash)
+    fun verifyAnswer(input: String, storedSaltedHash: String, caseSensitive: Boolean = false): Boolean {
+        return verifySecret(normalizeAnswer(input, caseSensitive), storedSaltedHash)
     }
 }

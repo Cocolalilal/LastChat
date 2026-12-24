@@ -1431,15 +1431,11 @@ private fun ChatPageContent(
     initialSearchQuery: String? = null,
     renderBackground: Boolean = true,
     inheritedBlur: LastChatBlur? = null,
-) {    // Layer 2: Independent Assistant Lock Gate (re-locks on exit according to per-assistant timeout)
+) {    // Layer 2: Independent Assistant Lock Gate (re-locks only when switching assistants or backgrounding/closing app)
     val assistantLockId = currentAssistant.id.toString()
     val securitySettings = setting.securitySettings
-    val latestSecuritySettings by androidx.compose.runtime.rememberUpdatedState(securitySettings)
-    androidx.compose.runtime.DisposableEffect(assistantLockId) {
-        me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantEntered(assistantLockId, latestSecuritySettings)
-        onDispose {
-            me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantExited(assistantLockId, latestSecuritySettings)
-        }
+    LaunchedEffect(assistantLockId) {
+        me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantActive(assistantLockId, securitySettings)
     }
     val unlockedAssistantIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantIds.collectAsStateWithLifecycle()
     if (securitySettings.isAssistantLocked(assistantLockId) && assistantLockId !in unlockedAssistantIds) {

@@ -271,12 +271,14 @@ fun SettingSecurityPage(
     if (showRecoveryDialog) {
         SecurityQuestionDialog(
             currentQuestion = security.securityQuestion,
+            currentCaseSensitive = security.securityAnswerCaseSensitive,
             onDismiss = { showRecoveryDialog = false },
-            onSave = { question, answerHash ->
+            onSave = { question, answerHash, caseSensitive ->
                 updateSecurity {
                     it.copy(
                         securityQuestion = question,
                         securityAnswerHash = answerHash,
+                        securityAnswerCaseSensitive = caseSensitive,
                     )
                 }
                 showRecoveryDialog = false
@@ -1058,12 +1060,14 @@ private fun CustomizationToggleRow(
 @Composable
 fun SecurityQuestionDialog(
     currentQuestion: String,
+    currentCaseSensitive: Boolean = false,
     onDismiss: () -> Unit,
-    onSave: (question: String, answerHash: String) -> Unit,
+    onSave: (question: String, answerHash: String, caseSensitive: Boolean) -> Unit,
     onClear: (() -> Unit)? = null,
 ) {
     var question by remember { mutableStateOf(currentQuestion.ifBlank { PRESET_SECURITY_QUESTIONS.first() }) }
     var answer by remember { mutableStateOf("") }
+    var caseSensitive by remember(currentCaseSensitive) { mutableStateOf(currentCaseSensitive) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1098,10 +1102,28 @@ fun SecurityQuestionDialog(
                     value = answer,
                     onValueChange = { answer = SecurityUtils.sanitizePassword(it) },
                     label = { Text("Answer") },
-                    supportingText = { Text("Case-insensitive") },
+                    supportingText = { Text(if (caseSensitive) "Case-sensitive" else "Case-insensitive") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { caseSensitive = !caseSensitive }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Case-sensitive answer",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Switch(
+                        checked = caseSensitive,
+                        onCheckedChange = { caseSensitive = it },
+                    )
+                }
                 if (onClear != null) {
                     TextButton(onClick = onClear) {
                         Text("Remove recovery question", color = MaterialTheme.colorScheme.error)
@@ -1112,7 +1134,7 @@ fun SecurityQuestionDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    onSave(question.trim(), SecurityUtils.hashAnswer(answer))
+                    onSave(question.trim(), SecurityUtils.hashAnswer(answer, caseSensitive), caseSensitive)
                 },
                 enabled = question.isNotBlank() && answer.isNotBlank(),
             ) {

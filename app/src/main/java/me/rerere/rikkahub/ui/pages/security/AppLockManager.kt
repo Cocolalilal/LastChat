@@ -43,6 +43,9 @@ object AppLockManager {
     @Volatile
     private var lastLeftDataBackupAtMs: Long = 0L
 
+    @Volatile
+    private var activeAssistantId: String? = null
+
     private val lastLeftAssistantAtMs = ConcurrentHashMap<String, Long>()
     private val lastLeftAssistantSettingsAtMs = ConcurrentHashMap<String, Long>()
 
@@ -92,6 +95,7 @@ object AppLockManager {
         lastLeftAssistantAtMs.clear()
         lastLeftAssistantSettingsAtMs.clear()
         lastLeftDataBackupAtMs = 0L
+        activeAssistantId = null
     }
 
     private fun isExpired(leftAtMs: Long, timeoutMinutes: Int): Boolean {
@@ -99,6 +103,20 @@ object AppLockManager {
         if (timeoutMinutes <= 0) return true
         if (leftAtMs == 0L) return false
         return (System.currentTimeMillis() - leftAtMs) >= timeoutMinutes * 60_000L
+    }
+
+    /**
+     * Marks [assistantId] as the currently active assistant in chat.
+     * Re-locks the *previous* assistant only when switching between assistants—
+     * visiting Settings, Assistant Settings, or other in-app pages keeps the active assistant unlocked.
+     */
+    fun onAssistantActive(assistantId: String, securitySettings: SecuritySettings) {
+        val previous = activeAssistantId
+        if (previous != null && previous != assistantId) {
+            onAssistantExited(previous, securitySettings)
+        }
+        activeAssistantId = assistantId
+        onAssistantEntered(assistantId, securitySettings)
     }
 
     fun onAssistantEntered(assistantId: String, securitySettings: SecuritySettings) {
