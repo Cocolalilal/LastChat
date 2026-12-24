@@ -361,15 +361,8 @@ fun AssistantOverlayScreen(
     ) { granted ->
         if (granted) stt.start(::applySttTranscript)
     }
-    LaunchedEffect(Unit) {
-        if (autoStartListening && config.autoStartStt) {
-            val granted = ContextCompat.checkSelfPermission(
-                context, Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (granted) stt.start(::applySttTranscript)
-            else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
+    // Fork behavior: overlay opens straight into the writing field without auto-starting STT.
+    // The mic button remains available whenever the user wants voice input.
 
     LaunchedEffect(compactPhone, panelCompactSettled, inputHidden, conversationId) {
         if (compactPhone && !returnPose && panelCompactSettled && inputHidden) {
