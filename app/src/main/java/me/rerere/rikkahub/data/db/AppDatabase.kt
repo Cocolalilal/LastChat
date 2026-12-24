@@ -77,7 +77,7 @@ import kotlinx.serialization.json.put
         MemoryProjectionEntity::class,
         MemorySummaryEntity::class,
     ],
-    version = 42,
+    version = 43,
     autoMigrations = [
         AutoMigration(from = 30, to = 31),
         AutoMigration(from = 1, to = 2),
@@ -549,18 +549,57 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private fun tableColumns(db: SupportSQLiteDatabase, tableName: String): Set<String> =
+            db.query("PRAGMA table_info(`$tableName`)").use { cursor ->
+                buildSet {
+                    val nameIndex = cursor.getColumnIndexOrThrow("name")
+                    while (cursor.moveToNext()) add(cursor.getString(nameIndex))
+                }
+            }
+
+        private fun ensureConversationAdditionalContextColumn(db: SupportSQLiteDatabase) {
+            val columns = tableColumns(db, "ConversationEntity")
+            if ("enabled_additional_context_ids" !in columns) {
+                db.execSQL("ALTER TABLE `ConversationEntity` ADD COLUMN `enabled_additional_context_ids` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        private fun ensureMemorySummarySchema(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `memory_summary` (
+                    `assistant_id` TEXT NOT NULL PRIMARY KEY,
+                    `summary_json` TEXT NOT NULL,
+                    `raw_markdown` TEXT NOT NULL,
+                    `updated_at` INTEGER NOT NULL,
+                    `token_count` INTEGER NOT NULL DEFAULT 0,
+                    `source_hash` TEXT,
+                    `revision` INTEGER NOT NULL DEFAULT 0,
+                    `last_manual_edit_at` INTEGER NOT NULL DEFAULT 0,
+                    `dirty_since` INTEGER NOT NULL DEFAULT 0,
+                    `last_synced_at` INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent()
+            )
+            val columns = tableColumns(db, "memory_summary")
+            if ("revision" !in columns) {
+                db.execSQL("ALTER TABLE `memory_summary` ADD COLUMN `revision` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("last_manual_edit_at" !in columns) {
+                db.execSQL("ALTER TABLE `memory_summary` ADD COLUMN `last_manual_edit_at` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("dirty_since" !in columns) {
+                db.execSQL("ALTER TABLE `memory_summary` ADD COLUMN `dirty_since` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("last_synced_at" !in columns) {
+                db.execSQL("ALTER TABLE `memory_summary` ADD COLUMN `last_synced_at` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         val MIGRATION_39_41 = object : Migration(39, 41) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 Log.i(TAG, "migrate: start migrate from 39 to 41")
-                val columns = db.query("PRAGMA table_info(`ConversationEntity`)").use { cursor ->
-                    buildSet {
-                        val nameIndex = cursor.getColumnIndexOrThrow("name")
-                        while (cursor.moveToNext()) add(cursor.getString(nameIndex))
-                    }
-                }
-                if ("enabled_additional_context_ids" !in columns) {
-                    db.execSQL("ALTER TABLE ConversationEntity ADD COLUMN enabled_additional_context_ids TEXT NOT NULL DEFAULT ''")
-                }
+                ensureConversationAdditionalContextColumn(db)
                 db.execSQL(
                     """
                     CREATE TABLE IF NOT EXISTS `memory_summary` (
@@ -587,14 +626,25 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        // Idempotent across both fork v41 (memory_summary only) and upstream v41 (additional_context only).
         val MIGRATION_41_42 = object : Migration(41, 42) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 Log.i(TAG, "migrate: start migrate from 41 to 42")
-                db.execSQL("ALTER TABLE `memory_summary` ADD COLUMN `revision` INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE `memory_summary` ADD COLUMN `last_manual_edit_at` INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE `memory_summary` ADD COLUMN `dirty_since` INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE `memory_summary` ADD COLUMN `last_synced_at` INTEGER NOT NULL DEFAULT 0")
+                ensureConversationAdditionalContextColumn(db)
+                ensureMemorySummarySchema(db)
                 Log.i(TAG, "migrate: migrate from 41 to 42 success")
+            }
+        }
+
+        // Reconciles pre-merge fork v42 installs (missing enabled_additional_context_ids)
+        // and any v42 DB missing memory_summary sync columns without data loss.
+        val MIGRATION_42_43 = object : Migration(42, 43) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                Log.i(TAG, "migrate: start migrate from 42 to 43")
+                db.execSQL("DROP INDEX IF EXISTS index_MemoryEntity_assistant_id")
+                ensureConversationAdditionalContextColumn(db)
+                ensureMemorySummarySchema(db)
+                Log.i(TAG, "migrate: migrate from 42 to 43 success")
             }
         }
     }

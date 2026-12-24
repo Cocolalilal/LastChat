@@ -136,6 +136,7 @@ val dataSourceModule = module {
                 AppDatabase.MIGRATION_39_41,
                 AppDatabase.MIGRATION_40_41,
                 AppDatabase.MIGRATION_41_42,
+                AppDatabase.MIGRATION_42_43,
             )
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onOpen(db: SupportSQLiteDatabase) {

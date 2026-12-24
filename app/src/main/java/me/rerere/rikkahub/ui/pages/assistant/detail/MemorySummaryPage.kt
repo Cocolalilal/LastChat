@@ -3,6 +3,7 @@ package me.rerere.rikkahub.ui.pages.assistant.detail
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -50,10 +51,14 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MenuBook
@@ -65,12 +70,14 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TrackChanges
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
@@ -79,7 +86,10 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -1567,6 +1577,89 @@ private fun SummaryThinkingEffortPickerSheet(
     }
 }
 
+private enum class AgentPipelineStage(val label: String, val icon: ImageVector) {
+    READ("Read", Icons.Rounded.MenuBook),
+    THINK("Think", Icons.Rounded.Psychology),
+    WRITE("Write", Icons.Rounded.Edit),
+    DONE("Done", Icons.Rounded.CheckCircle),
+}
+
+private fun resolveActivePipelineStage(agentState: MemorySummaryAgentState): Int = when {
+    agentState.error != null -> when {
+        agentState.liveDelta.isNotBlank() -> 2
+        agentState.reasoning.isNotBlank() -> 1
+        else -> 0
+    }
+    agentState.answer != null && !agentState.isWorking -> 3
+    agentState.liveDelta.isNotBlank() -> 2
+    agentState.reasoning.isNotBlank() -> 1
+    agentState.stage.contains("writ", ignoreCase = true) ||
+        agentState.stage.contains("sav", ignoreCase = true) ||
+        agentState.stage.contains("updat", ignoreCase = true) ||
+        agentState.stage.contains("synth", ignoreCase = true) -> 2
+    agentState.stage.contains("think", ignoreCase = true) ||
+        agentState.stage.contains("reason", ignoreCase = true) ||
+        agentState.stage.contains("plan", ignoreCase = true) -> 1
+    else -> 0
+}
+
+private sealed class LiveDeltaBlock {
+    data class Heading(val text: String) : LiveDeltaBlock()
+    data class Bullet(val text: String) : LiveDeltaBlock()
+    data class Field(val label: String, val value: String) : LiveDeltaBlock()
+    data class Paragraph(val text: String) : LiveDeltaBlock()
+}
+
+private fun parseLiveDeltaBlocks(raw: String): List<LiveDeltaBlock> {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return emptyList()
+    val fieldRegex = Regex("^\"([a-zA-Z_][a-zA-Z0-9_]*)\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)(?:\")?,?$")
+    val blocks = mutableListOf<LiveDeltaBlock>()
+    trimmed.lines().forEach { rawLine ->
+        val line = rawLine.trim()
+        if (line.isEmpty() || line in setOf("{", "}", "[", "]", "},", "],")) return@forEach
+        if (line.startsWith("```")) return@forEach
+        val fieldMatch = fieldRegex.matchEntire(line)
+        if (fieldMatch != null) {
+            val key = fieldMatch.groupValues[1]
+            val value = fieldMatch.groupValues[2]
+                .replace("\\n", "\n")
+                .replace("\\\"", "\"")
+                .trim()
+            if (value.isNotEmpty()) {
+                when (key) {
+                    "title", "heading" -> blocks += LiveDeltaBlock.Heading(value)
+                    "content", "markdown", "summary" -> {
+                        value.lines().forEach { sub ->
+                            val clean = sub.trim()
+                            when {
+                                clean.startsWith("#") -> blocks += LiveDeltaBlock.Heading(clean.trimStart('#').trim())
+                                clean.startsWith("- ") || clean.startsWith("* ") ->
+                                    blocks += LiveDeltaBlock.Bullet(clean.drop(2).trim())
+                                clean.isNotEmpty() -> blocks += LiveDeltaBlock.Paragraph(clean)
+                            }
+                        }
+                    }
+                    else -> {
+                        val prettyKey = key.replace('_', ' ').replaceFirstChar { it.uppercaseChar() }
+                        blocks += LiveDeltaBlock.Field(prettyKey, value)
+                    }
+                }
+            }
+            return@forEach
+        }
+        when {
+            line.startsWith("#") -> blocks += LiveDeltaBlock.Heading(line.trimStart('#').trim())
+            line.startsWith("- ") || line.startsWith("* ") -> blocks += LiveDeltaBlock.Bullet(line.drop(2).trim())
+            else -> blocks += LiveDeltaBlock.Paragraph(line)
+        }
+    }
+    return blocks
+}
+
+private fun countWords(text: String): Int =
+    text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+
 @Composable
 private fun AgentActivityBannerCard(
     agentState: MemorySummaryAgentState,
@@ -1574,76 +1667,214 @@ private fun AgentActivityBannerCard(
     onRetry: () -> Unit,
     onOpenInspector: () -> Unit,
 ) {
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = if (agentState.error != null) {
-                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
-            } else {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-            }
-        ),
+    val haptics = rememberPremiumHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.97f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
+        label = "agent_banner_press_scale",
+    )
+    val morphShapes = remember { listOf(MaterialShapes.Cookie9Sided, MaterialShapes.Circle) }
+    val isError = agentState.error != null
+    val isDone = !agentState.isWorking && !isError && agentState.answer != null
+
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            isError -> MaterialTheme.colorScheme.errorContainer
+            isDone -> MaterialTheme.colorScheme.tertiaryContainer
+            else -> MaterialTheme.colorScheme.primaryContainer
+        },
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 1600f),
+        label = "agent_banner_bg",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when {
+            isError -> MaterialTheme.colorScheme.onErrorContainer
+            isDone -> MaterialTheme.colorScheme.onTertiaryContainer
+            else -> MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 1600f),
+        label = "agent_banner_fg",
+    )
+    val badgeBg = when {
+        isError -> MaterialTheme.colorScheme.error
+        isDone -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val badgeFg = when {
+        isError -> MaterialTheme.colorScheme.onError
+        isDone -> MaterialTheme.colorScheme.onTertiary
+        else -> MaterialTheme.colorScheme.onPrimary
+    }
+
+    val bannerShape = RoundedCornerShape(
+        topStart = 28.dp,
+        topEnd = 28.dp,
+        bottomEnd = 28.dp,
+        bottomStart = if (isPressed) 20.dp else 12.dp,
+    )
+
+    Surface(
+        onClick = {
+            haptics.perform(HapticPattern.Tick)
+            onOpenInspector()
+        },
+        interactionSource = interactionSource,
+        shape = bannerShape,
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .animateContentSize(spring(dampingRatio = 0.8f, stiffness = 380f))
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                if (agentState.isWorking) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(if (isDone) CircleShape else RoundedCornerShape(14.dp))
+                        .background(
+                            if (agentState.isWorking) {
+                                MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f)
+                            } else {
+                                badgeBg
+                            }
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        agentState.isWorking -> LoadingIndicator(
+                            modifier = Modifier.size(24.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            polygons = morphShapes,
+                        )
+                        isError -> Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = badgeFg,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        isDone -> Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = badgeFg,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = badgeFg,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = when {
+                            isError -> "Memory update paused"
+                            isDone -> "Memory updated"
+                            else -> agentState.stage.ifBlank { "Agent working" }
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                } else if (agentState.error != null) {
-                    Icon(
-                        imageVector = Icons.Rounded.Warning,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
+                    Text(
+                        text = when {
+                            isError -> "Tap to inspect details or retry"
+                            agentState.isWorking && agentState.liveDelta.isNotBlank() ->
+                                "Writing · ${countWords(agentState.liveDelta)} words"
+                            agentState.isWorking && agentState.reasoning.isNotBlank() ->
+                                "Thinking · ${countWords(agentState.reasoning)} words"
+                            isDone -> "Tap to view agent activity"
+                            else -> "Tap to inspect live activity"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = contentColor.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    text = if (agentState.error != null) "Operation Failed" else agentState.stage.ifBlank { "Agent Active" },
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = if (agentState.error != null) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onOpenInspector) {
-                    Text("Details", style = MaterialTheme.typography.labelSmall)
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.6f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Inspect",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = contentColor,
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
                 }
             }
 
-            if (agentState.error != null) {
-                Text(
-                    text = agentState.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
+            if (agentState.isWorking) {
+                LinearWavyProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = badgeBg,
+                    trackColor = contentColor.copy(alpha = 0.16f),
                 )
+            }
+
+            if (isError) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = agentState.error.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = contentColor,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Row(
                     horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     TextButton(onClick = onDismiss) {
-                        Text("Dismiss")
+                        Text("Dismiss", color = contentColor)
                     }
-                    Spacer(Modifier.width(4.dp))
-                    Button(onClick = onRetry) {
+                    Spacer(Modifier.width(6.dp))
+                    Button(
+                        onClick = onRetry,
+                        shape = CircleShape,
+                    ) {
                         Text("Retry")
                     }
                 }
@@ -1651,21 +1882,108 @@ private fun AgentActivityBannerCard(
                 Text(
                     text = agentState.answer,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = contentColor,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
             } else if (agentState.reasoning.isNotBlank()) {
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.52f),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Psychology,
+                            contentDescription = null,
+                            tint = contentColor.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(15.dp),
+                        )
+                        Text(
+                            text = agentState.reasoning.trim().takeLast(220),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = contentColor.copy(alpha = 0.88f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentPipelineStepper(
+    activeStageIndex: Int,
+    isWorking: Boolean,
+    hasError: Boolean,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AgentPipelineStage.entries.forEachIndexed { index, step ->
+            val isCompleted = index < activeStageIndex || (index == 3 && activeStageIndex == 3 && !isWorking && !hasError)
+            val isCurrent = index == activeStageIndex && !isCompleted
+            val isFailed = hasError && index == activeStageIndex
+
+            val bgColor by animateColorAsState(
+                targetValue = when {
+                    isFailed -> MaterialTheme.colorScheme.errorContainer
+                    isCurrent -> MaterialTheme.colorScheme.primaryContainer
+                    isCompleted -> MaterialTheme.colorScheme.tertiaryContainer
+                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 1600f),
+                label = "pipeline_step_bg_$index",
+            )
+            val fgColor by animateColorAsState(
+                targetValue = when {
+                    isFailed -> MaterialTheme.colorScheme.onErrorContainer
+                    isCurrent -> MaterialTheme.colorScheme.onPrimaryContainer
+                    isCompleted -> MaterialTheme.colorScheme.onTertiaryContainer
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                },
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 1600f),
+                label = "pipeline_step_fg_$index",
+            )
+            val shape = when (index) {
+                0 -> RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 6.dp, bottomEnd = 6.dp)
+                AgentPipelineStage.entries.lastIndex ->
+                    RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp)
+                else -> RoundedCornerShape(6.dp)
+            }
+
+            Surface(
+                shape = shape,
+                color = bgColor,
+                modifier = Modifier.weight(if (isCurrent) 1.25f else 1f),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                ) {
+                    Icon(
+                        imageVector = if (isCompleted) Icons.Rounded.Check else step.icon,
+                        contentDescription = null,
+                        tint = fgColor,
+                        modifier = Modifier.size(14.dp),
+                    )
                     Text(
-                        text = "Reasoning: " + agentState.reasoning.takeLast(200),
+                        text = step.label,
                         style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(8.dp),
-                        maxLines = 3,
+                        fontWeight = if (isCurrent || isCompleted) FontWeight.Bold else FontWeight.Medium,
+                        color = fgColor,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -1674,7 +1992,74 @@ private fun AgentActivityBannerCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InspectorTelemetryChip(
+    icon: ImageVector,
+    label: String,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = contentColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ViewModeTogglePill(
+    showRaw: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+    ) {
+        Row(
+            modifier = Modifier.padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf(false to "Pretty", true to "Raw").forEach { (isRawOption, label) ->
+                val selected = showRaw == isRawOption
+                Surface(
+                    onClick = { onToggle(isRawOption) },
+                    shape = CircleShape,
+                    color = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun MemoryAgentActivitySheet(
     agentState: MemorySummaryAgentState,
@@ -1682,165 +2067,525 @@ private fun MemoryAgentActivitySheet(
     onRetry: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptics = rememberPremiumHaptics()
+    var reasoningExpanded by rememberSaveable { mutableStateOf(true) }
+    var showRawReasoning by rememberSaveable { mutableStateOf(false) }
+    var showRawDraft by rememberSaveable { mutableStateOf(false) }
+
+    val activeStageIndex = remember(agentState) { resolveActivePipelineStage(agentState) }
+    val parsedDeltaBlocks = remember(agentState.liveDelta) { parseLiveDeltaBlocks(agentState.liveDelta) }
+    val isError = agentState.error != null
+    val isDone = !agentState.isWorking && !isError && agentState.answer != null
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp, bottom = 6.dp)
+                    .width(48.dp)
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            )
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(top = 6.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            // Expressive hero header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Psychology,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp),
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Memory Agent Activity",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = if (agentState.isWorking) "Active Generation & Reasoning" else if (agentState.error != null) "Encountered Error" else "Idle",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (agentState.isWorking) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                }
-            }
-
-            if (agentState.stage.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(if (isDone) CircleShape else RoundedCornerShape(18.dp))
+                        .background(
+                            when {
+                                isError -> MaterialTheme.colorScheme.errorContainer
+                                isDone -> MaterialTheme.colorScheme.tertiaryContainer
+                                else -> MaterialTheme.colorScheme.primaryContainer
+                            }
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "Stage: ${agentState.stage}",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
+                    when {
+                        agentState.isWorking -> ContainedLoadingIndicator(
+                            modifier = Modifier.size(44.dp),
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            indicatorColor = MaterialTheme.colorScheme.primary,
+                        )
+                        isError -> Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(26.dp),
+                        )
+                        isDone -> Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(26.dp),
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Rounded.Psychology,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(26.dp),
                         )
                     }
                 }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "Memory Agent",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = when {
+                            isError -> "Run stopped — review details below"
+                            agentState.isWorking -> agentState.stage.ifBlank { "Working on your memory summary" }
+                            isDone -> "Finished updating summary"
+                            else -> "Idle and ready"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
-            if (agentState.error != null) {
+            // Live wavy progress bar while actively running
+            if (agentState.isWorking) {
+                LinearWavyProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                )
+            }
+
+            // Function pipeline stepper (Read -> Think -> Write -> Done)
+            AgentPipelineStepper(
+                activeStageIndex = activeStageIndex,
+                isWorking = agentState.isWorking,
+                hasError = isError,
+            )
+
+            // Compact telemetry chips
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (agentState.stage.isNotBlank()) {
+                    InspectorTelemetryChip(
+                        icon = Icons.Rounded.Sync,
+                        label = agentState.stage,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                if (agentState.reasoning.isNotBlank()) {
+                    InspectorTelemetryChip(
+                        icon = Icons.Rounded.Psychology,
+                        label = "${countWords(agentState.reasoning)} thought words",
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+                if (agentState.liveDelta.isNotBlank()) {
+                    InspectorTelemetryChip(
+                        icon = Icons.Rounded.Description,
+                        label = "${countWords(agentState.liveDelta)} draft words",
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+
+            // Error recovery card
+            if (isError) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = "Error Details",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
-                        Text(
-                            text = agentState.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Error Details",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                        SelectionContainer {
+                            Text(
+                                text = agentState.error.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
                         Button(
                             onClick = {
+                                haptics.perform(HapticPattern.Tick)
                                 onDismiss()
                                 onRetry()
                             },
-                            modifier = Modifier.align(Alignment.End),
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
                             Text("Retry Operation")
                         }
                     }
                 }
             }
 
+            // Grouped Thinking & Writing cards (24dp outer / 8dp inner, 3dp gap)
             if (agentState.reasoning.isNotBlank()) {
-                Text(
-                    text = "Live Reasoning Stream",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = agentState.reasoning,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(12.dp),
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Surface(
+                        onClick = {
+                            haptics.perform(HapticPattern.Tick)
+                            reasoningExpanded = !reasoningExpanded
+                        },
+                        shape = RoundedCornerShape(
+                            topStart = 24.dp,
+                            topEnd = 24.dp,
+                            bottomStart = if (reasoningExpanded) 8.dp else 24.dp,
+                            bottomEnd = if (reasoningExpanded) 8.dp else 24.dp,
+                        ),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.secondaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Psychology,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (agentState.isWorking && agentState.liveDelta.isBlank()) "Thinking live" else "Thought process",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "${agentState.reasoning.length} chars",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (reasoningExpanded) {
+                                ViewModeTogglePill(
+                                    showRaw = showRawReasoning,
+                                    onToggle = {
+                                        haptics.perform(HapticPattern.Tick)
+                                        showRawReasoning = it
+                                    },
+                                )
+                            }
+                            Icon(
+                                imageVector = if (reasoningExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = reasoningExpanded,
+                        enter = expandVertically(spring(dampingRatio = 0.8f, stiffness = 380f)) + fadeIn(),
+                        exit = shrinkVertically(spring(dampingRatio = 0.8f, stiffness = 380f)) + fadeOut(),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(
+                                topStart = 8.dp,
+                                topEnd = 8.dp,
+                                bottomStart = 24.dp,
+                                bottomEnd = 24.dp,
+                            ),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            SelectionContainer {
+                                if (showRawReasoning) {
+                                    Text(
+                                        text = agentState.reasoning,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(16.dp),
+                                    )
+                                } else {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        agentState.reasoning
+                                            .trim()
+                                            .split(Regex("\\n{2,}"))
+                                            .filter { it.isNotBlank() }
+                                            .forEach { paragraph ->
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    verticalAlignment = Alignment.Top,
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .padding(top = 7.dp)
+                                                            .size(6.dp)
+                                                            .clip(CircleShape)
+                                                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)),
+                                                    )
+                                                    Text(
+                                                        text = paragraph.trim(),
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                                                        lineHeight = 21.sp,
+                                                    )
+                                                }
+                                            }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
+            // Structured Live Writing card
             if (agentState.liveDelta.isNotBlank()) {
-                Text(
-                    text = "Synthesized Stream Content",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = agentState.liveDelta,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(12.dp),
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 8.dp, bottomEnd = 8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (showRawDraft) Icons.Rounded.Terminal else Icons.Rounded.Edit,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (agentState.isWorking) "Writing draft" else "Draft output",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "${parsedDeltaBlocks.size} structured blocks",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            ViewModeTogglePill(
+                                showRaw = showRawDraft,
+                                onToggle = {
+                                    haptics.perform(HapticPattern.Tick)
+                                    showRawDraft = it
+                                },
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 24.dp, bottomEnd = 24.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        SelectionContainer {
+                            if (showRawDraft || parsedDeltaBlocks.isEmpty()) {
+                                Text(
+                                    text = agentState.liveDelta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(16.dp),
+                                )
+                            } else {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    parsedDeltaBlocks.forEach { block ->
+                                        when (block) {
+                                            is LiveDeltaBlock.Heading -> Text(
+                                                text = block.text,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                            is LiveDeltaBlock.Bullet -> Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.Top,
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .padding(top = 7.dp)
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.primary),
+                                                )
+                                                Text(
+                                                    text = block.text,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            }
+                                            is LiveDeltaBlock.Field -> Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.Top,
+                                                ) {
+                                                    Text(
+                                                        text = block.label,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                    Text(
+                                                        text = block.value,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                }
+                                            }
+                                            is LiveDeltaBlock.Paragraph -> Text(
+                                                text = block.text,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
+            // Arrival answer card
             if (agentState.answer != null) {
-                Text(
-                    text = "Agent Response",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomEnd = 28.dp, bottomStart = 12.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = agentState.answer,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(12.dp),
-                    )
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.tertiary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onTertiary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            Text(
+                                text = "Agent Response",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        }
+                        SelectionContainer {
+                            Text(
+                                text = agentState.answer,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                lineHeight = 22.sp,
+                            )
+                        }
+                    }
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
