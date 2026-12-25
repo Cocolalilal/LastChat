@@ -503,7 +503,8 @@ fun LibraryPage() {
         AppLockManager.onAssistantMediaEntered(activeLibraryAssistantId, securitySettings)
         onDispose {
             if (securitySettings.isAssistantMediaLocked(activeLibraryAssistantId)) {
-                AppLockManager.onAssistantMediaExited(activeLibraryAssistantId, securitySettings)
+                val force = securitySettings.effectiveAssistantMediaTimeoutMinutes(activeLibraryAssistantId) <= 0
+                AppLockManager.onAssistantMediaExited(activeLibraryAssistantId, securitySettings, forceRelock = force)
             }
         }
     }

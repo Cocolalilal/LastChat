@@ -479,10 +479,13 @@ fun StudioPage(
         val isLocked = securitySettings.isAssistantMediaLocked(targetAssistantId) &&
             targetAssistantId !in unlockedAssistantIds
         if (isLocked) {
+            if (studioAssistantId != targetAssistantId && securitySettings.isAssistantMediaLocked(studioAssistantId)) {
+                AppLockManager.lockAssistantMedia(studioAssistantId)
+            }
             pendingLockTarget = targetAssistantId to PendingStudioAction.SWITCH_ASSISTANT
         } else {
             if (studioAssistantId != targetAssistantId && securitySettings.isAssistantMediaLocked(studioAssistantId)) {
-                AppLockManager.onAssistantMediaExited(studioAssistantId, securitySettings, forceRelock = true)
+                AppLockManager.lockAssistantMedia(studioAssistantId)
             }
             viewingUnassigned = false
             selectedKeys = emptySet()
@@ -688,7 +691,8 @@ fun StudioPage(
         AppLockManager.onAssistantMediaEntered(activeAssistantId, securitySettings)
         onDispose {
             if (securitySettings.isAssistantMediaLocked(activeAssistantId)) {
-                AppLockManager.onAssistantMediaExited(activeAssistantId, securitySettings)
+                val force = securitySettings.effectiveAssistantMediaTimeoutMinutes(activeAssistantId) <= 0
+                AppLockManager.onAssistantMediaExited(activeAssistantId, securitySettings, forceRelock = force)
             }
         }
     }
