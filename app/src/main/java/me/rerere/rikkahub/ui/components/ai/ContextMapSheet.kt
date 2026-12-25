@@ -164,7 +164,8 @@ internal fun ContextMapSheet(
 
     val effectiveToolRetentionEnabled = chatToolCallRetentionEnabled ?: assistant.toolCallRetentionEnabled
     val effectiveToolRetentionMessages = (chatToolCallRetentionMessages ?: assistant.toolCallRetentionMessages).coerceAtLeast(0)
-    val sections = remember(usage, assistant, entriesByCategory, effectiveToolRetentionEnabled, effectiveToolRetentionMessages) {
+    val hasEnvVaultAccess = assistantId in me.rerere.rikkahub.ui.context.LocalSettings.current.securitySettings.envVaultAssistantIds
+    val sections = remember(usage, assistant, entriesByCategory, effectiveToolRetentionEnabled, effectiveToolRetentionMessages, hasEnvVaultAccess) {
         buildMapSections(
             usage = usage,
             assistant = assistant,
@@ -172,6 +173,7 @@ internal fun ContextMapSheet(
             entriesByCategory = entriesByCategory,
             effectiveToolRetentionEnabled = effectiveToolRetentionEnabled,
             effectiveToolRetentionMessages = effectiveToolRetentionMessages,
+            hasEnvVaultAccess = hasEnvVaultAccess,
         )
     }
 
@@ -726,6 +728,7 @@ private fun buildMapSections(
     entriesByCategory: Map<ContextMapCategory, List<ContextMapEntry>>,
     effectiveToolRetentionEnabled: Boolean = assistant.toolCallRetentionEnabled,
     effectiveToolRetentionMessages: Int = assistant.toolCallRetentionMessages,
+    hasEnvVaultAccess: Boolean = false,
 ): List<ContextMapSectionUi> = buildList {
     val systemItems = entriesByCategory[ContextMapCategory.SYSTEM_PROMPT].orEmpty()
     add(
@@ -907,7 +910,7 @@ private fun buildMapSections(
                         Screen.AssistantDetail(id = assistantId, startRoute = AssistantDetailRoutes.TOOLS)
                     ))
                 }
-                if (assistantId in settings.securitySettings.envVaultAssistantIds) {
+                if (hasEnvVaultAccess) {
                     add("Environmental Variables" to ContextMapTarget.Route(Screen.BrowserSecrets))
                 }
             },
