@@ -123,7 +123,12 @@ class StudioHubRepository internal constructor(
     suspend fun upsertItem(item: StudioHubItem): StudioHubItem = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val existing = getItem(item.id)
+        val resolvedOwnerId = item.assistantId?.trim()?.takeIf { it.isNotBlank() }
+            ?: item.createdByAssistantId?.trim()?.takeIf { it.isNotBlank() }
+            ?: existing?.assistantId?.trim()?.takeIf { it.isNotBlank() }
+            ?: existing?.createdByAssistantId?.trim()?.takeIf { it.isNotBlank() }
         val normalized = item.copy(
+            assistantId = resolvedOwnerId,
             createdAt = existing?.createdAt ?: item.createdAt.takeIf { it > 0L } ?: now,
             updatedAt = now,
             tags = item.tags.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
@@ -371,7 +376,15 @@ class StudioHubRepository internal constructor(
 
         return files.mapNotNull { file ->
             runCatching {
-                JsonInstant.decodeFromString<StudioHubItem>(file.readText())
+                val decoded = JsonInstant.decodeFromString<StudioHubItem>(file.readText())
+                // Backfill missing assistantId from legacy createdByAssistantId and persist once to disk
+                if (decoded.assistantId.isNullOrBlank() && !decoded.createdByAssistantId.isNullOrBlank()) {
+                    val backfilled = decoded.copy(assistantId = decoded.createdByAssistantId.trim())
+                    runCatching { writeItemAtomic(backfilled) }
+                    backfilled
+                } else {
+                    decoded
+                }
             }.getOrNull()
         }.sortedWith(
             compareByDescending<StudioHubItem> { it.isPinned }

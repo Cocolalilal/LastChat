@@ -1290,6 +1290,15 @@ class LocalTools(
             tools.add(mediaRecommendationsTool.withAlias("tmdb_get_recommendations"))
             tools.add(mediaWatchlistTool.withAlias("tmdb_watchlist"))
         }
+        val activeAssistantForTools = settingsStore.settingsFlow.value.getAssistantById(assistantId)
+        if (activeAssistantForTools?.enableAdditionalContextTools == true) {
+            tools.addAll(
+                buildAdditionalContextTools(
+                    settingsStore = settingsStore,
+                    assistantId = assistantId.toString(),
+                )
+            )
+        }
         if (options.contains(LocalToolOption.StudioHub) && studioHubRepository != null) {
             val creatingAssistantName = settingsStore.settingsFlow.value
                 .getAssistantById(assistantId)

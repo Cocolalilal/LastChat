@@ -75,6 +75,15 @@ fun AssistantLocalToolSubPage(
             me.rerere.rikkahub.phoneuse.PhoneUseSetting(assistant, onUpdate)
 
         LocalToolCard(
+            title = "Additional Context Tools",
+            description = "Allow this assistant to list, add, edit, enable/disable, and delete Additional Context snippets.",
+            isEnabled = assistant.enableAdditionalContextTools,
+            onToggle = { enabled ->
+                onUpdate(assistant.copy(enableAdditionalContextTools = enabled))
+            }
+        )
+
+        LocalToolCard(
             title = stringResource(R.string.assistant_page_local_tools_javascript_engine_title),
             description = stringResource(R.string.assistant_page_local_tools_javascript_engine_desc),
             isEnabled = assistant.localTools.contains(LocalToolOption.JavascriptEngine),

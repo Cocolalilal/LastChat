@@ -248,9 +248,23 @@ fun SettingChatStoragePage(
         }
     }
 
-    val visibleFiles = remember(usage, filter, sort) {
+    val storageUploadOwners = remember(otherUploadFiles) {
+        val ownersFile = java.io.File(context.filesDir, "library_upload_owners.json")
+        if (ownersFile.exists()) {
+            runCatching {
+                me.rerere.rikkahub.utils.JsonInstant.decodeFromString<Map<String, String>>(ownersFile.readText())
+            }.getOrDefault(emptyMap())
+        } else emptyMap()
+    }
+    val visibleFiles = remember(usage, filter, sort, storageUploadOwners, settings.securitySettings) {
+        val sec = settings.securitySettings
+        val unlockedMedia = me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantMediaIds.value
         val filtered = usage.filter { attachment ->
-            filter.kind == null || attachment.kind == filter.kind
+            val ownerId = storageUploadOwners[attachment.uri]?.takeIf { it.isNotBlank() }
+                ?: storageUploadOwners[attachment.uri.removePrefix("file://")]?.takeIf { it.isNotBlank() }
+                ?: storageUploadOwners[attachment.id]?.takeIf { it.isNotBlank() }
+            val allowedByLock = ownerId == null || !sec.isAssistantMediaLocked(ownerId) || ownerId in unlockedMedia
+            allowedByLock && (filter.kind == null || attachment.kind == filter.kind)
         }
         when (sort) {
             StorageSort.RECENT -> filtered.sortedWith(

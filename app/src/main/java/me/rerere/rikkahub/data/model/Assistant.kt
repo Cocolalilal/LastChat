@@ -45,6 +45,7 @@ data class Assistant(
     val ttsVoiceId: Uuid? = null,
     val ttsAutoplayMode: me.rerere.rikkahub.data.datastore.TtsAutoplayMode? = null,
     val backgroundModelId: Uuid? = null, // 用于后台检查的模型
+    val enableAdditionalContextTools: Boolean = false, // Opt-in toggle for Additional Context management tools
     val searchMode: AssistantSearchMode = AssistantSearchMode.Off, // Search mode for this assistant
     val preferBuiltInSearch: Boolean = false, // If true, use built-in search when model supports it, otherwise fall back to searchMode
     val embeddingModelId: Uuid? = null, // 用于生成嵌入的模型
