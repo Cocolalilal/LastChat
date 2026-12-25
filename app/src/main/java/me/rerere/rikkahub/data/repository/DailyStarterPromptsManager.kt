@@ -37,8 +37,9 @@ data class StarterPromptPreset(
 
 @Serializable
 data class DailyStarterPromptsCache(
-    val dateKey: String,
+    val dateKey: String = "",
     val assistantId: String,
+    val autoRefreshDaily: Boolean = true,
     val prompts: List<StarterPromptPreset> = emptyList(),
 )
 
@@ -70,9 +71,84 @@ object DailyStarterPromptsManager {
             readCache(context, assistantId)?.prompts.orEmpty()
         }
 
+    suspend fun isAutoRefreshEnabled(context: Context, assistantId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            readCache(context, assistantId)?.autoRefreshDaily ?: true
+        }
+
+    suspend fun setAutoRefreshEnabled(
+        context: Context,
+        assistantId: String,
+        enabled: Boolean,
+    ): DailyStarterPromptsCache = withContext(Dispatchers.IO) {
+        val existing = readCache(context, assistantId)
+        val updated = DailyStarterPromptsCache(
+            dateKey = existing?.dateKey.orEmpty(),
+            assistantId = assistantId,
+            autoRefreshDaily = enabled,
+            prompts = existing?.prompts.orEmpty(),
+        )
+        writeCache(context, updated)
+        updated
+    }
+
+    suspend fun addCustomPrompt(
+        context: Context,
+        assistantId: String,
+        preset: StarterPromptPreset,
+    ): List<StarterPromptPreset> = withContext(Dispatchers.IO) {
+        val existing = readCache(context, assistantId)
+        val cleanTitle = preset.title.trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .take(3)
+            .joinToString(" ")
+        val cleanPrompt = preset.prompt.trim()
+        if (cleanTitle.isBlank() || cleanPrompt.isBlank()) {
+            return@withContext existing?.prompts.orEmpty()
+        }
+        val cleanIcon = preset.iconKey.trim().lowercase().let {
+            if (it in allowedIcons) it else "sparkle"
+        }
+        val updatedList = existing?.prompts.orEmpty() + StarterPromptPreset(
+            title = cleanTitle,
+            prompt = cleanPrompt,
+            iconKey = cleanIcon,
+        )
+        val updated = DailyStarterPromptsCache(
+            dateKey = existing?.dateKey.orEmpty(),
+            assistantId = assistantId,
+            autoRefreshDaily = existing?.autoRefreshDaily ?: true,
+            prompts = updatedList,
+        )
+        writeCache(context, updated)
+        updatedList
+    }
+
+    suspend fun deletePrompt(
+        context: Context,
+        assistantId: String,
+        index: Int,
+    ): List<StarterPromptPreset> = withContext(Dispatchers.IO) {
+        val existing = readCache(context, assistantId) ?: return@withContext emptyList()
+        if (index !in existing.prompts.indices) return@withContext existing.prompts
+        val updatedList = existing.prompts.toMutableList().apply { removeAt(index) }
+        val updated = existing.copy(prompts = updatedList)
+        writeCache(context, updated)
+        updatedList
+    }
+
+    suspend fun clearPrompts(context: Context, assistantId: String) = withContext(Dispatchers.IO) {
+        val existing = readCache(context, assistantId) ?: return@withContext
+        writeCache(context, existing.copy(dateKey = "", prompts = emptyList()))
+    }
+
+    fun getAllowedIcons(): List<String> = allowedIcons
+
     suspend fun needsDailyRefresh(context: Context, assistantId: String): Boolean =
         withContext(Dispatchers.IO) {
             val cache = readCache(context, assistantId)
+            if (cache != null && !cache.autoRefreshDaily) return@withContext false
             cache == null || cache.dateKey != todayDateKey() || cache.prompts.size < 4
         }
 
@@ -110,6 +186,9 @@ object DailyStarterPromptsManager {
         val assistantId = assistant.id.toString()
         val existing = readCache(context, assistantId)
         val today = todayDateKey()
+        if (!force && existing != null && !existing.autoRefreshDaily) {
+            return@withContext existing.prompts
+        }
         if (!force && existing != null && existing.dateKey == today && existing.prompts.size >= 4) {
             return@withContext existing.prompts
         }
@@ -161,6 +240,7 @@ object DailyStarterPromptsManager {
                     DailyStarterPromptsCache(
                         dateKey = today,
                         assistantId = assistantId,
+                        autoRefreshDaily = existing?.autoRefreshDaily ?: true,
                         prompts = generated,
                     )
                 )
@@ -224,7 +304,7 @@ object DailyStarterPromptsManager {
         }
 
         val userPrompt = buildString {
-            appendLine("Generate up to 150 short, diverse, personality-matched starter prompt presets for new chats with \"$assistantName\".")
+            appendLine("Generate exactly 25 short, diverse, personality-matched starter prompt presets for new chats with \"$assistantName\".")
             if (personaExcerpt.isNotBlank()) {
                 appendLine()
                 appendLine("Assistant persona / instructions:")
@@ -295,6 +375,6 @@ object DailyStarterPromptsManager {
                 )
             }
         }
-        return parsed.distinctBy { it.title.lowercase() }.take(150)
+        return parsed.distinctBy { it.title.lowercase() }.take(25)
     }
 }

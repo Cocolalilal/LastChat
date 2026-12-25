@@ -38,12 +38,43 @@ import me.rerere.rikkahub.ui.components.ui.Select
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.pages.setting.components.SettingsGroup
 import me.rerere.rikkahub.ui.pages.setting.components.SettingGroupItem
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.launch
+import me.rerere.ai.provider.ProviderManager
+import me.rerere.rikkahub.data.datastore.SecretKeyManager
+import me.rerere.rikkahub.data.db.dao.ConversationDAO
+import me.rerere.rikkahub.data.db.dao.MemorySummaryDao
+import me.rerere.rikkahub.data.repository.DailyStarterPromptsManager
+import me.rerere.rikkahub.data.repository.StarterPromptPreset
+import me.rerere.rikkahub.ui.context.LocalToaster
+import org.koin.compose.koinInject
 
 
 /**
  * UI Customization subpage - Per-assistant display settings.
  * Each setting has 3 states: Global (null) / On / Off
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AssistantUISubPage(
     assistant: Assistant,
@@ -123,6 +154,199 @@ fun AssistantUISubPage(
                     )
                 }
             )
+        }
+
+        // Starter Prompt Presets Management (daily background generation + custom manual entries)
+        val presetsContext = LocalContext.current
+        val presetsScope = rememberCoroutineScope()
+        val presetsToaster = LocalToaster.current
+        val presetsProviderManager = koinInject<ProviderManager>()
+        val presetsSecretKeyManager = koinInject<SecretKeyManager>()
+        val presetsConversationDao = koinInject<ConversationDAO>()
+        val presetsMemorySummaryDao = koinInject<MemorySummaryDao>()
+        val assistantIdStr = assistant.id.toString()
+
+        var autoRefreshPresets by remember(assistantIdStr) { mutableStateOf(true) }
+        var savedPresets by remember(assistantIdStr) { mutableStateOf<List<StarterPromptPreset>>(emptyList()) }
+        var isRefreshingPresets by remember(assistantIdStr) { mutableStateOf(false) }
+        var showAddPresetDialog by remember { mutableStateOf(false) }
+        var newPresetTitle by remember { mutableStateOf("") }
+        var newPresetPrompt by remember { mutableStateOf("") }
+        var newPresetIcon by remember { mutableStateOf("sparkle") }
+
+        LaunchedEffect(assistantIdStr) {
+            autoRefreshPresets = DailyStarterPromptsManager.isAutoRefreshEnabled(presetsContext, assistantIdStr)
+            savedPresets = DailyStarterPromptsManager.getCachedPrompts(presetsContext, assistantIdStr)
+        }
+
+        if (showAddPresetDialog) {
+            AlertDialog(
+                onDismissRequest = { showAddPresetDialog = false },
+                title = { Text("Add starter preset") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = newPresetTitle,
+                            onValueChange = { newPresetTitle = it },
+                            label = { Text("Label (2–3 words)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = newPresetPrompt,
+                            onValueChange = { newPresetPrompt = it },
+                            label = { Text("Prompt text") },
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "Icon",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            DailyStarterPromptsManager.getAllowedIcons().take(10).forEach { iconKey ->
+                                FilterChip(
+                                    selected = newPresetIcon == iconKey,
+                                    onClick = { newPresetIcon = iconKey },
+                                    label = { Text(iconKey.replaceFirstChar { it.uppercase() }) },
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = newPresetTitle.isNotBlank() && newPresetPrompt.isNotBlank(),
+                        onClick = {
+                            val titleToSave = newPresetTitle
+                            val promptToSave = newPresetPrompt
+                            val iconToSave = newPresetIcon
+                            showAddPresetDialog = false
+                            newPresetTitle = ""
+                            newPresetPrompt = ""
+                            presetsScope.launch {
+                                savedPresets = DailyStarterPromptsManager.addCustomPrompt(
+                                    context = presetsContext,
+                                    assistantId = assistantIdStr,
+                                    preset = StarterPromptPreset(
+                                        title = titleToSave,
+                                        prompt = promptToSave,
+                                        iconKey = iconToSave,
+                                    ),
+                                )
+                                presetsToaster.show("Preset added")
+                            }
+                        },
+                    ) {
+                        Text("Add")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showAddPresetDialog = false }) {
+                        Text("Cancel")
+                    }
+                },
+            )
+        }
+
+        SettingsGroup(title = "Starter Prompt Presets") {
+            SettingGroupItem(
+                title = "Daily auto-refresh",
+                subtitle = if (autoRefreshPresets) {
+                    "Generates 25 personality-matched presets once per day using the background engine"
+                } else {
+                    "Paused — your ${savedPresets.size} saved presets will keep shuffling automatically"
+                },
+                icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                trailing = {
+                    Switch(
+                        checked = autoRefreshPresets,
+                        onCheckedChange = { enabled ->
+                            autoRefreshPresets = enabled
+                            presetsScope.launch {
+                                DailyStarterPromptsManager.setAutoRefreshEnabled(presetsContext, assistantIdStr, enabled)
+                            }
+                        },
+                    )
+                },
+                onClick = {
+                    val next = !autoRefreshPresets
+                    autoRefreshPresets = next
+                    presetsScope.launch {
+                        DailyStarterPromptsManager.setAutoRefreshEnabled(presetsContext, assistantIdStr, next)
+                    }
+                },
+            )
+
+            SettingGroupItem(
+                title = "Add custom preset",
+                subtitle = "Type your own 2–3 word shortcut and prompt",
+                icon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                onClick = { showAddPresetDialog = true },
+            )
+
+            SettingGroupItem(
+                title = "Regenerate 25 presets now",
+                subtitle = if (isRefreshingPresets) "Generating with background engine..." else "Refresh using persona, memory summary & recent chats",
+                icon = {
+                    if (isRefreshingPresets) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
+                    }
+                },
+                onClick = {
+                    if (!isRefreshingPresets) {
+                        isRefreshingPresets = true
+                        presetsScope.launch {
+                            val refreshed = DailyStarterPromptsManager.refreshIfNeeded(
+                                context = presetsContext,
+                                assistant = assistant,
+                                settings = settings,
+                                providerManager = presetsProviderManager,
+                                secretKeyManager = presetsSecretKeyManager,
+                                conversationDao = presetsConversationDao,
+                                memorySummaryDao = presetsMemorySummaryDao,
+                                force = true,
+                            )
+                            savedPresets = refreshed
+                            isRefreshingPresets = false
+                            presetsToaster.show(
+                                if (refreshed.isNotEmpty()) "Generated ${refreshed.size} presets"
+                                else "Could not generate presets right now"
+                            )
+                        }
+                    }
+                },
+            )
+
+            savedPresets.forEachIndexed { index, preset ->
+                SettingGroupItem(
+                    title = preset.title,
+                    subtitle = preset.prompt.take(90) + if (preset.prompt.length > 90) "…" else "",
+                    trailing = {
+                        IconButton(
+                            onClick = {
+                                presetsScope.launch {
+                                    savedPresets = DailyStarterPromptsManager.deletePrompt(presetsContext, assistantIdStr, index)
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = "Delete preset",
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                )
+            }
         }
 
         // Chat Display Settings
