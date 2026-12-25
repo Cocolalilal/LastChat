@@ -79,4 +79,5 @@ data class StoryProject(
     val bible: StoryBible? = null,
     val lastError: String? = null,
     val directorChat: List<StoryDirectorMessage> = emptyList(),
+    val assistantId: String? = null,
 )

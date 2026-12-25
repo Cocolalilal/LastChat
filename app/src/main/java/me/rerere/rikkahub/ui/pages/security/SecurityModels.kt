@@ -75,6 +75,11 @@ data class SecuritySettings(
     val dataBackupCredential: LockCredential? = null,
     val dataBackupTimeoutMinutes: Int? = null,
 
+    /** Layer 5: Per-assistant Creative Studio, Media & Library lock (independent of chat and settings locks). */
+    val lockedAssistantMediaIds: Set<String> = emptySet(),
+    val assistantMediaCredentials: Map<String, LockCredential> = emptyMap(),
+    val assistantMediaTimeouts: Map<String, Int> = emptyMap(),
+
     /** Default global timeout duration in minutes (0 = immediate, Int.MAX_VALUE = until screen off). */
     val unlockTimeoutMinutes: Int = 0,
     /** Automatically unlock as soon as the entered PIN matches the stored credential. */
@@ -102,7 +107,8 @@ data class SecuritySettings(
             assistantCredentials.values.any { it.hasCredential } ||
             (assistantSettingsCredential?.hasCredential == true) ||
             assistantSettingsCredentials.values.any { it.hasCredential } ||
-            (dataBackupCredential?.hasCredential == true)
+            (dataBackupCredential?.hasCredential == true) ||
+            assistantMediaCredentials.values.any { it.hasCredential }
 
     val hasRecoveryQuestion: Boolean
         get() = securityQuestion.isNotBlank() && securityAnswerHash.isNotBlank()
@@ -125,6 +131,10 @@ data class SecuritySettings(
         return dataBackupCredential?.takeIf { it.hasCredential } ?: masterCredential
     }
 
+    fun effectiveAssistantMediaCredential(assistantId: String): LockCredential {
+        return assistantMediaCredentials[assistantId]?.takeIf { it.hasCredential } ?: masterCredential
+    }
+
     fun effectiveAppTimeoutMinutes(): Int {
         return appLockTimeoutMinutes ?: unlockTimeoutMinutes
     }
@@ -143,6 +153,10 @@ data class SecuritySettings(
         return dataBackupTimeoutMinutes ?: unlockTimeoutMinutes
     }
 
+    fun effectiveAssistantMediaTimeoutMinutes(assistantId: String): Int {
+        return assistantMediaTimeouts[assistantId] ?: unlockTimeoutMinutes
+    }
+
     fun isAppLockActive(): Boolean {
         return appLockEnabled && effectiveAppCredential().hasCredential
     }
@@ -158,6 +172,10 @@ data class SecuritySettings(
 
     fun isDataBackupLocked(): Boolean {
         return dataBackupLockEnabled && effectiveDataBackupCredential().hasCredential
+    }
+
+    fun isAssistantMediaLocked(assistantId: String): Boolean {
+        return assistantId in lockedAssistantMediaIds && effectiveAssistantMediaCredential(assistantId).hasCredential
     }
 
     fun validateCredential(input: String): Boolean {

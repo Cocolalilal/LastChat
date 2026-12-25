@@ -12,4 +12,12 @@ class GenMediaRepository(private val dao: GenMediaDAO) {
     suspend fun insertMedia(media: GenMediaEntity) = dao.insert(media)
 
     suspend fun deleteMedia(id: Int) = dao.delete(id)
+
+    suspend fun moveMediaToAssistant(ids: List<Int>, assistantId: String) {
+        if (ids.isEmpty()) return
+        dao.updateAssistantId(ids, assistantId)
+    }
+
+    suspend fun getMediaByAssistant(assistantId: String): List<GenMediaEntity> =
+        dao.getMediaByAssistant(assistantId)
 }

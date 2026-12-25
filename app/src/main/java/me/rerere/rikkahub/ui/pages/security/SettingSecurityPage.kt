@@ -71,6 +71,7 @@ private sealed interface TimeoutTarget {
     data object GlobalAssistantSettings : TimeoutTarget
     data class AssistantSettings(val assistantId: String, val name: String) : TimeoutTarget
     data object DataBackup : TimeoutTarget
+    data class AssistantMedia(val assistantId: String, val name: String) : TimeoutTarget
 }
 
 private sealed interface SetupTarget {
@@ -80,6 +81,7 @@ private sealed interface SetupTarget {
     data object GlobalAssistantSettings : SetupTarget
     data class AssistantSettings(val assistantId: String, val name: String) : SetupTarget
     data object DataBackup : SetupTarget
+    data class AssistantMedia(val assistantId: String, val name: String) : SetupTarget
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -213,6 +215,17 @@ fun SettingSecurityPage(
                         AppLockManager.unlockDataBackup()
                         toaster.show("Custom Data & Backup lock saved (${formatTypeLabel(type)})")
                     }
+
+                    is SetupTarget.AssistantMedia -> {
+                        updateSecurity {
+                            it.copy(
+                                lockedAssistantMediaIds = it.lockedAssistantMediaIds + activeTarget.assistantId,
+                                assistantMediaCredentials = it.assistantMediaCredentials + (activeTarget.assistantId to newCred),
+                            )
+                        }
+                        AppLockManager.lockAssistantMedia(activeTarget.assistantId)
+                        toaster.show("Custom Studio & Media lock saved for ${activeTarget.name}")
+                    }
                 }
                 setupTarget = null
             },
@@ -229,6 +242,7 @@ fun SettingSecurityPage(
             TimeoutTarget.GlobalAssistantSettings -> Triple("Assistant Settings interval", security.assistantSettingsGlobalTimeoutMinutes, true)
             is TimeoutTarget.AssistantSettings -> Triple("${activeTimeout.name} settings interval", security.assistantSettingsTimeouts[activeTimeout.assistantId], true)
             TimeoutTarget.DataBackup -> Triple("Data & Backup interval", security.dataBackupTimeoutMinutes, true)
+            is TimeoutTarget.AssistantMedia -> Triple("${activeTimeout.name} media interval", security.assistantMediaTimeouts[activeTimeout.assistantId], true)
         }
         UnlockTimeoutDialog(
             title = dialogTitle,
@@ -252,6 +266,11 @@ fun SettingSecurityPage(
                         it.copy(assistantSettingsTimeouts = updated)
                     }
                     TimeoutTarget.DataBackup -> updateSecurity { it.copy(dataBackupTimeoutMinutes = minutes) }
+                    is TimeoutTarget.AssistantMedia -> updateSecurity {
+                        val updated = if (minutes == null) it.assistantMediaTimeouts - activeTimeout.assistantId
+                        else it.assistantMediaTimeouts + (activeTimeout.assistantId to minutes)
+                        it.copy(assistantMediaTimeouts = updated)
+                    }
                 }
                 timeoutTarget = null
             },
@@ -864,6 +883,105 @@ fun SettingSecurityPage(
                         contentPadding = itemPadding,
                         onClick = { navController.navigate(Screen.Backup()) },
                     )
+                }
+            }
+
+            // Layer 5: Per-Assistant Creative Studio, Media & Library Lock
+            item {
+                SettingsGroup(title = "Layer 5 · Studio, Media & Library Lock") {
+                    settings.assistants.forEach { assistant ->
+                        val idStr = assistant.id.toString()
+                        val displayName = assistant.name.ifBlank { "Unnamed Assistant" }
+                        val customCred = security.assistantMediaCredentials[idStr]?.takeIf { it.hasCredential }
+                        val directlyLocked = idStr in security.lockedAssistantMediaIds
+                        val isLocked = security.isAssistantMediaLocked(idStr)
+
+                        SettingGroupItem(
+                            title = displayName,
+                            subtitle = when {
+                                directlyLocked && customCred != null -> "Studio, Media & Library locked · Custom ${formatTypeLabel(customCred.lockType)}"
+                                directlyLocked -> "Studio, Media & Library locked · Using master lock"
+                                else -> "Studio, Media & Library unlocked"
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
+                            contentPadding = itemPadding,
+                            trailing = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            val eff = security.effectiveAssistantMediaCredential(idStr)
+                                            requireCredentialIfSet(eff) {
+                                                openSetup(SetupTarget.AssistantMedia(idStr, displayName), eff.lockType)
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Tune,
+                                            contentDescription = "Set custom media lock for $displayName",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            timeoutTarget = TimeoutTarget.AssistantMedia(idStr, displayName)
+                                        },
+                                    ) {
+                                        Icon(
+                                            AppLockTimerIcon,
+                                            contentDescription = "Auto-lock interval",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    Switch(
+                                        checked = directlyLocked,
+                                        onCheckedChange = { enabled ->
+                                            val eff = security.effectiveAssistantMediaCredential(idStr)
+                                            if (enabled && !eff.hasCredential) {
+                                                openSetup(SetupTarget.AssistantMedia(idStr, displayName))
+                                            } else {
+                                                requireCredentialIfSet(eff) {
+                                                    updateSecurity { current ->
+                                                        val updated = if (enabled) {
+                                                            current.lockedAssistantMediaIds + idStr
+                                                        } else {
+                                                            current.lockedAssistantMediaIds - idStr
+                                                        }
+                                                        current.copy(lockedAssistantMediaIds = updated)
+                                                    }
+                                                    if (enabled) AppLockManager.lockAssistantMedia(idStr)
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            },
+                            onClick = {
+                                val eff = security.effectiveAssistantMediaCredential(idStr)
+                                if (!eff.hasCredential) {
+                                    openSetup(SetupTarget.AssistantMedia(idStr, displayName))
+                                } else {
+                                    val next = !directlyLocked
+                                    requireCredentialIfSet(eff) {
+                                        updateSecurity { current ->
+                                            val updated = if (next) {
+                                                current.lockedAssistantMediaIds + idStr
+                                            } else {
+                                                current.lockedAssistantMediaIds - idStr
+                                            }
+                                            current.copy(lockedAssistantMediaIds = updated)
+                                        }
+                                        if (next) AppLockManager.lockAssistantMedia(idStr)
+                                    }
+                                }
+                            },
+                        )
+                    }
                 }
             }
 

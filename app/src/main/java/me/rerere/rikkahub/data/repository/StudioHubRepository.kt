@@ -163,6 +163,7 @@ class StudioHubRepository internal constructor(
         createdBy: String = "user",
         createdByAssistantName: String? = null,
         createdByAssistantId: String? = null,
+        assistantId: String? = null,
     ): StudioHubItem = withContext(Dispatchers.IO) {
         val id = Uuid.random().toString()
         val copiedAttachments = importAttachments(id = id, sources = attachmentSources)
@@ -187,6 +188,8 @@ class StudioHubRepository internal constructor(
             createdBy = createdBy,
             createdByAssistantName = createdByAssistantName?.trim()?.takeIf { it.isNotBlank() },
             createdByAssistantId = createdByAssistantId?.trim()?.takeIf { it.isNotBlank() },
+            assistantId = assistantId?.trim()?.takeIf { it.isNotBlank() }
+                ?: createdByAssistantId?.trim()?.takeIf { it.isNotBlank() },
         )
         upsertItem(item)
     }
@@ -267,6 +270,30 @@ class StudioHubRepository internal constructor(
     ): StudioHubItem? {
         val item = getItem(itemId) ?: return null
         return upsertItem(item.copy(colorToken = colorToken, themeId = themeId))
+    }
+
+    suspend fun moveItemsToAssistant(itemIds: Set<String>, targetAssistantId: String): Int = withContext(Dispatchers.IO) {
+        if (itemIds.isEmpty() || targetAssistantId.isBlank()) return@withContext 0
+        var movedCount = 0
+        writeMutex.withLock {
+            itemIds.forEach { id ->
+                val file = File(getItemsDir(), "$id.json")
+                if (!file.exists()) return@forEach
+                val existing = runCatching { JsonInstant.decodeFromString<StudioHubItem>(file.readText()) }.getOrNull()
+                    ?: return@forEach
+                val updated = existing.copy(
+                    assistantId = targetAssistantId,
+                    updatedAt = System.currentTimeMillis(),
+                )
+                writeItemAtomic(updated)
+                movedCount++
+            }
+            val current = loadItemsFromDisk()
+            _itemsFlow.value = current
+            _revisionFlow.update { it + 1 }
+            syncAllToWorkspace()
+        }
+        movedCount
     }
 
     suspend fun markReminderTriggered(itemId: String) {

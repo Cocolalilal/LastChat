@@ -1764,6 +1764,7 @@ fun StoryStudioPage(
                                         tone = newTone.ifBlank { "Engaging" },
                                         architectModelId = newArchitectModelId ?: settings.chatModelId,
                                         proseModelId = newProseModelId ?: settings.chatModelId,
+                                        assistantId = settings.assistantId.toString(),
                                     )
                                     selectedProjectId = p.id
                                     showNewStorySheet = false

@@ -77,7 +77,7 @@ import kotlinx.serialization.json.put
         MemoryProjectionEntity::class,
         MemorySummaryEntity::class,
     ],
-    version = 43,
+    version = 44,
     autoMigrations = [
         AutoMigration(from = 30, to = 31),
         AutoMigration(from = 1, to = 2),
@@ -645,6 +645,29 @@ abstract class AppDatabase : RoomDatabase() {
                 ensureConversationAdditionalContextColumn(db)
                 ensureMemorySummarySchema(db)
                 Log.i(TAG, "migrate: migrate from 42 to 43 success")
+            }
+        }
+
+        val MIGRATION_43_44 = object : Migration(43, 44) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                Log.i(TAG, "migrate: start migrate from 43 to 44")
+                val cursor = db.query("PRAGMA table_info(`GenMediaEntity`)")
+                var hasAssistantId = false
+                try {
+                    val nameIdx = cursor.getColumnIndex("name")
+                    while (cursor.moveToNext()) {
+                        if (nameIdx >= 0 && cursor.getString(nameIdx) == "assistant_id") {
+                            hasAssistantId = true
+                            break
+                        }
+                    }
+                } finally {
+                    cursor.close()
+                }
+                if (!hasAssistantId) {
+                    db.execSQL("ALTER TABLE `GenMediaEntity` ADD COLUMN `assistant_id` TEXT DEFAULT NULL")
+                }
+                Log.i(TAG, "migrate: migrate from 43 to 44 success")
             }
         }
     }

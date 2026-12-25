@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.repository
 
 import kotlinx.serialization.Serializable
 import me.rerere.rikkahub.data.db.entity.GenMediaEntity
+import me.rerere.rikkahub.data.model.Assistant
 import kotlin.uuid.Uuid
 
 @Serializable
@@ -39,10 +40,24 @@ data class StudioHubItem(
     val createdBy: String = "user", // "user" | "assistant" | "quick_ask"
     val createdByAssistantName: String? = null, // Display name of the creating assistant (e.g. "Abdullah")
     val createdByAssistantId: String? = null, // UUID string of the creating assistant
+    val assistantId: String? = null, // Owning assistant UUID string for per-assistant Creative Studio isolation
     val briefSummary: String = "", // 1-2 line summary (<= 140 chars) for AI catalog manifest
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-)
+) {
+    /**
+     * Resolves the owning assistant ID for this item:
+     * 1. Explicit [assistantId]
+     * 2. Legacy [createdByAssistantId]
+     * 3. Case-insensitive match on [createdByAssistantName] against existing assistants
+     */
+    fun resolvedAssistantId(assistants: List<Assistant>): String? {
+        assistantId?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+        createdByAssistantId?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+        val creatorName = createdByAssistantName?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return assistants.firstOrNull { it.name.trim().equals(creatorName, ignoreCase = true) }?.id?.toString()
+    }
+}
 
 @Serializable
 data class StudioCatalogItemEntry(

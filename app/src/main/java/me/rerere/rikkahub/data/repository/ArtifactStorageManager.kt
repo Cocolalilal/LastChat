@@ -16,6 +16,7 @@ data class SavedArtifact(
     val htmlFile: File,
     val imageFile: File?,
     val sizeBytes: Long,
+    val assistantId: String? = null,
 )
 
 object ArtifactStorageManager {
@@ -33,7 +34,8 @@ object ArtifactStorageManager {
     suspend fun saveArtifact(
         context: Context,
         code: String,
-        bitmap: Bitmap? = null
+        bitmap: Bitmap? = null,
+        assistantId: String? = null,
     ): SavedArtifact? = withContext(Dispatchers.IO) {
         runCatching {
             val dir = getArtifactsDir(context)
@@ -49,6 +51,12 @@ object ArtifactStorageManager {
                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
                 }
             }
+            val metaFile = File(dir, "$hash.meta.txt")
+            val resolvedAssistantId = assistantId?.trim()?.takeIf { it.isNotBlank() }
+                ?: if (metaFile.exists()) runCatching { metaFile.readText().trim().takeIf { it.isNotBlank() } }.getOrNull() else null
+            if (!assistantId.isNullOrBlank()) {
+                runCatching { metaFile.writeText(assistantId.trim()) }
+            }
             val totalBytes = htmlFile.length() + (if (imageFile.exists()) imageFile.length() else 0L)
             SavedArtifact(
                 id = hash,
@@ -56,7 +64,8 @@ object ArtifactStorageManager {
                 timestamp = htmlFile.lastModified(),
                 htmlFile = htmlFile,
                 imageFile = if (imageFile.exists()) imageFile else null,
-                sizeBytes = totalBytes
+                sizeBytes = totalBytes,
+                assistantId = resolvedAssistantId,
             )
         }.onFailure {
             Log.e(TAG, "Failed to save artifact", it)
@@ -72,6 +81,10 @@ object ArtifactStorageManager {
                 val imageFile = File(dir, "$id.png").takeIf { it.exists() }
                 val code = runCatching { htmlFile.readText() }.getOrDefault("")
                 val title = extractTitle(code)
+                val metaFile = File(dir, "$id.meta.txt")
+                val ownerAssistantId = if (metaFile.exists()) {
+                    runCatching { metaFile.readText().trim().takeIf { it.isNotBlank() } }.getOrNull()
+                } else null
                 val totalBytes = htmlFile.length() + (imageFile?.length() ?: 0L)
                 SavedArtifact(
                     id = id,
@@ -79,7 +92,8 @@ object ArtifactStorageManager {
                     timestamp = htmlFile.lastModified(),
                     htmlFile = htmlFile,
                     imageFile = imageFile,
-                    sizeBytes = totalBytes
+                    sizeBytes = totalBytes,
+                    assistantId = ownerAssistantId,
                 )
             }.sortedByDescending { it.timestamp }
         }.getOrDefault(emptyList())
@@ -90,9 +104,28 @@ object ArtifactStorageManager {
         val htmlFile = File(dir, "$id.html")
         val imageFile = File(dir, "$id.png")
         var deleted = false
+        val metaFile = File(dir, "$id.meta.txt")
         if (htmlFile.exists()) deleted = htmlFile.delete() || deleted
         if (imageFile.exists()) deleted = imageFile.delete() || deleted
+        if (metaFile.exists()) metaFile.delete()
         deleted
+    }
+
+    suspend fun setArtifactAssistant(
+        context: Context,
+        id: String,
+        assistantId: String?,
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = getArtifactsDir(context)
+            val metaFile = File(dir, "$id.meta.txt")
+            if (assistantId.isNullOrBlank()) {
+                if (metaFile.exists()) metaFile.delete()
+            } else {
+                metaFile.writeText(assistantId.trim())
+            }
+            true
+        }.getOrDefault(false)
     }
 
     suspend fun clearAll(context: Context): Boolean = withContext(Dispatchers.IO) {

@@ -34,6 +34,9 @@ object AppLockManager {
     private val _dataBackupUnlocked = MutableStateFlow(false)
     val dataBackupUnlocked: StateFlow<Boolean> = _dataBackupUnlocked.asStateFlow()
 
+    private val _unlockedAssistantMediaIds = MutableStateFlow<Set<String>>(emptySet())
+    val unlockedAssistantMediaIds: StateFlow<Set<String>> = _unlockedAssistantMediaIds.asStateFlow()
+
     @Volatile
     private var lastBackgroundTimestampMs: Long = 0L
 
@@ -48,6 +51,7 @@ object AppLockManager {
 
     private val lastLeftAssistantAtMs = ConcurrentHashMap<String, Long>()
     private val lastLeftAssistantSettingsAtMs = ConcurrentHashMap<String, Long>()
+    private val lastLeftAssistantMediaAtMs = ConcurrentHashMap<String, Long>()
 
     fun unlockApp() {
         _appUnlocked.value = true
@@ -77,6 +81,16 @@ object AppLockManager {
         _unlockedAssistantSettingsIds.update { it - assistantId }
     }
 
+    fun unlockAssistantMedia(assistantId: String) {
+        lastLeftAssistantMediaAtMs.remove(assistantId)
+        _unlockedAssistantMediaIds.update { it + assistantId }
+    }
+
+    fun lockAssistantMedia(assistantId: String) {
+        lastLeftAssistantMediaAtMs.remove(assistantId)
+        _unlockedAssistantMediaIds.update { it - assistantId }
+    }
+
     fun unlockDataBackup() {
         lastLeftDataBackupAtMs = 0L
         _dataBackupUnlocked.value = true
@@ -91,9 +105,11 @@ object AppLockManager {
         _appUnlocked.value = false
         _unlockedAssistantIds.value = emptySet()
         _unlockedAssistantSettingsIds.value = emptySet()
+        _unlockedAssistantMediaIds.value = emptySet()
         _dataBackupUnlocked.value = false
         lastLeftAssistantAtMs.clear()
         lastLeftAssistantSettingsAtMs.clear()
+        lastLeftAssistantMediaAtMs.clear()
         lastLeftDataBackupAtMs = 0L
         activeAssistantId = null
     }
@@ -153,6 +169,16 @@ object AppLockManager {
         }
     }
 
+    fun onAssistantMediaExited(assistantId: String, securitySettings: SecuritySettings) {
+        val timeout = securitySettings.effectiveAssistantMediaTimeoutMinutes(assistantId)
+        if (timeout <= 0) {
+            _unlockedAssistantMediaIds.update { it - assistantId }
+            lastLeftAssistantMediaAtMs.remove(assistantId)
+        } else {
+            lastLeftAssistantMediaAtMs[assistantId] = System.currentTimeMillis()
+        }
+    }
+
     fun onDataBackupEntered(securitySettings: SecuritySettings) {
         val leftAt = lastLeftDataBackupAtMs
         lastLeftDataBackupAtMs = 0L
@@ -203,6 +229,14 @@ object AppLockManager {
         }.toSet()
         if (remainingSettings.size != currentSettings.size) {
             _unlockedAssistantSettingsIds.value = remainingSettings
+        }
+
+        val currentMedia = _unlockedAssistantMediaIds.value
+        val remainingMedia = currentMedia.filterNot { id ->
+            isExpired(bgAt, securitySettings.effectiveAssistantMediaTimeoutMinutes(id))
+        }.toSet()
+        if (remainingMedia.size != currentMedia.size) {
+            _unlockedAssistantMediaIds.value = remainingMedia
         }
 
         if (_dataBackupUnlocked.value && isExpired(bgAt, securitySettings.effectiveDataBackupTimeoutMinutes())) {

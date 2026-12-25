@@ -16,4 +16,6 @@ data class GenMediaEntity(
     val prompt: String,
     @ColumnInfo("create_at")
     val createAt: Long,
+    @ColumnInfo("assistant_id")
+    val assistantId: String? = null,
 )

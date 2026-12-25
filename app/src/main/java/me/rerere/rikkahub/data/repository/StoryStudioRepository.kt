@@ -112,6 +112,7 @@ class StoryStudioRepository(
         tone: String,
         architectModelId: Uuid?,
         proseModelId: Uuid?,
+        assistantId: String? = null,
     ): StoryProject = withContext(Dispatchers.IO) {
         val id = Uuid.random().toString()
         val project = StoryProject(
@@ -124,6 +125,7 @@ class StoryStudioRepository(
             currentBeatIndex = 0,
             architectModelId = architectModelId,
             proseModelId = proseModelId,
+            assistantId = assistantId?.trim()?.takeIf { it.isNotBlank() },
         )
         saveProject(project)
         refresh()
@@ -155,6 +157,23 @@ class StoryStudioRepository(
 
         syncToWorkspace(project)
         refresh()
+    }
+
+    suspend fun moveProjectsToAssistant(projectIds: Set<String>, targetAssistantId: String): Int = withContext(Dispatchers.IO) {
+        if (projectIds.isEmpty() || targetAssistantId.isBlank()) return@withContext 0
+        var moved = 0
+        val all = _projectsFlow.value.ifEmpty { loadProjects() }
+        projectIds.forEach { id ->
+            val project = all.firstOrNull { it.id == id } ?: return@forEach
+            val updated = project.copy(
+                assistantId = targetAssistantId,
+                updatedAt = System.currentTimeMillis(),
+            )
+            saveProject(updated)
+            moved++
+        }
+        if (moved > 0) refresh()
+        moved
     }
 
     suspend fun deleteProject(id: String): Boolean = withContext(Dispatchers.IO) {

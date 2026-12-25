@@ -124,7 +124,12 @@ import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.nav.OneUITopAppBar
 import me.rerere.rikkahub.ui.components.richtext.ArtifactZoomDialog
 import me.rerere.rikkahub.ui.context.LocalToaster
+import androidx.compose.runtime.saveable.rememberSaveable
 import me.rerere.rikkahub.ui.components.ui.ImagePreviewDialog
+import me.rerere.rikkahub.ui.components.ui.UIAvatar
+import me.rerere.rikkahub.ui.pages.security.AppLockManager
+import me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate
+import me.rerere.rikkahub.ui.pages.studio.StudioAssistantPickerSheet
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
@@ -155,6 +160,7 @@ sealed class LibraryItem {
     abstract val subtitle: String
     abstract val timestamp: Long
     abstract val category: LibraryCategory
+    abstract val assistantId: String?
 
     data class Photo(
         override val id: String,
@@ -165,6 +171,7 @@ sealed class LibraryItem {
         val uri: String,
         val prompt: String,
         val entityId: Int? = null,
+        override val assistantId: String? = null,
     ) : LibraryItem() {
         override val category: LibraryCategory = LibraryCategory.PHOTOS
     }
@@ -177,6 +184,7 @@ sealed class LibraryItem {
         override val subtitle: String = "HTML In-World Visual • ${artifact.sizeBytes.fileSizeToString()}"
         override val timestamp: Long = artifact.timestamp
         override val category: LibraryCategory = LibraryCategory.ARTIFACTS
+        override val assistantId: String? = artifact.assistantId
     }
 
     data class Story(
@@ -187,6 +195,7 @@ sealed class LibraryItem {
         override val subtitle: String = "${project.genre} • ${project.totalWords} words • ${project.status.name}"
         override val timestamp: Long = project.updatedAt
         override val category: LibraryCategory = LibraryCategory.STORIES
+        override val assistantId: String? = project.assistantId
     }
 
     data class Recording(
@@ -197,6 +206,7 @@ sealed class LibraryItem {
         override val subtitle: String = "${memo.durationMs / 1000}s • ${if (memo.isTranscribed) "Transcribed" else "Audio only"}"
         override val timestamp: Long = memo.createdAt
         override val category: LibraryCategory = LibraryCategory.RECORDINGS
+        override val assistantId: String? = memo.assistantId
     }
 
     data class Summary(
@@ -208,6 +218,7 @@ sealed class LibraryItem {
         override val subtitle: String = "${entity.tokenCount} tokens • ${formatRelativeAgo(entity.updatedAt)}"
         override val timestamp: Long = entity.updatedAt
         override val category: LibraryCategory = LibraryCategory.SUMMARIES
+        override val assistantId: String? = entity.assistantId
     }
 
     data class Upload(
@@ -218,6 +229,7 @@ sealed class LibraryItem {
         override val subtitle: String = "${file.mime ?: "File"} • ${file.sizeBytes.fileSizeToString()}"
         override val timestamp: Long = file.modifiedAt
         override val category: LibraryCategory = LibraryCategory.UPLOADS
+        override val assistantId: String? = null
     }
 }
 
@@ -251,6 +263,20 @@ fun LibraryPage() {
     var refreshTrigger by remember { mutableStateOf(0) }
 
     var allItems by remember { mutableStateOf<List<LibraryItem>>(emptyList()) }
+    val unlockedAssistantIds by AppLockManager.unlockedAssistantMediaIds.collectAsStateWithLifecycle()
+    val securitySettings = settings.securitySettings
+    var libraryAssistantId by rememberSaveable { mutableStateOf(settings.assistantId.toString()) }
+    var showAllUnlocked by rememberSaveable { mutableStateOf(false) }
+    var showLibraryAssistantPicker by remember { mutableStateOf(false) }
+    var pendingLibraryUnlockId by remember { mutableStateOf<String?>(null) }
+
+    val activeLibraryAssistant = remember(settings.assistants, libraryAssistantId) {
+        settings.getAssistantById(libraryAssistantId)
+            ?: settings.getAssistantById(settings.assistantId)
+            ?: settings.assistants.firstOrNull()
+    }
+    val activeLibraryAssistantId = activeLibraryAssistant?.id?.toString() ?: libraryAssistantId
+    val activeLibraryAssistantName = activeLibraryAssistant?.name?.ifBlank { "Assistant" } ?: "Assistant"
 
     // Dialog & Inspection States
     var previewImage by remember { mutableStateOf<LibraryItem.Photo?>(null) }
@@ -282,6 +308,7 @@ fun LibraryPage() {
                                 uri = Uri.fromFile(file).toString(),
                                 prompt = entity.prompt,
                                 entityId = entity.id,
+                                assistantId = entity.assistantId,
                             )
                         )
                     }
@@ -349,9 +376,36 @@ fun LibraryPage() {
         isLoading = false
     }
 
-    // Filter items based on active category and search
-    val filteredItems = remember(allItems, selectedCategory, searchQuery) {
+    val visibleAssistantItems = remember(
+        allItems,
+        activeLibraryAssistantId,
+        showAllUnlocked,
+        securitySettings,
+        unlockedAssistantIds,
+    ) {
         allItems.filter { item ->
+            val owner = item.assistantId?.takeIf { it.isNotBlank() }
+            if (showAllUnlocked) {
+                // Never expose items belonging to a locked assistant in "All Unlocked" view
+                owner == null || !securitySettings.isAssistantMediaLocked(owner) || owner in unlockedAssistantIds
+            } else {
+                owner == activeLibraryAssistantId
+            }
+        }
+    }
+
+    val libraryAssistantCounts = remember(allItems) {
+        val counts = mutableMapOf<String, Int>()
+        allItems.forEach { item ->
+            val owner = item.assistantId?.takeIf { it.isNotBlank() }
+            if (owner != null) counts[owner] = (counts[owner] ?: 0) + 1
+        }
+        counts
+    }
+
+    // Filter items based on active category and search
+    val filteredItems = remember(visibleAssistantItems, selectedCategory, searchQuery) {
+        visibleAssistantItems.filter { item ->
             val matchesCategory = when (selectedCategory) {
                 LibraryCategory.ALL -> true
                 else -> item.category == selectedCategory
@@ -370,20 +424,126 @@ fun LibraryPage() {
         }
     }
 
-    val categoryCounts = remember(allItems) {
+    val categoryCounts = remember(visibleAssistantItems) {
         LibraryCategory.entries.associateWith { cat ->
-            if (cat == LibraryCategory.ALL) allItems.size
-            else allItems.count { it.category == cat }
+            if (cat == LibraryCategory.ALL) visibleAssistantItems.size
+            else visibleAssistantItems.count { it.category == cat }
         }
+    }
+
+    pendingLibraryUnlockId?.let { targetId ->
+        val targetAssistant = settings.getAssistantById(targetId)
+        val targetName = targetAssistant?.name?.ifBlank { "Assistant" } ?: "Assistant"
+        AppLockOverlayGate(
+            securitySettings = securitySettings,
+            credential = securitySettings.effectiveAssistantMediaCredential(targetId),
+            title = targetName,
+            subtitle = "Unlock to view $targetName's Library",
+            showCloseButton = true,
+            onClose = { pendingLibraryUnlockId = null },
+            onUnlocked = {
+                AppLockManager.unlockAssistantMedia(targetId)
+                pendingLibraryUnlockId = null
+                showAllUnlocked = false
+                libraryAssistantId = targetId
+            },
+            avatarContent = {
+                UIAvatar(
+                    name = targetName,
+                    value = targetAssistant?.avatar,
+                    modifier = Modifier.size(72.dp),
+                )
+            },
+            bottomContent = {
+                TextButton(onClick = {
+                    pendingLibraryUnlockId = null
+                    showLibraryAssistantPicker = true
+                }) {
+                    Text("Use another assistant")
+                }
+            },
+        )
+        return
+    }
+
+    if (!showAllUnlocked && securitySettings.isAssistantMediaLocked(activeLibraryAssistantId) && activeLibraryAssistantId !in unlockedAssistantIds) {
+        AppLockOverlayGate(
+            securitySettings = securitySettings,
+            credential = securitySettings.effectiveAssistantMediaCredential(activeLibraryAssistantId),
+            title = activeLibraryAssistantName,
+            subtitle = "Unlock to view $activeLibraryAssistantName's Library",
+            showCloseButton = true,
+            onClose = { navController.popBackStack() },
+            onUnlocked = { AppLockManager.unlockAssistantMedia(activeLibraryAssistantId) },
+            avatarContent = {
+                UIAvatar(
+                    name = activeLibraryAssistantName,
+                    value = activeLibraryAssistant?.avatar,
+                    modifier = Modifier.size(72.dp),
+                )
+            },
+            bottomContent = {
+                TextButton(onClick = { showLibraryAssistantPicker = true }) {
+                    Text("Use another assistant")
+                }
+            },
+        )
+        return
+    }
+
+    if (showLibraryAssistantPicker) {
+        StudioAssistantPickerSheet(
+            title = "Switch Library View",
+            subtitle = "Locked assistants remain hidden until unlocked",
+            assistants = settings.assistants,
+            selectedAssistantId = activeLibraryAssistantId,
+            securitySettings = securitySettings,
+            unlockedAssistantIds = unlockedAssistantIds,
+            itemCounts = libraryAssistantCounts,
+            includeAllUnlockedOption = true,
+            isAllUnlockedSelected = showAllUnlocked,
+            onSelectAllUnlocked = {
+                showLibraryAssistantPicker = false
+                showAllUnlocked = true
+            },
+            onSelectAssistant = { assistant ->
+                showLibraryAssistantPicker = false
+                val idStr = assistant.id.toString()
+                if (securitySettings.isAssistantMediaLocked(idStr) && idStr !in unlockedAssistantIds) {
+                    pendingLibraryUnlockId = idStr
+                } else {
+                    showAllUnlocked = false
+                    libraryAssistantId = idStr
+                }
+            },
+            onDismiss = { showLibraryAssistantPicker = false },
+        )
     }
 
     Scaffold(
         topBar = {
             OneUITopAppBar(
-                title = "Library",
+                title = if (showAllUnlocked) "Library" else "$activeLibraryAssistantName's Library",
                 scrollBehavior = scrollBehavior,
                 navigationIcon = { BackButton() },
                 actions = {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
+                            showLibraryAssistantPicker = true
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            UIAvatar(
+                                name = activeLibraryAssistantName,
+                                value = activeLibraryAssistant?.avatar,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = {
                             haptics.perform(HapticPattern.Tick)

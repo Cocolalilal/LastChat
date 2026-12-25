@@ -198,9 +198,9 @@ class DefaultSummaryLlmExecutor(
         assistant: Assistant,
     ): Pair<Model, ProviderSetting>? {
         val candidates = listOfNotNull(
+            settings.summarizerModelId,
             assistant.backgroundModelId,
             assistant.chatModelId,
-            settings.summarizerModelId,
             settings.chatModelId,
         )
         for (candidateId in candidates) {

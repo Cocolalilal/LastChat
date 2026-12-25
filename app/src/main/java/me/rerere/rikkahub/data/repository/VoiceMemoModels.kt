@@ -17,6 +17,7 @@ data class VoiceMemoMetadata(
     val bulletPoints: List<String> = emptyList(),
     val actionItems: List<String> = emptyList(),
     val transcriptSegments: List<VoiceTranscriptSegment> = emptyList(),
+    val assistantId: String? = null,
 )
 
 @Serializable
@@ -41,4 +42,5 @@ data class VoiceMemoItem(
     val bulletPoints: List<String>,
     val actionItems: List<String>,
     val transcriptSegments: List<VoiceTranscriptSegment>,
+    val assistantId: String? = null,
 )

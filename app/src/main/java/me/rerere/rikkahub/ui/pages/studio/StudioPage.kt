@@ -76,6 +76,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Mic
@@ -106,6 +108,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -161,6 +164,9 @@ import me.rerere.rikkahub.data.repository.VoiceMemoRepository
 import me.rerere.rikkahub.data.repository.VoicePlaybackManager
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.ImagePreviewDialog
+import me.rerere.rikkahub.ui.components.ui.UIAvatar
+import me.rerere.rikkahub.ui.pages.security.AppLockManager
+import me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate
 import me.rerere.rikkahub.ui.components.ui.LastChatDestructiveConfirmDialog
 import me.rerere.rikkahub.ui.components.ui.ToastAction
 import me.rerere.rikkahub.ui.components.ui.ToastType
@@ -184,6 +190,12 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+private enum class PendingStudioAction {
+    SWITCH_ASSISTANT,
+    MOVE_SELECTED,
+    MOVE_ALL_UNASSIGNED,
+}
 
 private enum class StudioFilter(val label: String) {
     ALL("All"),
@@ -266,9 +278,32 @@ fun StudioPage(
     val currentVoiceFile by playbackManager.currentFile.collectAsStateWithLifecycle()
     val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
 
-    val activeAssistant = remember(settings.assistants, settings.assistantId) {
-        settings.getAssistantById(settings.assistantId) ?: settings.assistants.firstOrNull()
+    val unlockedAssistantIds by AppLockManager.unlockedAssistantMediaIds.collectAsStateWithLifecycle()
+    val securitySettings = settings.securitySettings
+    var studioAssistantId by rememberSaveable {
+        mutableStateOf(settings.assistantId.toString())
     }
+    var viewingUnassigned by rememberSaveable { mutableStateOf(false) }
+    var showAssistantSwitcher by remember { mutableStateOf(false) }
+    var showMovePicker by remember { mutableStateOf(false) }
+    var moveAllUnassignedMode by remember { mutableStateOf(false) }
+    var singleMoveEntry by remember { mutableStateOf<StudioFeedEntry?>(null) }
+    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingLockTarget by remember { mutableStateOf<Pair<String, PendingStudioAction>?>(null) }
+    val isSelectionMode = selectedKeys.isNotEmpty()
+
+    LaunchedEffect(settings.assistants) {
+        if (settings.assistants.isNotEmpty() && settings.assistants.none { it.id.toString() == studioAssistantId }) {
+            studioAssistantId = (settings.getAssistantById(settings.assistantId) ?: settings.assistants.first()).id.toString()
+        }
+    }
+
+    val activeAssistant = remember(settings.assistants, studioAssistantId) {
+        settings.getAssistantById(studioAssistantId)
+            ?: settings.getAssistantById(settings.assistantId)
+            ?: settings.assistants.firstOrNull()
+    }
+    val activeAssistantId = activeAssistant?.id?.toString() ?: studioAssistantId
     val activeAssistantName = activeAssistant?.name?.trim()?.takeIf { it.isNotBlank() } ?: "Assistant"
 
     val resolvedEnhanceModel = remember(settings.studioEnhanceModelId, activeAssistant?.chatModelId, settings.chatModelId, settings.providers) {
@@ -282,7 +317,8 @@ fun StudioPage(
     }
 
     var generatedImages by remember { mutableStateOf<List<GenMediaEntity>>(emptyList()) }
-    LaunchedEffect(Unit) {
+    var mediaRefreshTick by remember { mutableStateOf(0) }
+    LaunchedEffect(mediaRefreshTick) {
         generatedImages = withContext(Dispatchers.IO) {
             runCatching { genMediaRepo.getAllMediaList() }.getOrDefault(emptyList())
         }
@@ -325,9 +361,159 @@ fun StudioPage(
                     colorToken = settings.studioAppearance.defaultNoteColorToken,
                     themeId = settings.studioAppearance.defaultNoteThemeId,
                     createdBy = "user",
+                    assistantId = activeAssistantId,
                 )
                 editingItem = created
             }
+        }
+    }
+
+    val studioAssistantIds = remember(settings.assistants) {
+        settings.assistants.map { it.id.toString() }.toSet()
+    }
+
+    val assistantItemCounts = remember(hubItems, stories, voiceMemos, generatedImages, settings.assistants) {
+        val counts = mutableMapOf<String, Int>()
+        hubItems.filter { !it.isArchived }.forEach { item ->
+            val owner = item.resolvedAssistantId(settings.assistants)
+            if (owner != null) counts[owner] = (counts[owner] ?: 0) + 1
+        }
+        stories.forEach { s ->
+            val owner = s.assistantId?.takeIf { it.isNotBlank() }
+            if (owner != null) counts[owner] = (counts[owner] ?: 0) + 1
+        }
+        voiceMemos.forEach { m ->
+            val owner = m.assistantId?.takeIf { it.isNotBlank() }
+            if (owner != null) counts[owner] = (counts[owner] ?: 0) + 1
+        }
+        generatedImages.forEach { img ->
+            val owner = img.assistantId?.takeIf { it.isNotBlank() }
+            if (owner != null) counts[owner] = (counts[owner] ?: 0) + 1
+        }
+        counts
+    }
+
+    val unassignedHubItems = remember(hubItems, settings.assistants, studioAssistantIds) {
+        hubItems.filter {
+            val owner = it.resolvedAssistantId(settings.assistants)
+            owner == null || owner !in studioAssistantIds
+        }
+    }
+    val unassignedStories = remember(stories, studioAssistantIds) {
+        stories.filter { it.assistantId.isNullOrBlank() || it.assistantId !in studioAssistantIds }
+    }
+    val unassignedVoiceMemos = remember(voiceMemos, studioAssistantIds) {
+        voiceMemos.filter { it.assistantId.isNullOrBlank() || it.assistantId !in studioAssistantIds }
+    }
+    val unassignedImages = remember(generatedImages, studioAssistantIds) {
+        generatedImages.filter { it.assistantId.isNullOrBlank() || it.assistantId !in studioAssistantIds }
+    }
+    val totalUnassignedCount = unassignedHubItems.size + unassignedStories.size + unassignedVoiceMemos.size + unassignedImages.size
+
+    fun executeMoveEntries(keys: Set<String>, targetAssistantId: String, targetName: String) {
+        if (keys.isEmpty()) return
+        val hubIds = keys.filter { it.startsWith("hub:") }.map { it.removePrefix("hub:") }.toSet()
+        val storyIds = keys.filter { it.startsWith("story:") }.map { it.removePrefix("story:") }.toSet()
+        val voiceIds = keys.filter { it.startsWith("voice:") }.map { it.removePrefix("voice:") }.toSet()
+        val imageIds = keys.filter { it.startsWith("image:") }.mapNotNull { it.removePrefix("image:").toIntOrNull() }
+        scope.launch {
+            var total = 0
+            if (hubIds.isNotEmpty()) total += studioRepo.moveItemsToAssistant(hubIds, targetAssistantId)
+            if (storyIds.isNotEmpty()) total += storyRepo.moveProjectsToAssistant(storyIds, targetAssistantId)
+            if (voiceIds.isNotEmpty()) total += voiceRepo.moveRecordingsToAssistant(voiceIds, targetAssistantId)
+            if (imageIds.isNotEmpty()) {
+                genMediaRepo.moveMediaToAssistant(imageIds, targetAssistantId)
+                mediaRefreshTick++
+                total += imageIds.size
+            }
+            selectedKeys = emptySet()
+            singleMoveEntry = null
+            moveAllUnassignedMode = false
+            showMovePicker = false
+            if (viewingUnassigned && totalUnassignedCount - total <= 0) {
+                viewingUnassigned = false
+            }
+            toaster.show(
+                if (total == 1) "Moved 1 item to $targetName" else "Moved $total items to $targetName",
+                type = ToastType.Success,
+            )
+        }
+    }
+
+    fun executeMoveAllUnassigned(targetAssistantId: String, targetName: String) {
+        val keys = buildSet {
+            unassignedHubItems.forEach { add("hub:${it.id}") }
+            unassignedStories.forEach { add("story:${it.id}") }
+            unassignedVoiceMemos.forEach { add("voice:${it.id}") }
+            unassignedImages.forEach { add("image:${it.id}") }
+        }
+        executeMoveEntries(keys, targetAssistantId, targetName)
+    }
+
+    fun requestMoveToAssistant(targetAssistantId: String, isBulkUnassigned: Boolean) {
+        val target = settings.getAssistantById(targetAssistantId) ?: return
+        val targetName = target.name.ifBlank { "Assistant" }
+        val isLocked = securitySettings.isAssistantMediaLocked(targetAssistantId) &&
+            targetAssistantId !in unlockedAssistantIds
+        if (isLocked) {
+            showMovePicker = false
+            pendingLockTarget = targetAssistantId to if (isBulkUnassigned) {
+                PendingStudioAction.MOVE_ALL_UNASSIGNED
+            } else {
+                PendingStudioAction.MOVE_SELECTED
+            }
+        } else {
+            if (isBulkUnassigned) {
+                executeMoveAllUnassigned(targetAssistantId, targetName)
+            } else {
+                val keys = singleMoveEntry?.let { setOf(it.stableKey) } ?: selectedKeys
+                executeMoveEntries(keys, targetAssistantId, targetName)
+            }
+        }
+    }
+
+    fun requestSwitchToAssistant(targetAssistantId: String) {
+        showAssistantSwitcher = false
+        val isLocked = securitySettings.isAssistantMediaLocked(targetAssistantId) &&
+            targetAssistantId !in unlockedAssistantIds
+        if (isLocked) {
+            pendingLockTarget = targetAssistantId to PendingStudioAction.SWITCH_ASSISTANT
+        } else {
+            if (studioAssistantId != targetAssistantId && securitySettings.isAssistantMediaLocked(studioAssistantId)) {
+                AppLockManager.onAssistantMediaExited(studioAssistantId, securitySettings)
+            }
+            viewingUnassigned = false
+            selectedKeys = emptySet()
+            studioAssistantId = targetAssistantId
+        }
+    }
+
+    val scopedHubItems = remember(hubItems, activeAssistantId, viewingUnassigned, settings.assistants, studioAssistantIds) {
+        if (viewingUnassigned) {
+            unassignedHubItems
+        } else {
+            hubItems.filter { it.resolvedAssistantId(settings.assistants) == activeAssistantId }
+        }
+    }
+    val scopedStories = remember(stories, activeAssistantId, viewingUnassigned, studioAssistantIds) {
+        if (viewingUnassigned) {
+            unassignedStories
+        } else {
+            stories.filter { it.assistantId == activeAssistantId }
+        }
+    }
+    val scopedVoiceMemos = remember(voiceMemos, activeAssistantId, viewingUnassigned, studioAssistantIds) {
+        if (viewingUnassigned) {
+            unassignedVoiceMemos
+        } else {
+            voiceMemos.filter { it.assistantId == activeAssistantId }
+        }
+    }
+    val scopedImages = remember(generatedImages, activeAssistantId, viewingUnassigned, studioAssistantIds) {
+        if (viewingUnassigned) {
+            unassignedImages
+        } else {
+            generatedImages.filter { it.assistantId == activeAssistantId }
         }
     }
 
@@ -335,8 +521,8 @@ fun StudioPage(
     val showStories = settings.studioAppearance.showStoriesInHub
     val showGeneratedImages = settings.studioAppearance.showGeneratedImagesInHub
 
-    val visibleFilters = remember(showVoiceMemos, showStories, showGeneratedImages, hubItems) {
-        val hasImageNotes = hubItems.any { !it.isArchived && it.attachmentPaths.isNotEmpty() }
+    val visibleFilters = remember(showVoiceMemos, showStories, showGeneratedImages, scopedHubItems) {
+        val hasImageNotes = scopedHubItems.any { !it.isArchived && it.attachmentPaths.isNotEmpty() }
         StudioFilter.entries.filter { filter ->
             when (filter) {
                 StudioFilter.VOICE_MEMOS -> showVoiceMemos
@@ -353,24 +539,24 @@ fun StudioPage(
     }
 
     val allEntries = remember(
-        hubItems,
-        stories,
-        voiceMemos,
-        generatedImages,
+        scopedHubItems,
+        scopedStories,
+        scopedVoiceMemos,
+        scopedImages,
         showVoiceMemos,
         showStories,
         showGeneratedImages,
     ) {
         buildList<StudioFeedEntry> {
-            hubItems.forEach { add(StudioFeedEntry.HubItem(it)) }
+            scopedHubItems.forEach { add(StudioFeedEntry.HubItem(it)) }
             if (showVoiceMemos) {
-                voiceMemos.forEach { add(StudioFeedEntry.VoiceMemo(it)) }
+                scopedVoiceMemos.forEach { add(StudioFeedEntry.VoiceMemo(it)) }
             }
             if (showStories) {
-                stories.forEach { add(StudioFeedEntry.Story(it)) }
+                scopedStories.forEach { add(StudioFeedEntry.Story(it)) }
             }
             if (showGeneratedImages) {
-                generatedImages.forEach { add(StudioFeedEntry.GeneratedImage(it)) }
+                scopedImages.forEach { add(StudioFeedEntry.GeneratedImage(it)) }
             }
         }
     }
@@ -463,7 +649,7 @@ fun StudioPage(
     val currentHour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
     val greeting = remember(currentHour) { studioGreetingForHour(currentHour) }
     val totalActiveCount = filterCounts[StudioFilter.ALL] ?: 0
-    val pinnedTotalCount = remember(hubItems) { hubItems.count { !it.isArchived && it.isPinned } }
+    val pinnedTotalCount = remember(scopedHubItems) { scopedHubItems.count { !it.isArchived && it.isPinned } }
 
     fun launchAskAiForItem(item: StudioHubItem) {
         val promptText = buildStudioAskAiPrompt(item)
@@ -479,6 +665,9 @@ fun StudioPage(
         )
     }
 
+    BackHandler(enabled = isSelectionMode && editingItem == null) {
+        selectedKeys = emptySet()
+    }
     BackHandler(enabled = isFabMenuOpen && editingItem == null) {
         isFabMenuOpen = false
     }
@@ -491,6 +680,90 @@ fun StudioPage(
             animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
             label = "fab_rotation",
         )
+    }
+
+    val pendingTarget = pendingLockTarget
+    if (pendingTarget != null) {
+        val (targetId, action) = pendingTarget
+        val targetAssistant = settings.getAssistantById(targetId)
+        val targetName = targetAssistant?.name?.ifBlank { "Assistant" } ?: "Assistant"
+        val subtitleText = when (action) {
+            PendingStudioAction.SWITCH_ASSISTANT -> "Unlock to open $targetName's Creative Studio"
+            PendingStudioAction.MOVE_SELECTED -> "Unlock $targetName to move selected items here"
+            PendingStudioAction.MOVE_ALL_UNASSIGNED -> "Unlock $targetName to move unassigned items here"
+        }
+        AppLockOverlayGate(
+            securitySettings = securitySettings,
+            credential = securitySettings.effectiveAssistantMediaCredential(targetId),
+            title = targetName,
+            subtitle = subtitleText,
+            showCloseButton = true,
+            onClose = { pendingLockTarget = null },
+            onUnlocked = {
+                AppLockManager.unlockAssistantMedia(targetId)
+                pendingLockTarget = null
+                when (action) {
+                    PendingStudioAction.SWITCH_ASSISTANT -> {
+                        if (studioAssistantId != targetId && securitySettings.isAssistantMediaLocked(studioAssistantId)) {
+                            AppLockManager.onAssistantMediaExited(studioAssistantId, securitySettings)
+                        }
+                        viewingUnassigned = false
+                        selectedKeys = emptySet()
+                        studioAssistantId = targetId
+                    }
+                    PendingStudioAction.MOVE_SELECTED -> {
+                        val keys = singleMoveEntry?.let { setOf(it.stableKey) } ?: selectedKeys
+                        executeMoveEntries(keys, targetId, targetName)
+                    }
+                    PendingStudioAction.MOVE_ALL_UNASSIGNED -> {
+                        executeMoveAllUnassigned(targetId, targetName)
+                    }
+                }
+            },
+            avatarContent = {
+                UIAvatar(
+                    name = targetName,
+                    value = targetAssistant?.avatar,
+                    modifier = Modifier.size(72.dp),
+                )
+            },
+            bottomContent = {
+                TextButton(onClick = {
+                    pendingLockTarget = null
+                    showAssistantSwitcher = true
+                }) {
+                    Text("Use another assistant")
+                }
+            },
+        )
+        return
+    }
+
+    if (!viewingUnassigned && securitySettings.isAssistantMediaLocked(activeAssistantId) && activeAssistantId !in unlockedAssistantIds) {
+        AppLockOverlayGate(
+            securitySettings = securitySettings,
+            credential = securitySettings.effectiveAssistantMediaCredential(activeAssistantId),
+            title = activeAssistantName,
+            subtitle = "Unlock to open $activeAssistantName's Creative Studio",
+            showCloseButton = true,
+            onClose = { navController.popBackStack() },
+            onUnlocked = { AppLockManager.unlockAssistantMedia(activeAssistantId) },
+            avatarContent = {
+                UIAvatar(
+                    name = activeAssistantName,
+                    value = activeAssistant?.avatar,
+                    modifier = Modifier.size(72.dp),
+                )
+            },
+            bottomContent = if (settings.assistants.size > 1) {
+                {
+                    TextButton(onClick = { showAssistantSwitcher = true }) {
+                        Text("Use another assistant")
+                    }
+                }
+            } else null,
+        )
+        return
     }
 
     val hubPalette = rememberStudioPalette(settings.studioAppearance.hubBackgroundColorToken)
@@ -521,80 +794,162 @@ fun StudioPage(
                     .statusBarsPadding(),
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Compact, warm editorial top bar (no giant empty void)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        BackButton()
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                    // Compact, warm editorial top bar (transforms into action bar during multi-select)
+                    if (isSelectionMode) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            IconButton(
+                                onClick = {
+                                    haptics.perform(HapticPattern.Tick)
+                                    selectedKeys = emptySet()
+                                }
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancel selection")
+                            }
                             Text(
-                                text = if (settings.studioAppearance.showGreetingHeader) greeting else "Studio",
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = (-0.3).sp,
-                                ),
+                                text = "${selectedKeys.size} selected",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = if (hubPalette.isCustomColored) hubPalette.onContainer else MaterialTheme.colorScheme.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
-                            val subtitle = buildString {
-                                append(if (totalActiveCount == 1) "1 item" else "$totalActiveCount items")
-                                if (pinnedTotalCount > 0) append(" · $pinnedTotalCount pinned")
+                            IconButton(
+                                onClick = {
+                                    haptics.perform(HapticPattern.Selection)
+                                    val allVisibleKeys = filteredEntries.map { it.stableKey }.toSet()
+                                    selectedKeys = if (selectedKeys.size == allVisibleKeys.size && allVisibleKeys.isNotEmpty()) {
+                                        emptySet()
+                                    } else {
+                                        allVisibleKeys
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
                             }
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (hubPalette.isCustomColored) hubPalette.onContainerMuted else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            onClick = {
-                                haptics.perform(HapticPattern.Selection)
-                                showAppearanceSettings = true
-                            },
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Button(
+                                onClick = {
+                                    haptics.perform(HapticPattern.Pop)
+                                    moveAllUnassignedMode = false
+                                    singleMoveEntry = null
+                                    showMovePicker = true
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Tune,
-                                    contentDescription = "Studio customization",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
+                                    imageVector = Icons.Rounded.DriveFileMove,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Move")
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            BackButton()
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                            ) {
+                                Text(
+                                    text = if (viewingUnassigned) {
+                                        "Unassigned items"
+                                    } else if (settings.studioAppearance.showGreetingHeader) {
+                                        greeting
+                                    } else {
+                                        "Studio"
+                                    },
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = (-0.3).sp,
+                                    ),
+                                    color = if (hubPalette.isCustomColored) hubPalette.onContainer else MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val subtitle = buildString {
+                                    if (!viewingUnassigned) {
+                                        append(activeAssistantName)
+                                        append(" · ")
+                                    }
+                                    append(if (totalActiveCount == 1) "1 item" else "$totalActiveCount items")
+                                    if (pinnedTotalCount > 0) append(" · $pinnedTotalCount pinned")
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (hubPalette.isCustomColored) hubPalette.onContainerMuted else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                        }
 
-                        Spacer(Modifier.width(4.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                onClick = {
+                                    haptics.perform(HapticPattern.Selection)
+                                    showAssistantSwitcher = true
+                                },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    UIAvatar(
+                                        name = activeAssistantName,
+                                        value = activeAssistant?.avatar,
+                                        modifier = Modifier.size(34.dp),
+                                    )
+                                }
+                            }
 
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            onClick = {
-                                haptics.perform(HapticPattern.Selection)
-                                navController.navigate(Screen.Library)
-                            },
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Collections,
-                                    contentDescription = "Creations Library",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                onClick = {
+                                    haptics.perform(HapticPattern.Selection)
+                                    showAppearanceSettings = true
+                                },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = "Studio customization",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                onClick = {
+                                    haptics.perform(HapticPattern.Selection)
+                                    navController.navigate(Screen.Library)
+                                },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Collections,
+                                        contentDescription = "Creations Library",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -722,6 +1077,78 @@ fun StudioPage(
                         }
                     }
 
+                    // Unassigned / Legacy items migration banner
+                    AnimatedVisibility(
+                        visible = totalUnassignedCount > 0 && !isSelectionMode,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DriveFileMove,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = if (totalUnassignedCount == 1) {
+                                        "1 unassigned item"
+                                    } else {
+                                        "$totalUnassignedCount unassigned items"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (!viewingUnassigned) {
+                                    TextButton(
+                                        onClick = {
+                                            haptics.perform(HapticPattern.Selection)
+                                            viewingUnassigned = true
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) {
+                                        Text("View")
+                                    }
+                                } else {
+                                    TextButton(
+                                        onClick = {
+                                            haptics.perform(HapticPattern.Selection)
+                                            viewingUnassigned = false
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) {
+                                        Text("Back")
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        haptics.perform(HapticPattern.Pop)
+                                        moveAllUnassignedMode = true
+                                        singleMoveEntry = null
+                                        showMovePicker = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                ) {
+                                    Text("Move all")
+                                }
+                            }
+                        }
+                    }
+
                     // Conditional Live Active Banner
                     AnimatedVisibility(
                         visible = generatingStory != null || activePlayingMemo != null,
@@ -772,6 +1199,7 @@ fun StudioPage(
                                     type = StudioItemType.NOTE,
                                     colorToken = settings.studioAppearance.defaultNoteColorToken,
                                     themeId = settings.studioAppearance.defaultNoteThemeId,
+                                    assistantId = activeAssistantId,
                                 )
                             },
                             onCreateChecklist = {
@@ -781,6 +1209,7 @@ fun StudioPage(
                                     checklist = listOf(StudioChecklistEntry(text = "")),
                                     colorToken = settings.studioAppearance.defaultNoteColorToken,
                                     themeId = settings.studioAppearance.defaultNoteThemeId,
+                                    assistantId = activeAssistantId,
                                 )
                             },
                         )
@@ -807,13 +1236,122 @@ fun StudioPage(
                                             FeedSectionHeader("Pinned")
                                         }
                                         staggeredItems(pinnedEntries, key = { it.stableKey }) { entry ->
+                                            val isSelectedEntry = entry.stableKey in selectedKeys
+                                            Box(
+                                                modifier = (if (reduceMotion) Modifier else Modifier.animateItem())
+                                                    .fillMaxWidth()
+                                                    .then(
+                                                        if (isSelectedEntry) {
+                                                            Modifier.border(2.dp, MaterialTheme.colorScheme.primary, AppShapes.CardSmall)
+                                                        } else Modifier
+                                                    ),
+                                            ) {
+                                                StudioFeedCard(
+                                                    entry = entry,
+                                                    settings = settings,
+                                                    isPlayingVoice = isPlayingVoice,
+                                                    currentVoiceFile = currentVoiceFile,
+                                                    onOpenHubItem = {
+                                                        if (isSelectionMode) {
+                                                            haptics.perform(HapticPattern.Selection)
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else editingItem = it
+                                                    },
+                                                    onLongPressHubItem = {
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else quickActionItem = it
+                                                    },
+                                                    onToggleChecklist = { itemId, entryId ->
+                                                        haptics.perform(HapticPattern.Tick)
+                                                        scope.launch { studioRepo.toggleChecklistEntry(itemId, entryId) }
+                                                    },
+                                                    onToggleComplete = { itemId ->
+                                                        haptics.perform(HapticPattern.Tick)
+                                                        scope.launch { studioRepo.toggleCompleted(itemId) }
+                                                    },
+                                                    onPlayPauseVoice = { memo ->
+                                                        haptics.perform(HapticPattern.Tick)
+                                                        if (isPlayingVoice && currentVoiceFile == memo.audioFile) {
+                                                            playbackManager.pause()
+                                                        } else {
+                                                            playbackManager.play(memo.audioFile)
+                                                        }
+                                                    },
+                                                    onOpenVoiceMemos = { navController.navigate(Screen.VoiceMemos) },
+                                                    onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
+                                                    onZoomImages = { urls, caption -> zoomImages = urls to caption },
+                                                    onDeleteGeneratedImage = { media -> genMediaToDelete = media },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                                if (isSelectionMode) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .matchParentSize()
+                                                            .clip(AppShapes.CardSmall)
+                                                            .background(
+                                                                if (isSelectedEntry) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent
+                                                            )
+                                                            .clickable {
+                                                                haptics.perform(HapticPattern.Selection)
+                                                                selectedKeys = if (isSelectedEntry) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                            },
+                                                    ) {
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = if (isSelectedEntry) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f),
+                                                            border = BorderStroke(1.5.dp, if (isSelectedEntry) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+                                                            modifier = Modifier
+                                                                .align(Alignment.TopEnd)
+                                                                .padding(8.dp)
+                                                                .size(24.dp),
+                                                        ) {
+                                                            if (isSelectedEntry) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.Check,
+                                                                    contentDescription = "Selected",
+                                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                                    modifier = Modifier.padding(4.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (otherEntries.isNotEmpty()) {
+                                            item(span = StaggeredGridItemSpan.FullLine, key = "header_others") {
+                                                FeedSectionHeader("Others")
+                                            }
+                                        }
+                                    }
+                                    staggeredItems(otherEntries, key = { it.stableKey }) { entry ->
+                                        val isSelectedEntry = entry.stableKey in selectedKeys
+                                        Box(
+                                            modifier = (if (reduceMotion) Modifier else Modifier.animateItem())
+                                                .fillMaxWidth()
+                                                .then(
+                                                    if (isSelectedEntry) {
+                                                        Modifier.border(2.dp, MaterialTheme.colorScheme.primary, AppShapes.CardSmall)
+                                                    } else Modifier
+                                                ),
+                                        ) {
                                             StudioFeedCard(
                                                 entry = entry,
                                                 settings = settings,
                                                 isPlayingVoice = isPlayingVoice,
                                                 currentVoiceFile = currentVoiceFile,
-                                                onOpenHubItem = { editingItem = it },
-                                                onLongPressHubItem = { quickActionItem = it },
+                                                onOpenHubItem = {
+                                                    if (isSelectionMode) {
+                                                        haptics.perform(HapticPattern.Selection)
+                                                        selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                    } else editingItem = it
+                                                },
+                                                onLongPressHubItem = {
+                                                    if (isSelectionMode) {
+                                                        selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                    } else quickActionItem = it
+                                                },
                                                 onToggleChecklist = { itemId, entryId ->
                                                     haptics.perform(HapticPattern.Tick)
                                                     scope.launch { studioRepo.toggleChecklistEntry(itemId, entryId) }
@@ -834,45 +1372,42 @@ fun StudioPage(
                                                 onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
                                                 onZoomImages = { urls, caption -> zoomImages = urls to caption },
                                                 onDeleteGeneratedImage = { media -> genMediaToDelete = media },
-                                                modifier = if (reduceMotion) Modifier else Modifier.animateItem(),
+                                                modifier = Modifier.fillMaxWidth(),
                                             )
-                                        }
-                                        if (otherEntries.isNotEmpty()) {
-                                            item(span = StaggeredGridItemSpan.FullLine, key = "header_others") {
-                                                FeedSectionHeader("Others")
+                                            if (isSelectionMode) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .matchParentSize()
+                                                        .clip(AppShapes.CardSmall)
+                                                        .background(
+                                                            if (isSelectedEntry) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent
+                                                        )
+                                                        .clickable {
+                                                            haptics.perform(HapticPattern.Selection)
+                                                            selectedKeys = if (isSelectedEntry) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        },
+                                                ) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = if (isSelectedEntry) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f),
+                                                        border = BorderStroke(1.5.dp, if (isSelectedEntry) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(8.dp)
+                                                            .size(24.dp),
+                                                    ) {
+                                                        if (isSelectedEntry) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Check,
+                                                                contentDescription = "Selected",
+                                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                                modifier = Modifier.padding(4.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
-                                    }
-                                    staggeredItems(otherEntries, key = { it.stableKey }) { entry ->
-                                        StudioFeedCard(
-                                            entry = entry,
-                                            settings = settings,
-                                            isPlayingVoice = isPlayingVoice,
-                                            currentVoiceFile = currentVoiceFile,
-                                            onOpenHubItem = { editingItem = it },
-                                            onLongPressHubItem = { quickActionItem = it },
-                                            onToggleChecklist = { itemId, entryId ->
-                                                haptics.perform(HapticPattern.Tick)
-                                                scope.launch { studioRepo.toggleChecklistEntry(itemId, entryId) }
-                                            },
-                                            onToggleComplete = { itemId ->
-                                                haptics.perform(HapticPattern.Tick)
-                                                scope.launch { studioRepo.toggleCompleted(itemId) }
-                                            },
-                                            onPlayPauseVoice = { memo ->
-                                                haptics.perform(HapticPattern.Tick)
-                                                if (isPlayingVoice && currentVoiceFile == memo.audioFile) {
-                                                    playbackManager.pause()
-                                                } else {
-                                                    playbackManager.play(memo.audioFile)
-                                                }
-                                            },
-                                            onOpenVoiceMemos = { navController.navigate(Screen.VoiceMemos) },
-                                            onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
-                                            onZoomImages = { urls, caption -> zoomImages = urls to caption },
-                                            onDeleteGeneratedImage = { media -> genMediaToDelete = media },
-                                            modifier = if (reduceMotion) Modifier else Modifier.animateItem(),
-                                        )
                                     }
                                 }
                             } else {
@@ -884,13 +1419,120 @@ fun StudioPage(
                                     if (pinnedEntries.isNotEmpty()) {
                                         item(key = "list_header_pinned") { FeedSectionHeader("Pinned") }
                                         items(pinnedEntries, key = { it.stableKey }) { entry ->
+                                            val isSelectedEntry = entry.stableKey in selectedKeys
+                                            Box(
+                                                modifier = (if (reduceMotion) Modifier else Modifier.animateItem())
+                                                    .fillMaxWidth()
+                                                    .then(
+                                                        if (isSelectedEntry) {
+                                                            Modifier.border(2.dp, MaterialTheme.colorScheme.primary, AppShapes.CardSmall)
+                                                        } else Modifier
+                                                    ),
+                                            ) {
+                                                StudioFeedCard(
+                                                    entry = entry,
+                                                    settings = settings,
+                                                    isPlayingVoice = isPlayingVoice,
+                                                    currentVoiceFile = currentVoiceFile,
+                                                    onOpenHubItem = {
+                                                        if (isSelectionMode) {
+                                                            haptics.perform(HapticPattern.Selection)
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else editingItem = it
+                                                    },
+                                                    onLongPressHubItem = {
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else quickActionItem = it
+                                                    },
+                                                    onToggleChecklist = { itemId, entryId ->
+                                                        haptics.perform(HapticPattern.Tick)
+                                                        scope.launch { studioRepo.toggleChecklistEntry(itemId, entryId) }
+                                                    },
+                                                    onToggleComplete = { itemId ->
+                                                        haptics.perform(HapticPattern.Tick)
+                                                        scope.launch { studioRepo.toggleCompleted(itemId) }
+                                                    },
+                                                    onPlayPauseVoice = { memo ->
+                                                        haptics.perform(HapticPattern.Tick)
+                                                        if (isPlayingVoice && currentVoiceFile == memo.audioFile) {
+                                                            playbackManager.pause()
+                                                        } else {
+                                                            playbackManager.play(memo.audioFile)
+                                                        }
+                                                    },
+                                                    onOpenVoiceMemos = { navController.navigate(Screen.VoiceMemos) },
+                                                    onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
+                                                    onZoomImages = { urls, caption -> zoomImages = urls to caption },
+                                                    onDeleteGeneratedImage = { media -> genMediaToDelete = media },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                                if (isSelectionMode) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .matchParentSize()
+                                                            .clip(AppShapes.CardSmall)
+                                                            .background(
+                                                                if (isSelectedEntry) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent
+                                                            )
+                                                            .clickable {
+                                                                haptics.perform(HapticPattern.Selection)
+                                                                selectedKeys = if (isSelectedEntry) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                            },
+                                                    ) {
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = if (isSelectedEntry) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f),
+                                                            border = BorderStroke(1.5.dp, if (isSelectedEntry) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+                                                            modifier = Modifier
+                                                                .align(Alignment.TopEnd)
+                                                                .padding(8.dp)
+                                                                .size(24.dp),
+                                                        ) {
+                                                            if (isSelectedEntry) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.Check,
+                                                                    contentDescription = "Selected",
+                                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                                    modifier = Modifier.padding(4.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (otherEntries.isNotEmpty()) {
+                                            item(key = "list_header_others") { FeedSectionHeader("Others") }
+                                        }
+                                    }
+                                    items(otherEntries, key = { it.stableKey }) { entry ->
+                                        val isSelectedEntry = entry.stableKey in selectedKeys
+                                        Box(
+                                            modifier = (if (reduceMotion) Modifier else Modifier.animateItem())
+                                                .fillMaxWidth()
+                                                .then(
+                                                    if (isSelectedEntry) {
+                                                        Modifier.border(2.dp, MaterialTheme.colorScheme.primary, AppShapes.CardSmall)
+                                                    } else Modifier
+                                                ),
+                                        ) {
                                             StudioFeedCard(
                                                 entry = entry,
                                                 settings = settings,
                                                 isPlayingVoice = isPlayingVoice,
                                                 currentVoiceFile = currentVoiceFile,
-                                                onOpenHubItem = { editingItem = it },
-                                                onLongPressHubItem = { quickActionItem = it },
+                                                onOpenHubItem = {
+                                                    if (isSelectionMode) {
+                                                        haptics.perform(HapticPattern.Selection)
+                                                        selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                    } else editingItem = it
+                                                },
+                                                onLongPressHubItem = {
+                                                    if (isSelectionMode) {
+                                                        selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                    } else quickActionItem = it
+                                                },
                                                 onToggleChecklist = { itemId, entryId ->
                                                     haptics.perform(HapticPattern.Tick)
                                                     scope.launch { studioRepo.toggleChecklistEntry(itemId, entryId) }
@@ -911,43 +1553,42 @@ fun StudioPage(
                                                 onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
                                                 onZoomImages = { urls, caption -> zoomImages = urls to caption },
                                                 onDeleteGeneratedImage = { media -> genMediaToDelete = media },
-                                                modifier = if (reduceMotion) Modifier else Modifier.animateItem(),
+                                                modifier = Modifier.fillMaxWidth(),
                                             )
-                                        }
-                                        if (otherEntries.isNotEmpty()) {
-                                            item(key = "list_header_others") { FeedSectionHeader("Others") }
-                                        }
-                                    }
-                                    items(otherEntries, key = { it.stableKey }) { entry ->
-                                        StudioFeedCard(
-                                            entry = entry,
-                                            settings = settings,
-                                            isPlayingVoice = isPlayingVoice,
-                                            currentVoiceFile = currentVoiceFile,
-                                            onOpenHubItem = { editingItem = it },
-                                            onLongPressHubItem = { quickActionItem = it },
-                                            onToggleChecklist = { itemId, entryId ->
-                                                haptics.perform(HapticPattern.Tick)
-                                                scope.launch { studioRepo.toggleChecklistEntry(itemId, entryId) }
-                                            },
-                                            onToggleComplete = { itemId ->
-                                                haptics.perform(HapticPattern.Tick)
-                                                scope.launch { studioRepo.toggleCompleted(itemId) }
-                                            },
-                                            onPlayPauseVoice = { memo ->
-                                                haptics.perform(HapticPattern.Tick)
-                                                if (isPlayingVoice && currentVoiceFile == memo.audioFile) {
-                                                    playbackManager.pause()
-                                                } else {
-                                                    playbackManager.play(memo.audioFile)
+                                            if (isSelectionMode) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .matchParentSize()
+                                                        .clip(AppShapes.CardSmall)
+                                                        .background(
+                                                            if (isSelectedEntry) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent
+                                                        )
+                                                        .clickable {
+                                                            haptics.perform(HapticPattern.Selection)
+                                                            selectedKeys = if (isSelectedEntry) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        },
+                                                ) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = if (isSelectedEntry) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f),
+                                                        border = BorderStroke(1.5.dp, if (isSelectedEntry) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(8.dp)
+                                                            .size(24.dp),
+                                                    ) {
+                                                        if (isSelectedEntry) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Check,
+                                                                contentDescription = "Selected",
+                                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                                modifier = Modifier.padding(4.dp),
+                                                            )
+                                                        }
+                                                    }
                                                 }
-                                            },
-                                            onOpenVoiceMemos = { navController.navigate(Screen.VoiceMemos) },
-                                            onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
-                                            onZoomImages = { urls, caption -> zoomImages = urls to caption },
-                                            onDeleteGeneratedImage = { media -> genMediaToDelete = media },
-                                            modifier = if (reduceMotion) Modifier else Modifier.animateItem(),
-                                        )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1024,6 +1665,7 @@ fun StudioPage(
                                             type = StudioItemType.NOTE,
                                             colorToken = settings.studioAppearance.defaultNoteColorToken,
                                             themeId = settings.studioAppearance.defaultNoteThemeId,
+                                            assistantId = activeAssistantId,
                                         )
                                     },
                                 )
@@ -1038,6 +1680,7 @@ fun StudioPage(
                                             checklist = listOf(StudioChecklistEntry(text = "")),
                                             colorToken = settings.studioAppearance.defaultNoteColorToken,
                                             themeId = settings.studioAppearance.defaultNoteThemeId,
+                                            assistantId = activeAssistantId,
                                         )
                                     },
                                 )
@@ -1052,6 +1695,7 @@ fun StudioPage(
                                             reminderAtMillis = System.currentTimeMillis() + 3_600_000L,
                                             colorToken = settings.studioAppearance.defaultNoteColorToken,
                                             themeId = settings.studioAppearance.defaultNoteThemeId,
+                                            assistantId = activeAssistantId,
                                         )
                                     },
                                 )
@@ -1182,6 +1826,7 @@ fun StudioPage(
                                 reminderAtMillis = draft.reminderAtMillis,
                                 sourceUrl = draft.sourceUrl,
                                 createdBy = "user",
+                                assistantId = activeAssistantId,
                             )
                             editingItem = copy
                             toaster.show("Duplicated note", type = ToastType.Success)
@@ -1379,6 +2024,26 @@ fun StudioPage(
                     },
                 )
                 ListItem(
+                    headlineContent = { Text("Move to another assistant") },
+                    leadingContent = { Icon(Icons.Rounded.DriveFileMove, contentDescription = null) },
+                    modifier = Modifier.clickable {
+                        haptics.perform(HapticPattern.Selection)
+                        quickActionItem = null
+                        singleMoveEntry = StudioFeedEntry.HubItem(item)
+                        moveAllUnassignedMode = false
+                        showMovePicker = true
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text("Select multiple items") },
+                    leadingContent = { Icon(Icons.Rounded.SelectAll, contentDescription = null) },
+                    modifier = Modifier.clickable {
+                        haptics.perform(HapticPattern.Selection)
+                        quickActionItem = null
+                        selectedKeys = setOf("hub:${item.id}")
+                    },
+                )
+                ListItem(
                     headlineContent = { Text("Ask $activeAssistantName about this item") },
                     leadingContent = { Icon(Icons.Rounded.SmartToy, contentDescription = null) },
                     modifier = Modifier.clickable {
@@ -1418,6 +2083,57 @@ fun StudioPage(
                 scope.launch { studioRepo.updateAppearance(item.id, updated.colorToken, newTheme) }
             },
             onDismiss = { colorThemeItem = null },
+        )
+    }
+
+    // Assistant Switcher Sheet (top-bar avatar tap)
+    if (showAssistantSwitcher) {
+        StudioAssistantPickerSheet(
+            title = "Switch Creative Studio",
+            subtitle = "Each assistant has its own private studio",
+            assistants = settings.assistants,
+            selectedAssistantId = activeAssistantId,
+            securitySettings = securitySettings,
+            unlockedAssistantIds = unlockedAssistantIds,
+            itemCounts = assistantItemCounts,
+            includeUnassignedOption = true,
+            unassignedCount = totalUnassignedCount,
+            isUnassignedSelected = viewingUnassigned,
+            onSelectUnassigned = {
+                showAssistantSwitcher = false
+                selectedKeys = emptySet()
+                viewingUnassigned = true
+            },
+            onSelectAssistant = { assistant ->
+                requestSwitchToAssistant(assistant.id.toString())
+            },
+            onDismiss = { showAssistantSwitcher = false },
+        )
+    }
+
+    // Move Items to Assistant Sheet (multi-select, single item, or bulk unassigned)
+    if (showMovePicker) {
+        val count = when {
+            moveAllUnassignedMode -> totalUnassignedCount
+            singleMoveEntry != null -> 1
+            else -> selectedKeys.size
+        }
+        StudioAssistantPickerSheet(
+            title = if (count == 1) "Move 1 item to..." else "Move $count items to...",
+            subtitle = "Locked assistants require their lock to move items in",
+            assistants = settings.assistants,
+            selectedAssistantId = null,
+            securitySettings = securitySettings,
+            unlockedAssistantIds = unlockedAssistantIds,
+            itemCounts = assistantItemCounts,
+            onSelectAssistant = { assistant ->
+                requestMoveToAssistant(assistant.id.toString(), isBulkUnassigned = moveAllUnassignedMode)
+            },
+            onDismiss = {
+                showMovePicker = false
+                singleMoveEntry = null
+                moveAllUnassignedMode = false
+            },
         )
     }
 

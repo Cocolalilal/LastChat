@@ -622,6 +622,7 @@ class LocalTools(
     private val generatedToolImageSaver: GeneratedToolImageSaver = AndroidGeneratedToolImageSaver(
         context = context,
         genMediaRepository = genMediaRepository,
+        settingsStore = settingsStore,
     ),
     private val tmdbService: me.rerere.rikkahub.data.service.TmdbService? = null,
     private val studioHubRepository: StudioHubRepository? = null,
@@ -1340,6 +1341,12 @@ internal fun buildStudioHubTools(
             val limit = (params["limit"]?.jsonPrimitive?.intOrNull ?: 20).coerceIn(1, 100)
 
             val hubItems = studioHubRepository.getItems().filter { item ->
+                val matchesAssistant = assistantId.isNullOrBlank() ||
+                    item.assistantId == assistantId ||
+                    item.createdByAssistantId == assistantId ||
+                    (item.assistantId == null && item.createdByAssistantId == null &&
+                        !assistantName.isNullOrBlank() && item.createdByAssistantName.equals(assistantName, ignoreCase = true))
+                matchesAssistant &&
                 (includeArchived || !item.isArchived) &&
                     (typeFilter.isNullOrBlank() || typeFilter == "ALL" || item.type.name == typeFilter) &&
                     (query.isBlank() ||

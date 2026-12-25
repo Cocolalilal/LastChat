@@ -587,7 +587,11 @@ fun VoiceMemosPage() {
                                                         httpClient = httpClient,
                                                         secretKeyManager = secretKeyManager
                                                     )
-                                                    memoRepository.saveTranscript(activeMemo.id, transcript)
+                                                    memoRepository.saveTranscript(
+                                                        id = activeMemo.id,
+                                                        transcript = transcript,
+                                                        assistantId = settings.assistantId.toString(),
+                                                    )
                                                     toaster.show("Transcription complete & synced to workspace!")
                                                 }.onFailure {
                                                     toaster.show("Transcription failed: ${it.message}")
@@ -642,7 +646,8 @@ fun VoiceMemosPage() {
                                                         title = smartTitle,
                                                         summary = summary,
                                                         bulletPoints = bullets,
-                                                        actionItems = actions
+                                                        actionItems = actions,
+                                                        assistantId = settings.assistantId.toString(),
                                                     )
                                                     toaster.show("AI Summary saved & synced to /workspace/transcripts/!")
                                                 }.onFailure {

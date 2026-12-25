@@ -109,6 +109,7 @@ class VoiceMemoRepository(
                 bulletPoints = meta?.bulletPoints ?: emptyList(),
                 actionItems = meta?.actionItems ?: emptyList(),
                 transcriptSegments = meta?.transcriptSegments ?: emptyList(),
+                assistantId = meta?.assistantId?.trim()?.takeIf { it.isNotBlank() },
             )
         }
     }
@@ -117,6 +118,7 @@ class VoiceMemoRepository(
         id: String,
         transcript: String,
         segments: List<VoiceTranscriptSegment> = emptyList(),
+        assistantId: String? = null,
     ) = withContext(Dispatchers.IO) {
         val dir = getRecordingsDir()
         val metaFile = getMetadataFile(id)
@@ -138,6 +140,7 @@ class VoiceMemoRepository(
             bulletPoints = existing?.bulletPoints ?: emptyList(),
             actionItems = existing?.actionItems ?: emptyList(),
             transcriptSegments = segments,
+            assistantId = assistantId?.trim()?.takeIf { it.isNotBlank() } ?: existing?.assistantId,
         )
 
         val jsonStr = JsonInstant.encodeToString(updated)
@@ -164,6 +167,7 @@ class VoiceMemoRepository(
         summary: String? = null,
         bulletPoints: List<String>? = null,
         actionItems: List<String>? = null,
+        assistantId: String? = null,
     ) = withContext(Dispatchers.IO) {
         val dir = getRecordingsDir()
         val metaFile = getMetadataFile(id)
@@ -185,6 +189,7 @@ class VoiceMemoRepository(
             bulletPoints = bulletPoints ?: existing?.bulletPoints ?: emptyList(),
             actionItems = actionItems ?: existing?.actionItems ?: emptyList(),
             transcriptSegments = existing?.transcriptSegments ?: emptyList(),
+            assistantId = assistantId?.trim()?.takeIf { it.isNotBlank() } ?: existing?.assistantId,
         )
 
         val jsonStr = JsonInstant.encodeToString(updated)
@@ -211,6 +216,40 @@ class VoiceMemoRepository(
                 )
             )
         }
+    }
+
+    suspend fun moveRecordingsToAssistant(ids: Set<String>, targetAssistantId: String): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty() || targetAssistantId.isBlank()) return@withContext 0
+        val current = _recordingsFlow.value.ifEmpty { scanRecordings() }
+        var moved = 0
+        ids.forEach { id ->
+            val memo = current.firstOrNull { it.id == id } ?: return@forEach
+            val metaFile = getMetadataFile(id)
+            val existing = if (metaFile.exists()) {
+                runCatching { JsonInstant.decodeFromString<VoiceMemoMetadata>(metaFile.readText()) }.getOrNull()
+            } else null
+            val updated = VoiceMemoMetadata(
+                id = id,
+                title = existing?.title ?: memo.title,
+                createdAt = existing?.createdAt ?: memo.createdAt,
+                durationMs = existing?.durationMs ?: memo.durationMs,
+                sizeBytes = memo.sizeBytes,
+                isTranscribed = existing?.isTranscribed ?: memo.isTranscribed,
+                isSummarized = existing?.isSummarized ?: memo.isSummarized,
+                transcript = existing?.transcript ?: memo.transcript,
+                summary = existing?.summary ?: memo.summary,
+                bulletPoints = existing?.bulletPoints ?: memo.bulletPoints,
+                actionItems = existing?.actionItems ?: memo.actionItems,
+                transcriptSegments = existing?.transcriptSegments ?: memo.transcriptSegments,
+                assistantId = targetAssistantId,
+            )
+            val jsonStr = JsonInstant.encodeToString(updated)
+            File(getMetadataDir(), "$id.json").writeText(jsonStr)
+            runCatching { File(getRecordingsDir(), "$id.json").writeText(jsonStr) }
+            moved++
+        }
+        if (moved > 0) refresh()
+        moved
     }
 
     suspend fun deleteRecording(item: VoiceMemoItem): Boolean = withContext(Dispatchers.IO) {

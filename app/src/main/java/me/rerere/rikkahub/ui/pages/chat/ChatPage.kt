@@ -2135,12 +2135,44 @@ private fun ChatPageContent(
                         .align(Alignment.Center)
                         .offset(y = 28.dp)
                 ) {
+                    val starterContext = androidx.compose.ui.platform.LocalContext.current
+                    val starterProviderManager = org.koin.compose.koinInject<me.rerere.ai.provider.ProviderManager>()
+                    val starterSecretKeyManager = org.koin.compose.koinInject<me.rerere.rikkahub.data.datastore.SecretKeyManager>()
+                    val starterConversationDao = org.koin.compose.koinInject<me.rerere.rikkahub.data.db.dao.ConversationDAO>()
+                    val starterMemorySummaryDao = org.koin.compose.koinInject<me.rerere.rikkahub.data.db.dao.MemorySummaryDao>()
+                    var dailyStarterPrompts by remember(currentAssistant.id) {
+                        mutableStateOf<List<me.rerere.rikkahub.data.repository.StarterPromptPreset>>(emptyList())
+                    }
+                    LaunchedEffect(currentAssistant.id) {
+                        val idStr = currentAssistant.id.toString()
+                        val cached = me.rerere.rikkahub.data.repository.DailyStarterPromptsManager
+                            .getCachedPrompts(starterContext, idStr)
+                        if (cached.isNotEmpty()) {
+                            dailyStarterPrompts = cached
+                        }
+                        if (me.rerere.rikkahub.data.repository.DailyStarterPromptsManager.needsDailyRefresh(starterContext, idStr)) {
+                            val refreshed = me.rerere.rikkahub.data.repository.DailyStarterPromptsManager.refreshIfNeeded(
+                                context = starterContext,
+                                assistant = currentAssistant,
+                                settings = setting,
+                                providerManager = starterProviderManager,
+                                secretKeyManager = starterSecretKeyManager,
+                                conversationDao = starterConversationDao,
+                                memorySummaryDao = starterMemorySummaryDao,
+                            )
+                            if (refreshed.isNotEmpty()) {
+                                dailyStarterPrompts = refreshed
+                            }
+                        }
+                    }
+
                     NewChatContent(
                         assistant = currentAssistant,
                         headerStyle = headerStyle,
                         contentStyle = contentStyle,
                         showAvatarInHeader = effectiveDisplaySetting.newChatShowAvatar,
                         hasBackgroundImage = currentAssistant.background != null,
+                        dynamicPrompts = dailyStarterPrompts,
                         onTemplateClick = { prompt ->
                             // Set text and focus the input field to show keyboard
                             inputState.setMessageTextAndFocus(prompt, scope)
