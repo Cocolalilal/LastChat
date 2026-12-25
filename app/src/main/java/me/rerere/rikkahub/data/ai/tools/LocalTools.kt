@@ -1464,6 +1464,16 @@ internal fun buildStudioHubTools(
 
             val item = studioHubRepository.getItem(id)
             if (item != null) {
+                val itemOwner = item.assistantId ?: item.createdByAssistantId
+                val ownedByCaller = assistantId.isNullOrBlank() ||
+                    itemOwner == assistantId ||
+                    (itemOwner == null && !assistantName.isNullOrBlank() &&
+                        item.createdByAssistantName.equals(assistantName, ignoreCase = true))
+                if (!ownedByCaller) {
+                    return@Tool buildJsonObject {
+                        put("error", "Studio item '$id' belongs to another assistant and cannot be accessed.")
+                    }
+                }
                 val (bodySlice, truncated, nextOffset) = sliceText(item.body)
                 return@Tool buildJsonObject {
                     put("id", item.id)
@@ -1619,6 +1629,16 @@ internal fun buildStudioHubTools(
             val existing = studioHubRepository.getItem(id) ?: return@Tool buildJsonObject {
                 put("error", "Studio item '$id' not found.")
             }
+            val existingOwner = existing.assistantId ?: existing.createdByAssistantId
+            val canUpdate = assistantId.isNullOrBlank() ||
+                existingOwner == assistantId ||
+                (existingOwner == null && !assistantName.isNullOrBlank() &&
+                    existing.createdByAssistantName.equals(assistantName, ignoreCase = true))
+            if (!canUpdate) {
+                return@Tool buildJsonObject {
+                    put("error", "Studio item '$id' belongs to another assistant and cannot be modified.")
+                }
+            }
 
             val newTitle = params["title"]?.jsonPrimitive?.contentOrNull ?: existing.title
             var newBody = params["body"]?.jsonPrimitive?.contentOrNull ?: existing.body
@@ -1722,6 +1742,19 @@ internal fun buildStudioHubTools(
         parameters = { deleteDef.schema },
         execute = { args ->
             val id = args.jsonObject["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val existingToDelete = studioHubRepository.getItem(id)
+            if (existingToDelete != null) {
+                val delOwner = existingToDelete.assistantId ?: existingToDelete.createdByAssistantId
+                val canDelete = assistantId.isNullOrBlank() ||
+                    delOwner == assistantId ||
+                    (delOwner == null && !assistantName.isNullOrBlank() &&
+                        existingToDelete.createdByAssistantName.equals(assistantName, ignoreCase = true))
+                if (!canDelete) {
+                    return@Tool buildJsonObject {
+                        put("error", "Studio item '$id' belongs to another assistant and cannot be deleted.")
+                    }
+                }
+            }
             val deleted = studioHubRepository.deleteItem(id)
             buildJsonObject {
                 put("status", if (deleted) "deleted" else "not_found")

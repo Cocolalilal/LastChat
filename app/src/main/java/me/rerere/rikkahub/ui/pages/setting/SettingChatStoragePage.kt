@@ -248,7 +248,7 @@ fun SettingChatStoragePage(
         }
     }
 
-    val storageUploadOwners = remember(otherUploadFiles) {
+    val storageUploadOwners = remember(otherUploadFiles, usage) {
         val ownersFile = java.io.File(context.filesDir, "library_upload_owners.json")
         if (ownersFile.exists()) {
             runCatching {
@@ -256,14 +256,14 @@ fun SettingChatStoragePage(
             }.getOrDefault(emptyMap())
         } else emptyMap()
     }
-    val visibleFiles = remember(usage, filter, sort, storageUploadOwners, settings.securitySettings) {
+    val unlockedMediaIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantMediaIds.collectAsStateWithLifecycle()
+    val visibleFiles = remember(usage, filter, sort, storageUploadOwners, settings.securitySettings, unlockedMediaIds) {
         val sec = settings.securitySettings
-        val unlockedMedia = me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantMediaIds.value
         val filtered = usage.filter { attachment ->
             val ownerId = storageUploadOwners[attachment.uri]?.takeIf { it.isNotBlank() }
                 ?: storageUploadOwners[attachment.uri.removePrefix("file://")]?.takeIf { it.isNotBlank() }
                 ?: storageUploadOwners[attachment.id]?.takeIf { it.isNotBlank() }
-            val allowedByLock = ownerId == null || !sec.isAssistantMediaLocked(ownerId) || ownerId in unlockedMedia
+            val allowedByLock = ownerId == null || !sec.isAssistantMediaLocked(ownerId) || ownerId in unlockedMediaIds
             allowedByLock && (filter.kind == null || attachment.kind == filter.kind)
         }
         when (sort) {

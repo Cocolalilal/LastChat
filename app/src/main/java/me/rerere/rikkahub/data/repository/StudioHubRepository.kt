@@ -454,6 +454,7 @@ class StudioHubRepository internal constructor(
                 summary = p.premise.trim().replace(Regex("\\s+"), " ").take(120),
                 updatedAt = p.updatedAt,
                 path = "/workspace/studio/stories/${p.id}.md",
+                assistantId = p.assistantId,
             )
         }
         File(storiesDir, "index.json").writeText(JsonInstant.encodeToString(storiesIndex))
@@ -467,6 +468,7 @@ class StudioHubRepository internal constructor(
                 summary = (memo.summary ?: memo.transcript ?: "").trim().replace(Regex("\\s+"), " ").take(120),
                 updatedAt = memo.createdAt,
                 path = "/workspace/transcripts/${memo.id}.md",
+                assistantId = memo.assistantId,
             )
         }
         val stories = storyStudioRepository?.projectsFlow?.value.orEmpty().map { story ->
@@ -476,6 +478,7 @@ class StudioHubRepository internal constructor(
                 summary = story.premise.trim().replace(Regex("\\s+"), " ").take(120),
                 updatedAt = story.updatedAt,
                 path = "/workspace/studio/stories/${story.id}.md",
+                assistantId = story.assistantId,
             )
         }
         val index = StudioMasterIndex(
@@ -494,6 +497,7 @@ class StudioHubRepository internal constructor(
                     createdBy = item.createdBy,
                     updatedAt = item.updatedAt,
                     path = "/workspace/studio/${item.id}.md",
+                    assistantId = item.assistantId ?: item.createdByAssistantId,
                 )
             },
             voiceMemos = voiceMemos,

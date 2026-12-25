@@ -695,7 +695,8 @@ class StoryStudioRepository(
                             "genre" to p.genre,
                             "status" to p.status.name,
                             "totalWords" to p.totalWords,
-                            "path" to "/workspace/stories/${p.id}/manuscript.md"
+                            "path" to "/workspace/stories/${p.id}/manuscript.md",
+                            "assistantId" to (p.assistantId ?: "")
                         )
                     }.getOrNull()
                 } else null

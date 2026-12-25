@@ -73,6 +73,7 @@ data class StudioCatalogItemEntry(
     val createdBy: String = "user",
     val updatedAt: Long = 0L,
     val path: String,
+    val assistantId: String? = null,
 )
 
 @Serializable
@@ -82,6 +83,7 @@ data class StudioCatalogCrossRef(
     val summary: String,
     val updatedAt: Long,
     val path: String,
+    val assistantId: String? = null,
 )
 
 @Serializable

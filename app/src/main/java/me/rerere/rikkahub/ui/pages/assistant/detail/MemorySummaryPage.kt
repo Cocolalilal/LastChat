@@ -1302,7 +1302,7 @@ private fun SyncCadencePickerSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
         Column(
             modifier = Modifier
@@ -1355,9 +1355,9 @@ private fun SyncCadencePickerSheet(
                     onClick = { onSelectCadence(cadence) },
                     shape = RoundedCornerShape(16.dp),
                     color = if (selected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                     } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
+                        MaterialTheme.colorScheme.surfaceContainer
                     },
                     border = BorderStroke(
                         width = if (selected) 1.dp else 0.5.dp,
@@ -1529,9 +1529,9 @@ private fun SummaryThinkingEffortPickerSheet(
                     onClick = { onSelectThinkingBudget(preset.budget) },
                     shape = RoundedCornerShape(16.dp),
                     color = if (selected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                     } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
+                        MaterialTheme.colorScheme.surfaceContainer
                     },
                     border = BorderStroke(
                         width = if (selected) 1.dp else 0.5.dp,

@@ -2358,12 +2358,12 @@ private fun MinimalPickerContent(
 
             val extSubtitle = if (totalActive > 0) {
                 val parts = mutableListOf<String>()
-                if (activeInstructionsCount > 0) parts.add("$activeInstructionsCount instructions")
+                if (activeInstructionsCount > 0) parts.add("$activeInstructionsCount additional context")
                 if (activeSkillsCount > 0) parts.add("$activeSkillsCount skills")
                 if (activeLorebooksCount > 0) parts.add("$activeLorebooksCount lorebooks")
                 parts.joinToString(" • ")
             } else {
-                "Instructions, skills & lorebooks"
+                "Additional context, skills & lorebooks"
             }
 
             MinimalPickerItem(

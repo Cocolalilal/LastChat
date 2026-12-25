@@ -691,7 +691,8 @@ fun StudioPage(
         AppLockManager.onAssistantMediaEntered(activeAssistantId, securitySettings)
         onDispose {
             if (securitySettings.isAssistantMediaLocked(activeAssistantId)) {
-                val force = securitySettings.effectiveAssistantMediaTimeoutMinutes(activeAssistantId) <= 0
+                val keepUntilSwitchOrClose = activeAssistantId in securitySettings.mediaLockOnlyOnSwitchOrCloseIds
+                val force = !keepUntilSwitchOrClose && securitySettings.effectiveAssistantMediaTimeoutMinutes(activeAssistantId) <= 0
                 AppLockManager.onAssistantMediaExited(activeAssistantId, securitySettings, forceRelock = force)
             }
         }

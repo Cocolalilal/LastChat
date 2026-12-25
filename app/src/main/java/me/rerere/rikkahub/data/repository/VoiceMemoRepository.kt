@@ -295,6 +295,7 @@ class VoiceMemoRepository(
                 bulletPoints = item.bulletPoints,
                 actionItems = item.actionItems,
                 transcriptSegments = item.transcriptSegments,
+                assistantId = item.assistantId,
             )
             jsonFile.writeText(JsonInstant.encodeToString(meta))
 
@@ -355,7 +356,8 @@ class VoiceMemoRepository(
                         "createdAt" to m.createdAt,
                         "durationSeconds" to (m.durationMs / 1000),
                         "summary" to (m.summary ?: ""),
-                        "path" to "/workspace/transcripts/${m.id}.md"
+                        "path" to "/workspace/transcripts/${m.id}.md",
+                        "assistantId" to (m.assistantId ?: "")
                     )
                 }.getOrNull()
             }.sortedByDescending { (it["createdAt"] as? Long) ?: 0L }
