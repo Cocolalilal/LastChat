@@ -750,19 +750,33 @@ private fun buildMapSections(
     )
 
     val instructionItems = entriesByCategory[ContextMapCategory.CUSTOM_INSTRUCTIONS].orEmpty()
+    val skillItems = entriesByCategory[ContextMapCategory.SKILLS_MODES].orEmpty()
+    val lorebookItems = entriesByCategory[ContextMapCategory.LOREBOOKS].orEmpty()
+    val combinedExtensionItems = instructionItems + skillItems + lorebookItems
+    val combinedExtensionTokens = usage.customInstructionsTokens + usage.skillTokens + usage.lorebookTokens
+    val activeSubLabels = buildList {
+        if (instructionItems.isNotEmpty()) add("${instructionItems.size} context")
+        if (skillItems.isNotEmpty()) add("${skillItems.size} skills")
+        if (lorebookItems.isNotEmpty()) add("${lorebookItems.size} lorebooks")
+    }
     add(
         ContextMapSectionUi(
             category = ContextMapCategory.CUSTOM_INSTRUCTIONS,
-            title = "Custom Instructions",
-            subtitle = if (instructionItems.isEmpty()) {
-                "None active · Tap to configure"
+            title = "Additional Context & Extensions",
+            subtitle = if (activeSubLabels.isEmpty()) {
+                "None active · Context, skills & lorebooks"
             } else {
-                instructionItems.joinToString(", ") { it.label }
+                activeSubLabels.joinToString(" · ")
             },
-            icon = Icons.Rounded.Tune,
-            tokens = usage.customInstructionsTokens,
-            items = instructionItems,
+            icon = Icons.Rounded.AutoAwesome,
+            tokens = combinedExtensionTokens,
+            items = combinedExtensionItems,
             primaryAction = ContextMapTarget.Route(Screen.SettingInstructions),
+            secondaryChips = listOf(
+                "Additional Context" to ContextMapTarget.Route(Screen.SettingInstructions),
+                "Skills & Modes" to ContextMapTarget.Route(Screen.SettingSkills()),
+                "Lorebooks" to ContextMapTarget.Route(Screen.SettingLorebooks),
+            ),
         )
     )
 
@@ -814,58 +828,6 @@ private fun buildMapSections(
             tokens = usage.summaryTokens,
             items = entriesByCategory[ContextMapCategory.CONVERSATION_SUMMARY].orEmpty(),
             primaryAction = ContextMapTarget.OpenContextManagement,
-        )
-    )
-
-    val skillItems = entriesByCategory[ContextMapCategory.SKILLS_MODES].orEmpty()
-    add(
-        ContextMapSectionUi(
-            category = ContextMapCategory.SKILLS_MODES,
-            title = "Skills & Modes",
-            subtitle = if (skillItems.isEmpty()) {
-                "No active skills · Tap to browse"
-            } else {
-                "${skillItems.size} active: ${skillItems.joinToString(", ") { it.label }}"
-            },
-            icon = Icons.Rounded.AutoAwesome,
-            tokens = usage.skillTokens,
-            items = skillItems,
-            primaryAction = ContextMapTarget.Route(Screen.SettingSkills()),
-            secondaryChips = listOf(
-                "Assistant skills tab" to ContextMapTarget.Route(
-                    Screen.AssistantDetail(id = assistantId, startRoute = AssistantDetailRoutes.SKILLS)
-                )
-            ),
-        )
-    )
-
-    val lorebookItems = entriesByCategory[ContextMapCategory.LOREBOOKS].orEmpty()
-    val singleLorebookId = lorebookItems.singleOrNull()?.id?.removePrefix("lorebook:")
-    add(
-        ContextMapSectionUi(
-            category = ContextMapCategory.LOREBOOKS,
-            title = "Lorebooks",
-            subtitle = if (lorebookItems.isEmpty()) {
-                "No active lorebooks · Tap to manage"
-            } else {
-                lorebookItems.joinToString(", ") { it.label }
-            },
-            icon = Icons.Rounded.Book,
-            tokens = usage.lorebookTokens,
-            items = lorebookItems,
-            primaryAction = ContextMapTarget.Route(
-                if (singleLorebookId != null) {
-                    Screen.SettingLorebookDetail(id = singleLorebookId)
-                } else {
-                    Screen.SettingLorebooks
-                }
-            ),
-            secondaryChips = listOf(
-                "All lorebooks" to ContextMapTarget.Route(Screen.SettingLorebooks),
-                "Assistant lorebooks" to ContextMapTarget.Route(
-                    Screen.AssistantDetail(id = assistantId, startRoute = AssistantDetailRoutes.LOREBOOKS)
-                ),
-            ),
         )
     )
 

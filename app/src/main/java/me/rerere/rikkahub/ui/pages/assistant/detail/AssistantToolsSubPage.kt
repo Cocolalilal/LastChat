@@ -200,6 +200,23 @@ fun AssistantToolsSubPage(
         SettingsGroup(title = stringResource(R.string.assistant_page_tab_local_tools)) {
             me.rerere.rikkahub.phoneuse.PhoneUseSetting(assistant, onUpdate)
 
+            // Additional Context Tools (opt-in, off by default)
+            SettingGroupItem(
+                title = "Additional Context Tools",
+                subtitle = "Allow this assistant to list, add, edit, enable/disable, and delete Additional Context snippets.",
+                trailing = {
+                    HapticSwitch(
+                        checked = assistant.enableAdditionalContextTools,
+                        onCheckedChange = { enabled ->
+                            onUpdate(assistant.copy(enableAdditionalContextTools = enabled))
+                        }
+                    )
+                },
+                onClick = {
+                    onUpdate(assistant.copy(enableAdditionalContextTools = !assistant.enableAdditionalContextTools))
+                }
+            )
+
             // JavaScript Engine
             SettingGroupItem(
                 title = stringResource(R.string.assistant_page_local_tools_javascript_engine_title),

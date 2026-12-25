@@ -437,6 +437,16 @@ internal fun buildPromptInjectionBundle(
                 )
             )
         }
+        if (assistant.enableGenerativeUi) {
+            add(
+                NamedPromptSegment(
+                    id = "feature:a2ui",
+                    label = "Native Inline Generative UI (lastchat-ui)",
+                    subtitle = "Material 3 inline UI block specification",
+                    text = me.rerere.rikkahub.data.ai.a2ui.GENERATIVE_UI_SYSTEM_PROMPT,
+                )
+            )
+        }
         visualPrivacyPrompt?.let {
             add(
                 NamedPromptSegment(
