@@ -202,6 +202,43 @@ class SettingsStore(
             }
         }.map { preferences ->
             runCatching {
+                val decodedAssistants = decodePreferenceList<Assistant>(preferences[ASSISTANTS]) ?: emptyList()
+                val baseInst: List<me.rerere.rikkahub.data.model.InstructionItem> =
+                    decodePreferenceList(preferences[INSTRUCTIONS]) ?: emptyList()
+                val legacyAc: List<me.rerere.rikkahub.data.model.AdditionalContext> =
+                    decodePreferenceList(preferences[ADDITIONAL_CONTEXTS]) ?: emptyList()
+                val existingInstIds = baseInst.map { it.id }.toSet()
+                val migratedAc = legacyAc.filter { it.id !in existingInstIds && it.prompt.isNotBlank() }
+                val unifiedInstructions = if (migratedAc.isEmpty()) {
+                    baseInst
+                } else {
+                    baseInst + migratedAc.map { ctx ->
+                        me.rerere.rikkahub.data.model.InstructionItem(
+                            id = ctx.id,
+                            name = ctx.name,
+                            content = ctx.prompt,
+                            enabled = ctx.enabled,
+                            injectionPosition = ctx.injectionPosition,
+                            depth = ctx.depth,
+                            attachments = ctx.attachments,
+                        )
+                    }
+                }
+                val scopedAssistants = if (migratedAc.isEmpty()) {
+                    decodedAssistants
+                } else {
+                    decodedAssistants.map { assistant ->
+                        val addedIds = migratedAc
+                            .filter { ctx ->
+                                if (ctx.allAssistants) assistant.id !in ctx.excludedAssistantIds
+                                else assistant.id in ctx.assistantIds
+                            }
+                            .map { it.id }
+                            .toSet()
+                        if (addedIds.isEmpty()) assistant
+                        else assistant.copy(enabledInstructionIds = assistant.enabledInstructionIds + addedIds)
+                    }
+                }
                 Settings(
                     storeRevision = preferences[STORE_REVISION] ?: 0L,
                     setupCompleted = preferences[SETUP_COMPLETED] == true,
@@ -235,7 +272,7 @@ class SettingsStore(
                     assistantTags = decodePreferenceList(preferences[ASSISTANT_TAGS]) ?: emptyList(),
                     providerTags = decodePreferenceList(preferences[PROVIDER_TAGS]) ?: emptyList(),
                     providers = decodePreferenceList<ProviderSetting>(preferences[PROVIDERS]) ?: emptyList(),
-                    assistants = decodePreferenceList<Assistant>(preferences[ASSISTANTS]) ?: emptyList(),
+                    assistants = scopedAssistants,
                     recentlyUsedAssistants = decodePreferenceList(preferences[RECENTLY_USED_ASSISTANTS])
                         ?: emptyList(),
                     dynamicColor = preferences[DYNAMIC_COLOR] != false,
@@ -280,25 +317,7 @@ class SettingsStore(
                     modes = decodePreferenceList(preferences[MODES]) ?: emptyList(),
                     lorebooks = decodePreferenceList(preferences[LOREBOOKS]) ?: emptyList(),
                     skills = decodePreferenceList(preferences[SKILLS]) ?: emptyList(),
-                    instructions = run {
-                        val baseInst: List<me.rerere.rikkahub.data.model.InstructionItem> =
-                            decodePreferenceList(preferences[INSTRUCTIONS]) ?: emptyList()
-                        val legacyAc: List<me.rerere.rikkahub.data.model.AdditionalContext> =
-                            decodePreferenceList(preferences[ADDITIONAL_CONTEXTS]) ?: emptyList()
-                        if (legacyAc.isEmpty()) baseInst
-                        else {
-                            val existingIds = baseInst.map { it.id }.toSet()
-                            val migrated = legacyAc.filter { it.id !in existingIds && it.prompt.isNotBlank() }.map { ctx ->
-                                me.rerere.rikkahub.data.model.InstructionItem(
-                                    id = ctx.id,
-                                    name = ctx.name,
-                                    content = ctx.prompt,
-                                    enabled = ctx.enabled,
-                                )
-                            }
-                            baseInst + migrated
-                        }
-                    },
+                    instructions = unifiedInstructions,
                     additionalContexts = emptyList(),
                     chatStorage = decodePreferenceValue(
                         preferences[CHAT_STORAGE],

@@ -652,7 +652,7 @@ internal fun ExtensionsPickerSheet(
                         haptics.perform(HapticPattern.Selection)
                         selectedTab = 0
                     },
-                    text = { Text("Instructions") },
+                    text = { Text("Additional Context") },
                     icon = { Icon(Icons.AutoMirrored.Rounded.Assignment, null, modifier = Modifier.size(18.dp)) }
                 )
                 Tab(
@@ -692,7 +692,7 @@ internal fun ExtensionsPickerSheet(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "No instructions configured yet. Tap settings to add.",
+                                    text = "No additional context configured yet. Tap settings to add.",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodyMedium
                                 )

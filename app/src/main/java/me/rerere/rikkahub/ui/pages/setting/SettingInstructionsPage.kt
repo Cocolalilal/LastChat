@@ -355,7 +355,7 @@ fun SettingInstructionsPage(
         AlertDialog(
             onDismissRequest = { showDialog = false },
             title = {
-                Text(if (editingInstruction == null) "New Instruction" else "Edit Instruction")
+                Text(if (editingInstruction == null) "New Additional Context" else "Edit Additional Context")
             },
             text = {
                 Column(

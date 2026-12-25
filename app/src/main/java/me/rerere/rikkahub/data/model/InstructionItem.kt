@@ -13,4 +13,7 @@ data class InstructionItem(
     val name: String = "",
     val content: String = "",
     val enabled: Boolean = true,
+    val injectionPosition: InjectionPosition? = null,
+    val depth: Int = 0,
+    val attachments: List<ModeAttachment> = emptyList(),
 )
