@@ -1299,6 +1299,16 @@ class LocalTools(
                 )
             )
         }
+        val hasEnvVaultAccess = assistantId.toString() in settingsStore.settingsFlow.value.securitySettings.envVaultAssistantIds
+        if (hasEnvVaultAccess) {
+            val envSecretsStore = runCatching {
+                org.koin.core.context.GlobalContext.getOrNull()
+                    ?.getOrNull<me.rerere.rikkahub.data.browser.BrowserSecretsStore>()
+            }.getOrNull()
+            if (envSecretsStore != null) {
+                tools.addAll(buildEnvVaultTools(envSecretsStore))
+            }
+        }
         if (options.contains(LocalToolOption.StudioHub) && studioHubRepository != null) {
             val creatingAssistantName = settingsStore.settingsFlow.value
                 .getAssistantById(assistantId)

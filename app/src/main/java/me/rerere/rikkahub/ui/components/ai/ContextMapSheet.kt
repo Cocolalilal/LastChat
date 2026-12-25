@@ -898,10 +898,18 @@ private fun buildMapSections(
             primaryAction = ContextMapTarget.Route(
                 Screen.AssistantDetail(id = assistantId, startRoute = AssistantDetailRoutes.TOOLS)
             ),
-            secondaryChips = if (hasBrowserTool) {
-                listOf("Browser settings" to ContextMapTarget.Route(Screen.SettingBrowser))
-            } else {
-                emptyList()
+            secondaryChips = buildList {
+                if (hasBrowserTool) {
+                    add("Browser settings" to ContextMapTarget.Route(Screen.SettingBrowser))
+                }
+                if (assistant.enableAdditionalContextTools) {
+                    add("Additional Context Tools" to ContextMapTarget.Route(
+                        Screen.AssistantDetail(id = assistantId, startRoute = AssistantDetailRoutes.TOOLS)
+                    ))
+                }
+                if (assistantId in settings.securitySettings.envVaultAssistantIds) {
+                    add("Environmental Variables" to ContextMapTarget.Route(Screen.BrowserSecrets))
+                }
             },
         )
     )
