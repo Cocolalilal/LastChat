@@ -1359,14 +1359,6 @@ private fun SyncCadencePickerSheet(
                     } else {
                         MaterialTheme.colorScheme.surfaceContainer
                     },
-                    border = BorderStroke(
-                        width = if (selected) 1.dp else 0.5.dp,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                        },
-                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -1484,9 +1476,10 @@ private fun SummaryThinkingEffortPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
@@ -1533,14 +1526,6 @@ private fun SummaryThinkingEffortPickerSheet(
                     } else {
                         MaterialTheme.colorScheme.surfaceContainer
                     },
-                    border = BorderStroke(
-                        width = if (selected) 1.dp else 0.5.dp,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                        },
-                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(

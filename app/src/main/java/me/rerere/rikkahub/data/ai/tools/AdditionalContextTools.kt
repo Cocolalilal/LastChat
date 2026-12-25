@@ -11,62 +11,55 @@ import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.model.AdditionalContext
-import kotlin.uuid.Uuid
+import me.rerere.rikkahub.data.model.InstructionItem
 
 /**
- * Tools allowing an assistant to list, enable/disable, add, edit, and delete Additional Context entries.
+ * Tools allowing an assistant to manage Additional Context entries,
+ * backed directly by the single unified Instructions store (`settings.instructions`).
  */
 internal fun buildAdditionalContextTools(
     settingsStore: SettingsStore,
     assistantId: String? = null,
 ): List<Tool> {
-    val parsedAssistantId = assistantId?.let { runCatching { Uuid.parse(it) }.getOrNull() }
-
     val listTool = Tool(
         name = "additional_context_list",
-        description = "List Additional Context entries configured in the app (including id, name, enabled state, and prompt).",
+        description = "List Additional Context entries configured in the app (id, name, enabled, content).",
         parameters = { InputSchema.Obj(properties = buildJsonObject {}, required = emptyList()) },
         execute = {
-            val contexts = settingsStore.settingsFlow.value.additionalContexts
+            val items = settingsStore.settingsFlow.value.instructions
             buildJsonObject {
                 putJsonArray("items") {
-                    contexts.forEach { ctx ->
+                    items.forEach { ctx ->
                         add(buildJsonObject {
                             put("id", ctx.id.toString())
                             put("name", ctx.name)
                             put("enabled", ctx.enabled)
-                            put("allAssistants", ctx.allAssistants)
-                            put("prompt", ctx.prompt)
+                            put("content", ctx.content)
                         })
                     }
                 }
-                put("count", contexts.size)
+                put("count", items.size)
             }
         },
     )
 
     val addTool = Tool(
         name = "additional_context_add",
-        description = "Create a new Additional Context prompt snippet.",
+        description = "Create a new Additional Context entry in the unified Instructions store.",
         parameters = {
             InputSchema.Obj(
                 properties = buildJsonObject {
                     put("name", buildJsonObject {
                         put("type", "string")
-                        put("description", "Short label for this additional context.")
+                        put("description", "Short label for this Additional Context entry.")
                     })
                     put("prompt", buildJsonObject {
                         put("type", "string")
-                        put("description", "Prompt text injected when enabled.")
+                        put("description", "Content text injected when enabled.")
                     })
                     put("enabled", buildJsonObject {
                         put("type", "boolean")
                         put("description", "Whether enabled immediately (default true).")
-                    })
-                    put("allAssistants", buildJsonObject {
-                        put("type", "boolean")
-                        put("description", "Apply to all assistants (default false; assigns to current assistant).")
                     })
                 },
                 required = listOf("name", "prompt"),
@@ -75,20 +68,18 @@ internal fun buildAdditionalContextTools(
         execute = { args ->
             val p = args.jsonObject
             val name = p["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val prompt = p["prompt"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            if (name.isBlank() || prompt.isBlank()) {
+            val content = (p["prompt"]?.jsonPrimitive?.contentOrNull
+                ?: p["content"]?.jsonPrimitive?.contentOrNull)?.trim().orEmpty()
+            if (name.isBlank() || content.isBlank()) {
                 return@Tool buildJsonObject { put("error", "name and prompt are required") }
             }
             val enabled = p["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
-            val allAssistants = p["allAssistants"]?.jsonPrimitive?.booleanOrNull ?: false
-            val newItem = AdditionalContext(
+            val newItem = InstructionItem(
                 name = name,
-                prompt = prompt,
+                content = content,
                 enabled = enabled,
-                allAssistants = allAssistants,
-                assistantIds = if (!allAssistants && parsedAssistantId != null) setOf(parsedAssistantId) else emptySet(),
             )
-            settingsStore.update { cur -> cur.copy(additionalContexts = cur.additionalContexts + newItem) }
+            settingsStore.update { cur -> cur.copy(instructions = cur.instructions + newItem) }
             buildJsonObject {
                 put("ok", true)
                 put("id", newItem.id.toString())
@@ -99,7 +90,7 @@ internal fun buildAdditionalContextTools(
 
     val setEnabledTool = Tool(
         name = "additional_context_set_enabled",
-        description = "Enable or disable an existing Additional Context entry by id.",
+        description = "Enable or disable an Additional Context entry by id.",
         parameters = {
             InputSchema.Obj(
                 properties = buildJsonObject {
@@ -118,7 +109,7 @@ internal fun buildAdditionalContextTools(
             var found = false
             settingsStore.update { cur ->
                 cur.copy(
-                    additionalContexts = cur.additionalContexts.map { ctx ->
+                    instructions = cur.instructions.map { ctx ->
                         if (ctx.id.toString() == id) {
                             found = true
                             ctx.copy(enabled = enabled)
@@ -132,7 +123,7 @@ internal fun buildAdditionalContextTools(
 
     val updateTool = Tool(
         name = "additional_context_update",
-        description = "Update the name, prompt text, or enabled state of an Additional Context entry by id.",
+        description = "Update the name, content, or enabled state of an Additional Context entry by id.",
         parameters = {
             InputSchema.Obj(
                 properties = buildJsonObject {
@@ -148,17 +139,18 @@ internal fun buildAdditionalContextTools(
             val p = args.jsonObject
             val id = p["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val newName = p["name"]?.jsonPrimitive?.contentOrNull?.trim()
-            val newPrompt = p["prompt"]?.jsonPrimitive?.contentOrNull?.trim()
+            val newContent = (p["prompt"]?.jsonPrimitive?.contentOrNull
+                ?: p["content"]?.jsonPrimitive?.contentOrNull)?.trim()
             val newEnabled = p["enabled"]?.jsonPrimitive?.booleanOrNull
             var found = false
             settingsStore.update { cur ->
                 cur.copy(
-                    additionalContexts = cur.additionalContexts.map { ctx ->
+                    instructions = cur.instructions.map { ctx ->
                         if (ctx.id.toString() == id) {
                             found = true
                             ctx.copy(
                                 name = newName?.takeIf { it.isNotBlank() } ?: ctx.name,
-                                prompt = newPrompt?.takeIf { it.isNotBlank() } ?: ctx.prompt,
+                                content = newContent?.takeIf { it.isNotBlank() } ?: ctx.content,
                                 enabled = newEnabled ?: ctx.enabled,
                             )
                         } else ctx
@@ -184,9 +176,9 @@ internal fun buildAdditionalContextTools(
             val id = args.jsonObject["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             var removed = false
             settingsStore.update { cur ->
-                val filtered = cur.additionalContexts.filterNot { it.id.toString() == id }
-                removed = filtered.size != cur.additionalContexts.size
-                cur.copy(additionalContexts = filtered)
+                val filtered = cur.instructions.filterNot { it.id.toString() == id }
+                removed = filtered.size != cur.instructions.size
+                cur.copy(instructions = filtered)
             }
             buildJsonObject { put("ok", removed); put("id", id) }
         },

@@ -1510,6 +1510,12 @@ internal fun buildStudioHubTools(
 
             val memo = voiceMemoRepository?.recordingsFlow?.value?.firstOrNull { it.id == id }
             if (memo != null) {
+                val memoOwner = memo.assistantId?.takeIf { it.isNotBlank() }
+                if (!assistantId.isNullOrBlank() && memoOwner != null && memoOwner != assistantId) {
+                    return@Tool buildJsonObject {
+                        put("error", "Voice memo '$id' belongs to another assistant and cannot be accessed.")
+                    }
+                }
                 val fullTranscript = memo.transcript.orEmpty()
                 val (transcriptSlice, truncated, nextOffset) = sliceText(fullTranscript)
                 return@Tool buildJsonObject {
@@ -1535,6 +1541,12 @@ internal fun buildStudioHubTools(
 
             val story = storyStudioRepository?.projectsFlow?.value?.firstOrNull { it.id == id }
             if (story != null) {
+                val storyOwner = story.assistantId?.takeIf { it.isNotBlank() }
+                if (!assistantId.isNullOrBlank() && storyOwner != null && storyOwner != assistantId) {
+                    return@Tool buildJsonObject {
+                        put("error", "Story '$id' belongs to another assistant and cannot be accessed.")
+                    }
+                }
                 val (premiseSlice, truncated, nextOffset) = sliceText(story.premise)
                 return@Tool buildJsonObject {
                     put("id", story.id)

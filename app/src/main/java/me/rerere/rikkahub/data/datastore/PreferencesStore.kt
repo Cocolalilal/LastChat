@@ -280,8 +280,26 @@ class SettingsStore(
                     modes = decodePreferenceList(preferences[MODES]) ?: emptyList(),
                     lorebooks = decodePreferenceList(preferences[LOREBOOKS]) ?: emptyList(),
                     skills = decodePreferenceList(preferences[SKILLS]) ?: emptyList(),
-                    instructions = decodePreferenceList(preferences[INSTRUCTIONS]) ?: emptyList(),
-                    additionalContexts = decodePreferenceList(preferences[ADDITIONAL_CONTEXTS]) ?: emptyList(),
+                    instructions = run {
+                        val baseInst: List<me.rerere.rikkahub.data.model.InstructionItem> =
+                            decodePreferenceList(preferences[INSTRUCTIONS]) ?: emptyList()
+                        val legacyAc: List<me.rerere.rikkahub.data.model.AdditionalContext> =
+                            decodePreferenceList(preferences[ADDITIONAL_CONTEXTS]) ?: emptyList()
+                        if (legacyAc.isEmpty()) baseInst
+                        else {
+                            val existingIds = baseInst.map { it.id }.toSet()
+                            val migrated = legacyAc.filter { it.id !in existingIds && it.prompt.isNotBlank() }.map { ctx ->
+                                me.rerere.rikkahub.data.model.InstructionItem(
+                                    id = ctx.id,
+                                    name = ctx.name,
+                                    content = ctx.prompt,
+                                    enabled = ctx.enabled,
+                                )
+                            }
+                            baseInst + migrated
+                        }
+                    },
+                    additionalContexts = emptyList(),
                     chatStorage = decodePreferenceValue(
                         preferences[CHAT_STORAGE],
                         ChatStorageSettings(),
