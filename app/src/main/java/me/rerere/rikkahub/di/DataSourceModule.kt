@@ -135,6 +135,9 @@ val dataSourceModule = module {
                 AppDatabase.MIGRATION_40_39,
                 AppDatabase.MIGRATION_39_41,
                 AppDatabase.MIGRATION_40_41,
+                AppDatabase.MIGRATION_41_42,
+                AppDatabase.MIGRATION_42_43,
+                AppDatabase.MIGRATION_43_44,
             )
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onOpen(db: SupportSQLiteDatabase) {
@@ -188,6 +191,10 @@ val dataSourceModule = module {
 
     single {
         get<AppDatabase>().memoryDao()
+    }
+
+    single {
+        get<AppDatabase>().memorySummaryDao()
     }
 
     single {
@@ -265,6 +272,9 @@ val dataSourceModule = module {
             embeddingService = get(),
             memorySearchService = get(),
             secretKeyManager = get(),
+            memoryDAO = get(),
+            memorySummaryService = get(),
+            studioHubRepository = getOrNull(),
         )
     }
 
@@ -444,6 +454,9 @@ val dataSourceModule = module {
     // On-device (LiteRT-LM) provider stack
     single { me.rerere.locallm.LocalModelStore(get()) }
     single { me.rerere.locallm.LiteRtCatalog(get()) }
+
+    // TMDB Integration Service
+    single { me.rerere.rikkahub.data.service.TmdbService(get(), get()) }
     single { 
         me.rerere.locallm.ModelInstall(
             context = get(),

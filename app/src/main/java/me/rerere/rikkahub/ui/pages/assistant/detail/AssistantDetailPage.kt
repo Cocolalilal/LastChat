@@ -81,7 +81,7 @@ import me.rerere.rikkahub.ui.components.ui.ToastAction
 
 
 // Sub-routes within assistant detail
-private object AssistantDetailRoutes {
+internal object AssistantDetailRoutes {
     const val HOME = "home"
     const val PROFILE = "profile"
     const val MODEL = "model"
@@ -93,6 +93,19 @@ private object AssistantDetailRoutes {
     const val MEMORY = "memory"
     const val UI = "ui"
     const val ADVANCED = "advanced"
+
+    val DEEP_LINK_ROUTES = setOf(
+        PROFILE,
+        MODEL,
+        PROMPTS,
+        CONTEXT_MANAGEMENT,
+        LOREBOOKS,
+        SKILLS,
+        TOOLS,
+        MEMORY,
+        UI,
+        ADVANCED,
+    )
 }
 
 @Composable
@@ -194,17 +207,52 @@ fun AssistantDetailPage(
         }
     }
     
-    // Auto-navigate to start route if specified (e.g., for deep linking to memory)
+    // Auto-navigate to start route if specified (e.g., deep linking from Context Map or Memory)
     LaunchedEffect(startRoute) {
-        if (startRoute == AssistantDetailRoutes.MEMORY) {
-            navController.navigate(AssistantDetailRoutes.MEMORY) {
+        if (startRoute != null && startRoute in AssistantDetailRoutes.DEEP_LINK_ROUTES) {
+            navController.navigate(startRoute) {
                 popUpTo(AssistantDetailRoutes.HOME) { inclusive = false }
+                launchSingleTop = true
             }
         }
     }
 
     fun onUpdate(assistant: Assistant) {
         vm.update(assistant)
+    }
+
+    // Layer 3: Independent Assistant Settings Lock Gate (re-locks on exit according to timeout)
+    val securitySettings = settings.securitySettings
+    val latestSecuritySettings by androidx.compose.runtime.rememberUpdatedState(securitySettings)
+    androidx.compose.runtime.DisposableEffect(id) {
+        me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantSettingsEntered(id, latestSecuritySettings)
+        onDispose {
+            val nextRoute = rootNavController.currentDestination?.route.orEmpty().lowercase()
+            val stayingInsideAssistantSubpage = nextRoute.contains("memorysummary") ||
+                nextRoute.contains("watchlist") ||
+                nextRoute.contains("media") ||
+                nextRoute.contains("movie") ||
+                nextRoute.contains("memory") ||
+                nextRoute.contains("assistantdetail")
+            if (!stayingInsideAssistantSubpage) {
+                me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantSettingsExited(id, latestSecuritySettings)
+            }
+        }
+    }
+    val unlockedSettingsIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantSettingsIds.collectAsStateWithLifecycle()
+    if (securitySettings.isAssistantSettingsLocked(id) && id !in unlockedSettingsIds) {
+        me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate(
+            securitySettings = securitySettings,
+            credential = securitySettings.effectiveAssistantSettingsCredential(id),
+            title = "Assistant Settings Locked",
+            subtitle = assistant.name.takeIf { it.isNotBlank() }?.let { "Unlock settings for $it" }
+                ?: "Unlock to edit system prompt, memory & tools",
+            showCloseButton = true,
+            onClose = { rootNavController.popBackStack() },
+            onUnlocked = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistantSettings(id) },
+            onRecovered = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistantSettings(id) },
+        )
+        return
     }
 
     Scaffold(
@@ -480,7 +528,9 @@ fun AssistantDetailPage(
                     embeddingStatus = embeddingStatus,
                     initialMemoryTab = initialMemoryTab,
                     scrollToMemoryId = scrollToMemoryId,
-                    onNavigateToSummarizerSettings = { rootNavController.navigate(Screen.SettingModels) }
+                    onNavigateToSummarizerSettings = { rootNavController.navigate(Screen.SettingModels) },
+                    onNavigateToMemorySummary = { rootNavController.navigate(Screen.MemorySummary(assistant.id.toString())) },
+                    onNavigateToAssistantMedia = { rootNavController.navigate(Screen.AssistantMedia(assistant.id.toString())) },
                 )
             }
 

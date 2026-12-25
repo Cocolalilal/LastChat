@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Public
@@ -72,6 +73,8 @@ enum class SettingsDestination {
     Tts,
     Mcp,
     Web,
+    Browser,
+    BrowserSecrets,
     AndroidIntegration,
     Backup,
     BackupWebDav,
@@ -80,7 +83,7 @@ enum class SettingsDestination {
     Lorebooks,
     Skills,
     AdditionalContext,
-    About,
+    Security,
     Fonts,
     UiCustomization,
     RpOptimizations,
@@ -306,6 +309,7 @@ private fun SettingsDestination.mainDestination(): SettingsDestination {
         SettingsDestination.AdditionalContext,
         SettingsDestination.Skills,
         SettingsDestination.Lorebooks -> SettingsDestination.PromptInjections
+        SettingsDestination.BrowserSecrets -> SettingsDestination.Browser
         else -> this
     }
 }
@@ -347,6 +351,7 @@ private fun settingsPaneGroups(): List<SettingsPaneGroup> {
                 SettingsPaneEntry(SettingsDestination.Providers, R.string.setting_page_providers, null, Icons.Rounded.Cloud, Screen.SettingProvider, providerChildren),
                 SettingsPaneEntry(SettingsDestination.Mcp, R.string.setting_page_mcp, null, Icons.Rounded.Extension, Screen.SettingMcp),
                 SettingsPaneEntry(SettingsDestination.Web, R.string.setting_page_web_server, null, Icons.Rounded.Language, Screen.SettingWeb),
+                SettingsPaneEntry(SettingsDestination.Browser, R.string.setting_page_browser, null, Icons.Rounded.Public, Screen.SettingBrowser),
                 SettingsPaneEntry(SettingsDestination.AndroidIntegration, R.string.setting_android_integration, null, Icons.Rounded.PhoneAndroid, Screen.SettingAndroidIntegration),
                 SettingsPaneEntry(SettingsDestination.Workspaces, R.string.extensions_page_workspace, null, Icons.Rounded.Code, Screen.Workspaces),
             )
@@ -359,9 +364,9 @@ private fun settingsPaneGroups(): List<SettingsPaneGroup> {
             )
         ),
         SettingsPaneGroup(
-            titleRes = R.string.setting_page_about,
+            titleRes = R.string.setting_page_security,
             entries = listOf(
-                SettingsPaneEntry(SettingsDestination.About, R.string.setting_page_about, null, Icons.Rounded.Info, Screen.SettingAbout),
+                SettingsPaneEntry(SettingsDestination.Security, R.string.setting_page_security_privacy, null, Icons.Rounded.Security, Screen.SettingSecurity),
             )
         ),
     )

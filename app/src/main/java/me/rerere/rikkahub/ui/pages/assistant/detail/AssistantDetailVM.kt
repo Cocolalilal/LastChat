@@ -17,18 +17,29 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
 import me.rerere.rikkahub.data.ai.rag.EmbeddingAvailability
 import me.rerere.rikkahub.data.ai.rag.EmbeddingService
+import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.datastore.withLorebookAssignment
 import me.rerere.rikkahub.data.db.dao.ChatEpisodeDAO
+import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.db.entity.ChatEpisodeEntity
+import me.rerere.rikkahub.data.db.entity.MemoryEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Tag
 import me.rerere.rikkahub.data.repository.AppStorageRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.ai.MemorySummaryService
+import me.rerere.rikkahub.data.db.entity.MemorySummaryEntity
+import me.rerere.rikkahub.data.memory.MemoryChangeType
+import me.rerere.rikkahub.data.memory.MemorySummaryCadence
+import me.rerere.rikkahub.data.memory.MemorySummaryData
+import me.rerere.rikkahub.data.worker.MemorySummaryScheduler
 import kotlin.uuid.Uuid
 
 private const val TAG = "AssistantDetailVM"
@@ -46,6 +57,33 @@ data class MemoryRetrievalDebugState(
     val error: String? = null,
 )
 
+@Immutable
+data class MemorySummaryAgentState(
+    val isWorking: Boolean = false,
+    val stage: String = "",
+    val reasoning: String = "",
+    val liveDelta: String = "",
+    val answer: String? = null,
+    val error: String? = null,
+)
+
+@Immutable
+data class MemorySummaryUiState(
+    val summaryData: MemorySummaryData = MemorySummaryData(),
+    val validMemoryIds: Set<Int> = emptySet(),
+    val revision: Long = 0L,
+    val lastSyncedAt: Long = 0L,
+    val lastManualEditAt: Long = 0L,
+    val tokenCount: Int = 0,
+    val isGenerating: Boolean = false,
+    val statusMessage: String? = null,
+    val error: String? = null,
+    val agentState: MemorySummaryAgentState = MemorySummaryAgentState(),
+    val inspectedMemoryId: Int? = null,
+    val inspectedMemory: MemoryEntity? = null,
+    val isLoadingReceipt: Boolean = false,
+)
+
 class AssistantDetailVM(
     private val id: String,
     private val settingsStore: SettingsStore,
@@ -56,6 +94,9 @@ class AssistantDetailVM(
     private val providerManager: me.rerere.ai.provider.ProviderManager,
     private val appStorageRepository: AppStorageRepository,
     private val embeddingService: EmbeddingService,
+    private val memorySummaryService: MemorySummaryService,
+    private val memorySummaryScheduler: MemorySummaryScheduler,
+    private val memoryDAO: MemoryDAO? = null,
 ) : ViewModel() {
     private val assistantId = runCatching { Uuid.parse(id) }
         .onFailure { Log.w(TAG, "Invalid assistant id route parameter: $id", it) }
@@ -70,6 +111,226 @@ class AssistantDetailVM(
         }.stateIn(
             scope = viewModelScope, started = SharingStarted.Lazily, initialValue = emptyList()
         )
+
+    val memorySummary: StateFlow<MemorySummaryEntity?> =
+        memoryRepository.getMemorySummaryFlow(assistantId.toString())
+            .stateIn(viewModelScope, SharingStarted.Lazily, null)
+
+    private val _isSummaryGenerating = MutableStateFlow(false)
+    val isSummaryGenerating: StateFlow<Boolean> = _isSummaryGenerating.asStateFlow()
+
+    private val _summaryError = MutableStateFlow<String?>(null)
+    val summaryError: StateFlow<String?> = _summaryError.asStateFlow()
+
+    private val _agentState = MutableStateFlow(MemorySummaryAgentState())
+    val agentState: StateFlow<MemorySummaryAgentState> = _agentState.asStateFlow()
+
+    fun clearAgentState() {
+        _agentState.value = MemorySummaryAgentState()
+    }
+
+    fun regenerateMemorySummary() {
+        viewModelScope.launch {
+            _isSummaryGenerating.value = true
+            _summaryError.value = null
+            _agentState.value = MemorySummaryAgentState(
+                isWorking = true,
+                stage = "Analyzing memories and preparing synthesis...",
+            )
+            memorySummaryService.fullRegenerate(
+                assistantId = assistantId.toString(),
+                onProgress = { stage, reasoning, delta ->
+                    _agentState.value = MemorySummaryAgentState(
+                        isWorking = true,
+                        stage = stage,
+                        reasoning = reasoning,
+                        liveDelta = delta,
+                    )
+                }
+            ).onSuccess {
+                _agentState.value = MemorySummaryAgentState(
+                    isWorking = false,
+                    stage = "Summary synthesized successfully",
+                )
+            }.onFailure { e ->
+                val errorMsg = e.message ?: "Failed to generate summary"
+                _summaryError.value = errorMsg
+                _agentState.value = MemorySummaryAgentState(
+                    isWorking = false,
+                    error = errorMsg,
+                )
+            }
+            _isSummaryGenerating.value = false
+        }
+    }
+
+    fun askOrUpdateMemorySummary(instruction: String) {
+        if (instruction.isBlank()) return
+        viewModelScope.launch {
+            _isSummaryGenerating.value = true
+            _summaryError.value = null
+            _agentState.value = MemorySummaryAgentState(
+                isWorking = true,
+                stage = "Processing instruction...",
+            )
+            memorySummaryService.askOrUpdate(
+                assistantId = assistantId.toString(),
+                userInstruction = instruction,
+                onProgress = { stage, reasoning, delta ->
+                    _agentState.value = MemorySummaryAgentState(
+                        isWorking = true,
+                        stage = stage,
+                        reasoning = reasoning,
+                        liveDelta = delta,
+                    )
+                }
+            ).onSuccess { (reply, wasUpdated) ->
+                _agentState.value = MemorySummaryAgentState(
+                    isWorking = false,
+                    stage = if (wasUpdated) "Summary updated" else "Response ready",
+                    answer = reply,
+                )
+            }.onFailure { e ->
+                val errorMsg = e.message ?: "Failed to update summary"
+                _summaryError.value = errorMsg
+                _agentState.value = MemorySummaryAgentState(
+                    isWorking = false,
+                    error = errorMsg,
+                )
+            }
+            _isSummaryGenerating.value = false
+        }
+    }
+
+    private val _inspectedMemoryId = MutableStateFlow<Int?>(null)
+    private val _inspectedMemory = MutableStateFlow<MemoryEntity?>(null)
+    private val _isLoadingReceipt = MutableStateFlow(false)
+
+    val summaryUiState: StateFlow<MemorySummaryUiState> = combine(
+        memoryRepository.getMemorySummaryFlow(assistantId.toString()),
+        memoryDAO?.getMemoryIdsFlow(assistantId.toString()) ?: flowOf(emptyList<Int>()),
+        _isSummaryGenerating,
+        _summaryError,
+        _agentState,
+        _inspectedMemoryId,
+        _inspectedMemory,
+        _isLoadingReceipt,
+    ) { args: Array<Any?> ->
+        val summaryEntity = args[0] as? MemorySummaryEntity
+        @Suppress("UNCHECKED_CAST")
+        val memoryIds = args[1] as? List<Int> ?: emptyList()
+        val isGenerating = args[2] as Boolean
+        val summaryError = args[3] as? String
+        val curAgentState = args[4] as? MemorySummaryAgentState ?: MemorySummaryAgentState()
+        val inspectedId = args[5] as? Int
+        val inspectedRow = args[6] as? MemoryEntity
+        val loadingReceipt = args[7] as Boolean
+
+        val parsedData = summaryEntity?.let { memorySummaryService.decodeSummaryEntity(it) } ?: MemorySummaryData()
+        MemorySummaryUiState(
+            summaryData = parsedData,
+            validMemoryIds = memoryIds.toSet(),
+            revision = summaryEntity?.revision ?: 0L,
+            lastSyncedAt = summaryEntity?.lastSyncedAt ?: 0L,
+            lastManualEditAt = summaryEntity?.lastManualEditAt ?: 0L,
+            tokenCount = summaryEntity?.tokenCount ?: 0,
+            isGenerating = isGenerating,
+            statusMessage = summaryError,
+            error = summaryError ?: curAgentState.error,
+            agentState = curAgentState,
+            inspectedMemoryId = inspectedId,
+            inspectedMemory = inspectedRow,
+            isLoadingReceipt = loadingReceipt,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Lazily,
+        initialValue = MemorySummaryUiState(),
+    )
+
+    fun saveManualSummaryEdit(
+        assistantId: String,
+        editedTitle: String,
+        editedSubtitle: String,
+        editedSectionsMarkdown: String,
+    ) {
+        viewModelScope.launch {
+            try {
+                memorySummaryService.saveManualEdit(
+                    assistantId = assistantId,
+                    editedMarkdown = editedSectionsMarkdown,
+                    editedTitle = editedTitle,
+                    editedSubtitle = editedSubtitle,
+                )
+                emitSnackbar("Summary saved.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emitSnackbar("Failed to save summary: ${e.message ?: "unknown error"}")
+            }
+        }
+    }
+
+    fun inspectMemoryReceipt(assistantId: String, memoryId: Int) {
+        _inspectedMemoryId.value = memoryId
+        _inspectedMemory.value = null
+        _isLoadingReceipt.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val row = memoryDAO?.getMemoriesByIds(assistantId, listOf(memoryId))?.firstOrNull()
+            if (_inspectedMemoryId.value == memoryId) {
+                _inspectedMemory.value = row
+                _isLoadingReceipt.value = false
+            }
+        }
+    }
+
+    fun dismissReceiptSheet() {
+        _inspectedMemoryId.value = null
+        _inspectedMemory.value = null
+        _isLoadingReceipt.value = false
+    }
+
+    fun updateRawMemoryFromReceipt(assistantId: String, memoryId: Int, newContent: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            memoryDAO?.updateContentById(assistantId, memoryId, newContent)
+            memorySummaryService.onMemoryChanged(assistantId, MemoryChangeType.UPDATED, newContent)
+            val updated = memoryDAO?.getMemoriesByIds(assistantId, listOf(memoryId))?.firstOrNull()
+            if (_inspectedMemoryId.value == memoryId) {
+                _inspectedMemory.value = updated
+            }
+            emitSnackbar("Memory #$memoryId updated.")
+        }
+    }
+
+    fun deleteRawMemoryFromReceipt(assistantId: String, memoryId: Int, pruneCitation: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            memoryDAO?.deleteById(assistantId, memoryId)
+            if (pruneCitation) {
+                memorySummaryService.removeStaleCitation(assistantId, memoryId)
+            } else {
+                memorySummaryService.onMemoryChanged(assistantId, MemoryChangeType.DELETED, "Deleted #$memoryId")
+            }
+            emitSnackbar("Memory #$memoryId deleted.")
+        }
+    }
+
+    fun removeStaleCitation(assistantId: String, memoryId: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            memorySummaryService.removeStaleCitation(assistantId, memoryId)
+            emitSnackbar("Removed stale reference #$memoryId.")
+        }
+    }
+
+    private fun emitSnackbar(message: String) {
+        _snackbarMessage.value = message
+    }
+
+    fun switchToAssistant(id: String) {
+        val uuid = runCatching { Uuid.parse(id) }.getOrNull() ?: return
+        viewModelScope.launch {
+            settingsStore.updateAssistant(uuid)
+        }
+    }
 
     val assistant: StateFlow<Assistant> = settingsStore
         .settingsFlow
@@ -284,6 +545,31 @@ class AssistantDetailVM(
             checkAvatarDelete(old = old, new = saved)
             checkBackgroundDelete(old = old, new = saved)
             appStorageRepository.deleteFilesIfUnreferenced(old.collectRemovedMediaRefs(new = saved))
+            if (
+                old.enableMemory != saved.enableMemory ||
+                old.enableMemorySummary != saved.enableMemorySummary ||
+                old.memorySummaryCadence != saved.memorySummaryCadence
+            ) {
+                memorySummaryScheduler.syncCadenceSchedule(
+                    assistantId = saved.id.toString(),
+                    enabled = saved.enableMemory && saved.enableMemorySummary,
+                    cadence = saved.memorySummaryCadence,
+                )
+            }
+        }
+    }
+
+    fun updateSummaryCadence(cadence: MemorySummaryCadence) {
+        val current = assistant.value
+        if (current.memorySummaryCadence != cadence) {
+            update(current.copy(memorySummaryCadence = cadence))
+        }
+    }
+
+    fun updateSummaryThinkingBudget(thinkingBudget: Int?) {
+        val current = assistant.value
+        if (current.memorySummaryThinkingBudget != thinkingBudget) {
+            update(current.copy(memorySummaryThinkingBudget = thinkingBudget))
         }
     }
 

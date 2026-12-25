@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.activity
 
+import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -8,6 +9,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import me.rerere.highlight.Highlighter
 import me.rerere.highlight.LocalHighlighter
 import me.rerere.rikkahub.RouteActivity
@@ -29,18 +32,25 @@ class TextSelectionActivity : ComponentActivity() {
     private val highlighter by inject<Highlighter>()
     private val settingsStore by inject<SettingsStore>()
     private val viewModel: TextSelectionVM by viewModel()
+    private var isContinuingInApp = false
+    private var clipboardChecked = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        // The launcher shortcut launches this activity directly, with no selected text.
+        // In that mode the sheet opens empty and picks up clipboard text once focused.
+        val isShortcutAsk = intent?.action == ShortcutActionActivity.ACTION_ASK_LASTCHAT
         val selectedText = intent?.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty()
-        if (selectedText.isBlank()) {
+        if (selectedText.isBlank() && !isShortcutAsk) {
             finish()
             return
         }
 
-        viewModel.updateInput(QuickAskInputData(text = selectedText))
+        if (selectedText.isNotBlank()) {
+            viewModel.updateInput(QuickAskInputData(text = selectedText))
+        }
 
         setContent {
             val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
@@ -56,18 +66,65 @@ class TextSelectionActivity : ComponentActivity() {
                         viewModel = viewModel,
                         onDismiss = { finish() },
                         onContinueInApp = {
-                            val continuationData = viewModel.buildContinuationData()
+                            if (isContinuingInApp) return@TextSelectionSheet
+                            isContinuingInApp = true
+                            lifecycleScope.launch {
+                                val target = runCatching {
+                                    viewModel.persistAndPrepareChatContinuation()
+                                }.getOrNull()
+                                if (target == null) {
+                                    isContinuingInApp = false
+                                    return@launch
+                                }
+                                val (conversationId, assistantId) = target
+                                val routeIntent = Intent(this@TextSelectionActivity, RouteActivity::class.java).apply {
+                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                    putExtra(RouteActivity.EXTRA_CONVERSATION_ID, conversationId.toString())
+                                    putExtra(RouteActivity.EXTRA_ASSISTANT_ID, assistantId.toString())
+                                }
+                                startActivity(routeIntent)
+                                finish()
+                            }
+                        },
+                        onOpenInStudio = { itemId ->
                             val routeIntent = Intent(this@TextSelectionActivity, RouteActivity::class.java).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                                putQuickAskContinuationData(continuationData)
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                putExtra(RouteActivity.EXTRA_OPEN_STUDIO, true)
+                                putExtra(RouteActivity.EXTRA_STUDIO_ITEM_ID, itemId)
                             }
                             startActivity(routeIntent)
                             finish()
-                        }
+                        },
                     )
                     AppToasterHost(state = toastState)
                 }
             }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus || clipboardChecked) return
+        clipboardChecked = true
+        if (intent?.action != ShortcutActionActivity.ACTION_ASK_LASTCHAT) return
+        if (viewModel.selectedText.isNotBlank()) return
+
+        // Clipboard reads are only allowed while the app has focus; the invisible shortcut
+        // trampoline never gets focus, this window does.
+        val clipText = runCatching {
+            getSystemService(ClipboardManager::class.java)
+                ?.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)
+                ?.coerceToText(this)
+                ?.toString()
+        }.getOrNull()
+        if (!clipText.isNullOrBlank()) {
+            viewModel.updateInput(QuickAskInputData(text = clipText))
         }
     }
 }

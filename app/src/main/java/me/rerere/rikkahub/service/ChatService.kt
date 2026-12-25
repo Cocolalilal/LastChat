@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
+import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -117,6 +118,8 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.datastore.resolveConversationContext
+import me.rerere.rikkahub.data.datastore.resolveOverlayConversationContext
+import me.rerere.rikkahub.data.datastore.resolveOverlayQuickAskIsolation
 import me.rerere.rikkahub.data.model.canApplyContextCompression
 import me.rerere.rikkahub.data.model.preserveNewerContextSummary
 import me.rerere.rikkahub.data.model.ContextManagementMode
@@ -674,6 +677,9 @@ class ChatService(
     private val workspaceRepository: WorkspaceRepository,
     val mcpManager: McpManager,
     private val platformHttpClient: PlatformHttpClient,
+    private val pythonPluginManager: me.rerere.rikkahub.data.repository.PythonPluginManager? = null,
+    private val studioHubRepository: me.rerere.rikkahub.data.repository.StudioHubRepository? = null,
+    private val browserTabPool: me.rerere.rikkahub.data.browser.BrowserTabPool? = null,
 ) {
     // 存储每个对话的状态
     private val conversationsLock = Any()
@@ -682,6 +688,13 @@ class ChatService(
     // 记录哪些conversation有VM引用
     private val conversationReferencesLock = Any()
     private val conversationReferences = mutableMapOf<Uuid, Int>()
+
+    // Digital-assistant overlay conversations: while registered, generation applies the
+    // AssistantOverlayConfig policy (model/reasoning/system prompt/memory/tools/isolation).
+    // The overlay VM registers its conversation in init and unregisters when it goes away,
+    // so a chat handed off to the main app continues with the normal assistant settings.
+    private val overlayConversationIds: MutableSet<Uuid> =
+        java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     // 记录哪些对话是临时对话（不持久化、不使用记忆）
     private val _conversationPersistenceModes = MutableStateFlow<Map<Uuid, ChatPersistenceMode>>(emptyMap())
@@ -804,6 +817,14 @@ class ChatService(
         synchronized(conversationReferencesLock) {
             conversationReferences.containsKey(conversationId)
         }
+
+    fun registerOverlayConversation(conversationId: Uuid) {
+        overlayConversationIds.add(conversationId)
+    }
+
+    fun unregisterOverlayConversation(conversationId: Uuid) {
+        overlayConversationIds.remove(conversationId)
+    }
 
     fun addConversationReference(conversationId: Uuid) {
         val referenceCount = synchronized(conversationReferencesLock) {
@@ -1372,10 +1393,18 @@ class ChatService(
                     tools = tools,
                 )
 
-                val sanitizedResults = extractInjectedImagePayloads(
-                    listOf(resolution.toolResult),
-                    supportsVision = model.inputModalities.contains(Modality.IMAGE),
-                )
+                val sanitizedResults = me.rerere.rikkahub.data.browser.ScreenshotBudget.apply(
+                    listOf(
+                        UIMessage(
+                            role = MessageRole.TOOL,
+                            parts = extractInjectedImagePayloads(
+                                listOf(resolution.toolResult),
+                                supportsVision = model.inputModalities.contains(Modality.IMAGE),
+                            ),
+                        )
+                    ),
+                    maxScreenshots = settings.browserSettings.maxScreenshotsInContext,
+                ).first().parts.filterIsInstance<UIMessagePart.ToolResult>()
                 val baseToolMessage = UIMessage(
                     role = MessageRole.TOOL,
                     parts = sanitizedResults,
@@ -1435,7 +1464,11 @@ class ChatService(
                 var effectiveContent = content
                 val currentConversation = getConversationFlow(conversationId).value
                 val settings = settingsStore.settingsFlow.first()
-                val conversationContext = settings.resolveConversationContext(currentConversation)
+                val conversationContext = if (overlayConversationIds.contains(conversationId)) {
+                    settings.resolveOverlayConversationContext(currentConversation)
+                } else {
+                    settings.resolveConversationContext(currentConversation)
+                }
                 val workspaceId = conversationContext.assistant?.workspaceId?.toString()
 
                 if (workspaceId != null) {
@@ -1647,7 +1680,12 @@ class ChatService(
 
         runCatching {
             var conversation = normalizeConversation(getConversationFlow(conversationId).value)
-            val conversationContext = settings.resolveConversationContext(conversation)
+            val isOverlayConversation = overlayConversationIds.contains(conversationId)
+            val conversationContext = if (isOverlayConversation) {
+                settings.resolveOverlayConversationContext(conversation)
+            } else {
+                settings.resolveConversationContext(conversation)
+            }
             val assistant = conversationContext.assistant
             val model = conversationContext.chatModel ?: return
 
@@ -1661,6 +1699,7 @@ class ChatService(
                 assistant = assistant,
                 conversation = conversation,
                 model = model,
+                toolsDisabled = isOverlayConversation && !settings.assistantOverlayConfig.enableTools,
             )
             val hasExternalTools = tools.isNotEmpty()
             if (!model.abilities.contains(ModelAbility.TOOL)) {
@@ -1677,7 +1716,8 @@ class ChatService(
                 conversation = getConversationFlow(conversationId).value
                 try {
                     val memoryContextEnabled = assistant.enableMemory &&
-                        getConversationPersistenceMode(conversationId) == ChatPersistenceMode.NORMAL
+                        (getConversationPersistenceMode(conversationId) == ChatPersistenceMode.NORMAL ||
+                            isOverlayConversation)
                     val memorySnapshot = if (memoryContextEnabled) {
                         memoryRepository.getCombinedMemoriesFlow(conversation.assistantId.toString()).first()
                     } else {
@@ -1724,6 +1764,11 @@ class ChatService(
                     val memoryRevision = memoryRevisionCandidates.map { memory ->
                         listOf(memory.id, memory.content, memory.type, memory.timestamp)
                     }.hashCode()
+                    val memorySummaryRevision = if (assistant.enableMemory && assistant.enableMemorySummary) {
+                        memoryRepository.getMemorySummary(assistant.id.toString())?.let { summary ->
+                            listOf(summary.rawMarkdown, summary.updatedAt).hashCode()
+                        } ?: 0
+                    } else 0
                     // start generating
                     generationHandler.generateText(
                 settings = settings,
@@ -1749,6 +1794,7 @@ class ChatService(
                 },
                 outputTransformers = defaultChatOutputTransformers,
                 tools = tools,
+                quickAskIsolation = if (isOverlayConversation) settings.resolveOverlayQuickAskIsolation() else null,
                 truncateIndex = conversation.truncateIndex,
                 enabledModeIds = conversation.enabledModeIds,
                 enabledLorebookIds = conversation.enabledLorebookIds,
@@ -1757,8 +1803,18 @@ class ChatService(
                 contextSummary = conversation.contextSummary,
                 contextSummaryUpToIndex = conversation.contextSummaryUpToIndex,
                 contextBudgetScale = contextBudgetScale,
+                toolCallRetentionEnabled = conversation.toolCallRetentionEnabled,
+                toolCallRetentionMessages = conversation.toolCallRetentionMessages,
                 contextUsageSourceKey = if (assistantRegeneration == null && messageRange == null) {
-                    contextUsageSourceKey(conversation, assistant, model, settings, memoryRevision)
+                    contextUsageSourceKey(
+                        conversation = conversation,
+                        assistant = assistant,
+                        model = model,
+                        settings = settings,
+                        memoryRevision = memoryRevision,
+                        memorySummaryRevision = memorySummaryRevision,
+                        studioHubRevision = studioHubRepository?.revisionFlow?.value ?: 0,
+                    )
                 } else {
                     null
                 },
@@ -1987,8 +2043,18 @@ class ChatService(
         assistant: me.rerere.rikkahub.data.model.Assistant,
         conversation: Conversation,
         model: Model,
+        toolsDisabled: Boolean = false,
     ): List<Tool> {
         if (!model.abilities.contains(ModelAbility.TOOL)) return emptyList()
+        if (toolsDisabled) {
+            // Overlay with tool execution switched off: keep only look_at_screen when a
+            // fresh summon screenshot exists (the screenshot toggle is separate).
+            return buildList {
+                if (settings.assistantOverlayConfig.attachScreenshot && AssistScreenHolder.hasFreshScreenshot()) {
+                    add(createLookAtScreenTool(model))
+                }
+            }.withUniqueToolNames()
+        }
         return buildList {
             val useBuiltInSearch = shouldUseBuiltInSearch(model, assistant)
 
@@ -2003,13 +2069,26 @@ class ChatService(
                 is AssistantSearchMode.Off -> Unit
             }
 
+            val effectiveLocalTools = buildList {
+                addAll(assistant.localTools)
+                if (settings.tmdbSetting.enabled && !contains(LocalToolOption.Tmdb)) {
+                    add(LocalToolOption.Tmdb)
+                }
+                if (settings.enableStudioHubBridge && !contains(LocalToolOption.StudioHub)) {
+                    add(LocalToolOption.StudioHub)
+                }
+            }
+
+            val hasWebSearch = useBuiltInSearch || assistant.searchMode is AssistantSearchMode.Provider
             addAll(
                 localTools.getTools(
                     supportsVision = me.rerere.ai.provider.Modality.IMAGE in model.inputModalities,
                     stopGeneration = { stopGeneration(conversation.id) },
-                    options = assistant.localTools,
+                    options = effectiveLocalTools,
                     assistantId = assistant.id,
                     conversationId = conversation.id,
+                    modelId = model.modelId,
+                    hasWebSearch = hasWebSearch,
                 )
             )
 
@@ -2025,6 +2104,7 @@ class ChatService(
                         workspaceId = workspaceId,
                         workspaceRepository = workspaceRepository,
                         model = model,
+                        pythonPluginManager = pythonPluginManager,
                     )
                 )
             }
@@ -2596,6 +2676,7 @@ class ChatService(
         conversationDeletionLedger.expireUndoWindow(conversationId)
         stopGeneration(conversationId)
         cleanupConversation(conversationId)
+        browserTabPool?.deleteSessionData(conversationId.toString())
     }
 
     fun deleteConversation(conversation: Conversation) {
@@ -2613,6 +2694,7 @@ class ChatService(
                 withContext(Dispatchers.IO) {
                     if (conversationRepo.getConversationById(expired.id) == null) {
                         conversationRepo.finalizeConversationDeletion(expired.id)
+                        browserTabPool?.deleteSessionData(expired.id.toString())
                     }
                 }
             }

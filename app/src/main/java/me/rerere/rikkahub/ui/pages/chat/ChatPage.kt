@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import me.rerere.rikkahub.ui.context.LocalChatAnimationsEnabled
+import me.rerere.rikkahub.ui.context.LocalChatSendMessage
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SizeTransform
@@ -19,6 +20,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
+import android.net.Uri
 import androidx.core.net.toUri
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -67,6 +69,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -117,6 +120,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -141,6 +146,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.context.ContextCountConfidence
+import me.rerere.ai.context.ContextMapCategory
+import me.rerere.ai.context.ContextMapEntry
 import me.rerere.ai.context.ContextTokenEstimator
 import me.rerere.ai.context.ContextUsageBreakdown
 import me.rerere.ai.context.calculateMinSafeFloorTokens
@@ -167,11 +174,20 @@ import me.rerere.rikkahub.data.datastore.TtsAutoplayMode
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getEffectiveTTSProvider
 import me.rerere.rikkahub.data.datastore.getEffectiveTtsAutoplayMode
+import me.rerere.rikkahub.data.ai.VISUAL_TOOL_NAMES
+import me.rerere.rikkahub.data.ai.buildContextMapEntries
+import me.rerere.rikkahub.data.ai.buildPromptInjectionBundle
+import me.rerere.rikkahub.data.ai.computePreRequestToolAccounting
 import me.rerere.rikkahub.data.ai.contextUsageSourceKey
+import me.rerere.rikkahub.data.repository.StudioHubItem
+import me.rerere.rikkahub.data.ai.formatSkillsAccountingText
+import me.rerere.rikkahub.data.ai.renderMemorySummarySection
+import me.rerere.rikkahub.data.ai.resolveActiveSkillIds
 import me.rerere.rikkahub.data.ai.buildTimeAwarenessBlock
 import me.rerere.rikkahub.data.ai.tools.toDefinitionPreviews
 import me.rerere.rikkahub.data.ai.selectSmartMemoryContext
-import me.rerere.rikkahub.data.ai.prompts.DEFAULT_LEARNING_MODE_PROMPT
+import me.rerere.rikkahub.data.db.entity.MemorySummaryEntity
+import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.isInitialGreeting
 import me.rerere.rikkahub.data.model.AssistantMemory
@@ -181,7 +197,13 @@ import me.rerere.rikkahub.data.model.ModeAttachmentType
 import me.rerere.rikkahub.navigation.CHAT_ROUTE_TARGET_KEY
 import me.rerere.rikkahub.navigation.ChatRouteTarget
 import me.rerere.rikkahub.data.repository.ChatAttachmentManager
+import me.rerere.rikkahub.ui.components.ai.ContextManagementDialog
+import me.rerere.rikkahub.ui.components.ai.ContextMapSheet
+import me.rerere.rikkahub.ui.components.ai.ContextOptimizationGlyph
 import me.rerere.rikkahub.ui.components.ai.MinimalChatInput
+import me.rerere.rikkahub.ui.components.ai.contextCategoryColor
+import me.rerere.workspace.WorkspaceShellStatus
+import java.io.File
 import me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage
 import me.rerere.rikkahub.ui.components.avatar.animated.LocalAvatarStage
 import me.rerere.rikkahub.ui.components.avatar.animated.avatarTarget
@@ -428,6 +450,7 @@ internal data class ChatInputDraft(
 
 internal object ChatSessionDraftStore {
     private val drafts = mutableMapOf<Uuid, ChatInputDraft>()
+    private val consumedRouteSeeds = mutableSetOf<String>()
 
     fun get(conversationId: Uuid): ChatInputDraft? {
         return drafts[conversationId]
@@ -441,6 +464,18 @@ internal object ChatSessionDraftStore {
         }
     }
 
+    fun consumeRouteSeed(conversationId: Uuid, text: String?, files: List<Uri>): Boolean {
+        if (text.isNullOrBlank() && files.isEmpty()) return false
+        val key = buildString {
+            append(conversationId)
+            append('|')
+            append(text.orEmpty())
+            append('|')
+            files.forEach { append(it.toString()).append(';') }
+        }
+        return consumedRouteSeeds.add(key)
+    }
+
     fun moveDraft(fromConversationId: Uuid, toConversationId: Uuid, draft: ChatInputDraft) {
         drafts.remove(fromConversationId)
         put(toConversationId, draft.forAssistantSwitch())
@@ -448,6 +483,7 @@ internal object ChatSessionDraftStore {
 
     fun clear() {
         drafts.clear()
+        consumedRouteSeeds.clear()
     }
 }
 
@@ -814,6 +850,14 @@ fun ChatPage(
         manualTemporaryChat = false
     }
 
+    val browserTabPool = org.koin.compose.koinInject<me.rerere.rikkahub.data.browser.BrowserTabPool>()
+    val browserSecretsStore = org.koin.compose.koinInject<me.rerere.rikkahub.data.browser.BrowserSecretsStore>()
+    val browserSheetOpen by browserTabPool.browserSheetOpen.collectAsStateWithLifecycle()
+
+    LaunchedEffect(conversation.id) {
+        browserTabPool.setSession(conversation.id.toString())
+    }
+
     LaunchedEffect(id, persistenceMode) {
         vm.applyRoutePersistenceMode(ChatPersistenceMode.fromRouteValue(persistenceMode))
     }
@@ -864,40 +908,45 @@ fun ChatPage(
     LaunchedEffect(id, text, files) {
         inputRestored = false
         inputState.clearInput()
-        val decodedText = decodeChatRouteText(text)
-        val importedParts = if (files.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                buildList {
-                    files.forEach { sourceFile ->
-                        val mimeType = context.getFileMimeType(sourceFile)
-                        val fileName = context.getFileNameFromUri(sourceFile) ?: "file"
-                        val localFile = ChatAttachmentManager.importChatFile(
-                            uri = sourceFile,
-                            fileNameHint = fileName,
-                            mimeHint = mimeType,
-                        )?.uri ?: return@forEach
-                        when {
-                            mimeType?.startsWith("image/") == true -> add(UIMessagePart.Image(url = localFile.toString()))
-                            mimeType?.startsWith("video/") == true -> add(UIMessagePart.Video(url = localFile.toString()))
-                            mimeType?.startsWith("audio/") == true -> add(UIMessagePart.Audio(url = localFile.toString()))
-                            else -> add(
-                                UIMessagePart.Document(
-                                    url = localFile.toString(),
-                                    fileName = fileName,
-                                    mime = mimeType ?: "application/octet-stream"
+        val shouldApplyRouteSeed = ChatSessionDraftStore.consumeRouteSeed(id, text, files)
+        val routeDraft = if (shouldApplyRouteSeed) {
+            val decodedText = decodeChatRouteText(text)
+            val importedParts = if (files.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    buildList {
+                        files.forEach { sourceFile ->
+                            val mimeType = context.getFileMimeType(sourceFile)
+                            val fileName = context.getFileNameFromUri(sourceFile) ?: "file"
+                            val localFile = ChatAttachmentManager.importChatFile(
+                                uri = sourceFile,
+                                fileNameHint = fileName,
+                                mimeHint = mimeType,
+                            )?.uri ?: return@forEach
+                            when {
+                                mimeType?.startsWith("image/") == true -> add(UIMessagePart.Image(url = localFile.toString()))
+                                mimeType?.startsWith("video/") == true -> add(UIMessagePart.Video(url = localFile.toString()))
+                                mimeType?.startsWith("audio/") == true -> add(UIMessagePart.Audio(url = localFile.toString()))
+                                else -> add(
+                                    UIMessagePart.Document(
+                                        url = localFile.toString(),
+                                        fileName = fileName,
+                                        mime = mimeType ?: "application/octet-stream"
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
+            } else {
+                emptyList()
             }
+            ChatInputDraft(
+                text = decodedText,
+                messageContent = importedParts,
+            )
         } else {
-            emptyList()
+            ChatInputDraft()
         }
-        val routeDraft = ChatInputDraft(
-            text = decodedText,
-            messageContent = importedParts,
-        )
         val draft = routeDraft.takeUnless { it.isEmpty }
             ?: ChatSessionDraftStore.get(id)
             ?: ChatInputDraft()
@@ -1032,6 +1081,108 @@ fun ChatPage(
         }
     }
 
+    // Layer 2: Independent Assistant Lock Gate — covers the entire screen (including left chat panel & drawer)
+    val topAssistantLockId = conversationAssistant.id.toString()
+    val topSecuritySettings = setting.securitySettings
+    LaunchedEffect(topAssistantLockId) {
+        me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantActive(topAssistantLockId, topSecuritySettings)
+    }
+    val topUnlockedAssistantIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantIds.collectAsStateWithLifecycle()
+    if (topSecuritySettings.isAssistantLocked(topAssistantLockId) && topAssistantLockId !in topUnlockedAssistantIds) {
+        var showSwitchAssistantSheet by remember { mutableStateOf(false) }
+        val otherAssistants = setting.assistants.filter { it.id != conversationAssistant.id }
+        val showSwitcher = topSecuritySettings.customization.showAssistantSwitcher && otherAssistants.isNotEmpty()
+
+        if (showSwitchAssistantSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showSwitchAssistantSheet = false },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Use another assistant",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    otherAssistants.forEach { candidate ->
+                        val candidateLocked = topSecuritySettings.isAssistantLocked(candidate.id.toString()) &&
+                            candidate.id.toString() !in topUnlockedAssistantIds
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showSwitchAssistantSheet = false
+                                    navigateToAssistantConversation(candidate)
+                                },
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                me.rerere.rikkahub.ui.components.ui.UIAvatar(
+                                    name = candidate.name.ifBlank { "Assistant" },
+                                    value = candidate.avatar,
+                                    modifier = Modifier.size(44.dp),
+                                )
+                                Text(
+                                    text = candidate.name.ifBlank { "Unnamed Assistant" },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (candidateLocked) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = "Locked",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+
+        me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate(
+            securitySettings = topSecuritySettings,
+            credential = topSecuritySettings.effectiveAssistantCredential(topAssistantLockId),
+            title = conversationAssistant.name.ifBlank { "Assistant Locked" },
+            subtitle = "Unlock this assistant to view or send messages",
+            showCloseButton = false,
+            onUnlocked = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistant(topAssistantLockId) },
+            onRecovered = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistant(topAssistantLockId) },
+            avatarContent = {
+                me.rerere.rikkahub.ui.components.ui.UIAvatar(
+                    name = conversationAssistant.name.ifBlank { "Assistant" },
+                    value = conversationAssistant.avatar,
+                    modifier = Modifier.size(72.dp),
+                )
+            },
+            bottomContent = if (showSwitcher) {
+                {
+                    TextButton(onClick = { showSwitchAssistantSheet = true }) {
+                        Text("Use another assistant")
+                    }
+                }
+            } else null,
+        )
+        return
+    }
+
     when {
         useWideLayout -> {
             AssistantChatTheme(assistant = conversationAssistant) {
@@ -1154,7 +1305,7 @@ fun ChatPage(
                                             current = conversation,
                                             settings = setting,
                                             onExpand = { isWidePanelCollapsed = false },
-                                            onOpenImageGen = { navController.navigate(Screen.ImageGen) },
+                                            onOpenImageGen = { navController.navigate(Screen.Studio()) },
                                             onOpenStatistics = { navController.navigate(Screen.Menu) },
                                             onOpenSettings = { navController.navigate(Screen.Setting) },
                                             onOpenAssistant = {
@@ -1210,6 +1361,56 @@ fun ChatPage(
                                     renderBackground = false,
                                     inheritedBlur = wideBlur,
                                 )
+                            }
+                            if (browserSheetOpen && setting.browserSettings.enableTabletSplitPane) {
+                                var splitBrowserWidthDp by rememberSaveable { mutableStateOf(420f) }
+                                val density = androidx.compose.ui.platform.LocalDensity.current
+                                Box(
+                                    modifier = Modifier
+                                        .width(8.dp)
+                                        .fillMaxHeight()
+                                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                                        .pointerInput(Unit) {
+                                            detectHorizontalDragGestures { change, dragAmount ->
+                                                change.consume()
+                                                val deltaDp = with(density) { dragAmount.toDp().value }
+                                                splitBrowserWidthDp = (splitBrowserWidthDp - deltaDp).coerceIn(300f, 580f)
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(36.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
+                                    )
+                                }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier
+                                        .width(splitBrowserWidthDp.dp)
+                                        .fillMaxHeight(),
+                                ) {
+                                    me.rerere.rikkahub.ui.browser.BrowserPaneContent(
+                                        tabPool = browserTabPool,
+                                        browserSettings = setting.browserSettings,
+                                        assistantName = conversationAssistant.name.ifBlank { "Assistant" },
+                                        onOpenSettings = { navController.navigate(Screen.SettingBrowser) },
+                                        onOpenSecrets = { navController.navigate(Screen.BrowserSecrets) },
+                                        onSendPageToChat = { pagePayload ->
+                                            val current = inputState.textContent.text.toString()
+                                            val merged = if (current.isBlank()) pagePayload else "$current\n\n$pagePayload"
+                                            inputState.setMessageTextAndFocus(merged, scope)
+                                        },
+                                        onDismiss = { browserTabPool.closeBrowserSheet() },
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .statusBarsPadding()
+                                            .navigationBarsPadding(),
+                                    )
+                                }
                             }
                         }
                         if (showWideRailAssistantPicker) {
@@ -1270,15 +1471,38 @@ fun ChatPage(
                     manualTemporaryChat = manualTemporaryChat,
                     onManualTemporaryChatChange = { manualTemporaryChat = it },
                     bigScreen = false,
-                    contentMaxWidth = Dp.Unspecified,
-                    inputMaxWidth = Dp.Unspecified,
-                    initialSearchQuery = searchQuery
+                    contentMaxWidth = chatContentMaxWidth,
+                    inputMaxWidth = inputMaxWidth,
+                    initialSearchQuery = searchQuery,
                 )
             }
             BackHandler(drawerState.isOpen) {
                 scope.launch { drawerState.close() }
             }
         }
+    }
+
+    if (browserSheetOpen && (!useWideLayout || !setting.browserSettings.enableTabletSplitPane)) {
+        me.rerere.rikkahub.ui.browser.BrowserSheet(
+            tabPool = browserTabPool,
+            browserSettings = setting.browserSettings,
+            assistantName = conversationAssistant.name.ifBlank { "Assistant" },
+            onOpenSettings = {
+                browserTabPool.closeBrowserSheet()
+                navController.navigate(Screen.SettingBrowser)
+            },
+            onOpenSecrets = {
+                browserTabPool.closeBrowserSheet()
+                navController.navigate(Screen.BrowserSecrets)
+            },
+            onSendPageToChat = { pagePayload ->
+                val current = inputState.textContent.text.toString()
+                val merged = if (current.isBlank()) pagePayload else "$current\n\n$pagePayload"
+                inputState.setMessageTextAndFocus(merged, scope)
+                browserTabPool.closeBrowserSheet()
+            },
+            onDismiss = { browserTabPool.closeBrowserSheet() },
+        )
     }
 }
 
@@ -1310,6 +1534,7 @@ private fun ChatPageContent(
     renderBackground: Boolean = true,
     inheritedBlur: LastChatBlur? = null,
 ) {
+
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
     val context = LocalContext.current
@@ -1327,6 +1552,10 @@ private fun ChatPageContent(
     var pendingUserRegenerateMessage by rememberSaveable { mutableStateOf<me.rerere.ai.ui.UIMessage?>(null) }
     var showToolbarOverflowMenu by remember { mutableStateOf(false) }
     var showContextUsagePopup by remember { mutableStateOf(false) }
+    var showContextMapSheet by remember(conversation.id) { mutableStateOf(false) }
+    var contextMapFocusCategory by remember { mutableStateOf<ContextMapCategory?>(null) }
+    var openUsagePopupInLimitEditMode by remember { mutableStateOf(false) }
+    var showContextManagementFromMap by remember(conversation.id) { mutableStateOf(false) }
     var isChatShareSelecting by rememberSaveable { mutableStateOf(false) }
     var selectedChatShareItems by remember(conversation.id) { mutableStateOf<Set<Uuid>>(emptySet()) }
     var showExportSheet by remember { mutableStateOf(false) }
@@ -1445,6 +1674,18 @@ private fun ChatPageContent(
     val requestContextUsage by vm.contextUsage.collectAsStateWithLifecycle()
     val contextCompressionStatus by vm.contextCompressionStatus.collectAsStateWithLifecycle()
     val assistantMemories by vm.assistantMemories.collectAsStateWithLifecycle()
+    val assistantMemorySummary by vm.assistantMemorySummary.collectAsStateWithLifecycle()
+    val boundWorkspace by vm.boundWorkspace.collectAsStateWithLifecycle()
+    val pythonExtensionsRevision by vm.pythonExtensionsRevision.collectAsStateWithLifecycle()
+    val studioHubItems by vm.studioHubItems.collectAsStateWithLifecycle()
+    val studioHubRevision by vm.studioHubRevision.collectAsStateWithLifecycle()
+    val browserTabPool = org.koin.compose.koinInject<me.rerere.rikkahub.data.browser.BrowserTabPool>()
+    val browserSecretsStore = org.koin.compose.koinInject<me.rerere.rikkahub.data.browser.BrowserSecretsStore>()
+    val browserSecretsRevision by browserSecretsStore.revision.collectAsStateWithLifecycle()
+    val browserSteps = remember(conversation.currentMessages, isGenerating) {
+        me.rerere.rikkahub.ui.browser.collectBrowserSteps(conversation.currentMessages, isGenerating)
+    }
+    var inspectedBrowserStepIndex by rememberSaveable(conversation.id) { mutableStateOf<Int?>(null) }
     val contextMeterUsage = rememberContextMeterUsage(
         enabled = setting.displaySetting.showContextTokenSummary,
         model = currentChatModel,
@@ -1452,6 +1693,13 @@ private fun ChatPageContent(
         assistant = currentAssistant,
         settings = setting,
         memoryCandidates = assistantMemories,
+        memorySummary = assistantMemorySummary,
+        boundWorkspace = boundWorkspace,
+        pythonExtensionsRevision = pythonExtensionsRevision,
+        studioHubItems = studioHubItems,
+        studioHubRevision = studioHubRevision,
+        browserSecretsStore = browserSecretsStore,
+        browserSecretsRevision = browserSecretsRevision,
         persistenceMode = activePersistenceMode,
         pendingParts = inputState.getContents(),
         requestUsage = requestContextUsage,
@@ -1459,7 +1707,10 @@ private fun ChatPageContent(
     )
 
     LaunchedEffect(contextMeterUsage) {
-        if (contextMeterUsage == null) showContextUsagePopup = false
+        if (contextMeterUsage == null) {
+            showContextUsagePopup = false
+            showContextMapSheet = false
+        }
     }
 
     LaunchedEffect(conversation.id) {
@@ -1674,7 +1925,14 @@ private fun ChatPageContent(
                             searchQuerySnapshots[targetConversationId]
                         }
                         CompositionLocalProvider(
-                            LocalChatAnimationsEnabled provides chatAnimationsEnabled
+                            LocalChatAnimationsEnabled provides chatAnimationsEnabled,
+                            LocalChatSendMessage provides { prompt ->
+                                if (currentChatModel != null) {
+                                    vm.handleMessageSend(listOf(me.rerere.ai.ui.UIMessagePart.Text(prompt)))
+                                } else {
+                                    toaster.show("Please select a model first")
+                                }
+                            }
                         ) {
                             Box(
                                 modifier = Modifier
@@ -1877,12 +2135,44 @@ private fun ChatPageContent(
                         .align(Alignment.Center)
                         .offset(y = 28.dp)
                 ) {
+                    val starterContext = androidx.compose.ui.platform.LocalContext.current
+                    val starterProviderManager = org.koin.compose.koinInject<me.rerere.ai.provider.ProviderManager>()
+                    val starterSecretKeyManager = org.koin.compose.koinInject<me.rerere.rikkahub.data.datastore.SecretKeyManager>()
+                    val starterConversationDao = org.koin.compose.koinInject<me.rerere.rikkahub.data.db.dao.ConversationDAO>()
+                    val starterMemorySummaryDao = org.koin.compose.koinInject<me.rerere.rikkahub.data.db.dao.MemorySummaryDao>()
+                    var dailyStarterPrompts by remember(currentAssistant.id) {
+                        mutableStateOf<List<me.rerere.rikkahub.data.repository.StarterPromptPreset>>(emptyList())
+                    }
+                    LaunchedEffect(currentAssistant.id) {
+                        val idStr = currentAssistant.id.toString()
+                        val cached = me.rerere.rikkahub.data.repository.DailyStarterPromptsManager
+                            .getCachedPrompts(starterContext, idStr)
+                        if (cached.isNotEmpty()) {
+                            dailyStarterPrompts = cached
+                        }
+                        if (me.rerere.rikkahub.data.repository.DailyStarterPromptsManager.needsDailyRefresh(starterContext, idStr)) {
+                            val refreshed = me.rerere.rikkahub.data.repository.DailyStarterPromptsManager.refreshIfNeeded(
+                                context = starterContext,
+                                assistant = currentAssistant,
+                                settings = setting,
+                                providerManager = starterProviderManager,
+                                secretKeyManager = starterSecretKeyManager,
+                                conversationDao = starterConversationDao,
+                                memorySummaryDao = starterMemorySummaryDao,
+                            )
+                            if (refreshed.isNotEmpty()) {
+                                dailyStarterPrompts = refreshed
+                            }
+                        }
+                    }
+
                     NewChatContent(
                         assistant = currentAssistant,
                         headerStyle = headerStyle,
                         contentStyle = contentStyle,
                         showAvatarInHeader = effectiveDisplaySetting.newChatShowAvatar,
                         hasBackgroundImage = currentAssistant.background != null,
+                        dynamicPrompts = dailyStarterPrompts,
                         onTemplateClick = { prompt ->
                             // Set text and focus the input field to show keyboard
                             inputState.setMessageTextAndFocus(prompt, scope)
@@ -2166,9 +2456,6 @@ private fun ChatPageContent(
                             answer = answer,
                         )
                     },
-                    onNavigateToAdditionalContext = { contextId ->
-                        navController.navigate(Screen.SettingAdditionalContextDetail(contextId))
-                    },
                     onNavigateToLorebook = { lorebookId ->
                         navController.navigate(Screen.SettingLorebookDetail(lorebookId))
                     },
@@ -2177,6 +2464,29 @@ private fun ChatPageContent(
                     contextUsage = contextMeterUsage,
                     onCancelContextCompression = vm::cancelContextOptimization,
                     onDeleteFile = { vm.deleteFile(it) },
+                    topAccessory = {
+                        me.rerere.rikkahub.ui.browser.BrowserHandOverCard(
+                            onOpenBrowser = { url -> browserTabPool.openBrowserSheet(url) },
+                        )
+                        me.rerere.rikkahub.ui.browser.BrowserRiskApprovalCard()
+                        me.rerere.rikkahub.ui.browser.EnvSecretWaitingCard()
+                        me.rerere.rikkahub.ui.browser.EnvSecretRequestDialogHost()
+                        val hasUserMsgAfterBrowser = remember(conversation.currentMessages.size, browserSteps) {
+                            me.rerere.rikkahub.ui.browser.hasUserMessageAfterBrowserSteps(
+                                conversation.currentMessages,
+                                browserSteps,
+                            )
+                        }
+                        me.rerere.rikkahub.ui.browser.BrowserMiniPreviewBar(
+                            steps = browserSteps,
+                            browserSettings = setting.browserSettings,
+                            tabPool = browserTabPool,
+                            conversationId = conversation.id.toString(),
+                            hasUserMessageAfterSteps = hasUserMsgAfterBrowser,
+                            isChatScrolling = chatListState.isScrollInProgress,
+                            onInspectStep = { idx -> inspectedBrowserStepIndex = idx },
+                        )
+                    },
                     bottomAccessory = bottomToolbarContent,
                     showScrollToBottomButton = showScrollToBottomButton,
                     onScrollToBottomClick = {
@@ -2199,10 +2509,82 @@ private fun ChatPageContent(
                     usage = usage,
                     model = currentChatModel,
                     placement = toolbarPlacement,
+                    initialEditingLimit = openUsagePopupInLimitEditMode,
                     onUpdateModelLimit = { limit ->
                         currentChatModel?.let { vm.updateModelContextLimit(it.id, limit) }
                     },
-                    onDismissRequest = { showContextUsagePopup = false },
+                    onOpenContextMap = { focusCategory ->
+                        openUsagePopupInLimitEditMode = false
+                        showContextUsagePopup = false
+                        contextMapFocusCategory = focusCategory
+                        showContextMapSheet = true
+                    },
+                    onDismissRequest = {
+                        openUsagePopupInLimitEditMode = false
+                        showContextUsagePopup = false
+                    },
+                )
+            }
+
+            if (showContextMapSheet && contextMeterUsage != null) {
+                ContextMapSheet(
+                    usage = contextMeterUsage,
+                    assistant = currentAssistant,
+                    model = currentChatModel,
+                    initialFocusCategory = contextMapFocusCategory,
+                    onNavigate = { screen ->
+                        showContextMapSheet = false
+                        navController.navigate(screen)
+                    },
+                    onOpenContextManagement = {
+                        showContextMapSheet = false
+                        showContextManagementFromMap = true
+                    },
+                    chatToolCallRetentionEnabled = conversation.toolCallRetentionEnabled,
+                    chatToolCallRetentionMessages = conversation.toolCallRetentionMessages,
+                    onUpdateToolCallRetention = { enabled, maxMessages ->
+                        vm.updateConversation(
+                            conversation.copy(
+                                toolCallRetentionEnabled = enabled,
+                                toolCallRetentionMessages = maxMessages?.coerceAtLeast(0),
+                            )
+                        )
+                    },
+                    onOpenLimitEditor = {
+                        showContextMapSheet = false
+                        openUsagePopupInLimitEditMode = true
+                        showContextUsagePopup = true
+                    },
+                    onDismiss = { showContextMapSheet = false },
+                )
+            }
+
+            if (showContextManagementFromMap) {
+                ContextManagementDialog(
+                    conversation = conversation,
+                    assistant = currentAssistant,
+                    model = currentChatModel,
+                    usage = contextMeterUsage,
+                    status = contextCompressionStatus,
+                    onSummarize = vm::optimizeContext,
+                    onCancel = vm::cancelContextOptimization,
+                    onUpdateConversation = { vm.updateConversation(it) },
+                    onDismiss = { showContextManagementFromMap = false },
+                )
+            }
+
+            inspectedBrowserStepIndex?.let { stepIdx ->
+                me.rerere.rikkahub.ui.browser.BrowserStepInspectorSheet(
+                    steps = browserSteps,
+                    initialIndex = stepIdx,
+                    tabPool = browserTabPool,
+                    liveSnapshotIntervalMs = setting.browserSettings.liveSnapshotIntervalMs,
+                    onOpenLiveBrowser = { url, tabId ->
+                        inspectedBrowserStepIndex = null
+                        if (tabId != null) browserTabPool.selectTab(tabId)
+                        browserTabPool.openBrowserSheet(url)
+                    },
+                    onDismiss = { inspectedBrowserStepIndex = null },
                 )
             }
 
@@ -3240,9 +3622,18 @@ private fun rememberContextMeterUsage(
     pendingParts: List<UIMessagePart>,
     requestUsage: ContextUsageBreakdown?,
     isGenerating: Boolean = false,
+    memorySummary: MemorySummaryEntity? = null,
+    boundWorkspace: WorkspaceEntity? = null,
+    pythonExtensionsRevision: Int = 0,
+    studioHubItems: List<StudioHubItem> = emptyList(),
+    studioHubRevision: Int = 0,
+    browserSecretsStore: me.rerere.rikkahub.data.browser.BrowserSecretsStore? = null,
+    browserSecretsRevision: Int = 0,
 ): ContextUsageBreakdown? {
     if (!enabled) return null
     val activeModel = model?.takeIf { (it.contextCapacityTokens ?: 0) > 0 } ?: return null
+    val context = LocalContext.current
+    val skillsRoot = remember(context) { File(context.filesDir, "skills") }
     var lastStableUsage by remember(conversation.id) { mutableStateOf<ContextUsageBreakdown?>(null) }
     val hasPendingInput = pendingParts.any { part ->
         part !is UIMessagePart.Text || part.text.isNotBlank()
@@ -3255,14 +3646,17 @@ private fun rememberContextMeterUsage(
     }
     val smartActive = (activeModel.contextCapacityTokens ?: 0) > 0
     val rawMessages = conversation.currentMessages
-    val messages = effectiveHistoryForContext(
-        messages = rawMessages,
-        smartManagement = smartActive,
-        summaryUpToIndex = conversation.contextSummaryUpToIndex.takeIf {
-            !conversation.contextSummary.isNullOrBlank()
-        } ?: -1,
-        truncateIndex = conversation.truncateIndex,
-        manualHistoryLimit = assistant.maxHistoryMessages,
+    val messages = me.rerere.rikkahub.data.browser.ScreenshotBudget.apply(
+        effectiveHistoryForContext(
+            messages = rawMessages,
+            smartManagement = smartActive,
+            summaryUpToIndex = conversation.contextSummaryUpToIndex.takeIf {
+                !conversation.contextSummary.isNullOrBlank()
+            } ?: -1,
+            truncateIndex = conversation.truncateIndex,
+            manualHistoryLimit = assistant.maxHistoryMessages,
+        ),
+        maxScreenshots = settings.browserSettings.maxScreenshotsInContext,
     )
     val memoryContextEnabled = assistant.enableMemory && persistenceMode == ChatPersistenceMode.NORMAL
     val eligibleMemoryCandidates = remember(memoryCandidates, assistant, memoryContextEnabled) {
@@ -3282,8 +3676,35 @@ private fun rememberContextMeterUsage(
             listOf(memory.id, memory.content, memory.type, memory.timestamp)
         }.hashCode()
     }
-    val sourceKey = remember(conversation, assistant, activeModel, settings, memoryRevision) {
-        contextUsageSourceKey(conversation, assistant, activeModel, settings, memoryRevision)
+    val memorySummaryRevision = remember(memoryContextEnabled, assistant.enableMemorySummary, memorySummary) {
+        if (memoryContextEnabled && assistant.enableMemorySummary && memorySummary != null) {
+            listOf(memorySummary.rawMarkdown, memorySummary.updatedAt).hashCode()
+        } else {
+            0
+        }
+    }
+    val sourceKey = remember(
+        conversation,
+        assistant,
+        activeModel,
+        settings,
+        memoryRevision,
+        memorySummaryRevision,
+        pythonExtensionsRevision,
+        studioHubRevision,
+        browserSecretsRevision,
+    ) {
+        contextUsageSourceKey(
+            conversation = conversation,
+            assistant = assistant,
+            model = activeModel,
+            settings = settings,
+            memoryRevision = memoryRevision,
+            memorySummaryRevision = memorySummaryRevision,
+            pythonExtensionsRevision = pythonExtensionsRevision,
+            studioHubRevision = studioHubRevision,
+            browserSecretsRevision = browserSecretsRevision,
+        )
     }
     val matchingRequestUsage = requestUsage?.takeIf { usage -> usage.sourceKey == sourceKey }
     if (!hasPendingInput && matchingRequestUsage != null) return matchingRequestUsage
@@ -3299,39 +3720,59 @@ private fun rememberContextMeterUsage(
     val availableSkills = settings.skills.filter { skill ->
         skill.instructions.isNotBlank()
     }
-    val activeSkillIds = setOfNotNull(
-        me.rerere.rikkahub.data.model.resolveSkillCommand(
-            pendingParts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }, settings.skills, assistant.id,
-        )?.id
+    val allSkillIds = availableSkills.map { skill -> skill.id }.toSet()
+    val assistantAvailableSkillIds = availableSkills
+        .filter { skill -> skill.isAvailableForAssistant(assistant.id) }
+        .map { skill -> skill.id }
+        .toSet()
+    val assistantDefaultSkillIds = assistant.enabledSkillIds.intersect(assistantAvailableSkillIds)
+    val activeSkillIds = resolveActiveSkillIds(
+        assistantDefaultSkillIds = assistantDefaultSkillIds,
+        conversationSkillIds = conversation.enabledModeIds,
+        turnScopedSkillIds = emptySet(),
+        allSkillIds = allSkillIds,
+        alwaysEnabledSkillIds = availableSkills
+            .filter { skill -> skill.alwaysEnabled && skill.id in assistantAvailableSkillIds }
+            .map { skill -> skill.id }
+            .toSet(),
     )
-    val activeLorebookIds = me.rerere.rikkahub.data.model.resolveLorebooks(
-        settings.lorebooks, assistant, conversation.enabledLorebookIds,
-    ).map { it.id }.toSet()
-    val activeLoreEntries = remember(settings.lorebooks, activeLorebookIds) {
-        settings.lorebooks
-            .filter { lorebook -> lorebook.enabled && lorebook.id in activeLorebookIds }
-            .flatMap { lorebook -> lorebook.entries.filter { it.enabled } }
+    val enabledSkills = remember(availableSkills, activeSkillIds) {
+        availableSkills.filter { skill -> skill.id in activeSkillIds }
     }
-    val deterministicLoreEntries = remember(activeLoreEntries, rawMessages) {
+    val activeLorebookIds = conversation.enabledLorebookIds ?: assistant.enabledLorebookIds
+    val activeLorebooks = remember(settings.lorebooks, activeLorebookIds) {
+        settings.lorebooks.filter { lorebook -> lorebook.enabled && lorebook.id in activeLorebookIds }
+    }
+    val activeLoreEntries = remember(activeLorebooks) {
+        activeLorebooks.flatMap { lorebook -> lorebook.entries.filter { it.enabled } }
+    }
+    val deterministicLoreEntriesWithBook = remember(activeLorebooks, rawMessages) {
         val recentText = rawMessages.takeLast(10).joinToString(" ") { message -> message.toText() }
-        activeLoreEntries.filter { entry ->
-            when (entry.activationType) {
-                LorebookActivationType.ALWAYS -> true
-                LorebookActivationType.RAG -> false
-                LorebookActivationType.KEYWORDS -> entry.keywords.any { keyword ->
-                    if (entry.useRegex) {
-                        runCatching {
-                            val options = if (entry.caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
-                            Regex(keyword, options).containsMatchIn(recentText)
-                        }.getOrDefault(false)
-                    } else if (entry.caseSensitive) {
-                        recentText.contains(keyword)
-                    } else {
-                        recentText.contains(keyword, ignoreCase = true)
+        activeLorebooks.flatMap { lorebook ->
+            lorebook.entries
+                .filter { entry ->
+                    entry.enabled && when (entry.activationType) {
+                        LorebookActivationType.ALWAYS -> true
+                        LorebookActivationType.RAG -> false
+                        LorebookActivationType.KEYWORDS -> entry.keywords.any { keyword ->
+                            if (entry.useRegex) {
+                                runCatching {
+                                    val options = if (entry.caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+                                    Regex(keyword, options).containsMatchIn(recentText)
+                                }.getOrDefault(false)
+                            } else if (entry.caseSensitive) {
+                                recentText.contains(keyword)
+                            } else {
+                                recentText.contains(keyword, ignoreCase = true)
+                            }
+                        }
                     }
                 }
-            }
+                .map { entry -> lorebook to entry }
         }
+    }
+    val deterministicLoreEntries = remember(deterministicLoreEntriesWithBook) {
+        deterministicLoreEntriesWithBook.map { it.second }
     }
     fun loreEntryTokenCost(entry: me.rerere.rikkahub.data.model.LorebookEntry): Int =
         ContextTokenEstimator.textTokens(entry.prompt, activeModel) +
@@ -3382,15 +3823,8 @@ private fun rememberContextMeterUsage(
         conditionalContextCandidateTokens = conditionalContextCandidateTokens,
         observedConditionalTokenTotals = observedConditionalTokenTotals,
     )
-    val skillText = remember(availableSkills, activeSkillIds) {
-        buildString {
-            availableSkills
-                .filter { skill -> skill.id in activeSkillIds }
-                .forEach { skill ->
-                    appendLine(skill.name)
-                    appendLine(skill.instructions)
-                }
-        }
+    val skillText = remember(enabledSkills, skillsRoot) {
+        formatSkillsAccountingText(skillsRoot, enabledSkills)
     }
     val lorebookText = remember(deterministicLoreEntries) {
         deterministicLoreEntries.joinToString("\n") { entry -> entry.prompt }
@@ -3407,13 +3841,10 @@ private fun rememberContextMeterUsage(
         ModeAttachmentType.AUDIO -> UIMessagePart.Audio(url)
         ModeAttachmentType.DOCUMENT -> UIMessagePart.Document(url, fileName, mime)
     }
-    val knownContextAttachments = remember(availableSkills, activeSkillIds, deterministicLoreEntries) {
+    val knownContextAttachments = remember(enabledSkills, deterministicLoreEntries) {
         buildList {
-            availableSkills
-                .filter { skill -> skill.id in activeSkillIds }
-                .flatMapTo(this) { skill -> skill.attachments.map { it.toContextPart() } }
-            deterministicLoreEntries
-                .flatMapTo(this) { entry -> entry.attachments.map { it.toContextPart() } }
+            enabledSkills.flatMapTo(this) { skill -> skill.attachments.map { it.toContextPart() } }
+            deterministicLoreEntries.flatMapTo(this) { entry -> entry.attachments.map { it.toContextPart() } }
         }
     }
     val knownContextMediaTokens = remember(knownContextAttachments, activeModel) {
@@ -3421,86 +3852,86 @@ private fun rememberContextMeterUsage(
             ContextTokenEstimator.partTokens(part, activeModel)
         }
     }
+    val workspaceReady = boundWorkspace?.shellStatus == WorkspaceShellStatus.READY.name
     val toolAccounting = remember(
         activeModel,
-        assistant.localTools,
-        assistant.mcpServers,
-        settings.mcpServers,
+        assistant,
+        settings,
+        memoryContextEnabled,
+        availableSkills,
+        assistantDefaultSkillIds,
+        conversation.enabledModeIds,
+        workspaceReady,
+        pythonExtensionsRevision,
+        browserSecretsRevision,
     ) {
-        if (ModelAbility.TOOL !in activeModel.abilities) return@remember "" to 0
-        val activeMcpTools = settings.mcpServers
-            .filter { server -> server.commonOptions.enable && server.id in assistant.mcpServers }
-            .flatMap { server -> server.commonOptions.tools.filter { tool -> tool.enable } }
-        val localPreviews = assistant.localTools.flatMap { it.toDefinitionPreviews() }
-        val definitionText = buildString {
-            localPreviews.forEach { tool ->
-                appendLine(
-                    ContextTokenEstimator.toolDefinitionText(
-                        name = tool.name,
-                        description = tool.description,
-                        schema = tool.schema,
-                    )
-                )
-            }
-            activeMcpTools.forEach { tool ->
-                appendLine(
-                    ContextTokenEstimator.toolDefinitionText(
-                        name = tool.name,
-                        description = tool.description.orEmpty(),
-                        schema = tool.inputSchema,
-                    )
-                )
-            }
-        }
-        val localTokens = localPreviews.sumOf { tool ->
-            ContextTokenEstimator.toolDefinitionTokens(
-                name = tool.name,
-                description = tool.description,
-                schema = tool.schema,
-                model = activeModel,
-            ).toLong()
-        }
-        val mcpTokens = activeMcpTools.sumOf { tool ->
-            ContextTokenEstimator.toolDefinitionTokens(
-                name = tool.name,
-                description = tool.description.orEmpty(),
-                schema = tool.inputSchema,
-                model = activeModel,
-            ).toLong()
-        }
-        definitionText to (localTokens + mcpTokens)
-            .coerceAtMost(Int.MAX_VALUE.toLong())
-            .toInt()
+        computePreRequestToolAccounting(
+            model = activeModel,
+            assistant = assistant,
+            settings = settings,
+            includeMemoryTools = memoryContextEnabled,
+            availableSkills = availableSkills,
+            assistantDefaultSkillIds = assistantDefaultSkillIds,
+            conversationSkillIds = conversation.enabledModeIds,
+            workspaceReady = workspaceReady,
+            includePythonTools = true,
+            browserSecretsStore = browserSecretsStore,
+        )
     }
-    val toolDefinitionText = toolAccounting.first
-    // Once a request has resolved runtime/local/MCP/memory tools, retain that exact definition
-    // cost while typing instead of falling back to the necessarily incomplete settings preview.
-    val toolDefinitionTokens = matchingRequestUsage?.toolDefinitionTokens ?: toolAccounting.second
-    val systemPromptText = buildString {
-        append(assistant.systemPrompt)
-        me.rerere.rikkahub.data.model.resolveAdditionalContexts(
-            settings.additionalContexts, assistant.id, conversation.enabledAdditionalContextIds).forEach { appendLine(it.prompt) }
-        if (assistant.learningMode) {
-            appendLine()
-            append(settings.learningModePrompt.ifEmpty { DEFAULT_LEARNING_MODE_PROMPT })
-        }
-        buildTimeAwarenessBlock(
-            enabled = assistant.enableTimeAwareness,
-            fullMessages = rawMessages,
+    val toolDefinitionText = toolAccounting.toolDefinitionText
+    val embeddedToolText = if (matchingRequestUsage != null) "" else toolAccounting.embeddedToolText
+    val toolDefinitionTokens = matchingRequestUsage?.toolDefinitionTokens ?: toolAccounting.toolDefinitionTokens
+
+    val promptBundle = remember(
+        assistant,
+        settings,
+        activeModel,
+        rawMessages,
+        messages,
+        toolAccounting.toolNames,
+        conversation.enabledInstructionIds,
+        studioHubItems,
+    ) {
+        buildPromptInjectionBundle(
+            assistant = assistant,
+            settings = settings,
+            model = activeModel,
+            rawMessages = rawMessages,
             retainedMessages = messages,
-        )?.let { block ->
-            appendLine()
-            append(block)
+            hasVisualTool = toolAccounting.toolNames.any { it in VISUAL_TOOL_NAMES },
+            conversationEnabledInstructionIds = conversation.enabledInstructionIds,
+            allowGlobalPromptInjections = true,
+            studioItems = studioHubItems,
+        )
+    }
+    val memorySummaryText = remember(memoryContextEnabled, assistant.enableMemorySummary, memorySummary) {
+        if (memoryContextEnabled && assistant.enableMemorySummary) {
+            renderMemorySummarySection(memorySummary?.rawMarkdown)
+        } else {
+            ""
         }
+    }
+    val customInstructionsTokens = remember(promptBundle.customInstructionsText, activeModel) {
+        ContextTokenEstimator.textTokens(promptBundle.customInstructionsText, activeModel)
+    }
+    val memorySummaryTokens = remember(memorySummaryText, activeModel) {
+        ContextTokenEstimator.textTokens(memorySummaryText, activeModel)
+    }
+    val featurePromptsTokens = remember(promptBundle.featurePromptsText, activeModel) {
+        ContextTokenEstimator.textTokens(promptBundle.featurePromptsText, activeModel)
     }
     val baseSmartInputBudget = if (smartActive) {
         smartInputBudget(activeModel, assistant.maxTokens)
     } else {
         null
     }
-    val deterministicContextTokens = ContextTokenEstimator.textTokens(systemPromptText, activeModel) +
+    val deterministicContextTokens = ContextTokenEstimator.textTokens(promptBundle.systemPromptText, activeModel) +
+        customInstructionsTokens +
+        memorySummaryTokens +
         ContextTokenEstimator.textTokens(conversation.contextSummary.orEmpty(), activeModel) +
-        skillTokens + lorebookTokens + toolDefinitionTokens + knownContextMediaTokens
+        skillTokens + lorebookTokens + featurePromptsTokens +
+        toolDefinitionTokens + ContextTokenEstimator.textTokens(embeddedToolText, activeModel) +
+        knownContextMediaTokens
     val fixedMemorySelection = remember(
         eligibleMemoryCandidates,
         activeModel,
@@ -3529,14 +3960,103 @@ private fun rememberContextMeterUsage(
     }
     val fixedMemoryText = fixedMemorySelection?.promptText.orEmpty()
     val fixedMemoryTokens = fixedMemorySelection?.promptTokens ?: 0
+    val ragEstimatedMemories = remember(
+        assistant.useRagMemoryRetrieval,
+        assistant.ragLimit,
+        fixedMemorySelection,
+        eligibleMemoryCandidates,
+    ) {
+        if (assistant.useRagMemoryRetrieval && fixedMemorySelection == null) {
+            val limit = if (assistant.ragLimit > 50) 1_000 else assistant.ragLimit.coerceAtLeast(0)
+            eligibleMemoryCandidates.take(limit)
+        } else {
+            emptyList()
+        }
+    }
+    val ragEstimatedMemoryTokens = remember(
+        assistant.useRagMemoryRetrieval,
+        fixedMemorySelection,
+        observedMemoryTokenTotals,
+        ragEstimatedMemories,
+        activeModel,
+    ) {
+        if (!assistant.useRagMemoryRetrieval || fixedMemorySelection != null) {
+            0
+        } else if (observedMemoryTokenTotals.isNotEmpty()) {
+            observedMemoryTokenTotals.average().toInt().coerceAtLeast(0)
+        } else {
+            ragEstimatedMemories.sumOf { memory ->
+                ContextTokenEstimator.textTokens(memory.content, activeModel).toLong()
+            }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        }
+    }
+    val displayedMemoryTokens = if (assistant.useRagMemoryRetrieval && fixedMemorySelection == null) {
+        ragEstimatedMemoryTokens
+    } else {
+        fixedMemoryTokens
+    }
+    val displayedMemoryCount = if (assistant.useRagMemoryRetrieval && fixedMemorySelection == null) {
+        val lastRecalledCount = rawMessages.asReversed()
+            .firstOrNull { !it.usedMemories.isNullOrEmpty() }
+            ?.usedMemories
+            ?.size
+        lastRecalledCount ?: ragEstimatedMemories.size
+    } else {
+        fixedMemorySelection?.memories?.size ?: 0
+    }
     val effectiveSmartInputBudget = baseSmartInputBudget?.let { budget ->
         (budget - probableTemporaryTokens).coerceAtLeast(1)
+    }
+
+    val toolMapEntries = remember(toolAccounting) {
+        buildList {
+            if (toolAccounting.localAndSearchTokens > 0) {
+                add(
+                    ContextMapEntry(
+                        category = ContextMapCategory.TOOL_DEFINITIONS,
+                        id = "tools:local",
+                        label = "Local Tools & Search",
+                        subtitle = "${toolAccounting.localAndSearchCount} active ${if (toolAccounting.localAndSearchCount == 1) "tool" else "tools"}",
+                        tokens = toolAccounting.localAndSearchTokens,
+                        itemCount = toolAccounting.localAndSearchCount,
+                    )
+                )
+            }
+            if (toolAccounting.mcpTokens > 0) {
+                add(
+                    ContextMapEntry(
+                        category = ContextMapCategory.TOOL_DEFINITIONS,
+                        id = "tools:mcp",
+                        label = "MCP & Extensions",
+                        subtitle = "${toolAccounting.mcpCount} active MCP ${if (toolAccounting.mcpCount == 1) "tool" else "tools"}",
+                        tokens = toolAccounting.mcpTokens,
+                        itemCount = toolAccounting.mcpCount,
+                    )
+                )
+            }
+            if (toolAccounting.workspaceTokens > 0) {
+                add(
+                    ContextMapEntry(
+                        category = ContextMapCategory.TOOL_DEFINITIONS,
+                        id = "tools:workspace",
+                        label = "Workspace Tools",
+                        subtitle = "${toolAccounting.workspaceCount} active workspace ${if (toolAccounting.workspaceCount == 1) "tool" else "tools"}",
+                        tokens = toolAccounting.workspaceTokens,
+                        itemCount = toolAccounting.workspaceCount,
+                    )
+                )
+            }
+        }
     }
 
     val baseBreakdown = remember(
         messages,
         activeModel,
-        systemPromptText,
+        promptBundle,
+        customInstructionsTokens,
+        memorySummaryText,
+        memorySummaryTokens,
+        featurePromptsTokens,
         conversation.contextSummary,
         fixedMemoryText,
         fixedMemoryTokens,
@@ -3545,16 +4065,20 @@ private fun rememberContextMeterUsage(
         skillTokens,
         lorebookTokens,
         toolDefinitionText,
+        embeddedToolText,
         toolDefinitionTokens,
         knownContextAttachments,
         effectiveSmartInputBudget,
         sourceKey,
+        toolMapEntries,
     ) {
         val messagesToCount = if (smartActive) {
-            val namedTokens = ContextTokenEstimator.textTokens(systemPromptText, activeModel) +
+            val namedTokens = ContextTokenEstimator.textTokens(promptBundle.systemPromptText, activeModel) +
+                customInstructionsTokens +
+                memorySummaryTokens +
                 ContextTokenEstimator.textTokens(conversation.contextSummary.orEmpty(), activeModel) +
-                fixedMemoryTokens + skillTokens + lorebookTokens +
-                toolDefinitionTokens +
+                fixedMemoryTokens + skillTokens + lorebookTokens + featurePromptsTokens +
+                toolDefinitionTokens + ContextTokenEstimator.textTokens(embeddedToolText, activeModel) +
                 knownContextMediaTokens
             val messageBudget = ((effectiveSmartInputBudget ?: Int.MAX_VALUE) - namedTokens)
                 .coerceAtLeast(1)
@@ -3566,22 +4090,50 @@ private fun rememberContextMeterUsage(
         } else {
             messages
         }
-        ContextTokenEstimator.breakdown(
+        val raw = ContextTokenEstimator.breakdown(
             messages = messagesToCount,
             model = activeModel,
-            systemPromptText = systemPromptText,
+            systemPromptText = promptBundle.systemPromptText,
+            customInstructionsText = promptBundle.customInstructionsText,
+            customInstructionsTokensOverride = customInstructionsTokens,
+            memorySummaryText = memorySummaryText,
+            memorySummaryTokensOverride = memorySummaryTokens,
             summaryText = conversation.contextSummary.orEmpty(),
             memoryText = fixedMemoryText,
-            memoryTokensOverride = fixedMemoryTokens,
+            memoryTokensOverride = displayedMemoryTokens,
             skillText = skillText,
             lorebookText = lorebookText,
             skillTokensOverride = skillTokens,
             lorebookTokensOverride = lorebookTokens,
+            featurePromptsText = promptBundle.featurePromptsText,
+            featurePromptsTokensOverride = featurePromptsTokens,
             toolDefinitionText = toolDefinitionText,
             toolDefinitionTokensOverride = toolDefinitionTokens,
+            embeddedToolText = embeddedToolText,
             pendingParts = knownContextAttachments,
             usableInputTokens = effectiveSmartInputBudget,
             sourceKey = sourceKey,
+        )
+        raw.copy(
+            mapEntries = buildContextMapEntries(
+                model = activeModel,
+                assistant = assistant,
+                bundle = promptBundle,
+                memorySummaryTokens = raw.memorySummaryTokens,
+                memoryTokens = raw.memoryTokens,
+                memoryCount = displayedMemoryCount,
+                summaryTokens = raw.summaryTokens,
+                enabledSkills = enabledSkills,
+                skillsRoot = skillsRoot,
+                activatedLorebookEntries = deterministicLoreEntriesWithBook,
+                toolEntries = toolMapEntries,
+                toolCallTokens = raw.toolCallTokens,
+                conversationTokens = raw.conversationTokens,
+                conversationMessageCount = messagesToCount.size,
+                mediaTokens = raw.mediaTokens,
+                imageCount = raw.imageCount,
+                isMemoryEstimated = assistant.useRagMemoryRetrieval && fixedMemorySelection == null,
+            )
         )
     }
 
@@ -3611,10 +4163,12 @@ private fun rememberContextMeterUsage(
 
         if (smartActive && estimatedTotalTokens > budgetLimit) {
             val pendingMessage = UIMessage(role = MessageRole.USER, parts = pendingParts)
-            val namedTokens = ContextTokenEstimator.textTokens(systemPromptText, activeModel) +
+            val namedTokens = ContextTokenEstimator.textTokens(promptBundle.systemPromptText, activeModel) +
+                customInstructionsTokens +
+                memorySummaryTokens +
                 ContextTokenEstimator.textTokens(conversation.contextSummary.orEmpty(), activeModel) +
-                fixedMemoryTokens + skillTokens + lorebookTokens +
-                toolDefinitionTokens +
+                fixedMemoryTokens + skillTokens + lorebookTokens + featurePromptsTokens +
+                toolDefinitionTokens + ContextTokenEstimator.textTokens(embeddedToolText, activeModel) +
                 knownContextMediaTokens
             val messageBudget = (budgetLimit - namedTokens).coerceAtLeast(1)
             val messagesToCount = smartFitContext(
@@ -3622,29 +4176,67 @@ private fun rememberContextMeterUsage(
                 model = activeModel,
                 messageBudgetTokens = messageBudget,
             )
-            ContextTokenEstimator.breakdown(
+            val raw = ContextTokenEstimator.breakdown(
                 messages = messagesToCount,
                 model = activeModel,
-                systemPromptText = systemPromptText,
+                systemPromptText = promptBundle.systemPromptText,
+                customInstructionsText = promptBundle.customInstructionsText,
+                customInstructionsTokensOverride = customInstructionsTokens,
+                memorySummaryText = memorySummaryText,
+                memorySummaryTokensOverride = memorySummaryTokens,
                 summaryText = conversation.contextSummary.orEmpty(),
                 memoryText = fixedMemoryText,
-                memoryTokensOverride = fixedMemoryTokens,
+                memoryTokensOverride = displayedMemoryTokens,
                 skillText = skillText,
                 lorebookText = lorebookText,
                 skillTokensOverride = skillTokens,
                 lorebookTokensOverride = lorebookTokens,
+                featurePromptsText = promptBundle.featurePromptsText,
+                featurePromptsTokensOverride = featurePromptsTokens,
                 toolDefinitionText = toolDefinitionText,
                 toolDefinitionTokensOverride = toolDefinitionTokens,
+                embeddedToolText = embeddedToolText,
                 pendingParts = knownContextAttachments,
                 usableInputTokens = effectiveSmartInputBudget,
                 sourceKey = sourceKey,
             )
+            raw.copy(
+                mapEntries = buildContextMapEntries(
+                    model = activeModel,
+                    assistant = assistant,
+                    bundle = promptBundle,
+                    memorySummaryTokens = raw.memorySummaryTokens,
+                    memoryTokens = raw.memoryTokens,
+                    memoryCount = displayedMemoryCount,
+                    summaryTokens = raw.summaryTokens,
+                    enabledSkills = enabledSkills,
+                    skillsRoot = skillsRoot,
+                    activatedLorebookEntries = deterministicLoreEntriesWithBook,
+                    toolEntries = toolMapEntries,
+                    toolCallTokens = raw.toolCallTokens,
+                    conversationTokens = raw.conversationTokens,
+                    conversationMessageCount = messagesToCount.size,
+                    mediaTokens = raw.mediaTokens,
+                    imageCount = raw.imageCount,
+                    isMemoryEstimated = assistant.useRagMemoryRetrieval && fixedMemorySelection == null,
+                )
+            )
         } else {
+            val nextConversationTokens = baseBreakdown.conversationTokens + pendingTextTokens + framingDelta
+            val nextMediaTokens = baseBreakdown.mediaTokens + pendingMediaTokens
+            val nextImageCount = baseBreakdown.imageCount + pendingImages
             baseBreakdown.copy(
-                conversationTokens = baseBreakdown.conversationTokens + pendingTextTokens + framingDelta,
-                mediaTokens = baseBreakdown.mediaTokens + pendingMediaTokens,
-                imageCount = baseBreakdown.imageCount + pendingImages,
+                conversationTokens = nextConversationTokens,
+                mediaTokens = nextMediaTokens,
+                imageCount = nextImageCount,
                 usedTokens = estimatedTotalTokens,
+                mapEntries = baseBreakdown.mapEntries.map { entry ->
+                    when (entry.category) {
+                        ContextMapCategory.CONVERSATION -> entry.copy(tokens = nextConversationTokens)
+                        ContextMapCategory.MEDIA -> entry.copy(tokens = nextMediaTokens, itemCount = nextImageCount)
+                        else -> entry
+                    }
+                },
             )
         }
     }
@@ -3662,6 +4254,8 @@ internal fun ContextUsageMenu(
     onUpdateModelLimit: (Int?) -> Unit,
     onDismissRequest: () -> Unit,
     haptics: me.rerere.rikkahub.ui.hooks.PremiumHaptics = rememberPremiumHaptics(),
+    initialEditingLimit: Boolean = false,
+    onOpenContextMap: ((ContextMapCategory?) -> Unit)? = null,
 ) {
     val reduceMotion = LocalMotionPolicy.current.reduceMotion
     val visibility = remember {
@@ -3678,8 +4272,14 @@ internal fun ContextUsageMenu(
             label = "chat_context_usage_popup_scale",
         ) { state -> if (reduceMotion || state == EnterExitState.Visible) 1f else 0.96f }
         ContextUsageOverlay(
-            usage = usage, placement = placement, popupScale = popupScale, model = model,
-            onUpdateModelLimit = onUpdateModelLimit, onDismissRequest = onDismissRequest,
+            usage = usage,
+            placement = placement,
+            popupScale = popupScale,
+            model = model,
+            initialEditingLimit = initialEditingLimit,
+            onUpdateModelLimit = onUpdateModelLimit,
+            onOpenContextMap = onOpenContextMap,
+            onDismissRequest = onDismissRequest,
             haptics = haptics,
         )
     }
@@ -3691,7 +4291,9 @@ private fun ContextUsageOverlay(
     placement: ChatToolbarPlacement,
     popupScale: Float,
     model: Model? = null,
+    initialEditingLimit: Boolean = false,
     onUpdateModelLimit: ((Int?) -> Unit)? = null,
+    onOpenContextMap: ((ContextMapCategory?) -> Unit)? = null,
     onDismissRequest: () -> Unit,
     haptics: me.rerere.rikkahub.ui.hooks.PremiumHaptics,
 ) {
@@ -3750,7 +4352,14 @@ private fun ContextUsageOverlay(
                     .verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                ContextUsagePopupContent(usage, model, onUpdateModelLimit, haptics)
+                ContextUsagePopupContent(
+                    usage = usage,
+                    model = model,
+                    initialEditingLimit = initialEditingLimit,
+                    onUpdateModelLimit = onUpdateModelLimit,
+                    onOpenContextMap = onOpenContextMap,
+                    haptics = haptics,
+                )
 
             }
         }
@@ -3863,7 +4472,9 @@ private fun ContextMeterButton(
 private fun ContextUsagePopupContent(
     usage: ContextUsageBreakdown,
     model: Model? = null,
+    initialEditingLimit: Boolean = false,
     onUpdateModelLimit: ((Int?) -> Unit)? = null,
+    onOpenContextMap: ((ContextMapCategory?) -> Unit)? = null,
     haptics: me.rerere.rikkahub.ui.hooks.PremiumHaptics,
 ) {
     val tokenAnimation = spring<Int>(dampingRatio = 0.82f, stiffness = 260f)
@@ -3872,16 +4483,19 @@ private fun ContextUsagePopupContent(
     val animatedReserved by animateIntAsState(usage.reservedTokens, tokenAnimation, label = "context_reserved")
     val animatedConversation by animateIntAsState(usage.conversationTokens, tokenAnimation, label = "context_conversation")
     val animatedSystemPrompt by animateIntAsState(usage.systemPromptTokens, tokenAnimation, label = "context_system_prompt")
+    val animatedCustomInstructions by animateIntAsState(usage.customInstructionsTokens, tokenAnimation, label = "context_custom_instructions")
+    val animatedMemorySummary by animateIntAsState(usage.memorySummaryTokens, tokenAnimation, label = "context_memory_summary")
     val animatedSummary by animateIntAsState(usage.summaryTokens, tokenAnimation, label = "context_summary")
     val animatedMemory by animateIntAsState(usage.memoryTokens, tokenAnimation, label = "context_memory")
     val animatedSkills by animateIntAsState(usage.skillTokens, tokenAnimation, label = "context_skills")
     val animatedLorebook by animateIntAsState(usage.lorebookTokens, tokenAnimation, label = "context_lorebook")
+    val animatedFeaturePrompts by animateIntAsState(usage.featurePromptsTokens, tokenAnimation, label = "context_feature_prompts")
     val animatedToolDefinitions by animateIntAsState(usage.toolDefinitionTokens, tokenAnimation, label = "context_tool_definitions")
     val animatedToolCalls by animateIntAsState(usage.toolCallTokens, tokenAnimation, label = "context_tool_calls")
     val animatedMedia by animateIntAsState(usage.mediaTokens, tokenAnimation, label = "context_media")
     val animatedImages by animateIntAsState(usage.imageCount, tokenAnimation, label = "context_images")
 
-    var isEditingLimit by remember { mutableStateOf(false) }
+    var isEditingLimit by remember(initialEditingLimit) { mutableStateOf(initialEditingLimit) }
     val maxCapacityTokens = model?.baseCapacityTokens ?: maxOf(usage.totalTokens, model?.contextCapacityTokens ?: 0)
     val customLimit = model?.customContextLimitTokens?.takeIf { it > 0 }
     val isCustomLimitActive = customLimit != null && customLimit != model.baseCapacityTokens
@@ -3910,30 +4524,22 @@ private fun ContextUsagePopupContent(
     }
 
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val categoryColors = if (isDark) {
-        listOf(
-            Color(0xFF8AB4F8), Color(0xFFFF8A80), Color(0xFFFFD166),
-            Color(0xFF7ED99B), Color(0xFFC69AF7), Color(0xFF4DD0E1),
-            Color(0xFFFFA45B), Color(0xFFF48FB1), Color(0xFFB6D957),
-        )
-    } else {
-        listOf(
-            Color(0xFF2457C5), Color(0xFFC43D3D), Color(0xFF9A6500),
-            Color(0xFF187A3B), Color(0xFF7139B6), Color(0xFF087F8C),
-            Color(0xFFB84A00), Color(0xFFA92868), Color(0xFF5F7300),
-        )
-    }
     val segments = listOf(
-        Triple(stringResource(R.string.context_meter_conversation), animatedConversation, categoryColors[0]),
-        Triple(stringResource(R.string.context_meter_system_prompt), animatedSystemPrompt, categoryColors[1]),
-        Triple(stringResource(R.string.context_meter_summary), animatedSummary, categoryColors[2]),
-        Triple(stringResource(R.string.context_meter_memory), animatedMemory, categoryColors[3]),
-        Triple(stringResource(R.string.context_meter_skills_modes), animatedSkills, categoryColors[4]),
-        Triple(stringResource(R.string.context_meter_lorebook), animatedLorebook, categoryColors[5]),
-        Triple(stringResource(R.string.context_meter_tool_definitions), animatedToolDefinitions, categoryColors[6]),
-        Triple(stringResource(R.string.context_meter_tool_calls), animatedToolCalls, categoryColors[7]),
-        Triple(stringResource(R.string.context_meter_media), animatedMedia, categoryColors[8]),
-    ).filter { it.second > 0 }
+        Triple(ContextMapCategory.CONVERSATION, stringResource(R.string.context_meter_conversation), animatedConversation),
+        Triple(ContextMapCategory.SYSTEM_PROMPT, stringResource(R.string.context_meter_system_prompt), animatedSystemPrompt),
+        Triple(ContextMapCategory.CUSTOM_INSTRUCTIONS, stringResource(R.string.context_meter_custom_instructions), animatedCustomInstructions),
+        Triple(ContextMapCategory.MEMORY_SUMMARY, stringResource(R.string.context_meter_memory_summary), animatedMemorySummary),
+        Triple(ContextMapCategory.CONVERSATION_SUMMARY, stringResource(R.string.context_meter_summary), animatedSummary),
+        Triple(ContextMapCategory.MEMORIES, stringResource(R.string.context_meter_memory), animatedMemory),
+        Triple(ContextMapCategory.SKILLS_MODES, stringResource(R.string.context_meter_skills_modes), animatedSkills),
+        Triple(ContextMapCategory.LOREBOOKS, stringResource(R.string.context_meter_lorebook), animatedLorebook),
+        Triple(ContextMapCategory.FEATURE_PROMPTS, stringResource(R.string.context_meter_feature_prompts), animatedFeaturePrompts),
+        Triple(ContextMapCategory.TOOL_DEFINITIONS, stringResource(R.string.context_meter_tool_definitions), animatedToolDefinitions),
+        Triple(ContextMapCategory.TOOL_CALLS, stringResource(R.string.context_meter_tool_calls), animatedToolCalls),
+        Triple(ContextMapCategory.MEDIA, stringResource(R.string.context_meter_media), animatedMedia),
+    ).filter { it.third > 0 }.map { (category, label, value) ->
+        Triple(category, label, value to contextCategoryColor(category, isDark))
+    }
     val reserveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
 
     val activeBudgetCeiling = if (isEditingLimit) draggedTokens else animatedTotal
@@ -4066,7 +4672,8 @@ private fun ContextUsagePopupContent(
                             .fillMaxWidth(zoomFraction)
                             .clip(RoundedCornerShape(999.dp)),
                     ) {
-                        segments.forEach { (_, value, color) ->
+                        segments.forEach { (_, _, valueAndColor) ->
+                            val (value, color) = valueAndColor
                             Spacer(
                                 Modifier
                                     .weight(value.toFloat().coerceAtLeast(1f))
@@ -4180,18 +4787,45 @@ private fun ContextUsagePopupContent(
             }
         }
         FlowRow(
-            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
             verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
         ) {
-            segments.forEach { (label, value, color) ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            segments.forEach { (category, label, valueAndColor) ->
+                val (value, color) = valueAndColor
+                Row(
+                    modifier = if (onOpenContextMap != null) {
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                haptics.perform(HapticPattern.Selection)
+                                onOpenContextMap(category)
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    } else {
+                        Modifier
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Box(Modifier.size(8.dp).background(color, RoundedCornerShape(999.dp)))
                     Spacer(Modifier.width(5.dp))
                     Text("$label ${compactTokenCount(value)}", style = MaterialTheme.typography.labelMedium)
                 }
             }
             if (animatedEffectiveReserved > 0) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = if (onOpenContextMap != null) {
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                haptics.perform(HapticPattern.Selection)
+                                onOpenContextMap(ContextMapCategory.RESERVED)
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    } else {
+                        Modifier
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Box(Modifier.size(8.dp).background(reserveColor, RoundedCornerShape(999.dp)))
                     Spacer(Modifier.width(5.dp))
                     Text(
@@ -4225,6 +4859,40 @@ private fun ContextUsagePopupContent(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+        if (onOpenContextMap != null) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(AppShapes.ButtonPill)
+                    .clickable {
+                        haptics.perform(HapticPattern.Pop)
+                        onOpenContextMap(null)
+                    },
+                shape = AppShapes.ButtonPill,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.context_meter_full_map),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }

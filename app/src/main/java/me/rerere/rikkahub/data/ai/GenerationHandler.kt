@@ -10,23 +10,31 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.ai.core.ToolApprovalMode
 import me.rerere.ai.core.merge
+import me.rerere.ai.context.ContextMapCategory
+import me.rerere.ai.context.ContextMapEntry
 import me.rerere.ai.context.ContextTokenEstimator
 import me.rerere.ai.context.ContextUsageBreakdown
 import me.rerere.ai.context.adaptiveImageLimit
@@ -56,6 +64,7 @@ import me.rerere.ai.ui.limitContext
 import me.rerere.ai.ui.toTurnGroups
 import me.rerere.ai.ui.truncate
 import me.rerere.ai.ui.stripEphemeralToolImagePayloads
+import me.rerere.rikkahub.data.ai.prompts.DEFAULT_IN_WORLD_ARTIFACTS_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_LEARNING_MODE_PROMPT
 import me.rerere.rikkahub.data.ai.tools.parseJsonElementWithRecovery
 import me.rerere.rikkahub.data.ai.tools.recoverInlineAskUserToolCall
@@ -72,6 +81,8 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.hasManualSkillSelectionOverride
+import me.rerere.rikkahub.data.model.withoutSkillSelectionOverride
 import me.rerere.rikkahub.data.model.contextCompressionPolicy
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.InjectionPosition
@@ -91,6 +102,8 @@ import kotlin.uuid.Uuid
 private const val TAG = "GenerationHandler"
 private const val SKILL_MANAGEMENT_TOOL_NAME = "manage_skills"
 internal const val MEMORY_SEARCH_TOOL_NAME = "search_memory"
+private const val MAX_POINTER_BATCH_SIZE = 25
+private const val MAX_POINTER_RESPONSE_CHARS = 16_000
 
 private val SMART_CONTEXT_PROTECTED_BODY_KEYS = setOf(
     "messages",
@@ -239,6 +252,9 @@ internal fun extractInjectedImageParts(
 internal fun shouldRegisterMemorySearchTool(assistant: Assistant): Boolean {
     return assistant.enableMemory && assistant.enableMemorySearchTool
 }
+private const val SKILL_REASON_ALWAYS = "Always enabled"
+private const val SKILL_REASON_ASSISTANT = "Assistant default"
+private const val SKILL_REASON_CONVERSATION = "Conversation override"
 private const val SKILL_REASON_TURN = "Activated for this turn"
 
 /**
@@ -333,29 +349,68 @@ internal data class SkillActivationOutcome(
     val activeSkillIds: Set<Uuid>,
 )
 
-internal fun resolveActiveSkillIds(turnScopedSkillIds: Set<Uuid>, allSkillIds: Set<Uuid>): Set<Uuid> =
-    turnScopedSkillIds.intersect(allSkillIds)
+internal fun resolveManualSkillIds(
+    assistantDefaultSkillIds: Set<Uuid>,
+    conversationSkillIds: Set<Uuid>,
+    allSkillIds: Set<Uuid>,
+): Set<Uuid> {
+    val baseSkillIds = if (conversationSkillIds.hasManualSkillSelectionOverride() || conversationSkillIds.isNotEmpty()) {
+        conversationSkillIds.withoutSkillSelectionOverride()
+    } else {
+        assistantDefaultSkillIds
+    }
+    return baseSkillIds.intersect(allSkillIds)
+}
+
+internal fun resolveActiveSkillIds(
+    assistantDefaultSkillIds: Set<Uuid>,
+    conversationSkillIds: Set<Uuid>,
+    turnScopedSkillIds: Set<Uuid>,
+    allSkillIds: Set<Uuid>,
+    alwaysEnabledSkillIds: Set<Uuid> = emptySet(),
+): Set<Uuid> {
+    val defaultEnabledSkillIds = if (conversationSkillIds.hasManualSkillSelectionOverride()) {
+        emptySet()
+    } else {
+        alwaysEnabledSkillIds
+    }
+    return (
+        resolveManualSkillIds(
+            assistantDefaultSkillIds = assistantDefaultSkillIds,
+            conversationSkillIds = conversationSkillIds,
+            allSkillIds = allSkillIds,
+        ) + turnScopedSkillIds + defaultEnabledSkillIds
+        ).intersect(allSkillIds)
+}
 
 internal fun buildSkillToolState(
     skills: List<me.rerere.rikkahub.data.model.Skill>,
     assistantId: Uuid,
+    assistantDefaultSkillIds: Set<Uuid>,
+    conversationSkillIds: Set<Uuid>,
     turnScopedSkillIds: Set<Uuid>,
 ): SkillToolState {
     val usableSkills = skills.filter { skill ->
-        skill.isAvailableForAssistant(assistantId)
+        skill.instructions.isNotBlank() && skill.isAvailableForAssistant(assistantId)
     }
     val allSkillIds = usableSkills.map { it.id }.toSet()
+    val alwaysEnabledSkillIds = usableSkills.filter { it.alwaysEnabled }.map { it.id }.toSet()
     val activeSkillIds = resolveActiveSkillIds(
+        assistantDefaultSkillIds = assistantDefaultSkillIds,
+        conversationSkillIds = conversationSkillIds,
         turnScopedSkillIds = turnScopedSkillIds,
         allSkillIds = allSkillIds,
+        alwaysEnabledSkillIds = alwaysEnabledSkillIds,
     )
-    // Character assignments control discovery; user-invoked skills remain active for the turn.
-    val autonomousSkills = usableSkills.filter { it.canActivateAutonomously(assistantId) }
+    val toggleableSkills = usableSkills.filterNot { it.disableModelInvocation }
+    val autonomousSkills = toggleableSkills.filter { skill ->
+        skill.canActivateAutonomously(assistantId)
+    }
 
     return SkillToolState(
-        activeSkills = usableSkills.filter { skill -> activeSkillIds.contains(skill.id) },
+        activeSkills = autonomousSkills.filter { skill -> activeSkillIds.contains(skill.id) },
         availableSkills = autonomousSkills.filterNot { skill -> activeSkillIds.contains(skill.id) },
-        blockedSkills = emptyList(),
+        blockedSkills = toggleableSkills.filterNot { skill -> skill.canActivateAutonomously(assistantId) },
         activeSkillIds = activeSkillIds,
     )
 }
@@ -416,24 +471,36 @@ internal fun activateSkillsForTurn(
 
 internal fun buildUsedModes(
     availableSkills: List<me.rerere.rikkahub.data.model.Skill>,
+    assistantDefaultSkillIds: Set<Uuid>,
+    conversationSkillIds: Set<Uuid>,
     turnScopedSkillIds: Set<Uuid>,
+    alwaysEnabledSkillIds: Set<Uuid> = availableSkills.filter { it.alwaysEnabled }.map { it.id }.toSet(),
 ): List<me.rerere.ai.ui.UsedMode> {
     val allSkillIds = availableSkills.map { it.id }.toSet()
     val activeSkillIds = resolveActiveSkillIds(
+        assistantDefaultSkillIds = assistantDefaultSkillIds,
+        conversationSkillIds = conversationSkillIds,
         turnScopedSkillIds = turnScopedSkillIds,
         allSkillIds = allSkillIds,
+        alwaysEnabledSkillIds = alwaysEnabledSkillIds,
     )
     val enabledSkills = availableSkills.filter { skill ->
         activeSkillIds.contains(skill.id)
     }
 
     return enabledSkills.mapIndexed { index, skill ->
+        val reason = when {
+            skill.alwaysEnabled -> SKILL_REASON_ALWAYS
+            turnScopedSkillIds.contains(skill.id) -> SKILL_REASON_TURN
+            conversationSkillIds.contains(skill.id) -> SKILL_REASON_CONVERSATION
+            else -> SKILL_REASON_ASSISTANT
+        }
         me.rerere.ai.ui.UsedMode(
             modeId = skill.id.toString(),
             modeName = skill.name,
             modeIcon = skill.icon,
             priority = enabledSkills.size - index,
-            activationReason = SKILL_REASON_TURN,
+            activationReason = reason,
         )
     }
 }
@@ -577,6 +644,13 @@ sealed interface GenerationChunk {
     ) : GenerationChunk
 }
 
+data class QuickAskIsolationOptions(
+    val allowMemoryTools: Boolean = true,
+    val allowMemoryWriteTools: Boolean = true,
+    val allowSkillTool: Boolean = true,
+    val allowGlobalPromptInjections: Boolean = true,
+)
+
 class GenerationHandler(
     private val context: Context,
     private val providerManager: ProviderManager,
@@ -589,6 +663,9 @@ class GenerationHandler(
     private val memorySearchService: MemorySearchService,
     private val secretKeyManager: SecretKeyManager,
     private val runtimeInfo: GenerationRuntimeInfo = AndroidGenerationRuntimeInfo(),
+    private val memoryDAO: MemoryDAO? = null,
+    private val memorySummaryService: MemorySummaryService? = null,
+    private val studioHubRepository: me.rerere.rikkahub.data.repository.StudioHubRepository? = null,
 ) {
     fun generateText(
         settings: Settings,
@@ -603,13 +680,17 @@ class GenerationHandler(
         maxSteps: Int = 256,
         enabledModeIds: Set<Uuid> = emptySet(),
         enabledLorebookIds: Set<Uuid>? = null,
+        enabledInstructionIds: Set<Uuid>? = null,
         enabledAdditionalContextIds: Set<Uuid>? = null,
         activeConversationId: Uuid? = null,
         contextSummary: String? = null,
         contextSummaryUpToIndex: Int = -1,
+        toolCallRetentionEnabled: Boolean? = null,
+        toolCallRetentionMessages: Int? = null,
         onContextUsage: suspend (ContextUsageBreakdown) -> Unit = {},
         contextUsageSourceKey: Int? = null,
         contextBudgetScale: Double = 1.0,
+        quickAskIsolation: QuickAskIsolationOptions? = null,
     ): Flow<GenerationChunk> = channelFlow {
         // Older app-created skills predate package storage. Materialize their
         // canonical SKILL.md before a workspace starts so resource paths in the
@@ -639,8 +720,14 @@ class GenerationHandler(
             val toolsInternal = buildList {
                 Log.i(TAG, "generateInternal: build tools($assistant)")
                 // Add memory tools if memory is enabled for this assistant
-                if (assistant.enableMemory) {
+                if (assistant.enableMemory && quickAskIsolation?.allowMemoryTools != false) {
+                    val enableSummaryTools = assistant.enableMemorySummary && memoryDAO != null && memorySummaryService != null
                     buildMemoryTools(
+                        assistantId = assistant.id.toString(),
+                        enableSummaryTools = enableSummaryTools,
+                        allowWriteTools = quickAskIsolation?.allowMemoryWriteTools != false,
+                        memoryDAO = memoryDAO,
+                        memorySummaryService = memorySummaryService,
                         onCreation = { content ->
                             memoryRepo.addMemory(assistant.id.toString(), content)
                         },
@@ -665,18 +752,25 @@ class GenerationHandler(
                         }
                     ).let(this::addAll)
                 }
-                createSkillManagementTool(
-                    state = buildSkillToolState(
-                        skills = settings.skills,
-                        assistantId = assistant.id,
-                        turnScopedSkillIds = currentTurnScopedSkillIds,
-                    ),
-                    currentTurnScopedSkillIds = currentTurnScopedSkillIds,
-                    automaticInvocationEnabled = model.abilities.contains(ModelAbility.TOOL),
-                    onUpdateTurnScopedSkillIds = { updatedIds ->
-                        currentTurnScopedSkillIds = updatedIds.intersect(allSkillIds)
-                    },
-                )?.let(this::add)
+                if (quickAskIsolation?.allowSkillTool != false) {
+                    val assistantDefaultSkillIds = assistant.enabledSkillIds.intersect(allSkillIds)
+                    val conversationSkillIds = enabledModeIds
+                    createSkillManagementTool(
+                        state = buildSkillToolState(
+                            skills = settings.skills,
+                            assistantId = assistant.id,
+                            assistantDefaultSkillIds = assistantDefaultSkillIds,
+                            conversationSkillIds = conversationSkillIds,
+                            turnScopedSkillIds = currentTurnScopedSkillIds,
+                        ),
+                        currentTurnScopedSkillIds = currentTurnScopedSkillIds,
+                        automaticInvocationEnabled = assistant.enableAutomaticSkillInvocation &&
+                            model.abilities.contains(ModelAbility.TOOL),
+                        onUpdateTurnScopedSkillIds = { updatedIds ->
+                            currentTurnScopedSkillIds = updatedIds.intersect(allSkillIds)
+                        },
+                    )?.let(this::add)
+                }
                 addAll(tools.map { tool ->
                     if (tool.name == "phone_use" && phoneUseRecoveryRequested) tool.copy(
                         systemPrompt = { model, history ->
@@ -715,13 +809,17 @@ class GenerationHandler(
                 conversationEnabledModeIds = enabledModeIds,
                 turnScopedEnabledModeIds = currentTurnScopedSkillIds,
                 conversationEnabledLorebookIds = enabledLorebookIds,
+                conversationEnabledInstructionIds = enabledInstructionIds,
                 conversationEnabledAdditionalContextIds = enabledAdditionalContextIds,
                 activeConversationId = activeConversationId,
                 contextSummary = contextSummary,
                 contextSummaryUpToIndex = contextSummaryUpToIndex,
+                toolCallRetentionEnabled = toolCallRetentionEnabled,
+                toolCallRetentionMessages = toolCallRetentionMessages,
                 onContextUsage = onContextUsage,
                 contextUsageSourceKey = contextUsageSourceKey,
                 contextBudgetScale = contextBudgetScale,
+                quickAskIsolation = quickAskIsolation,
             )
             currentCoroutineContext().ensureActive()
             messages = messages.visualTransforms(
@@ -806,7 +904,12 @@ class GenerationHandler(
                 messages = messages.markPendingToolCalls(pendingToolCallIds)
                 send(GenerationChunk.Messages(messages))
                 if (results.isNotEmpty()) {
-                    messages = appendToolResultsAndInjectedImages(messages, results, model)
+                    messages = appendToolResultsAndInjectedImages(
+                        messages,
+                        results,
+                        model,
+                        maxBrowserScreenshots = settings.browserSettings.maxScreenshotsInContext,
+                    )
                     send(
                         GenerationChunk.Messages(
                             messages.transforms(
@@ -820,7 +923,12 @@ class GenerationHandler(
                 }
                 break
             }
-            messages = appendToolResultsAndInjectedImages(messages, results, model)
+            messages = appendToolResultsAndInjectedImages(
+                messages,
+                results,
+                model,
+                maxBrowserScreenshots = settings.browserSettings.maxScreenshotsInContext,
+            )
             send(
                 GenerationChunk.Messages(
                     messages.transforms(
@@ -843,13 +951,17 @@ class GenerationHandler(
         messages: List<UIMessage>,
         results: List<UIMessagePart.ToolResult>,
         model: Model,
+        maxBrowserScreenshots: Int = 4,
     ): List<UIMessage> {
         val supportsVision = model.inputModalities.contains(Modality.IMAGE)
         val withA2uiMetadata = me.rerere.rikkahub.data.ai.a2ui.extractA2uiSurfacePayloads(results)
         val sanitizedResults = extractInjectedImagePayloads(withA2uiMetadata, supportsVision = supportsVision)
-        return messages + UIMessage(
-            role = MessageRole.TOOL,
-            parts = sanitizedResults
+        return me.rerere.rikkahub.data.browser.ScreenshotBudget.apply(
+            messages + UIMessage(
+                role = MessageRole.TOOL,
+                parts = sanitizedResults
+            ),
+            maxScreenshots = maxBrowserScreenshots,
         )
     }
 
@@ -864,12 +976,16 @@ class GenerationHandler(
         conversationEnabledModeIds: Set<Uuid> = emptySet(),
         turnScopedEnabledModeIds: Set<Uuid> = emptySet(),
         conversationEnabledLorebookIds: Set<Uuid>? = null,
+        conversationEnabledInstructionIds: Set<Uuid>? = null,
+        toolCallRetentionEnabled: Boolean? = null,
+        toolCallRetentionMessages: Int? = null,
         conversationEnabledAdditionalContextIds: Set<Uuid>? = null,
         activeConversationId: Uuid? = null,
         contextSummary: String? = null,
         contextSummaryUpToIndex: Int = -1,
         contextUsageSourceKey: Int? = null,
         contextBudgetScale: Double = 1.0,
+        quickAskIsolation: QuickAskIsolationOptions? = null,
     ): BuildMessagesResult {
         val resolvePrompt = promptPlaceholderResolver(context, settings, assistant, model)
         val resolvedSystemPrompt = resolvePrompt(assistant.systemPrompt)
@@ -985,15 +1101,23 @@ class GenerationHandler(
             skill.isAvailableForAssistant(assistant.id) && skill.instructions.isNotBlank()
         }
         val allSkillIds = availableSkills.map { it.id }.toSet()
+        val alwaysEnabledSkillIds = availableSkills.filter { it.alwaysEnabled }.map { it.id }.toSet()
+        val assistantDefaultSkillIds = assistant.enabledSkillIds.intersect(allSkillIds)
         val activeSkillIds = resolveActiveSkillIds(
+            assistantDefaultSkillIds = assistantDefaultSkillIds,
+            conversationSkillIds = conversationEnabledModeIds,
             turnScopedSkillIds = turnScopedEnabledModeIds,
             allSkillIds = allSkillIds,
+            alwaysEnabledSkillIds = alwaysEnabledSkillIds,
         )
         val enabledSkills = availableSkills.filter { activeSkillIds.contains(it.id) }
             .map { it.copy(instructions = resolvePrompt(it.instructions)) }
         val usedModes = buildUsedModes(
             availableSkills = availableSkills,
+            assistantDefaultSkillIds = assistantDefaultSkillIds,
+            conversationSkillIds = conversationEnabledModeIds,
             turnScopedSkillIds = turnScopedEnabledModeIds,
+            alwaysEnabledSkillIds = alwaysEnabledSkillIds,
         )
 
         // Check if any lorebook entries use RAG activation
@@ -1056,7 +1180,7 @@ class GenerationHandler(
         }
 
         val additionalContexts = me.rerere.rikkahub.data.model.resolveAdditionalContexts(
-            settings.additionalContexts, assistant.id, conversationEnabledAdditionalContextIds)
+            emptyList(), assistant.id, conversationEnabledAdditionalContextIds)
             .map { it.copy(prompt = resolvePrompt(it.prompt)) }
         val promptInjections = enabledSkills + additionalContexts.map { it.asPromptInjection() }
         val additionalContextIds = additionalContexts.map { it.id }.toSet()
@@ -1073,30 +1197,16 @@ class GenerationHandler(
         val beforeLatestEntries = activatedEntries.filter { it.injectionPosition == InjectionPosition.BEFORE_LATEST }
         val depthEntries = activatedEntries.filter { it.injectionPosition == InjectionPosition.AT_DEPTH }
 
-        // 1. Base System Prompt (BEFORE_SYSTEM skills/entries + System + Learning + AFTER_SYSTEM skills/entries + Tools)
+        // 1. Base System Prompt (BEFORE_SYSTEM skills/entries + System + Learning + AFTER_SYSTEM skills/entries + Tools + Feature Prompts + Custom Instructions)
+        val allowGlobalPromptInjections = quickAskIsolation?.allowGlobalPromptInjections != false
+        val allowMemoryWritePrompt =
+            quickAskIsolation?.allowMemoryTools != false &&
+                quickAskIsolation?.allowMemoryWriteTools != false
+        val skillsRoot = File(context.filesDir, "skills")
         val baseSystemPromptBuilder = StringBuilder()
 
         fun appendSkillPrompt(skill: me.rerere.rikkahub.data.model.Skill) {
-            if (skill.name.isNotBlank()) {
-                baseSystemPromptBuilder.append("[${if (skill.id in additionalContextIds) "Additional context" else "Skill"}: ${skill.name}]")
-                baseSystemPromptBuilder.appendLine()
-            }
-            baseSystemPromptBuilder.append(skill.instructions)
-            val skillsRoot = File(context.filesDir, "skills")
-            val resources = File(skillsRoot, skill.workspaceDirectory().removePrefix("/skills/"))
-                .takeIf { skill.id !in additionalContextIds && it.isDirectory }
-                ?.walkTopDown()
-                ?.filter { it.isFile && it.name != "SKILL.md" }
-                ?.map { it.relativeTo(skillsRoot).invariantSeparatorsPath }
-                ?.take(64)
-                ?.toList()
-                .orEmpty()
-            if (resources.isNotEmpty()) {
-                baseSystemPromptBuilder.appendLine()
-                baseSystemPromptBuilder.appendLine("Skill package: ${skill.workspaceDirectory()}")
-                baseSystemPromptBuilder.appendLine("Bundled resources (load only when needed):")
-                resources.forEach { baseSystemPromptBuilder.appendLine("- /skills/$it") }
-            }
+            baseSystemPromptBuilder.append(formatSkillPromptText(skillsRoot, skill))
         }
         
         // BEFORE_SYSTEM injections
@@ -1115,7 +1225,7 @@ class GenerationHandler(
         }
         
         // Learning mode (legacy - still supported)
-        if (assistant.learningMode) {
+        if (allowGlobalPromptInjections && assistant.learningMode) {
             baseSystemPromptBuilder.appendLine()
             baseSystemPromptBuilder.append(resolvedLearningPrompt)
             baseSystemPromptBuilder.appendLine()
@@ -1142,21 +1252,48 @@ class GenerationHandler(
             baseSystemPromptBuilder.append(me.rerere.rikkahub.data.ai.a2ui.GENERATIVE_UI_SYSTEM_PROMPT)
         }
 
-        val visualToolNames = setOf("search_web", "workspace_view_image", "workspace_read_file", "look_at_screen", "phone_use")
+        val hasVisualTool = effectiveTools.any { it.name in VISUAL_TOOL_NAMES }
         val hasVisualToolResults = messages.any { msg ->
             msg.role == MessageRole.TOOL && msg.parts.any { it is UIMessagePart.ToolResult && it.inspectedImages.isNotEmpty() }
         }
-        if (model.inputModalities.contains(Modality.IMAGE) && (effectiveTools.any { it.name in visualToolNames } || hasVisualToolResults)) {
+        val prePromptBundle = buildPromptInjectionBundle(
+            assistant = assistant,
+            settings = settings,
+            model = model,
+            rawMessages = messages,
+            retainedMessages = messages,
+            hasVisualTool = hasVisualTool,
+            hasVisualToolResults = hasVisualToolResults,
+            conversationEnabledInstructionIds = conversationEnabledInstructionIds,
+            allowGlobalPromptInjections = allowGlobalPromptInjections,
+            studioItems = studioHubRepository?.itemsFlow?.value.orEmpty(),
+        )
+
+        prePromptBundle.artifactsPromptText?.let {
             baseSystemPromptBuilder.appendLine()
-            baseSystemPromptBuilder.append(
-                """
-                ## Tool Visual Inspection & User Privacy Guidelines
-                - Tool-inspected images (from web search, workspace files, screenshots, etc.) are private behind-the-scenes visual inspection data delivered for your eyes only. The user CANNOT see them.
-                - The user DID NOT upload, provide, or see these tool images. Do NOT refer to them as "the images you sent", "the images you uploaded", or "the images you provided".
-                - If the user asks for images, or if an image from search or workspace is useful or relevant to show, you MUST explicitly output the markdown image link `![title](url)` in your final response to the user. Otherwise, the user will see nothing.
-                """.trimIndent()
-            )
+            baseSystemPromptBuilder.append(it)
         }
+        prePromptBundle.voiceMemosPromptText?.let {
+            baseSystemPromptBuilder.appendLine()
+            baseSystemPromptBuilder.append(it)
+        }
+        prePromptBundle.tmdbPromptText?.let {
+            baseSystemPromptBuilder.appendLine()
+            baseSystemPromptBuilder.append(it)
+        }
+        prePromptBundle.studioHubPromptText?.let {
+            baseSystemPromptBuilder.appendLine()
+            baseSystemPromptBuilder.append(it)
+        }
+        prePromptBundle.visualPrivacyPromptText?.let {
+            baseSystemPromptBuilder.appendLine()
+            baseSystemPromptBuilder.append(it)
+        }
+        if (prePromptBundle.customInstructionsText.isNotBlank()) {
+            baseSystemPromptBuilder.appendLine()
+            baseSystemPromptBuilder.append(prePromptBundle.customInstructionsText)
+        }
+
         val toolDefinitionText = effectiveTools.joinToString("\n") { tool ->
             ContextTokenEstimator.toolDefinitionText(tool)
         }
@@ -1231,12 +1368,55 @@ class GenerationHandler(
                 } else historyLimitedMessages
             } else historyLimitedMessages
         } ?: historyLimitedMessages
-        val imageArchivedMessages = if (smartEnabled) {
-            searchPrunedMessages
+        val effectiveToolRetentionEnabled = toolCallRetentionEnabled ?: assistant.toolCallRetentionEnabled
+        val effectiveToolRetentionMessages = (toolCallRetentionMessages ?: assistant.toolCallRetentionMessages).coerceAtLeast(0)
+        val toolCallPrunedMessages = if (!effectiveToolRetentionEnabled) {
+            searchPrunedMessages.map { msg ->
+                val hasToolResult = msg.parts.any { it is UIMessagePart.ToolResult }
+                if (hasToolResult) {
+                    msg.copy(parts = msg.parts.map { part ->
+                        if (part is UIMessagePart.ToolResult) {
+                            part.copy(
+                                content = kotlinx.serialization.json.buildJsonObject {
+                                    put("note", kotlinx.serialization.json.JsonPrimitive("Tool output dropped to save context"))
+                                },
+                                inspectedImages = part.inspectedImages.map { it.copy(url = "") },
+                            )
+                        } else part
+                    })
+                } else msg
+            }
+        } else if (effectiveToolRetentionMessages > 0) {
+            val cutoffIndex = (searchPrunedMessages.size - effectiveToolRetentionMessages).coerceAtLeast(0)
+            searchPrunedMessages.mapIndexed { index, msg ->
+                if (index < cutoffIndex && msg.parts.any { it is UIMessagePart.ToolResult }) {
+                    msg.copy(parts = msg.parts.map { part ->
+                        if (part is UIMessagePart.ToolResult) {
+                            part.copy(
+                                content = kotlinx.serialization.json.buildJsonObject {
+                                    put("note", kotlinx.serialization.json.JsonPrimitive("Earlier tool output pruned to save context"))
+                                },
+                                inspectedImages = part.inspectedImages.map { it.copy(url = "") },
+                            )
+                        } else part
+                    })
+                } else msg
+            }
         } else {
-            archiveOldImageMessages(
-                messages = searchPrunedMessages,
-                assistant = assistant,
+            searchPrunedMessages
+        }
+        val imageArchivedMessages = if (smartEnabled) {
+            me.rerere.rikkahub.data.browser.ScreenshotBudget.apply(
+                toolCallPrunedMessages,
+                maxScreenshots = settings.browserSettings.maxScreenshotsInContext,
+            )
+        } else {
+            me.rerere.rikkahub.data.browser.ScreenshotBudget.apply(
+                archiveOldImageMessages(
+                    messages = toolCallPrunedMessages,
+                    assistant = assistant,
+                ),
+                maxScreenshots = settings.browserSettings.maxScreenshotsInContext,
             ).limitImagesForModel(model)
         }
         
@@ -1276,6 +1456,7 @@ class GenerationHandler(
         val selectedMessages = mutableListOf<UIMessage>()
         val selectedMemories = mutableListOf<AssistantMemory>()
         var selectedMemoryPromptText = ""
+        var activeMemorySummary: String? = null
         
         val remainingTokens = maxTokens - currentTokens
         if (remainingTokens <= 0) {
@@ -1288,6 +1469,11 @@ class GenerationHandler(
             // payloads and removes complete old turn groups only when the real budget requires it.
             selectedMessages.addAll(imageArchivedMessages)
             if (assistant.enableMemory) {
+                val memorySummary = if (assistant.enableMemorySummary) {
+                    memoryRepo.getMemorySummary(assistant.id.toString())?.rawMarkdown?.takeIf { it.isNotBlank() }
+                } else null
+                activeMemorySummary = memorySummary
+
                 val memorySelection = selectSmartMemoryContext(
                     candidates = effectiveMemoriesCandidates,
                     model = model,
@@ -1296,6 +1482,8 @@ class GenerationHandler(
                     historyMessages = imageArchivedMessages,
                     contextPriority = assistant.contextPriority,
                     episodeGroup = runtimeInfo::episodicMemoryGroup,
+                    memorySummary = memorySummary,
+                    includeWriteTools = allowMemoryWritePrompt,
                 )
                 selectedMemories.addAll(memorySelection.memories)
                 selectedMemoryPromptText = memorySelection.promptText
@@ -1397,11 +1585,18 @@ class GenerationHandler(
         }
 
         if (assistant.enableMemory && selectedMemoryPromptText.isBlank()) {
-            if (selectedMemories.isNotEmpty() || ModelAbility.TOOL in model.abilities) {
+            val memorySummary = if (assistant.enableMemorySummary) {
+                memoryRepo.getMemorySummary(assistant.id.toString())?.rawMarkdown?.takeIf { it.isNotBlank() }
+            } else null
+            activeMemorySummary = memorySummary
+
+            if (selectedMemories.isNotEmpty() || (allowMemoryWritePrompt && ModelAbility.TOOL in model.abilities) || !memorySummary.isNullOrBlank()) {
                 selectedMemoryPromptText = renderMemoryContextPrompt(
                     model = model,
                     memories = selectedMemories,
                     episodeGroup = runtimeInfo::episodicMemoryGroup,
+                    memorySummary = memorySummary,
+                    includeWriteTools = allowMemoryWritePrompt,
                 )
             }
         }
@@ -1451,11 +1646,19 @@ class GenerationHandler(
         } else {
             selectedMessages.sortedBy { messages.indexOf(it) }
         }
-        val timeAwarenessPrompt = buildTimeAwarenessBlock(
-            enabled = assistant.enableTimeAwareness,
-            fullMessages = messages,
-            retainedMessages = orderedSelectedMessages
+        val promptBundle = buildPromptInjectionBundle(
+            assistant = assistant,
+            settings = settings,
+            model = model,
+            rawMessages = messages,
+            retainedMessages = orderedSelectedMessages,
+            hasVisualTool = hasVisualTool,
+            hasVisualToolResults = hasVisualToolResults,
+            conversationEnabledInstructionIds = conversationEnabledInstructionIds,
+            allowGlobalPromptInjections = allowGlobalPromptInjections,
+            studioItems = studioHubRepository?.itemsFlow?.value.orEmpty(),
         )
+        val timeAwarenessPrompt = promptBundle.timeAwarenessPromptText
         val rawBuiltMessages = buildList {
             if (baseSystemPrompt.isNotBlank()) {
                 add(UIMessage.system(baseSystemPrompt))
@@ -1565,7 +1768,11 @@ class GenerationHandler(
                     ))
                 }
             }
-        }.limitImagesForModel(model)
+        }
+        val rawBuiltMessagesApplied = me.rerere.rikkahub.data.browser.ScreenshotBudget.apply(
+            rawBuiltMessages,
+            maxScreenshots = settings.browserSettings.maxScreenshotsInContext,
+        ).limitImagesForModel(model)
         val smartMessageBudget = if (smartEnabled) {
             (maxTokens - toolDefinitionTokens).coerceAtLeast(1)
         } else {
@@ -1573,13 +1780,13 @@ class GenerationHandler(
         }
         val builtMessages = if (smartMessageBudget != null) {
             smartFitContext(
-                messages = rawBuiltMessages,
+                messages = rawBuiltMessagesApplied,
                 model = model,
                 messageBudgetTokens = smartMessageBudget,
                 policy = assistant.contextCompressionPolicy,
             )
         } else {
-            rawBuiltMessages
+            rawBuiltMessagesApplied
         }
         // Build UsedMemory list for UI display
         val usedMemories = selectedMemories.mapIndexed { index, memory ->
@@ -1607,29 +1814,115 @@ class GenerationHandler(
             messageBudgetTokens = smartMessageBudget,
             effectiveInputBudgetTokens = maxTokens.takeIf { smartEnabled },
             contextUsage = model.contextCapacityTokens?.let {
-                val skillText = buildString {
-                    enabledSkills.forEach { skill ->
-                        appendLine(skill.name)
-                        appendLine(skill.instructions)
-                    }
-                }
+                val skillText = formatSkillsAccountingText(skillsRoot, enabledSkills)
                 val lorebookText = activatedEntries.joinToString("\n") { entry -> entry.prompt }
-                val systemPromptText = buildString {
-                    append(resolvedSystemPrompt)
-                    additionalContexts.forEach { appendLine(it.prompt) }
-                    if (assistant.learningMode) {
-                        appendLine()
-                        append(resolvedLearningPrompt)
+                val memorySummaryText = if (assistant.enableMemory && selectedMemoryPromptText.isNotBlank()) {
+                    renderMemorySummarySection(activeMemorySummary)
+                } else {
+                    ""
+                }
+                val memoryOnlyText = if (assistant.enableMemory && selectedMemoryPromptText.isNotBlank()) {
+                    renderMemoryRecordsAndToolPrompt(
+                        model = model,
+                        memories = selectedMemories,
+                        episodeGroup = runtimeInfo::episodicMemoryGroup,
+                        includeWriteTools = allowMemoryWritePrompt,
+                    )
+                } else {
+                    ""
+                }
+
+                val workspaceToolNames = setOf(
+                    "workspace_read_file",
+                    "workspace_write_file",
+                    "workspace_edit_file",
+                    "workspace_shell",
+                    "python_server_start",
+                    "python_server_stop",
+                    "python_server_list",
+                    "mcp_add_local_connection",
+                    "python_extension_manage",
+                )
+                val mcpToolNames = settings.mcpServers
+                    .filter { server -> server.commonOptions.enable && server.id in assistant.mcpServers }
+                    .flatMap { server -> server.commonOptions.tools.filter { tool -> tool.enable }.map { tool -> tool.name } }
+                    .toSet()
+
+                var localSearchTokens = 0
+                var localSearchCount = 0
+                var mcpTokens = 0
+                var mcpCount = 0
+                var workspaceTokens = 0
+                var workspaceCount = 0
+                effectiveTools.forEach { tool ->
+                    val tokens = ContextTokenEstimator.toolDefinitionTokens(tool, model) +
+                        ContextTokenEstimator.textTokens(tool.systemPrompt(model, messages), model)
+                    when (tool.name) {
+                        in workspaceToolNames -> {
+                            workspaceTokens += tokens
+                            workspaceCount++
+                        }
+                        in mcpToolNames -> {
+                            mcpTokens += tokens
+                            mcpCount++
+                        }
+                        else -> {
+                            localSearchTokens += tokens
+                            localSearchCount++
+                        }
+
                     }
                 }
-                ContextTokenEstimator.breakdown(
+                val toolMapEntries = buildList {
+                    if (localSearchTokens > 0) {
+                        add(
+                            ContextMapEntry(
+                                category = ContextMapCategory.TOOL_DEFINITIONS,
+                                id = "tools:local",
+                                label = "Local Tools & Search",
+                                subtitle = "$localSearchCount active ${if (localSearchCount == 1) "tool" else "tools"}",
+                                tokens = localSearchTokens,
+                                itemCount = localSearchCount,
+                            )
+                        )
+                    }
+                    if (mcpTokens > 0) {
+                        add(
+                            ContextMapEntry(
+                                category = ContextMapCategory.TOOL_DEFINITIONS,
+                                id = "tools:mcp",
+                                label = "MCP & Extensions",
+                                subtitle = "$mcpCount active MCP ${if (mcpCount == 1) "tool" else "tools"}",
+                                tokens = mcpTokens,
+                                itemCount = mcpCount,
+                            )
+                        )
+                    }
+                    if (workspaceTokens > 0) {
+                        add(
+                            ContextMapEntry(
+                                category = ContextMapCategory.TOOL_DEFINITIONS,
+                                id = "tools:workspace",
+                                label = "Workspace Tools",
+                                subtitle = "$workspaceCount active workspace ${if (workspaceCount == 1) "tool" else "tools"}",
+                                tokens = workspaceTokens,
+                                itemCount = workspaceCount,
+                            )
+                        )
+                    }
+                }
+
+                val preBreakdown = ContextTokenEstimator.breakdown(
                     messages = builtMessages,
                     model = model,
-                    systemPromptText = systemPromptText,
+                    systemPromptText = promptBundle.systemPromptText,
+                    customInstructionsText = promptBundle.customInstructionsText,
+                    memorySummaryText = memorySummaryText,
                     summaryText = contextSummary.orEmpty(),
-                    memoryText = selectedMemoryPromptText,
+                    memoryText = memoryOnlyText,
                     skillText = skillText,
                     lorebookText = lorebookText,
+                    featurePromptsText = promptBundle.featurePromptsText,
                     toolDefinitionText = toolDefinitionText,
                     toolDefinitionTokensOverride = toolDefinitionTokens,
                     embeddedToolText = toolSystemPromptText,
@@ -1637,6 +1930,25 @@ class GenerationHandler(
                     usableInputTokens = if (smartEnabled) maxTokens else null,
                     sourceKey = contextUsageSourceKey,
                 )
+                val mapEntries = buildContextMapEntries(
+                    model = model,
+                    assistant = assistant,
+                    bundle = promptBundle,
+                    memorySummaryTokens = preBreakdown.memorySummaryTokens,
+                    memoryTokens = preBreakdown.memoryTokens,
+                    memoryCount = selectedMemories.size,
+                    summaryTokens = preBreakdown.summaryTokens,
+                    enabledSkills = enabledSkills,
+                    skillsRoot = skillsRoot,
+                    activatedLorebookEntries = activatedEntriesWithLorebook.map { it.lorebook to it.entry },
+                    toolEntries = toolMapEntries,
+                    toolCallTokens = preBreakdown.toolCallTokens,
+                    conversationTokens = preBreakdown.conversationTokens,
+                    conversationMessageCount = orderedSelectedMessages.size,
+                    mediaTokens = preBreakdown.mediaTokens,
+                    imageCount = preBreakdown.imageCount,
+                )
+                preBreakdown.copy(mapEntries = mapEntries)
             },
         )
     }
@@ -1761,6 +2073,9 @@ class GenerationHandler(
         conversationEnabledModeIds: Set<Uuid> = emptySet(),
         turnScopedEnabledModeIds: Set<Uuid> = emptySet(),
         conversationEnabledLorebookIds: Set<Uuid>? = null,
+        conversationEnabledInstructionIds: Set<Uuid>? = null,
+        toolCallRetentionEnabled: Boolean? = null,
+        toolCallRetentionMessages: Int? = null,
         conversationEnabledAdditionalContextIds: Set<Uuid>? = null,
         activeConversationId: Uuid? = null,
         contextSummary: String? = null,
@@ -1768,6 +2083,7 @@ class GenerationHandler(
         onContextUsage: suspend (ContextUsageBreakdown) -> Unit = {},
         contextUsageSourceKey: Int? = null,
         contextBudgetScale: Double = 1.0,
+        quickAskIsolation: QuickAskIsolationOptions? = null,
     ) {
         val buildResult = buildMessages(
             assistant = assistant,
@@ -1780,12 +2096,16 @@ class GenerationHandler(
             conversationEnabledModeIds = conversationEnabledModeIds,
             turnScopedEnabledModeIds = turnScopedEnabledModeIds,
             conversationEnabledLorebookIds = conversationEnabledLorebookIds,
+            conversationEnabledInstructionIds = conversationEnabledInstructionIds,
+            toolCallRetentionEnabled = toolCallRetentionEnabled,
+            toolCallRetentionMessages = toolCallRetentionMessages,
             conversationEnabledAdditionalContextIds = conversationEnabledAdditionalContextIds,
             activeConversationId = activeConversationId,
             contextSummary = contextSummary,
             contextSummaryUpToIndex = contextSummaryUpToIndex,
             contextUsageSourceKey = contextUsageSourceKey,
             contextBudgetScale = contextBudgetScale,
+            quickAskIsolation = quickAskIsolation,
         )
         var uiMessages = messages
         val transformedInput = buildResult.messages.transformInput(
@@ -1801,7 +2121,10 @@ class GenerationHandler(
                 }
             },
         )
-        val transformedMessages = transformedInput.messages.limitImagesForModel(model)
+        val transformedMessages = me.rerere.rikkahub.data.browser.ScreenshotBudget.apply(
+            transformedInput.messages,
+            maxScreenshots = settings.browserSettings.maxScreenshotsInContext,
+        ).limitImagesForModel(model)
         var internalMessages = buildResult.messageBudgetTokens?.let { budget ->
             smartFitContext(
                 messages = transformedMessages,
@@ -1813,11 +2136,19 @@ class GenerationHandler(
             val before = ContextTokenEstimator.messagesTokens(buildResult.messages, model)
             val after = ContextTokenEstimator.messagesTokens(internalMessages, model)
             val delta = after - before
+            val nextConversationTokens = (usage.conversationTokens + delta).coerceAtLeast(0)
             usage.copy(
-                conversationTokens = (usage.conversationTokens + delta).coerceAtLeast(0),
+                conversationTokens = nextConversationTokens,
                 usedTokens = (usage.usedTokens + delta).coerceAtLeast(0),
                 imageCount = internalMessages.sumOf { message ->
                     message.parts.count { it is UIMessagePart.Image }
+                },
+                mapEntries = usage.mapEntries.map { entry ->
+                    if (entry.category == ContextMapCategory.CONVERSATION) {
+                        entry.copy(tokens = nextConversationTokens)
+                    } else {
+                        entry
+                    }
                 },
             )
         }
@@ -2075,105 +2406,118 @@ class GenerationHandler(
     }
 
     private fun buildMemoryTools(
+        assistantId: String,
+        enableSummaryTools: Boolean,
+        allowWriteTools: Boolean = true,
+        memoryDAO: MemoryDAO?,
+        memorySummaryService: MemorySummaryService?,
         onCreation: suspend (String) -> AssistantMemory,
         onUpdate: suspend (Int, String) -> AssistantMemory,
         onDelete: suspend (Int) -> Unit,
         onSearch: (suspend (String, Int, String?) -> JsonElement)? = null,
     ) = buildList {
-        add(Tool(
-            name = "create_memory",
-            description = "Create a new memory record.",
-            parameters = {
-                InputSchema.Obj(
-                    properties = buildJsonObject {
-                        put("content", buildJsonObject {
-                            put("type", "string")
-                            put("description", "Content of the memory.")
-                        })
-                    },
-                    required = listOf("content")
-                )
-            },
-            execute = {
-                val params = it.jsonObject
-                val content =
-                    params["content"]?.jsonPrimitive?.contentOrNull ?: error("content is required")
-                json.encodeToJsonElement(AssistantMemory.serializer(), onCreation(content))
-            }
-        ))
-        add(Tool(
-            name = "edit_memory",
-            description = "Update an existing memory record.",
-            parameters = {
-                InputSchema.Obj(
-                    properties = buildJsonObject {
-                        put("id", buildJsonObject {
-                            put("type", "integer")
-                            put("description", "ID of the memory to update.")
-                        })
-                        put("content", buildJsonObject {
-                            put("type", "string")
-                            put("description", "New content for the memory.")
-                        })
-                    },
-                    required = listOf("id", "content"),
-                )
-            },
-            execute = {
-                val params = it.jsonObject
-                val id = params["id"]?.jsonPrimitive?.intOrNull ?: error("id is required")
-                val content =
-                    params["content"]?.jsonPrimitive?.contentOrNull ?: error("content is required")
-                val before = memoryRepo.getMemoryById(id)
-                val updated = onUpdate(id, content)
-                buildJsonObject {
-                    put("id", JsonPrimitive(updated.id))
-                    put("content", JsonPrimitive(updated.content))
-                    put("type", JsonPrimitive(updated.type))
-                    put("hasEmbedding", JsonPrimitive(updated.hasEmbedding))
-                    updated.embeddingModelId?.let { put("embeddingModelId", JsonPrimitive(it)) }
-                    put("timestamp", JsonPrimitive(updated.timestamp))
-                    updated.significance?.let { put("significance", JsonPrimitive(it)) }
-                    before?.let { previous ->
-                        put("before_content", JsonPrimitive(previous.content))
-                        put("before_timestamp", JsonPrimitive(previous.timestamp))
+        if (allowWriteTools) {
+            add(Tool(
+                name = "create_memory",
+                description = "Create a new memory record.",
+                parameters = {
+                    InputSchema.Obj(
+                        properties = buildJsonObject {
+                            put("content", buildJsonObject {
+                                put("type", "string")
+                                put("description", "Content of the memory.")
+                            })
+                        },
+                        required = listOf("content")
+                    )
+                },
+                execute = {
+                    val params = it.jsonObject
+                    val content =
+                        params["content"]?.jsonPrimitive?.contentOrNull ?: error("content is required")
+                    json.encodeToJsonElement(AssistantMemory.serializer(), onCreation(content))
+                }
+            ))
+            add(Tool(
+                name = "edit_memory",
+                description = "Update an existing memory record.",
+                parameters = {
+                    InputSchema.Obj(
+                        properties = buildJsonObject {
+                            put("id", buildJsonObject {
+                                put("type", "integer")
+                                put("description", "ID of the memory to update.")
+                            })
+                            put("content", buildJsonObject {
+                                put("type", "string")
+                                put("description", "New content for the memory.")
+                            })
+                        },
+                        required = listOf("id", "content"),
+                    )
+                },
+                execute = {
+                    val params = it.jsonObject
+                    val id = params["id"]?.jsonPrimitive?.intOrNull ?: error("id is required")
+                    val content =
+                        params["content"]?.jsonPrimitive?.contentOrNull ?: error("content is required")
+                    val before = memoryRepo.getMemoryById(id)
+                    val updated = onUpdate(id, content)
+                    buildJsonObject {
+                        put("id", JsonPrimitive(updated.id))
+                        put("content", JsonPrimitive(updated.content))
+                        put("type", JsonPrimitive(updated.type))
+                        put("hasEmbedding", JsonPrimitive(updated.hasEmbedding))
+                        updated.embeddingModelId?.let { put("embeddingModelId", JsonPrimitive(it)) }
+                        put("timestamp", JsonPrimitive(updated.timestamp))
+                        updated.significance?.let { put("significance", JsonPrimitive(it)) }
+                        before?.let { previous ->
+                            put("before_content", JsonPrimitive(previous.content))
+                            put("before_timestamp", JsonPrimitive(previous.timestamp))
+                        }
                     }
                 }
-            }
-        ))
-        add(Tool(
-            name = "delete_memory",
-            description = "Delete a memory record.",
-            parameters = {
-                InputSchema.Obj(
-                    properties = buildJsonObject {
-                        put("id", buildJsonObject {
-                            put("type", "integer")
-                            put("description", "ID of the memory to delete.")
-                        })
-                    },
-                    required = listOf("id")
-                )
-            },
-            execute = {
-                val params = it.jsonObject
-                val id = params["id"]?.jsonPrimitive?.intOrNull ?: error("id is required")
-                val before = memoryRepo.getMemoryById(id)
-                onDelete(id)
-                buildJsonObject {
-                    put("deleted", JsonPrimitive(true))
-                    before?.let { memory ->
-                        put("id", JsonPrimitive(memory.id))
-                        put("content", JsonPrimitive(memory.content))
-                        put("type", JsonPrimitive(memory.type))
-                        put("hasEmbedding", JsonPrimitive(memory.hasEmbedding))
-                        memory.embeddingModelId?.let { put("embeddingModelId", JsonPrimitive(it)) }
-                        put("timestamp", JsonPrimitive(memory.timestamp))
-                        memory.significance?.let { put("significance", JsonPrimitive(it)) }
+            ))
+            add(Tool(
+                name = "delete_memory",
+                description = "Delete a memory record.",
+                parameters = {
+                    InputSchema.Obj(
+                        properties = buildJsonObject {
+                            put("id", buildJsonObject {
+                                put("type", "integer")
+                                put("description", "ID of the memory to delete.")
+                            })
+                        },
+                        required = listOf("id")
+                    )
+                },
+                execute = {
+                    val params = it.jsonObject
+                    val id = params["id"]?.jsonPrimitive?.intOrNull ?: error("id is required")
+                    val before = memoryRepo.getMemoryById(id)
+                    onDelete(id)
+                    buildJsonObject {
+                        put("deleted", JsonPrimitive(true))
+                        before?.let { memory ->
+                            put("id", JsonPrimitive(memory.id))
+                            put("content", JsonPrimitive(memory.content))
+                            put("type", JsonPrimitive(memory.type))
+                            put("hasEmbedding", JsonPrimitive(memory.hasEmbedding))
+                            memory.embeddingModelId?.let { put("embeddingModelId", JsonPrimitive(it)) }
+                            put("timestamp", JsonPrimitive(memory.timestamp))
+                            memory.significance?.let { put("significance", JsonPrimitive(it)) }
+                        }
                     }
                 }
+            ))
+        }
+        if (enableSummaryTools && memoryDAO != null && memorySummaryService != null) {
+            add(buildGetMemoriesTool(assistantId, memoryDAO))
+            if (allowWriteTools) {
+                add(buildManageMemorySummaryTool(assistantId, memorySummaryService))
             }
-        ))
+        }
         if (onSearch != null) {
             add(Tool(
                 name = MEMORY_SEARCH_TOOL_NAME,
@@ -2197,20 +2541,7 @@ class GenerationHandler(
                         required = listOf("query")
                     )
                 },
-                systemPrompt = { _, _ ->
-                    """
-                    ## Memory search tool
-                    You may call `$MEMORY_SEARCH_TOOL_NAME` when you are deliberately trying to remember something from core memories or older chats.
-                    - Use it for genuine recall, not on every turn.
-                    - It searches only this character's memories and actually used chat timeline, not other characters or discarded reply versions.
-                    - You can pass `time_range` when the user asks about a rough time span, like "last day", "last 2 days", "yesterday", "last week", "this month", "last month", or "4 months ago".
-                    - Preserve the user's recall terms, including odd meta words; the memory subagent will expand the query internally across several variants.
-                    - If the returned summary says no clear memory was found and the user keeps pressing, you may try one more narrower query.
-                    - Treat returned memories as approximate, human-like recollections.
-                    - Time labels are fuzzy on purpose; do not expose exact timestamps unless the user asks.
-                    - If confidence is low or results disagree, answer with natural uncertainty.
-                    """.trimIndent()
-                },
+                systemPrompt = { _, _ -> MEMORY_SEARCH_TOOL_SYSTEM_PROMPT },
                 execute = {
                     val params = it.jsonObject
                     val query = params["query"]?.jsonPrimitive?.contentOrNull ?: error("query is required")
@@ -2221,6 +2552,349 @@ class GenerationHandler(
             ))
         }
     }
+
+    private fun parseFlexibleMemoryIds(rawElement: JsonElement?): Pair<List<Int>, List<String>> {
+        val array = rawElement as? JsonArray ?: return emptyList<Int>() to listOf("ids must be a JSON array")
+        val validIds = LinkedHashSet<Int>()
+        val invalidTokens = mutableListOf<String>()
+
+        for (item in array) {
+            val primitive = item as? JsonPrimitive
+            val parsed = primitive?.intOrNull
+                ?: primitive?.contentOrNull?.trim()?.removePrefix("#")?.toIntOrNull()
+            if (parsed != null && parsed > 0) {
+                validIds.add(parsed)
+            } else {
+                invalidTokens.add(item.toString())
+            }
+        }
+        return validIds.toList() to invalidTokens
+    }
+
+    private fun formatIsoTimestamp(epochMs: Long): String {
+        if (epochMs <= 0L) return ""
+        return java.time.Instant.ofEpochMilli(epochMs).toString()
+    }
+
+    private fun toolError(message: String): JsonObject = buildJsonObject {
+        put("ok", false)
+        put("error", message)
+    }
+
+    private fun buildGetMemoriesTool(
+        assistantId: String,
+        memoryDAO: MemoryDAO,
+    ): Tool = Tool(
+        name = "get_memories",
+        description = "Fetch exact verbatim raw memory records by their numeric [#ID] pointers from the Memory Summary index. Use this when exact wording, timestamps, or full details are needed. Batch multiple IDs into one call.",
+        parameters = {
+            InputSchema.Obj(
+                properties = buildJsonObject {
+                    putJsonObject("ids") {
+                        put("type", "array")
+                        put("description", "List of positive integer memory IDs (max $MAX_POINTER_BATCH_SIZE), e.g., [79, 182].")
+                        putJsonObject("items") {
+                            put("type", "integer")
+                        }
+                    }
+                },
+                required = listOf("ids"),
+            )
+        },
+        execute = { args ->
+            val obj = args as? JsonObject ?: return@Tool buildJsonObject {
+                put("ok", false)
+                put("error", "Invalid arguments: expected JSON object with 'ids' array.")
+            }
+
+            val (parsedIds, invalidTokens) = parseFlexibleMemoryIds(obj["ids"])
+            if (parsedIds.isEmpty()) {
+                return@Tool buildJsonObject {
+                    put("ok", false)
+                    put("error", "No valid positive integer memory IDs provided.")
+                    if (invalidTokens.isNotEmpty()) {
+                        putJsonArray("invalid_inputs") { invalidTokens.forEach { add(JsonPrimitive(it)) } }
+                    }
+                }
+            }
+
+            val truncated = parsedIds.size > MAX_POINTER_BATCH_SIZE
+            val boundedIds = if (truncated) parsedIds.take(MAX_POINTER_BATCH_SIZE) else parsedIds
+
+            val rows = try {
+                withContext(Dispatchers.IO) {
+                    memoryDAO.getMemoriesByIds(assistantId = assistantId, ids = boundedIds)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@Tool buildJsonObject {
+                    put("ok", false)
+                    put("error", "Database query failed: ${e.message ?: "unknown error"}")
+                }
+            }
+
+            val byId = rows.associateBy { it.id }
+            val missingIds = boundedIds.filter { it !in byId }
+
+            var budgetUsed = 0
+            var responseTrimmed = false
+
+            buildJsonObject {
+                put("ok", true)
+                put("requested_count", boundedIds.size)
+                put("found_count", rows.size)
+                if (truncated) {
+                    put("batch_truncated", true)
+                    put("max_batch_size", MAX_POINTER_BATCH_SIZE)
+                }
+                putJsonArray("memories") {
+                    for (id in boundedIds) {
+                        val entity = byId[id] ?: continue
+                        val content = entity.content
+                        if (budgetUsed + content.length > MAX_POINTER_RESPONSE_CHARS && budgetUsed > 0) {
+                            responseTrimmed = true
+                            break
+                        }
+                        budgetUsed += content.length
+                        add(
+                            buildJsonObject {
+                                put("id", entity.id)
+                                put("content", content)
+                                put("type", entity.type)
+                                put("created_at_ms", entity.createdAt)
+                                put("created_at_iso", formatIsoTimestamp(entity.createdAt))
+                            }
+                        )
+                    }
+                }
+                if (missingIds.isNotEmpty()) {
+                    putJsonArray("missing_ids") { missingIds.forEach { add(JsonPrimitive(it)) } }
+                    put(
+                        "missing_note",
+                        "Missing IDs were deleted or do not belong to this assistant. Do not fabricate details for them."
+                    )
+                }
+                if (invalidTokens.isNotEmpty()) {
+                    putJsonArray("ignored_invalid_inputs") { invalidTokens.forEach { add(JsonPrimitive(it)) } }
+                }
+                if (responseTrimmed) {
+                    put("response_trimmed_for_budget", true)
+                }
+            }
+        }
+    )
+
+    private fun buildManageMemorySummaryTool(
+        assistantId: String,
+        memorySummaryService: MemorySummaryService,
+    ): Tool = Tool(
+        name = "manage_memory_summary",
+        description = "Inspect or surgically update the user's structured Memory Summary. Prefer 'update_section' with find_text/replace_text or targeted content over 'replace_summary'.",
+        parameters = {
+            InputSchema.Obj(
+                properties = buildJsonObject {
+                    putJsonObject("action") {
+                        put("type", "string")
+                        putJsonArray("enum") {
+                            add(JsonPrimitive("read"))
+                            add(JsonPrimitive("list_sections"))
+                            add(JsonPrimitive("update_section"))
+                            add(JsonPrimitive("add_section"))
+                            add(JsonPrimitive("delete_section"))
+                            add(JsonPrimitive("replace_summary"))
+                        }
+                        put("description", "Operation to execute: 'read' (full or by section_title), 'list_sections' (overview index), 'update_section', 'add_section', 'delete_section', or 'replace_summary'.")
+                    }
+                    putJsonObject("section_title") {
+                        put("type", "string")
+                        put("description", "Target section title for read (to fetch one section only), update_section, add_section, or delete_section.")
+                    }
+                    putJsonObject("new_title") {
+                        put("type", "string")
+                        put("description", "Optional renamed title when using update_section.")
+                    }
+                    putJsonObject("icon") {
+                        put("type", "string")
+                        put("description", "Optional icon name: star, heart, code, target, devices, sparkles, profile, book, music.")
+                    }
+                    putJsonObject("find_text") {
+                        put("type", "string")
+                        put("description", "Exact substring or bullet line inside section_title to replace (surgical block patch).")
+                    }
+                    putJsonObject("replace_text") {
+                        put("type", "string")
+                        put("description", "Replacement text for find_text (or appended line if find_text is omitted and append_line is true).")
+                    }
+                    putJsonObject("append_line") {
+                        put("type", "boolean")
+                        put("description", "If true with replace_text, appends a new bullet to section_title without rewriting existing lines.")
+                    }
+                    putJsonObject("content") {
+                        put("type", "string")
+                        put("description", "Full section markdown content (preserve existing [#ID] pointers) for update_section or add_section.")
+                    }
+                    putJsonObject("full_summary_markdown") {
+                        put("type", "string")
+                        put("description", "Complete replacement markdown (with ## Section headings and [#ID] citations). Only used for replace_summary.")
+                    }
+                    putJsonObject("confirm_full_replace") {
+                        put("type", "boolean")
+                        put("description", "Must be true when action is replace_summary.")
+                    }
+                },
+                required = listOf("action"),
+            )
+        },
+        execute = { args ->
+            val obj = args as? JsonObject ?: return@Tool buildJsonObject {
+                put("ok", false)
+                put("error", "Expected JSON object arguments.")
+            }
+
+            val action = obj["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+                ?: return@Tool buildJsonObject {
+                    put("ok", false)
+                    put("error", "Missing required parameter 'action'.")
+                }
+
+            try {
+                when (action) {
+                    "read" -> {
+                        val sectionFilter = obj["section_title"]?.jsonPrimitive?.contentOrNull?.trim()
+                        val snapshot = memorySummaryService.readSummarySnapshot(assistantId)
+                        if (!sectionFilter.isNullOrBlank()) {
+                            val matched = snapshot.data.sections.find {
+                                it.title.equals(sectionFilter, ignoreCase = true) ||
+                                it.title.contains(sectionFilter, ignoreCase = true)
+                            }
+                            if (matched != null) {
+                                buildJsonObject {
+                                    put("ok", true)
+                                    put("revision", snapshot.revision)
+                                    put("title", snapshot.data.title)
+                                    put("matched_section", buildJsonObject {
+                                        put("title", matched.title)
+                                        put("icon", matched.icon)
+                                        put("content", matched.content)
+                                        putJsonArray("cited_memory_ids") {
+                                            matched.citedMemoryIds.forEach { add(JsonPrimitive(it)) }
+                                        }
+                                    })
+                                }
+                            } else {
+                                buildJsonObject {
+                                    put("ok", false)
+                                    put("error", "Section '$sectionFilter' not found in memory summary.")
+                                    putJsonArray("available_sections") {
+                                        snapshot.data.sections.forEach { add(JsonPrimitive(it.title)) }
+                                    }
+                                }
+                            }
+                        } else {
+                            buildJsonObject {
+                                put("ok", true)
+                                put("revision", snapshot.revision)
+                                put("token_count", snapshot.tokenCount)
+                                put("title", snapshot.data.title)
+                                put("subtitle", snapshot.data.subtitle)
+                                putJsonArray("sections") {
+                                    snapshot.data.sections.forEach { sec ->
+                                        add(
+                                            buildJsonObject {
+                                                put("title", sec.title)
+                                                put("icon", sec.icon)
+                                                put("content", sec.content)
+                                                putJsonArray("cited_memory_ids") {
+                                                    sec.citedMemoryIds.forEach { add(JsonPrimitive(it)) }
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    "list_sections" -> {
+                        val snapshot = memorySummaryService.readSummarySnapshot(assistantId)
+                        buildJsonObject {
+                            put("ok", true)
+                            put("revision", snapshot.revision)
+                            put("section_count", snapshot.data.sections.size)
+                            putJsonArray("sections") {
+                                snapshot.data.sections.forEach { sec ->
+                                    add(
+                                        buildJsonObject {
+                                            put("title", sec.title)
+                                            put("icon", sec.icon)
+                                            put("cited_count", sec.citedMemoryIds.size)
+                                            putJsonArray("cited_memory_ids") {
+                                                sec.citedMemoryIds.forEach { add(JsonPrimitive(it)) }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    "update_section" -> {
+                        val sectionTitle = obj["section_title"]?.jsonPrimitive?.contentOrNull?.trim()
+                            ?: return@Tool toolError("Missing 'section_title' for update_section.")
+                        val result = memorySummaryService.agentUpdateSection(
+                            assistantId = assistantId,
+                            sectionTitle = sectionTitle,
+                            newTitle = obj["new_title"]?.jsonPrimitive?.contentOrNull,
+                            icon = obj["icon"]?.jsonPrimitive?.contentOrNull,
+                            findText = obj["find_text"]?.jsonPrimitive?.contentOrNull,
+                            replaceText = obj["replace_text"]?.jsonPrimitive?.contentOrNull,
+                            appendLine = obj["append_line"]?.jsonPrimitive?.booleanOrNull == true,
+                            fullSectionContent = obj["content"]?.jsonPrimitive?.contentOrNull,
+                        )
+                        result.toJsonObject()
+                    }
+
+                    "add_section" -> {
+                        val sectionTitle = obj["section_title"]?.jsonPrimitive?.contentOrNull?.trim()
+                            ?: return@Tool toolError("Missing 'section_title' for add_section.")
+                        val content = obj["content"]?.jsonPrimitive?.contentOrNull?.trim()
+                            ?: return@Tool toolError("Missing 'content' for add_section.")
+                        val icon = obj["icon"]?.jsonPrimitive?.contentOrNull ?: "star"
+                        memorySummaryService.agentAddSection(assistantId, sectionTitle, icon, content)
+                            .toJsonObject()
+                    }
+
+                    "delete_section" -> {
+                        val sectionTitle = obj["section_title"]?.jsonPrimitive?.contentOrNull?.trim()
+                            ?: return@Tool toolError("Missing 'section_title' for delete_section.")
+                        memorySummaryService.agentDeleteSection(assistantId, sectionTitle)
+                            .toJsonObject()
+                    }
+
+                    "replace_summary" -> {
+                        val confirmed = obj["confirm_full_replace"]?.jsonPrimitive?.booleanOrNull == true
+                        val markdown = obj["full_summary_markdown"]?.jsonPrimitive?.contentOrNull?.trim()
+                        if (!confirmed) {
+                            return@Tool toolError(
+                                "replace_summary rejected: set confirm_full_replace=true only when a full rewrite is strictly necessary; prefer update_section."
+                            )
+                        }
+                        if (markdown.isNullOrBlank()) {
+                            return@Tool toolError("Missing 'full_summary_markdown' for replace_summary.")
+                        }
+                        memorySummaryService.agentReplaceSummary(assistantId, markdown).toJsonObject()
+                    }
+
+                    else -> toolError("Unsupported action '$action'.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toolError("manage_memory_summary failed: ${e.message ?: "unknown error"}")
+            }
+        }
+    )
 
 
     fun translateText(

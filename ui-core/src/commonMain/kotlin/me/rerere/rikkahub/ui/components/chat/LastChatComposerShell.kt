@@ -75,7 +75,7 @@ fun LastChatComposerRow(
 @Composable
 fun LastChatComposerAddButton(
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier.size(AppSize.ChromePill),
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     border: BorderStroke = BorderStroke(
@@ -94,7 +94,13 @@ fun LastChatComposerAddButton(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .combinedClickable(onLongClick = onLongClick, onClick = onClick),
+                .then(
+                    if (onLongClick != null) {
+                        Modifier.combinedClickable(onLongClick = onLongClick, onClick = onClick)
+                    } else {
+                        Modifier.combinedClickable(onClick = onClick)
+                    }
+                ),
         ) {
             content()
         }
@@ -129,6 +135,7 @@ fun LastChatComposerActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier.size(AppSize.ComposerAction),
     containerColorOverride: Color? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable (LastChatComposerAction) -> Unit,
 ) {
     val containerColor by animateColorAsState(
@@ -137,12 +144,25 @@ fun LastChatComposerActionButton(
         label = "ActionContainerColor",
     )
     Surface(
-        onClick = onClick,
         shape = CircleShape,
         color = containerColor,
         modifier = modifier,
     ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (onLongClick != null) {
+                        Modifier.combinedClickable(
+                            onClick = onClick,
+                            onLongClick = onLongClick
+                        )
+                    } else {
+                        Modifier.combinedClickable(onClick = onClick)
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
             AnimatedContent(
                 targetState = action,
                 transitionSpec = {

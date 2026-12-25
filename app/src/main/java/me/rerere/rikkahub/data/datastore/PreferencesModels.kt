@@ -22,6 +22,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.Mode
 import me.rerere.rikkahub.data.model.Skill
+import me.rerere.rikkahub.data.model.InstructionItem
 import me.rerere.rikkahub.data.model.Tag
 import me.rerere.rikkahub.data.model.TextSelectionAction
 import me.rerere.rikkahub.data.model.AssistantOverlayConfig
@@ -59,9 +60,11 @@ data class Settings(
     val titleModelId: Uuid = Uuid.random(),
     val titleThinkingBudget: Int = 0,
     val summarizerModelId: Uuid? = null,
+    val backgroundModelId: Uuid? = null,
     val summarizerThinkingBudget: Int = 0,
     val subagentModelId: Uuid? = null,
     val subagentThinkingBudget: Int = 0,
+    val studioEnhanceModelId: Uuid? = null,
     val imageGenerationModelId: Uuid = Uuid.random(),
     val titlePrompt: String = DEFAULT_TITLE_PROMPT,
     val translateModeId: Uuid = Uuid.random(),
@@ -100,15 +103,190 @@ data class Settings(
     val modes: List<Mode> = emptyList(),
     val lorebooks: List<Lorebook> = emptyList(),
     val skills: List<Skill> = emptyList(),
+    val instructions: List<InstructionItem> = emptyList(),
     val additionalContexts: List<me.rerere.rikkahub.data.model.AdditionalContext> = emptyList(),
     val chatStorage: ChatStorageSettings = ChatStorageSettings(),
     val textSelectionConfig: TextSelectionConfig = TextSelectionConfig(),
     val assistantOverlayConfig: AssistantOverlayConfig = AssistantOverlayConfig(),
+    val enableVoiceMemosMemoryBridge: Boolean = true,
+    val enableStudioHubBridge: Boolean = true,
+    val studioAppearance: StudioAppearanceSettings = StudioAppearanceSettings(),
+    val smartMicProfiles: List<SmartMicProfile> = DEFAULT_SMART_MIC_PROFILES,
+    val selectedSmartMicProfileId: String = "raw_dictation",
+    val tmdbSetting: TmdbSetting = TmdbSetting(),
+    val browserSettings: BrowserSettings = BrowserSettings(),
+    val securitySettings: me.rerere.rikkahub.ui.pages.security.SecuritySettings = me.rerere.rikkahub.ui.pages.security.SecuritySettings(),
 ) {
     companion object {
         fun dummy() = Settings(init = true)
     }
 }
+
+@Serializable
+enum class StudioAttributionStyle {
+    SIGNATURE,
+    MONOGRAM,
+    CHIP,
+    HIDDEN,
+}
+
+@Serializable
+data class StudioAppearanceSettings(
+    val attributionStyle: StudioAttributionStyle = StudioAttributionStyle.SIGNATURE,
+    val attributionLabelFormat: String = "Created by {name}",
+    val defaultNoteColorToken: String? = null,
+    val defaultNoteThemeId: String? = null,
+    val hubBackgroundColorToken: String? = null,
+    val hubThemeId: String? = null,
+    val showGreetingHeader: Boolean = true,
+    val showVoiceMemosInHub: Boolean = true,
+    val showStoriesInHub: Boolean = true,
+    val showGeneratedImagesInHub: Boolean = true,
+)
+
+@Serializable
+enum class BrowserViewMode { DESKTOP, MOBILE, FIT_SCREEN, CUSTOM }
+
+@Serializable
+enum class AgentSecretWritePolicy { ASK_BEFORE_SAVING, AUTO_SAVE, READ_ONLY }
+
+@Serializable
+enum class SetOfMarkMode { OFF, AUTO_SMALL_MODELS, ALWAYS }
+
+@Serializable
+enum class BrowserBarDismissMode { MANUAL_CLOSE, AUTO_AGENT, HIDE_ON_NEXT_MESSAGE }
+
+@Serializable
+enum class BrowserPreviewSize { COMPACT, MEDIUM, LARGE }
+
+@Serializable
+data class BrowserSettings(
+    // Viewport & Identity
+    val defaultViewMode: BrowserViewMode = BrowserViewMode.DESKTOP,
+    val customViewportWidth: Int = 1280,
+    val customViewportHeight: Int = 800,
+    val customUserAgent: String = "",
+    val showViewportToggleInBar: Boolean = true,
+
+    // Preview & UI
+    val showFloatingMiniPreviewBar: Boolean = true,
+    val miniPreviewSize: BrowserPreviewSize = BrowserPreviewSize.COMPACT,
+    val barDismissMode: BrowserBarDismissMode = BrowserBarDismissMode.MANUAL_CLOSE,
+    val liveSnapshotIntervalMs: Long = 3_000L, // 0L = Off
+    val enableTabletSplitPane: Boolean = true,
+    val showAgentTapRipple: Boolean = true,
+    val setOfMarkMode: SetOfMarkMode = SetOfMarkMode.OFF,
+
+    // Performance & Memory (4GB RAM safe defaults)
+    val maxTabs: Int = 2, // 1..3
+    val idleTabTimeoutMinutes: Int = 15, // 1..240
+    val maxScreenshotsInContext: Int = 4, // 2..6
+    val frameCacheCapMb: Int = 8, // 4..24
+    val screenshotMaxLongEdgePx: Int = 1080, // 720, 1080, 1440
+    val screenshotJpegQuality: Int = 75, // 60..90
+    val evictWebViewsOnLowMemory: Boolean = true,
+
+    // Safety, Privacy & Autonomy (all toggleable for local models)
+    val fullAutonomyMode: Boolean = false,
+    val autoHandoffOnSecretFields: Boolean = true,
+    val requireApprovalForRiskyClicks: Boolean = true,
+    val allowAgentHandOverAction: Boolean = true,
+    val handOverTimeoutMinutes: Int = 15,
+    val redactSecretsInToolOutput: Boolean = true,
+    val incognitoMode: Boolean = false,
+    val keepAllLoginsInApp: Boolean = true,
+    val blockedDomains: List<String> = emptyList(),
+
+    // Secrets & Workspace Sync
+    val agentSecretWritePolicy: AgentSecretWritePolicy = AgentSecretWritePolicy.ASK_BEFORE_SAVING,
+    val syncSecretsToWorkspace: Boolean = false,
+
+    // Prompt & Model Behavior
+    val useCompactToolSchema: Boolean = true, // PromptDiet
+    val enableSearchToBrowserEscalationHint: Boolean = true,
+) {
+    fun normalized(): BrowserSettings = copy(
+        customViewportWidth = customViewportWidth.coerceIn(200, 4096),
+        customViewportHeight = customViewportHeight.coerceIn(200, 4096),
+        liveSnapshotIntervalMs = liveSnapshotIntervalMs.coerceIn(0L, 30_000L),
+        maxTabs = maxTabs.coerceIn(1, 3),
+        idleTabTimeoutMinutes = idleTabTimeoutMinutes.coerceIn(1, 240),
+        maxScreenshotsInContext = maxScreenshotsInContext.coerceIn(2, 6),
+        frameCacheCapMb = frameCacheCapMb.coerceIn(4, 24),
+        screenshotMaxLongEdgePx = when {
+            screenshotMaxLongEdgePx <= 720 -> 720
+            screenshotMaxLongEdgePx >= 1440 -> 1440
+            else -> 1080
+        },
+        screenshotJpegQuality = screenshotJpegQuality.coerceIn(60, 90),
+        handOverTimeoutMinutes = handOverTimeoutMinutes.coerceIn(1, 60),
+    )
+}
+
+@Serializable
+data class TmdbSetting(
+    val enabled: Boolean = true,
+    val userAccessToken: String = "",
+    val sessionId: String = "",
+    val accountId: String = "",
+    val username: String = "",
+    val avatarPath: String = "",
+    val posterResolution: String = "w500",
+    val backdropResolution: String = "w780",
+    val includeAdult: Boolean = false,
+    val autoSyncWatchlistToContext: Boolean = true,
+    val enable3DDecks: Boolean = true,
+    val defaultDeckSize: Int = 3,
+)
+
+@Serializable
+data class SmartMicProfile(
+    val id: String = kotlin.uuid.Uuid.random().toString(),
+    val name: String,
+    val description: String = "",
+    val modelId: kotlin.uuid.Uuid? = null,
+    val prompt: String = "",
+    val isDefault: Boolean = false,
+)
+
+val DEFAULT_SMART_MIC_PROFILES = listOf(
+    SmartMicProfile(
+        id = "raw_dictation",
+        name = "Raw Dictation",
+        description = "Direct speech-to-text without LLM post-processing",
+        modelId = null,
+        prompt = "",
+        isDefault = true,
+    ),
+    SmartMicProfile(
+        id = "clean_and_fix",
+        name = "Clean & Fix",
+        description = "Fixes voice dictation mangles, adds punctuation, and cleans stuttering",
+        modelId = null,
+        prompt = "Clean up and lightly edit this voice dictation transcript. Fix punctuation, capitalization, obvious phonetic misrecognitions of technical names, and stuttering. Return ONLY the cleaned text.",
+    ),
+    SmartMicProfile(
+        id = "bullet_points",
+        name = "Bullet Points",
+        description = "Formats spoken thoughts into concise, structured bullet points",
+        modelId = null,
+        prompt = "Format the following spoken thoughts into clear, organized bullet points. Return ONLY the bullet points.",
+    ),
+    SmartMicProfile(
+        id = "prompt_polish",
+        name = "Prompt Polish",
+        description = "Transforms a spoken idea into a structured prompt",
+        modelId = null,
+        prompt = "Transform the following spoken idea into a structured, production-ready prompt for an AI assistant. Output ONLY the polished prompt.",
+    ),
+    SmartMicProfile(
+        id = "translate_en",
+        name = "Translate to English",
+        description = "Translates spoken speech directly into fluent English",
+        modelId = null,
+        prompt = "Translate the following spoken message accurately into fluent, natural English. Output ONLY the translation.",
+    ),
+)
 
 data class ConversationContext(
     val assistantId: Uuid,
@@ -264,6 +442,12 @@ data class DisplaySetting(
     val enableNotificationOnMessageGeneration: Boolean = false,
     val codeBlockAutoWrap: Boolean = false,
     val codeBlockAutoCollapse: Boolean = true,
+    val enableInWorldArtifacts: Boolean = true,
+    val showArtifactBubble: Boolean = false,
+    val showArtifactOrb: Boolean = true,
+    val inWorldArtifactsPrompt: String = "",
+    val autoSaveArtifactsToStorage: Boolean = true,
+    val enableSmoothStreamingAnimation: Boolean = true,
     val rpStyleRules: List<RpStyleRule> = emptyList(),
         val ttsTextFilterRules: List<TtsTextFilterRule> = emptyList(),
     val providerViewMode: ProviderViewMode = ProviderViewMode.LIST,
@@ -331,6 +515,7 @@ internal fun Settings.normalizeMemorySettings(): Settings = copy(
             assistant.copy(
                 ragLimit = assistant.ragLimit.coerceAtLeast(1),
                 ragSimilarityThreshold = finiteThreshold,
+                memorySummaryTokenBudget = assistant.memorySummaryTokenBudget.coerceIn(200, 10000),
             )
         }
     },
@@ -496,7 +681,8 @@ internal fun Settings.migrateGenericalDefaultAvatar(): Settings {
 
 fun Settings.isNotConfigured() = providers.all { it.models.isEmpty() }
 
-fun Settings.findModelById(uuid: Uuid): Model? {
+fun Settings.findModelById(uuid: Uuid?): Model? {
+    if (uuid == null) return null
     return providers.findModelById(uuid)
 }
 
@@ -522,8 +708,15 @@ fun Settings.getChatModelForAssistant(assistant: Assistant): Model? {
 fun Settings.resolveTextSelectionAssistant(): Assistant =
     integrationAssistant(textSelectionConfig.assistantId)
 
-fun Settings.resolveAssistantOverlayAssistant(): Assistant =
-    integrationAssistant(assistantOverlayConfig.assistantId)
+fun Settings.isTextSelectionFollowingActiveAssistant(): Boolean {
+    val configuredId = textSelectionConfig.assistantId ?: return true
+    return getAssistantById(configuredId) == null
+}
+
+fun Settings.resolveAssistantOverlayAssistant(): Assistant {
+    return assistantOverlayConfig.assistantId?.let { getAssistantById(it) }
+        ?: getCurrentAssistant()
+}
 
 // External actions must not inherit the character from the foreground chat.
 private fun Settings.integrationAssistant(selected: Uuid?): Assistant =
@@ -538,11 +731,22 @@ fun Settings.findTextSelectionAction(actionId: String): TextSelectionAction? {
 }
 
 fun Settings.getTextSelectionActionModel(
+    action: TextSelectionAction,
+    assistant: Assistant = resolveTextSelectionAssistant(),
+): Model? {
+    action.modelId?.let { configuredModelId ->
+        findModelById(configuredModelId)?.let { return it }
+    }
+
+    return getChatModelForAssistant(assistant)
+}
+
+fun Settings.getTextSelectionActionModel(
     actionId: String,
     assistant: Assistant = resolveTextSelectionAssistant(),
 ): Model? {
-    findTextSelectionAction(actionId)?.modelId?.let { configuredModelId ->
-        findModelById(configuredModelId)?.let { return it }
+    findTextSelectionAction(actionId)?.let { action ->
+        return getTextSelectionActionModel(action = action, assistant = assistant)
     }
 
     return getChatModelForAssistant(assistant)
@@ -569,6 +773,11 @@ fun Settings.getCurrentAssistant(): Assistant {
 
 fun Settings.getAssistantById(id: Uuid): Assistant? {
     return assistants.find { it.id == id }
+}
+
+fun Settings.getAssistantById(id: String): Assistant? {
+    val uuid = runCatching { Uuid.parse(id) }.getOrNull() ?: return null
+    return getAssistantById(uuid)
 }
 
 fun Settings.getEffectiveDisplaySetting(assistant: Assistant? = null): DisplaySetting {
@@ -729,7 +938,9 @@ internal fun Settings.clearMissingModelReferences(): Settings {
         chatModelId = chatModelId.ensureValid(chatFallback),
         titleModelId = titleModelId.ensureValid(chatFallback),
         summarizerModelId = summarizerModelId.ensureValidOrNull(),
+        backgroundModelId = backgroundModelId.ensureValidOrNull(),
         subagentModelId = subagentModelId.ensureValidOrNull(),
+        studioEnhanceModelId = studioEnhanceModelId.ensureValidOrNull(),
         imageGenerationModelId = imageGenerationModelId.ensureValid(imageFallback),
         translateModeId = translateModeId.ensureValid(chatFallback),
         suggestionModelId = suggestionModelId.ensureValidOrDisabled(chatFallback),

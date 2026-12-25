@@ -361,15 +361,8 @@ fun AssistantOverlayScreen(
     ) { granted ->
         if (granted) stt.start(::applySttTranscript)
     }
-    LaunchedEffect(Unit) {
-        if (autoStartListening && config.autoStartStt) {
-            val granted = ContextCompat.checkSelfPermission(
-                context, Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (granted) stt.start(::applySttTranscript)
-            else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
+    // Fork behavior: overlay opens straight into the writing field without auto-starting STT.
+    // The mic button remains available whenever the user wants voice input.
 
     LaunchedEffect(compactPhone, panelCompactSettled, inputHidden, conversationId) {
         if (compactPhone && !returnPose && panelCompactSettled && inputHidden) {
@@ -491,11 +484,17 @@ fun AssistantOverlayScreen(
 
                     LaunchedEffect(isGenerating) { inputState.loading = isGenerating }
 
+                    // Show only the latest exchange: sending a new message makes the previous
+                    // answer disappear and the new turn take its place. The full history stays
+                    // in the conversation and keeps feeding the model, so multi-turn context
+                    // still works.
                     val transcript = remember(conversation.currentMessages) {
-                        conversation.currentMessages.filter {
+                        val visible = conversation.currentMessages.filter {
                             (it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT) &&
                                 it.hasDisplayableContent()
                         }
+                        val lastUserIndex = visible.indexOfLast { it.role == MessageRole.USER }
+                        if (lastUserIndex >= 0) visible.drop(lastUserIndex) else visible.takeLast(1)
                     }
                     val lastAssistant = transcript.lastOrNull { it.role == MessageRole.ASSISTANT }
                     val activityState = remember(lastAssistant, isGenerating) {
@@ -548,11 +547,28 @@ fun AssistantOverlayScreen(
                             Spacer(Modifier.height(6.dp))
 
                             val enableSearch = assistant.searchMode is AssistantSearchMode.Provider
+                            // Overlay-only display overrides: the model picker + reasoning picker in
+                            // the input must reflect the overlay config (model override / reasoning
+                            // effort), not the underlying assistant's defaults.
+                            val overlayUiSettings = remember(settings, config.modelId, config.reasoningBudget) {
+                                settings.copy(
+                                    assistants = settings.assistants.map { a ->
+                                        if (a.id == assistant.id) {
+                                            a.copy(
+                                                chatModelId = config.modelId ?: a.chatModelId,
+                                                thinkingBudget = config.reasoningBudget ?: a.thinkingBudget,
+                                            )
+                                        } else {
+                                            a
+                                        }
+                                    }
+                                )
+                            }
                             MinimalChatInput(
                                 modifier = Modifier.fillMaxWidth(),
                                 state = inputState,
                                 conversation = conversation,
-                                settings = settings,
+                                settings = overlayUiSettings,
                                 mcpManager = mcpManager,
                                 enableSearch = enableSearch,
                                 onToggleSearch = {
@@ -567,10 +583,26 @@ fun AssistantOverlayScreen(
                                     }
                                 },
                                 onUpdateChatModel = { model ->
-                                    viewModel.updateOverlayAssistant { it.copy(chatModelId = model.id) }
+                                    viewModel.updateOverlayConfig { it.copy(modelId = model.id) }
                                 },
                                 onUpdateAssistant = { updated ->
-                                    viewModel.updateOverlayAssistant { updated }
+                                    val realAssistant = settings.assistants.find { it.id == assistant.id }
+                                    if (realAssistant != null) {
+                                        val effectiveThinking = config.reasoningBudget ?: realAssistant.thinkingBudget
+                                        if (updated.thinkingBudget != effectiveThinking) {
+                                            viewModel.updateOverlayConfig { it.copy(reasoningBudget = updated.thinkingBudget) }
+                                        } else if (
+                                            updated.localTools != realAssistant.localTools ||
+                                            updated.preferBuiltInSearch != realAssistant.preferBuiltInSearch
+                                        ) {
+                                            viewModel.updateOverlayAssistant { current ->
+                                                current.copy(
+                                                    localTools = updated.localTools,
+                                                    preferBuiltInSearch = updated.preferBuiltInSearch,
+                                                )
+                                            }
+                                        }
+                                    }
                                 },
                                 onUpdateConversation = { viewModel.saveConversation(it) },
                                 onToolApproval = { toolCallId, approved, reason, answer ->
@@ -588,6 +620,40 @@ fun AssistantOverlayScreen(
                                 },
                                 onSendClick = { doSend() },
                                 onLongSendClick = { doSend() },
+                                topAccessory = {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.End,
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable { onOpenInApp() },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.OpenInNew,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(14.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.assistant_overlay_open_in_app),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
                                 bottomPadding = 0.dp,
                                 applyBottomInsets = false,
                                 horizontalPadding = if (floatingContent) 0.dp else 16.dp,

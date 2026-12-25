@@ -17,6 +17,7 @@ enum class BackupContentOption(
     SKILLS(R.string.backup_content_skills, R.string.backup_content_skills_desc),
     ADDITIONAL_CONTEXT(R.string.additional_context_title, R.string.additional_context_backup_desc),
     LOREBOOKS(R.string.backup_content_lorebooks, R.string.backup_content_lorebooks_desc),
+    STUDIO(R.string.backup_content_studio, R.string.backup_content_studio_desc),
     SETTINGS(R.string.backup_content_settings, R.string.backup_content_settings_desc),
 }
 
@@ -58,6 +59,10 @@ internal object BackupArchiveFormat {
         "lorebook_attachments",
         "skills",
         "tool_outputs",
+        "studio",
+        "studio_attachments",
+        "voice_memos_meta",
+        "stories",
         WORKSPACES_DIR,
     )
 

@@ -50,7 +50,7 @@ fun AssistantSkillsSubPage(
     val navController = LocalNavController.current
     val availableSkills = settings.skills
 
-    if (availableSkills.isEmpty() && settings.additionalContexts.isEmpty()) {
+    if (availableSkills.isEmpty()) {
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
@@ -91,26 +91,6 @@ fun AssistantSkillsSubPage(
                     vm.setSkillAccess(skill.id, enabled)
                 }
             )
-        }
-        if (settings.additionalContexts.isNotEmpty()) {
-            item { Text("Additional context", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 12.dp)) }
-            itemsIndexed(settings.additionalContexts, key = { _, snippet -> "context-${snippet.id}" }) { index, snippet ->
-                AddonSelectionCard(
-                    name = snippet.name.ifBlank { "Untitled context" },
-                    description = snippet.prompt,
-                    icon = null,
-                    isEnabled = if (snippet.allAssistants) assistant.id !in snippet.excludedAssistantIds
-                        else assistant.id in snippet.assistantIds,
-                    position = when {
-                        settings.additionalContexts.size == 1 -> ItemPosition.ONLY
-                        index == 0 -> ItemPosition.FIRST
-                        index == settings.additionalContexts.lastIndex -> ItemPosition.LAST
-                        else -> ItemPosition.MIDDLE
-                    },
-                    onClick = { navController.navigate(Screen.SettingAdditionalContextDetail(snippet.id.toString())) },
-                    onToggle = { vm.setAdditionalContextAccess(snippet.id, it) },
-                )
-            }
         }
     }
 }

@@ -268,9 +268,7 @@ fun SettingPromptInjectionsPage(
     }
 
     if (showAddLorebook) LorebookCreatorSheet(
-        saving = creatingLorebook,
         onDismiss = { if (!creatingLorebook) showAddLorebook = false },
-        onDiscardFiles = { vm.cleanupFilesIfUnreferenced(it) },
         onSave = { created ->
             if (!creatingLorebook) {
                 creatingLorebook = true

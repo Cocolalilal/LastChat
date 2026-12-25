@@ -181,7 +181,7 @@ class MemoryConsolidationWorker(
         }
 
         val backgroundModelId =
-            settings.summarizerModelId ?: assistant.backgroundModelId ?: settings.chatModelId
+            settings.summarizerModelId ?: assistant.backgroundModelId ?: settings.backgroundModelId ?: settings.chatModelId
         val model = settings.findModelById(backgroundModelId)
             ?: error("No model is available for automatic memory consolidation")
         val provider = model.findProvider(settings.providers)

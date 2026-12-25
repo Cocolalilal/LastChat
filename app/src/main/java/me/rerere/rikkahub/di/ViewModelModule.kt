@@ -8,6 +8,7 @@ import me.rerere.rikkahub.ui.pages.chat.ChatVM
 import me.rerere.rikkahub.ui.pages.developer.DeveloperVM
 import me.rerere.rikkahub.ui.pages.imggen.ImgGenVM
 import me.rerere.rikkahub.ui.pages.setting.SettingVM
+import me.rerere.rikkahub.data.ai.MemorySummaryService
 
 import me.rerere.rikkahub.ui.pages.share.handler.ShareHandlerVM
 import me.rerere.rikkahub.ui.pages.menu.MenuVM
@@ -30,6 +31,9 @@ val viewModelModule = module {
             appScope = get(),
             appStorageRepository = get(),
             modelMetadataResolver = get(),
+            workspaceRepository = get(),
+            pythonPluginManager = get(),
+            studioHubRepository = getOrNull(),
         )
     }
     viewModel<SettingVM> {
@@ -66,6 +70,9 @@ val viewModelModule = module {
             providerManager = get(),
             appStorageRepository = get(),
             embeddingService = get(),
+            memorySummaryService = get<MemorySummaryService>(),
+            memorySummaryScheduler = get(),
+            memoryDAO = get(),
         )
     }
     viewModel<ShareHandlerVM> {
@@ -92,6 +99,8 @@ val viewModelModule = module {
             generationHandler = get(),
             memoryRepository = get(),
             templateTransformer = get(),
+            chatService = get(),
+            studioHubRepository = getOrNull(),
         )
     }
     viewModel<me.rerere.rikkahub.ui.activity.AssistantOverlayVM> {

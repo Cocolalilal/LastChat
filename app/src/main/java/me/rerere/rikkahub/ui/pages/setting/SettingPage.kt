@@ -35,6 +35,7 @@ import androidx.navigation.NavHostController
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -45,6 +46,8 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
@@ -174,6 +177,13 @@ fun SettingPage(
                     )
 
                     SettingGroupItem(
+                        title = stringResource(R.string.setting_page_browser),
+                        icon = { Icon(Icons.Rounded.Public, null, modifier = Modifier.size(20.dp)) },
+                        contentPadding = mainSettingItemPadding,
+                        onClick = { navController.navigate(Screen.SettingBrowser) }
+                    )
+
+                    SettingGroupItem(
                         title = stringResource(R.string.setting_android_integration),
                         icon = { Icon(Icons.Rounded.PhoneAndroid, null, modifier = Modifier.size(20.dp)) },
                         contentPadding = mainSettingItemPadding,
@@ -195,10 +205,10 @@ fun SettingPage(
                     title = stringResource(R.string.setting_page_data_settings)
                 ) {
                     SettingGroupItem(
-                        title = stringResource(R.string.setting_page_data_backup),
-                        icon = { Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.size(20.dp)) },
+                        title = "Library",
+                        icon = { Icon(Icons.Rounded.Collections, null, modifier = Modifier.size(20.dp)) },
                         contentPadding = mainSettingItemPadding,
-                        onClick = { navController.navigate(Screen.Backup()) }
+                        onClick = { navController.navigate(Screen.Library) }
                     )
                     SettingGroupItem(
                         title = stringResource(R.string.setting_page_chat_storage),
@@ -209,34 +219,16 @@ fun SettingPage(
                 }
             }
 
-            // About Section
+            // Security Section
             item {
                 SettingsGroup(
-                    title = stringResource(R.string.setting_page_about)
+                    title = "Security"
                 ) {
                     SettingGroupItem(
-                        title = stringResource(R.string.setting_page_about),
-                        icon = { Icon(Icons.Rounded.Info, null, modifier = Modifier.size(20.dp)) },
+                        title = "Security & Privacy",
+                        icon = { Icon(Icons.Rounded.Security, null, modifier = Modifier.size(20.dp)) },
                         contentPadding = mainSettingItemPadding,
-                        onClick = { navController.navigate(Screen.SettingAbout) }
-                    )
-                    
-                    val context = LocalContext.current
-                    SettingGroupItem(
-                        title = stringResource(R.string.buy_me_a_coffee),
-                        icon = { Icon(Icons.Rounded.Favorite, null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error) },
-                        contentPadding = mainSettingItemPadding,
-                        trailing = {
-                            Icon(
-                                Icons.Rounded.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        onClick = { 
-                            context.openUrl("https://buymeacoffee.com/cocolalilal")
-                        }
+                        onClick = { navController.navigate(Screen.SettingSecurity) }
                     )
                 }
             }

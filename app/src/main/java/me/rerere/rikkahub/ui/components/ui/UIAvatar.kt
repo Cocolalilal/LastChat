@@ -140,13 +140,17 @@ fun UIAvatar(
             )
         }
     } else {
-        Surface(
-            shape = rememberAvatarShape(loading),
-            modifier = modifier.size(32.dp),
-            onClick = {
+        val surfaceClickableMod = if (onClick != null || onUpdate != null) {
+            modifier.size(32.dp).clickable {
                 onClick?.invoke()
                 if (onUpdate != null) showPickOption = true
-            },
+            }
+        } else {
+            modifier.size(32.dp)
+        }
+        Surface(
+            shape = rememberAvatarShape(loading),
+            modifier = surfaceClickableMod,
             tonalElevation = 4.dp,
             color = MaterialTheme.colorScheme.secondaryContainer,
         ) {

@@ -15,6 +15,7 @@ import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.RouteActivity
 import me.rerere.rikkahub.data.db.entity.GenMediaEntity
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.repository.GenMediaRepository
 import me.rerere.rikkahub.service.AssistantNotificationListener
 import me.rerere.rikkahub.service.ScheduledMessageWorkSpec
@@ -207,6 +208,7 @@ class AndroidLocalToolNotificationPlatform(
 class AndroidGeneratedToolImageSaver(
     private val context: Context,
     private val genMediaRepository: GenMediaRepository,
+    private val settingsStore: SettingsStore? = null,
 ) : GeneratedToolImageSaver {
     override suspend fun save(
         item: ImageGenerationItem,
@@ -225,6 +227,7 @@ class AndroidGeneratedToolImageSaver(
                 modelId = modelName,
                 prompt = prompt,
                 createAt = timestamp,
+                assistantId = settingsStore?.settingsFlow?.value?.assistantId?.toString(),
             )
         )
         val uri = "file://${imageFile.absolutePath}"

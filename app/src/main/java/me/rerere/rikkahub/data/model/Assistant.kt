@@ -9,6 +9,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.ai.tools.LocalToolOptionListSerializer
 import kotlin.uuid.Uuid
+import me.rerere.rikkahub.data.memory.MemorySummaryCadence
 
 import me.rerere.rikkahub.data.datastore.NewChatHeaderStyle
 import me.rerere.rikkahub.data.datastore.NewChatContentStyle
@@ -44,6 +45,7 @@ data class Assistant(
     val ttsVoiceId: Uuid? = null,
     val ttsAutoplayMode: me.rerere.rikkahub.data.datastore.TtsAutoplayMode? = null,
     val backgroundModelId: Uuid? = null, // 用于后台检查的模型
+    val enableAdditionalContextTools: Boolean = false, // Opt-in toggle for Additional Context management tools
     val searchMode: AssistantSearchMode = AssistantSearchMode.Off, // Search mode for this assistant
     val preferBuiltInSearch: Boolean = false, // If true, use built-in search when model supports it, otherwise fall back to searchMode
     val embeddingModelId: Uuid? = null, // 用于生成嵌入的模型
@@ -68,6 +70,11 @@ data class Assistant(
     val ragIncludeCore: Boolean = true, // Include core memories in RAG
     val enableRagLogging: Boolean = false, // Enable detailed RAG logging
     val enableMemoryConsolidation: Boolean = false, // Enable episodic memory creation from chats (requires RAG)
+    val enableMemorySummary: Boolean = false, // Inject compact baseline summary on every turn
+    val memorySummaryTokenBudget: Int = 2048, // 200 - 10000 tokens
+    val memorySummaryCadence: MemorySummaryCadence = MemorySummaryCadence.IMMEDIATE,
+    val customMemorySummaryPrompt: String? = null,
+    val memorySummaryThinkingBudget: Int? = null, // Null inherits global summarizerThinkingBudget; 0=Off, -1=Auto, >0=tokens
     val notificationStartHour: Int = 7, // Hour when spontaneous messages can start (0-23)
     val notificationEndHour: Int = 22, // Hour when spontaneous messages must stop (0-23)
     val notificationFrequencyHours: Int = 4, // Minimum hours between spontaneous messages
@@ -98,8 +105,10 @@ data class Assistant(
     val customMaterialYouColor: String? = null, // Hex seed used when materialYouColorIndex == -1
     val learningMode: Boolean = false,
     val enabledLorebookIds: Set<Uuid> = emptySet(), // Lorebooks enabled for this assistant
-    val enabledSkillIds: Set<Uuid> = emptySet(), // Legacy default selections; access is stored on each Skill
-    val enableAutomaticSkillInvocation: Boolean = true, // Let the model discover and invoke accessible skills
+    val enabledSkillIds: Set<Uuid> = emptySet(), // Skills enabled for this assistant
+    val enabledInstructionIds: Set<Uuid> = emptySet(), // Instructions enabled for this assistant
+    val excludedInstructionIds: Set<Uuid> = emptySet(), // Instructions explicitly excluded for this assistant
+    val enableAutomaticSkillInvocation: Boolean = true, // Let the model discover and activate otherwise unselected skills
 
     // Context Management Settings
     val smartContextManagement: Boolean = true,
@@ -108,6 +117,10 @@ data class Assistant(
         me.rerere.ai.context.ContextCompressionStyle.BALANCED,
     val contextRecentTurns: Int? = null, // null = adapt to the model
     val contextSummaryInstructions: String = "",
+    /** Whether previous tool call/result payloads are kept in subsequent context. */
+    val toolCallRetentionEnabled: Boolean = true,
+    /** Max previous messages whose tool calls are retained (0 = unlimited). */
+    val toolCallRetentionMessages: Int = 0,
     val maxHistoryMessages: Int? = null, // null = unlimited (use token budgeting only)
     val enableHistorySummarization: Boolean = false, // Generate summaries of pruned messages
     val maxSearchResultsRetained: Int? = null, // null = keep all, e.g. 2 = keep last 2 search results

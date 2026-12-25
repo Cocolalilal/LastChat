@@ -5,8 +5,45 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.limitContext
+import me.rerere.rikkahub.data.db.entity.MemorySummaryEntity
+import me.rerere.rikkahub.data.memory.MemorySummaryData
+import me.rerere.rikkahub.data.memory.MemorySummaryMarkdownCodec
+import me.rerere.rikkahub.data.memory.TokenEstimator
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.ContextPriority
+
+object MemoryContextPlanner {
+    private const val MAX_SUMMARY_CONTEXT_TOKENS = 3_500
+
+    fun buildHierarchicalSummarySystemBlock(
+        summaryEntity: MemorySummaryEntity,
+        parsedSummary: MemorySummaryData?,
+    ): String {
+        val rawText = when {
+            parsedSummary != null && parsedSummary.sections.isNotEmpty() ->
+                MemorySummaryMarkdownCodec.encodeFullDocument(parsedSummary)
+            summaryEntity.rawMarkdown.isNotBlank() ->
+                summaryEntity.rawMarkdown
+            else -> return ""
+        }
+
+        val boundedSummary = TokenEstimator.truncateToTokenBudget(rawText, MAX_SUMMARY_CONTEXT_TOKENS)
+
+        return buildString {
+            appendLine("<memory_summary_index>")
+            appendLine(boundedSummary)
+            appendLine("</memory_summary_index>")
+            appendLine()
+            appendLine("<memory_pointer_protocol>")
+            appendLine("1. The <memory_summary_index> above is a compact overview of the user's persistent memories. Inline tags such as [#79] or [#182, #240] are database pointers to verbatim raw memory records.")
+            appendLine("2. Do NOT show raw [#ID] tags in your normal reply to the user unless they explicitly ask for memory IDs or sources.")
+            appendLine("3. ON-DEMAND RETRIEVAL: Call `get_memories(ids=[...])` ONLY when you need exact quotes, timestamps, technical details, or full context behind a summarized item to answer accurately. Combine multiple IDs into a single batched call.")
+            appendLine("4. ANTI-HALLUCINATION: Never guess details omitted from the summary or fabricate facts for IDs reported in `missing_ids`.")
+            appendLine("5. SUMMARY MAINTENANCE: When the user asks to inspect, amend, or reorganize their memory summary during chat, use `manage_memory_summary` (prefer `update_section` over `replace_summary`). When storing a brand-new persistent fact, continue using `create_memory` first so it receives a database ID.")
+            appendLine("</memory_pointer_protocol>")
+        }.trim()
+    }
+}
 
 internal data class MemoryContextSelection(
     val memories: List<AssistantMemory>,
@@ -28,9 +65,11 @@ internal fun selectSmartMemoryContext(
     historyMessages: List<UIMessage>,
     contextPriority: ContextPriority,
     episodeGroup: (Long) -> String,
+    memorySummary: String? = null,
+    includeWriteTools: Boolean = true,
 ): MemoryContextSelection {
     if (candidates.isEmpty()) {
-        val toolPrompt = renderMemoryContextPrompt(model, emptyList(), episodeGroup)
+        val toolPrompt = renderMemoryContextPrompt(model, emptyList(), episodeGroup, memorySummary, includeWriteTools)
         if (toolPrompt.isBlank()) return MemoryContextSelection(emptyList(), "", 0, 0)
         val toolTokens = ContextTokenEstimator.textTokens(toolPrompt, model)
         val remaining = (inputBudgetTokens - requiredContextTokens).coerceAtLeast(0)
@@ -61,7 +100,7 @@ internal fun selectSmartMemoryContext(
     var renderedTokens = 0
     candidates.forEach { candidate ->
         val proposed = selected + candidate
-        val proposedText = renderMemoryContextPrompt(model, proposed, episodeGroup)
+        val proposedText = renderMemoryContextPrompt(model, proposed, episodeGroup, memorySummary, includeWriteTools)
         val proposedTokens = ContextTokenEstimator.textTokens(proposedText, model)
         if (proposedTokens <= allocation) {
             selected += candidate
@@ -70,8 +109,8 @@ internal fun selectSmartMemoryContext(
         }
     }
 
-    if (rendered.isEmpty() && ModelAbility.TOOL in model.abilities) {
-        val toolPrompt = renderMemoryContextPrompt(model, emptyList(), episodeGroup)
+    if (rendered.isEmpty() && ((includeWriteTools && ModelAbility.TOOL in model.abilities) || !memorySummary.isNullOrBlank())) {
+        val toolPrompt = renderMemoryContextPrompt(model, emptyList(), episodeGroup, memorySummary, includeWriteTools)
         val toolTokens = ContextTokenEstimator.textTokens(toolPrompt, model)
         if (toolTokens <= allocation) {
             rendered = toolPrompt
@@ -82,13 +121,22 @@ internal fun selectSmartMemoryContext(
     return MemoryContextSelection(selected, rendered, renderedTokens, allocation)
 }
 
-/** The exact text embedded in the request and attributed to the Memory meter category. */
-internal fun renderMemoryContextPrompt(
+internal fun renderMemorySummarySection(memorySummary: String?): String {
+    if (memorySummary.isNullOrBlank()) return ""
+    return buildString {
+        append("## User Memory Baseline Profile\n")
+        append("This is a synthesized, high-level understanding of the user across all past interactions:\n")
+        append(memorySummary.trim())
+    }
+}
+
+internal fun renderMemoryRecordsAndToolPrompt(
     model: Model,
     memories: List<AssistantMemory>,
     episodeGroup: (Long) -> String,
+    includeWriteTools: Boolean = true,
 ): String {
-    val hasToolAbility = ModelAbility.TOOL in model.abilities
+    val hasToolAbility = includeWriteTools && ModelAbility.TOOL in model.abilities
     if (memories.isEmpty() && !hasToolAbility) return ""
 
     val coreMemories = memories.filter { it.type == 0 }
@@ -140,5 +188,30 @@ internal fun renderMemoryContextPrompt(
                 """.trimIndent()
             )
         }
+    }
+}
+
+/** The exact text embedded in the request and attributed to the Memory meter category. */
+internal fun renderMemoryContextPrompt(
+    model: Model,
+    memories: List<AssistantMemory>,
+    episodeGroup: (Long) -> String,
+    memorySummary: String? = null,
+    includeWriteTools: Boolean = true,
+): String {
+    val summarySection = renderMemorySummarySection(memorySummary)
+    val recordsAndToolSection = renderMemoryRecordsAndToolPrompt(
+        model = model,
+        memories = memories,
+        episodeGroup = episodeGroup,
+        includeWriteTools = includeWriteTools,
+    )
+    if (summarySection.isBlank() && recordsAndToolSection.isBlank()) return ""
+    return buildString {
+        if (summarySection.isNotBlank()) {
+            append(summarySection)
+            append("\n\n")
+        }
+        append(recordsAndToolSection)
     }
 }

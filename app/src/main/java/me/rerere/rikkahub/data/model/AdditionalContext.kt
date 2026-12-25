@@ -9,7 +9,7 @@ data class AdditionalContext(
     val id: Uuid = Uuid.random(),
     val name: String = "",
     val prompt: String = "",
-    val enabled: Boolean = true, // Legacy metadata; assigned contexts are always enabled.
+    val enabled: Boolean = true, // Matches InstructionItem: can be toggled on/off globally or per conversation.
     val assistantIds: Set<Uuid> = emptySet(),
     val allAssistants: Boolean = false,
     val excludedAssistantIds: Set<Uuid> = emptySet(),
@@ -19,7 +19,7 @@ data class AdditionalContext(
     val attachments: List<ModeAttachment> = emptyList(),
 ) {
     fun appliesTo(assistantId: Uuid): Boolean =
-        prompt.isNotBlank() && isCharacterAssigned(allAssistants, assistantIds, excludedAssistantIds, assistantId)
+        enabled && prompt.isNotBlank() && isCharacterAssigned(allAssistants, assistantIds, excludedAssistantIds, assistantId)
 
     internal fun asPromptInjection(): Skill = Skill(
         id = id,
@@ -37,6 +37,7 @@ fun resolveAdditionalContexts(
     assistantId: Uuid,
     conversationEnabledIds: Set<Uuid>? = null,
 ): List<AdditionalContext> = contexts.filter { context ->
-    context.prompt.isNotBlank() &&
+    context.enabled &&
+        context.prompt.isNotBlank() &&
         (conversationEnabledIds?.contains(context.id) ?: context.appliesTo(assistantId))
 }

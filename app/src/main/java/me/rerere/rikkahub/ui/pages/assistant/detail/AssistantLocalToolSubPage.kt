@@ -75,6 +75,15 @@ fun AssistantLocalToolSubPage(
             me.rerere.rikkahub.phoneuse.PhoneUseSetting(assistant, onUpdate)
 
         LocalToolCard(
+            title = "Additional Context Tools",
+            description = "Allow this assistant to list, add, edit, enable/disable, and delete Additional Context snippets.",
+            isEnabled = assistant.enableAdditionalContextTools,
+            onToggle = { enabled ->
+                onUpdate(assistant.copy(enableAdditionalContextTools = enabled))
+            }
+        )
+
+        LocalToolCard(
             title = stringResource(R.string.assistant_page_local_tools_javascript_engine_title),
             description = stringResource(R.string.assistant_page_local_tools_javascript_engine_desc),
             isEnabled = assistant.localTools.contains(LocalToolOption.JavascriptEngine),
@@ -156,6 +165,20 @@ fun AssistantLocalToolSubPage(
                     assistant.localTools + LocalToolOption.ImageGeneration
                 } else {
                     assistant.localTools - LocalToolOption.ImageGeneration
+                }
+                onUpdate(assistant.copy(localTools = newLocalTools))
+            }
+        )
+
+        LocalToolCard(
+            title = stringResource(R.string.assistant_page_local_tools_browser_title),
+            description = stringResource(R.string.assistant_page_local_tools_browser_desc),
+            isEnabled = assistant.localTools.contains(LocalToolOption.Browser),
+            onToggle = { enabled ->
+                val newLocalTools = if (enabled) {
+                    (assistant.localTools + LocalToolOption.Browser).distinct()
+                } else {
+                    assistant.localTools - LocalToolOption.Browser
                 }
                 onUpdate(assistant.copy(localTools = newLocalTools))
             }

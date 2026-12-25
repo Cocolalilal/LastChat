@@ -17,7 +17,6 @@ import me.rerere.rikkahub.ui.components.ui.DebouncedTextField
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.pages.setting.components.AddonPromptField
-import me.rerere.rikkahub.ui.pages.setting.components.CharacterAccessSection
 import me.rerere.rikkahub.ui.pages.setting.components.SettingGroupItem
 import me.rerere.rikkahub.ui.pages.setting.components.SettingsGroup
 import org.koin.androidx.compose.koinViewModel
@@ -25,7 +24,10 @@ import org.koin.androidx.compose.koinViewModel
 @Composable
 fun SettingAdditionalContextDetailPage(id: String? = null, vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val existing = settings.additionalContexts.find { it.id.toString() == id }
+    val existingInst = settings.instructions.find { it.id.toString() == id }
+    val existing = existingInst?.let {
+        AdditionalContext(id = it.id, name = it.name, prompt = it.content, enabled = it.enabled)
+    }
     if (settings.init || (id != null && existing == null)) return
     var draft by remember(id) { mutableStateOf(AdditionalContext()) }
     val snippet = existing ?: draft
@@ -42,12 +44,34 @@ fun SettingAdditionalContextDetailPage(id: String? = null, vm: SettingVM = koinV
                 val created = snippet.copy(name = snippet.name.trim())
                 vm.updateSettings(afterPersist = { if (active) nav.popBackStack() }, onError = { error ->
                     if (active) { creating = false; toaster.show(error.message ?: "Could not create context") }
-                }) { latest -> latest.copy(additionalContexts = latest.additionalContexts.filterNot { it.id == created.id } + created) }
+                }) { latest ->
+                    val newInst = me.rerere.rikkahub.data.model.InstructionItem(
+                        id = created.id, name = created.name, content = created.prompt, enabled = created.enabled
+                    )
+                    latest.copy(instructions = latest.instructions.filterNot { it.id == created.id } + newInst)
+                }
             }
         }),
         onUpdate = { transform ->
             if (existing == null) draft = transform(draft) else vm.updateSettings { latest ->
-                latest.copy(additionalContexts = latest.additionalContexts.map { if (it.id == snippet.id) transform(it) else it })
+                latest.copy(instructions = latest.instructions.map { inst ->
+                    if (inst.id == snippet.id) {
+                        val updated = transform(AdditionalContext(
+                            id = inst.id,
+                            name = inst.name,
+                            prompt = inst.content,
+                            enabled = inst.enabled,
+                            injectionPosition = inst.injectionPosition ?: me.rerere.rikkahub.data.model.InjectionPosition.AFTER_SYSTEM,
+                            depth = inst.depth,
+                            attachments = inst.attachments,
+                        ))
+                        inst.copy(
+                            name = updated.name,
+                            content = updated.prompt,
+                            enabled = updated.enabled,
+                        )
+                    } else inst
+                })
             }
         },
     )
@@ -67,7 +91,7 @@ internal fun AdditionalContextEditorPage(
     androidx.activity.compose.BackHandler(enabled = saving) { }
     Scaffold(modifier = Modifier.imePadding(), topBar = {
         TopAppBar(
-            title = { Text(if (onCreate != null) "New context" else snippet.name.ifBlank { "Additional context" },
+            title = { Text(if (onCreate != null) "New Additional Context" else snippet.name.ifBlank { "Additional Context" },
                 maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = { if (!saving) BackButton() else Box(Modifier.size(48.dp)) },
             actions = {
@@ -110,16 +134,5 @@ internal fun AdditionalContextEditor(
         AddonPromptField(title = "Prompt", value = snippet.prompt,
             onValueChange = { prompt -> onUpdate { it.copy(prompt = prompt) } },
             stateKey = "context_prompt_${snippet.id}", enabled = enabled, onPendingChange = onPromptPending)
-        CharacterAccessSection(assistants = assistants, selectedIds = snippet.assistantIds, enabled = enabled,
-            entryName = snippet.name,
-            allSelected = snippet.allAssistants, excludedIds = snippet.excludedAssistantIds,
-            onAllSelectedChange = { all -> onUpdate {
-                it.copy(allAssistants = all, assistantIds = emptySet(), excludedAssistantIds = emptySet())
-            } },
-            onSelectionChange = { id, checked -> onUpdate {
-                if (it.allAssistants) it.copy(excludedAssistantIds =
-                    if (checked) it.excludedAssistantIds - id else it.excludedAssistantIds + id)
-                else it.copy(assistantIds = if (checked) it.assistantIds + id else it.assistantIds - id)
-            } })
     }
 }

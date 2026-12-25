@@ -299,7 +299,8 @@ class ImgGenVM(
             path = relativePath,
             modelId = modelName,
             prompt = prompt,
-            createAt = timestamp
+            createAt = timestamp,
+            assistantId = settingsStore.settingsFlow.value.assistantId.toString(),
         )
         genMediaRepository.insertMedia(entity)
 

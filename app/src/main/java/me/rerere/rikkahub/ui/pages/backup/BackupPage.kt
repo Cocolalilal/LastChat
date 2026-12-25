@@ -137,6 +137,30 @@ fun BackupPage(
     val scope = rememberCoroutineScope()
     val useWideLayout = LocalSettingsWideLayout.current
     val currentTab = BackupTab.entries[pagerState.currentPage]
+    val securitySettings = settings.securitySettings
+    val latestSecuritySettings by androidx.compose.runtime.rememberUpdatedState(securitySettings)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        me.rerere.rikkahub.ui.pages.security.AppLockManager.onDataBackupEntered(latestSecuritySettings)
+        onDispose {
+            me.rerere.rikkahub.ui.pages.security.AppLockManager.onDataBackupExited(latestSecuritySettings)
+        }
+    }
+    val dataBackupUnlocked by me.rerere.rikkahub.ui.pages.security.AppLockManager.dataBackupUnlocked.collectAsStateWithLifecycle()
+    val navController = me.rerere.rikkahub.ui.context.LocalNavController.current
+
+    if (securitySettings.isDataBackupLocked() && !dataBackupUnlocked) {
+        me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate(
+            securitySettings = securitySettings,
+            credential = securitySettings.effectiveDataBackupCredential(),
+            title = "Data & Backups Locked",
+            subtitle = "Unlock to import, export, or manage backups",
+            showCloseButton = true,
+            onClose = { navController.popBackStack() },
+            onUnlocked = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockDataBackup() },
+            onRecovered = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockDataBackup() },
+        )
+        return
+    }
 
     LaunchedEffect(initialTab) {
         if (pagerState.currentPage != initialTab.ordinal) {
