@@ -3958,6 +3958,50 @@ private fun rememberContextMeterUsage(
     }
     val fixedMemoryText = fixedMemorySelection?.promptText.orEmpty()
     val fixedMemoryTokens = fixedMemorySelection?.promptTokens ?: 0
+    val ragEstimatedMemories = remember(
+        assistant.useRagMemoryRetrieval,
+        assistant.ragLimit,
+        fixedMemorySelection,
+        eligibleMemoryCandidates,
+    ) {
+        if (assistant.useRagMemoryRetrieval && fixedMemorySelection == null) {
+            val limit = if (assistant.ragLimit > 50) 1_000 else assistant.ragLimit.coerceAtLeast(0)
+            eligibleMemoryCandidates.take(limit)
+        } else {
+            emptyList()
+        }
+    }
+    val ragEstimatedMemoryTokens = remember(
+        assistant.useRagMemoryRetrieval,
+        fixedMemorySelection,
+        observedMemoryTokenTotals,
+        ragEstimatedMemories,
+        activeModel,
+    ) {
+        if (!assistant.useRagMemoryRetrieval || fixedMemorySelection != null) {
+            0
+        } else if (observedMemoryTokenTotals.isNotEmpty()) {
+            observedMemoryTokenTotals.average().toInt().coerceAtLeast(0)
+        } else {
+            ragEstimatedMemories.sumOf { memory ->
+                ContextTokenEstimator.textTokens(memory.content, activeModel).toLong()
+            }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        }
+    }
+    val displayedMemoryTokens = if (assistant.useRagMemoryRetrieval && fixedMemorySelection == null) {
+        ragEstimatedMemoryTokens
+    } else {
+        fixedMemoryTokens
+    }
+    val displayedMemoryCount = if (assistant.useRagMemoryRetrieval && fixedMemorySelection == null) {
+        val lastRecalledCount = rawMessages.asReversed()
+            .firstOrNull { !it.usedMemories.isNullOrEmpty() }
+            ?.usedMemories
+            ?.size
+        lastRecalledCount ?: ragEstimatedMemories.size
+    } else {
+        fixedMemorySelection?.memories?.size ?: 0
+    }
     val effectiveSmartInputBudget = baseSmartInputBudget?.let { budget ->
         (budget - probableTemporaryTokens).coerceAtLeast(1)
     }
@@ -4054,7 +4098,7 @@ private fun rememberContextMeterUsage(
             memorySummaryTokensOverride = memorySummaryTokens,
             summaryText = conversation.contextSummary.orEmpty(),
             memoryText = fixedMemoryText,
-            memoryTokensOverride = fixedMemoryTokens,
+            memoryTokensOverride = displayedMemoryTokens,
             skillText = skillText,
             lorebookText = lorebookText,
             skillTokensOverride = skillTokens,
@@ -4075,7 +4119,7 @@ private fun rememberContextMeterUsage(
                 bundle = promptBundle,
                 memorySummaryTokens = raw.memorySummaryTokens,
                 memoryTokens = raw.memoryTokens,
-                memoryCount = fixedMemorySelection?.memories?.size ?: 0,
+                memoryCount = displayedMemoryCount,
                 summaryTokens = raw.summaryTokens,
                 enabledSkills = enabledSkills,
                 skillsRoot = skillsRoot,
@@ -4140,7 +4184,7 @@ private fun rememberContextMeterUsage(
                 memorySummaryTokensOverride = memorySummaryTokens,
                 summaryText = conversation.contextSummary.orEmpty(),
                 memoryText = fixedMemoryText,
-                memoryTokensOverride = fixedMemoryTokens,
+                memoryTokensOverride = displayedMemoryTokens,
                 skillText = skillText,
                 lorebookText = lorebookText,
                 skillTokensOverride = skillTokens,
@@ -4161,7 +4205,7 @@ private fun rememberContextMeterUsage(
                     bundle = promptBundle,
                     memorySummaryTokens = raw.memorySummaryTokens,
                     memoryTokens = raw.memoryTokens,
-                    memoryCount = fixedMemorySelection?.memories?.size ?: 0,
+                    memoryCount = displayedMemoryCount,
                     summaryTokens = raw.summaryTokens,
                     enabledSkills = enabledSkills,
                     skillsRoot = skillsRoot,
