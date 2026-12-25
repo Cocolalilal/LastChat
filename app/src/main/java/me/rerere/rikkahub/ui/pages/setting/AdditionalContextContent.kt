@@ -37,7 +37,10 @@ internal fun AdditionalContextContent(
     listState: LazyListState = rememberLazyListState(),
     onUpdateSettings: ((Settings) -> Settings) -> Unit = {},
 ) {
-    if (settings.additionalContexts.isEmpty()) {
+    val unifiedItems = settings.instructions.map { inst ->
+        AdditionalContext(id = inst.id, name = inst.name, prompt = inst.content, enabled = inst.enabled)
+    }
+    if (unifiedItems.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.Center) {
             AddonEmptyState(Icons.Rounded.Notes, "No additional context")
         }
@@ -47,8 +50,8 @@ internal fun AdditionalContextContent(
     val undoLabel = stringResource(R.string.undo)
     val haptics = rememberPremiumHaptics()
     val neighbors = rememberSwipeNeighborState()
-    val order = rememberReorderableItems(settings.additionalContexts, key = { it.id }) { keys ->
-        onUpdateSettings { latest -> latest.copy(additionalContexts = latest.additionalContexts.reorderedByKeys(keys) { it.id }) }
+    val order = rememberReorderableItems(unifiedItems, key = { it.id }) { keys ->
+        onUpdateSettings { latest -> latest.copy(instructions = latest.instructions.reorderedByKeys(keys) { it.id }) }
     }
     val entries = order.items
     val reorderable = rememberAppReorderableLazyListState(listState, order,
@@ -67,11 +70,14 @@ internal fun AdditionalContextContent(
                     onDragProgress = { offset, unlocked -> neighbors.update(snippet.id, offset, unlocked) },
                     onDragEnd = { neighbors.end(snippet.id) },
                     onDelete = {
-                        onUpdateSettings { latest -> latest.copy(additionalContexts = latest.additionalContexts.filterNot { it.id == snippet.id }) }
+                        val deletedInst = me.rerere.rikkahub.data.model.InstructionItem(
+                            id = snippet.id, name = snippet.name, content = snippet.prompt, enabled = snippet.enabled
+                        )
+                        onUpdateSettings { latest -> latest.copy(instructions = latest.instructions.filterNot { it.id == snippet.id }) }
                         toaster.show("${snippet.name.ifBlank { "Context" }} deleted", action = ToastAction(undoLabel) {
                             onUpdateSettings { latest ->
-                                if (latest.additionalContexts.any { it.id == snippet.id }) latest else latest.copy(
-                                    additionalContexts = latest.additionalContexts.toMutableList().apply { add(index.coerceIn(0, size), snippet) })
+                                if (latest.instructions.any { it.id == snippet.id }) latest else latest.copy(
+                                    instructions = latest.instructions.toMutableList().apply { add(index.coerceIn(0, size), deletedInst) })
                             }
                         })
                     },

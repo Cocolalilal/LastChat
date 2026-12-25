@@ -1180,7 +1180,7 @@ class GenerationHandler(
         }
 
         val additionalContexts = me.rerere.rikkahub.data.model.resolveAdditionalContexts(
-            settings.additionalContexts, assistant.id, conversationEnabledAdditionalContextIds)
+            emptyList(), assistant.id, conversationEnabledAdditionalContextIds)
             .map { it.copy(prompt = resolvePrompt(it.prompt)) }
         val promptInjections = enabledSkills + additionalContexts.map { it.asPromptInjection() }
         val additionalContextIds = additionalContexts.map { it.id }.toSet()

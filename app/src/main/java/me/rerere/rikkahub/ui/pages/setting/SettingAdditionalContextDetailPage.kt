@@ -25,7 +25,10 @@ import org.koin.androidx.compose.koinViewModel
 @Composable
 fun SettingAdditionalContextDetailPage(id: String? = null, vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val existing = settings.additionalContexts.find { it.id.toString() == id }
+    val existingInst = settings.instructions.find { it.id.toString() == id }
+    val existing = existingInst?.let {
+        AdditionalContext(id = it.id, name = it.name, prompt = it.content, enabled = it.enabled)
+    }
     if (settings.init || (id != null && existing == null)) return
     var draft by remember(id) { mutableStateOf(AdditionalContext()) }
     val snippet = existing ?: draft
@@ -42,12 +45,24 @@ fun SettingAdditionalContextDetailPage(id: String? = null, vm: SettingVM = koinV
                 val created = snippet.copy(name = snippet.name.trim())
                 vm.updateSettings(afterPersist = { if (active) nav.popBackStack() }, onError = { error ->
                     if (active) { creating = false; toaster.show(error.message ?: "Could not create context") }
-                }) { latest -> latest.copy(additionalContexts = latest.additionalContexts.filterNot { it.id == created.id } + created) }
+                }) { latest ->
+                    val newInst = me.rerere.rikkahub.data.model.InstructionItem(
+                        id = created.id, name = created.name, content = created.prompt, enabled = created.enabled
+                    )
+                    latest.copy(instructions = latest.instructions.filterNot { it.id == created.id } + newInst)
+                }
             }
         }),
         onUpdate = { transform ->
             if (existing == null) draft = transform(draft) else vm.updateSettings { latest ->
-                latest.copy(additionalContexts = latest.additionalContexts.map { if (it.id == snippet.id) transform(it) else it })
+                latest.copy(instructions = latest.instructions.map { inst ->
+                    if (inst.id == snippet.id) {
+                        val updated = transform(AdditionalContext(id = inst.id, name = inst.name, prompt = inst.content, enabled = inst.enabled))
+                        me.rerere.rikkahub.data.model.InstructionItem(
+                            id = updated.id, name = updated.name, content = updated.prompt, enabled = updated.enabled
+                        )
+                    } else inst
+                })
             }
         },
     )

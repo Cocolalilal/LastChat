@@ -425,7 +425,7 @@ fun SettingChatStoragePage(
                             }
                         )
 
-                        if (chatSummary.overview.duplicateSizeBytes > 0L) {
+                        if (chatSummary.overview.duplicateSizeBytes > 0L && visibleFiles.size == usage.size) {
                             SettingGroupItem(
                                 title = stringResource(R.string.setting_chat_storage_duplicate_space),
                                 subtitle = chatSummary.overview.duplicateSizeBytes.fileSizeToString(),
@@ -968,7 +968,7 @@ private fun AppStorageHeroCard(
                                 snapshot.cacheBytes.fileSizeToString()
                             )
                         )
-                        if (chatSummary.overview.duplicateSizeBytes > 0L) {
+                        if (chatSummary.overview.duplicateSizeBytes > 0L && visibleFiles.size == usage.size) {
                             StorageStatPill(
                                 text = stringResource(
                                     R.string.setting_chat_storage_stat_chat_dupes,

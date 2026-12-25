@@ -64,7 +64,6 @@ internal fun contextUsageSourceKey(
     assistant.customBodies,
     settings.learningModePrompt,
     settings.skills,
-    settings.additionalContexts,
     assistant.enableAutomaticSkillInvocation,
     settings.lorebooks,
     settings.instructions,
