@@ -2469,6 +2469,8 @@ private fun ChatPageContent(
                             onOpenBrowser = { url -> browserTabPool.openBrowserSheet(url) },
                         )
                         me.rerere.rikkahub.ui.browser.BrowserRiskApprovalCard()
+                        me.rerere.rikkahub.ui.browser.EnvSecretWaitingCard()
+                        me.rerere.rikkahub.ui.browser.EnvSecretRequestDialogHost()
                         val hasUserMsgAfterBrowser = remember(conversation.currentMessages.size, browserSteps) {
                             me.rerere.rikkahub.ui.browser.hasUserMessageAfterBrowserSteps(
                                 conversation.currentMessages,

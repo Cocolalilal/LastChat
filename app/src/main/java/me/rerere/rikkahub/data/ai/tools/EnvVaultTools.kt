@@ -11,6 +11,7 @@ import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.rikkahub.data.browser.BrowserSecretsStore
+import me.rerere.rikkahub.data.browser.EnvSecretRequestGate
 
 /**
  * Environmental Variables vault tools for assistants granted access via
@@ -147,5 +148,77 @@ internal fun buildEnvVaultTools(
         },
     )
 
-    return listOf(listTool, setTool, placeholderTool, deleteTool)
+    val requestTool = Tool(
+        name = "env_request",
+        description = "Prompt the user to enter a secret directly into the encrypted Environmental Variables vault via a masked on-device modal. The value never enters the chat transcript; returns only { ok, key, placeholder } on Save, or { ok: false, cancelled/timeout: true }.",
+        parameters = {
+            InputSchema.Obj(
+                properties = buildJsonObject {
+                    put("key", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Variable name matching [A-Za-z][A-Za-z0-9_]*. Required.")
+                    })
+                    put("label", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Optional human-readable label shown in the modal, e.g. 'OpenRouter API key'.")
+                    })
+                    put("hint", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Optional helper text shown below the label.")
+                    })
+                    put("domain", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Optional domain or service name.")
+                    })
+                    put("note", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Optional description of what this variable is used for.")
+                    })
+                },
+                required = listOf("key"),
+            )
+        },
+        execute = { args ->
+            val p = args.jsonObject
+            val key = p["key"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (!BrowserSecretsStore.SECRET_KEY_REGEX.matches(key)) {
+                buildJsonObject {
+                    put("ok", false)
+                    put("error", "Secret key must match [A-Za-z][A-Za-z0-9_]*.")
+                }
+            } else {
+                val label = p["label"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val hint = p["hint"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val domain = p["domain"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val note = p["note"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val alreadyExists = secretsStore.hasKey(key)
+                when (
+                    val outcome = EnvSecretRequestGate.requestSecret(
+                        key = key,
+                        label = label,
+                        hint = hint,
+                        domain = domain,
+                        note = note,
+                        alreadyExists = alreadyExists,
+                    )
+                ) {
+                    is EnvSecretRequestGate.Outcome.Saved -> buildJsonObject {
+                        put("ok", true)
+                        put("key", outcome.key)
+                        put("placeholder", "{{SECRET:${outcome.key}}}")
+                    }
+                    EnvSecretRequestGate.Outcome.Cancelled -> buildJsonObject {
+                        put("ok", false)
+                        put("cancelled", true)
+                    }
+                    EnvSecretRequestGate.Outcome.Timeout -> buildJsonObject {
+                        put("ok", false)
+                        put("timeout", true)
+                    }
+                }
+            }
+        },
+    )
+
+    return listOf(listTool, setTool, requestTool, placeholderTool, deleteTool)
 }
