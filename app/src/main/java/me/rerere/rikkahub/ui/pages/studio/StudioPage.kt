@@ -723,7 +723,7 @@ fun StudioPage(
             avatarContent = {
                 UIAvatar(
                     name = targetName,
-                    value = targetAssistant?.avatar,
+                    value = targetAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
                     modifier = Modifier.size(72.dp),
                 )
             },
@@ -751,7 +751,7 @@ fun StudioPage(
             avatarContent = {
                 UIAvatar(
                     name = activeAssistantName,
-                    value = activeAssistant?.avatar,
+                    value = activeAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
                     modifier = Modifier.size(72.dp),
                 )
             },
@@ -908,7 +908,7 @@ fun StudioPage(
                                 Box(contentAlignment = Alignment.Center) {
                                     UIAvatar(
                                         name = activeAssistantName,
-                                        value = activeAssistant?.avatar,
+                                        value = activeAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
                                         modifier = Modifier.size(34.dp),
                                     )
                                 }

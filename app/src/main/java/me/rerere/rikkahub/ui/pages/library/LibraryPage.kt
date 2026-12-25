@@ -450,7 +450,7 @@ fun LibraryPage() {
             avatarContent = {
                 UIAvatar(
                     name = targetName,
-                    value = targetAssistant?.avatar,
+                    value = targetAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
                     modifier = Modifier.size(72.dp),
                 )
             },
@@ -478,7 +478,7 @@ fun LibraryPage() {
             avatarContent = {
                 UIAvatar(
                     name = activeLibraryAssistantName,
-                    value = activeLibraryAssistant?.avatar,
+                    value = activeLibraryAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
                     modifier = Modifier.size(72.dp),
                 )
             },
@@ -539,7 +539,7 @@ fun LibraryPage() {
                         Box(contentAlignment = Alignment.Center) {
                             UIAvatar(
                                 name = activeLibraryAssistantName,
-                                value = activeLibraryAssistant?.avatar,
+                                value = activeLibraryAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
                                 modifier = Modifier.size(30.dp),
                             )
                         }
