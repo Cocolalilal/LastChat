@@ -111,6 +111,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -682,6 +683,39 @@ fun StudioPage(
         )
     }
 
+    DisposableEffect(activeAssistantId, securitySettings) {
+        onDispose {
+            if (securitySettings.isAssistantMediaLocked(activeAssistantId)) {
+                AppLockManager.onAssistantMediaExited(activeAssistantId, securitySettings)
+            }
+        }
+    }
+
+    // Always render Assistant Switcher sheet BEFORE any lock overlay early-return
+    if (showAssistantSwitcher) {
+        StudioAssistantPickerSheet(
+            title = "Switch Creative Studio",
+            subtitle = "Each assistant has its own private studio",
+            assistants = settings.assistants,
+            selectedAssistantId = activeAssistantId,
+            securitySettings = securitySettings,
+            unlockedAssistantIds = unlockedAssistantIds,
+            itemCounts = assistantItemCounts,
+            includeUnassignedOption = true,
+            unassignedCount = totalUnassignedCount,
+            isUnassignedSelected = viewingUnassigned,
+            onSelectUnassigned = {
+                showAssistantSwitcher = false
+                selectedKeys = emptySet()
+                viewingUnassigned = true
+            },
+            onSelectAssistant = { assistant ->
+                requestSwitchToAssistant(assistant.id.toString())
+            },
+            onDismiss = { showAssistantSwitcher = false },
+        )
+    }
+
     val pendingTarget = pendingLockTarget
     if (pendingTarget != null) {
         val (targetId, action) = pendingTarget
@@ -896,22 +930,30 @@ fun StudioPage(
                                 )
                             }
 
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                onClick = {
-                                    haptics.perform(HapticPattern.Selection)
-                                    showAssistantSwitcher = true
-                                },
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    UIAvatar(
-                                        name = activeAssistantName,
-                                        value = activeAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
-                                        modifier = Modifier.size(34.dp),
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .border(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                        shape = CircleShape,
                                     )
-                                }
+                                    .clickable {
+                                        haptics.perform(HapticPattern.Selection)
+                                        showAssistantSwitcher = true
+                                    },
+                            ) {
+                                UIAvatar(
+                                    name = activeAssistantName,
+                                    value = activeAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape),
+                                    onClick = null,
+                                )
                             }
 
                             Surface(
@@ -2083,31 +2125,6 @@ fun StudioPage(
                 scope.launch { studioRepo.updateAppearance(item.id, updated.colorToken, newTheme) }
             },
             onDismiss = { colorThemeItem = null },
-        )
-    }
-
-    // Assistant Switcher Sheet (top-bar avatar tap)
-    if (showAssistantSwitcher) {
-        StudioAssistantPickerSheet(
-            title = "Switch Creative Studio",
-            subtitle = "Each assistant has its own private studio",
-            assistants = settings.assistants,
-            selectedAssistantId = activeAssistantId,
-            securitySettings = securitySettings,
-            unlockedAssistantIds = unlockedAssistantIds,
-            itemCounts = assistantItemCounts,
-            includeUnassignedOption = true,
-            unassignedCount = totalUnassignedCount,
-            isUnassignedSelected = viewingUnassigned,
-            onSelectUnassigned = {
-                showAssistantSwitcher = false
-                selectedKeys = emptySet()
-                viewingUnassigned = true
-            },
-            onSelectAssistant = { assistant ->
-                requestSwitchToAssistant(assistant.id.toString())
-            },
-            onDismiss = { showAssistantSwitcher = false },
         )
     }
 

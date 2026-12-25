@@ -41,7 +41,9 @@ import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
@@ -74,6 +76,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -223,13 +226,28 @@ sealed class LibraryItem {
 
     data class Upload(
         val file: OtherUploadFile,
+        override val assistantId: String? = null,
     ) : LibraryItem() {
         override val id: String = file.path
         override val title: String = file.displayName
         override val subtitle: String = "${file.mime ?: "File"} • ${file.sizeBytes.fileSizeToString()}"
         override val timestamp: Long = file.modifiedAt
         override val category: LibraryCategory = LibraryCategory.UPLOADS
-        override val assistantId: String? = null
+    }
+}
+
+private fun loadUploadOwners(context: android.content.Context): Map<String, String> {
+    val file = File(context.filesDir, "library_upload_owners.json")
+    if (!file.exists()) return emptyMap()
+    return runCatching {
+        me.rerere.rikkahub.utils.JsonInstant.decodeFromString<Map<String, String>>(file.readText())
+    }.getOrDefault(emptyMap())
+}
+
+private fun saveUploadOwners(context: android.content.Context, owners: Map<String, String>) {
+    runCatching {
+        val file = File(context.filesDir, "library_upload_owners.json")
+        file.writeText(me.rerere.rikkahub.utils.JsonInstant.encodeToString(owners))
     }
 }
 
@@ -267,8 +285,12 @@ fun LibraryPage() {
     val securitySettings = settings.securitySettings
     var libraryAssistantId by rememberSaveable { mutableStateOf(settings.assistantId.toString()) }
     var showAllUnlocked by rememberSaveable { mutableStateOf(false) }
+    var viewingUnassigned by rememberSaveable { mutableStateOf(false) }
     var showLibraryAssistantPicker by remember { mutableStateOf(false) }
+    var showMoveUnassignedPicker by remember { mutableStateOf(false) }
     var pendingLibraryUnlockId by remember { mutableStateOf<String?>(null) }
+    var pendingMoveUnassignedTargetId by remember { mutableStateOf<String?>(null) }
+    val genMediaRepo = koinInject<GenMediaRepository>()
 
     val activeLibraryAssistant = remember(settings.assistants, libraryAssistantId) {
         settings.getAssistantById(libraryAssistantId)
@@ -348,10 +370,12 @@ fun LibraryPage() {
                 }
             }
 
-            // 6. Uploads & Files
+            // 6. Uploads & Files (with persisted per-assistant ownership map)
             runCatching {
+                val uploadOwners = loadUploadOwners(context)
                 val uploads = appStorageRepo.listOtherUploadFiles()
                 uploads.forEach { upload ->
+                    val ownerId = uploadOwners[upload.path]?.takeIf { it.isNotBlank() }
                     if (upload.isImage) {
                         items.add(
                             LibraryItem.Photo(
@@ -363,10 +387,11 @@ fun LibraryPage() {
                                 uri = upload.uri,
                                 prompt = "Uploaded image: ${upload.displayName}",
                                 entityId = null,
+                                assistantId = ownerId,
                             )
                         )
                     } else {
-                        items.add(LibraryItem.Upload(upload))
+                        items.add(LibraryItem.Upload(upload, assistantId = ownerId))
                     }
                 }
             }
@@ -376,20 +401,32 @@ fun LibraryPage() {
         isLoading = false
     }
 
+    val knownAssistantIds = remember(settings.assistants) {
+        settings.assistants.map { it.id.toString() }.toSet()
+    }
+    val unassignedLibraryItems = remember(allItems, knownAssistantIds) {
+        allItems.filter { item ->
+            val owner = item.assistantId?.takeIf { it.isNotBlank() }
+            owner == null || owner !in knownAssistantIds
+        }
+    }
     val visibleAssistantItems = remember(
         allItems,
         activeLibraryAssistantId,
         showAllUnlocked,
+        viewingUnassigned,
+        knownAssistantIds,
         securitySettings,
         unlockedAssistantIds,
     ) {
         allItems.filter { item ->
             val owner = item.assistantId?.takeIf { it.isNotBlank() }
-            if (showAllUnlocked) {
-                // Never expose items belonging to a locked assistant in "All Unlocked" view
-                owner == null || !securitySettings.isAssistantMediaLocked(owner) || owner in unlockedAssistantIds
-            } else {
-                owner == activeLibraryAssistantId
+            when {
+                viewingUnassigned -> owner == null || owner !in knownAssistantIds
+                showAllUnlocked -> owner != null &&
+                    owner in knownAssistantIds &&
+                    (!securitySettings.isAssistantMediaLocked(owner) || owner in unlockedAssistantIds)
+                else -> owner == activeLibraryAssistantId
             }
         }
     }
@@ -431,6 +468,139 @@ fun LibraryPage() {
         }
     }
 
+    fun executeMoveUnassignedTo(targetAssistantId: String, targetName: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val uploadOwners = loadUploadOwners(context).toMutableMap()
+                val mediaIds = mutableListOf<Int>()
+                val storyIds = mutableSetOf<String>()
+                val voiceIds = mutableSetOf<String>()
+                unassignedLibraryItems.forEach { item ->
+                    when (item) {
+                        is LibraryItem.Photo -> {
+                            if (item.entityId != null) mediaIds.add(item.entityId)
+                            else uploadOwners[item.filePath] = targetAssistantId
+                        }
+                        is LibraryItem.Upload -> uploadOwners[item.file.path] = targetAssistantId
+                        is LibraryItem.Artifact -> ArtifactStorageManager.setArtifactAssistant(context, item.id, targetAssistantId)
+                        is LibraryItem.Story -> storyIds.add(item.id)
+                        is LibraryItem.Recording -> voiceIds.add(item.id)
+                        is LibraryItem.Summary -> Unit
+                    }
+                }
+                if (mediaIds.isNotEmpty()) genMediaRepo.moveMediaToAssistant(mediaIds, targetAssistantId)
+                if (storyIds.isNotEmpty()) storyRepo.moveProjectsToAssistant(storyIds, targetAssistantId)
+                if (voiceIds.isNotEmpty()) memoRepo.moveRecordingsToAssistant(voiceIds, targetAssistantId)
+                saveUploadOwners(context, uploadOwners)
+            }
+            viewingUnassigned = false
+            refreshTrigger++
+            toaster.show("Moved unassigned items to $targetName")
+        }
+    }
+
+    DisposableEffect(activeLibraryAssistantId, securitySettings) {
+        onDispose {
+            if (securitySettings.isAssistantMediaLocked(activeLibraryAssistantId)) {
+                AppLockManager.onAssistantMediaExited(activeLibraryAssistantId, securitySettings)
+            }
+        }
+    }
+
+    // Always render pickers BEFORE lock overlay early-returns
+    if (showLibraryAssistantPicker) {
+        StudioAssistantPickerSheet(
+            title = "Switch Library View",
+            subtitle = "Locked assistants remain hidden until unlocked",
+            assistants = settings.assistants,
+            selectedAssistantId = activeLibraryAssistantId,
+            securitySettings = securitySettings,
+            unlockedAssistantIds = unlockedAssistantIds,
+            itemCounts = libraryAssistantCounts,
+            includeAllUnlockedOption = true,
+            isAllUnlockedSelected = showAllUnlocked,
+            onSelectAllUnlocked = {
+                showLibraryAssistantPicker = false
+                if (securitySettings.isAssistantMediaLocked(activeLibraryAssistantId)) {
+                    AppLockManager.onAssistantMediaExited(activeLibraryAssistantId, securitySettings)
+                }
+                viewingUnassigned = false
+                showAllUnlocked = true
+            },
+            includeUnassignedOption = true,
+            unassignedCount = unassignedLibraryItems.size,
+            isUnassignedSelected = viewingUnassigned,
+            onSelectUnassigned = {
+                showLibraryAssistantPicker = false
+                showAllUnlocked = false
+                viewingUnassigned = true
+            },
+            onSelectAssistant = { assistant ->
+                showLibraryAssistantPicker = false
+                val idStr = assistant.id.toString()
+                if (securitySettings.isAssistantMediaLocked(idStr) && idStr !in unlockedAssistantIds) {
+                    pendingLibraryUnlockId = idStr
+                } else {
+                    if (libraryAssistantId != idStr && securitySettings.isAssistantMediaLocked(libraryAssistantId)) {
+                        AppLockManager.onAssistantMediaExited(libraryAssistantId, securitySettings)
+                    }
+                    showAllUnlocked = false
+                    viewingUnassigned = false
+                    libraryAssistantId = idStr
+                }
+            },
+            onDismiss = { showLibraryAssistantPicker = false },
+        )
+    }
+
+    if (showMoveUnassignedPicker) {
+        StudioAssistantPickerSheet(
+            title = "Move ${unassignedLibraryItems.size} unassigned items to…",
+            subtitle = "Artifacts, uploads & files will stay private to that assistant",
+            assistants = settings.assistants,
+            selectedAssistantId = null,
+            securitySettings = securitySettings,
+            unlockedAssistantIds = unlockedAssistantIds,
+            itemCounts = libraryAssistantCounts,
+            onSelectAssistant = { assistant ->
+                showMoveUnassignedPicker = false
+                val idStr = assistant.id.toString()
+                if (securitySettings.isAssistantMediaLocked(idStr) && idStr !in unlockedAssistantIds) {
+                    pendingMoveUnassignedTargetId = idStr
+                } else {
+                    executeMoveUnassignedTo(idStr, assistant.name.ifBlank { "Assistant" })
+                }
+            },
+            onDismiss = { showMoveUnassignedPicker = false },
+        )
+    }
+
+    pendingMoveUnassignedTargetId?.let { targetId ->
+        val targetAssistant = settings.getAssistantById(targetId)
+        val targetName = targetAssistant?.name?.ifBlank { "Assistant" } ?: "Assistant"
+        AppLockOverlayGate(
+            securitySettings = securitySettings,
+            credential = securitySettings.effectiveAssistantMediaCredential(targetId),
+            title = targetName,
+            subtitle = "Unlock $targetName to move unassigned Library items here",
+            showCloseButton = true,
+            onClose = { pendingMoveUnassignedTargetId = null },
+            onUnlocked = {
+                AppLockManager.unlockAssistantMedia(targetId)
+                pendingMoveUnassignedTargetId = null
+                executeMoveUnassignedTo(targetId, targetName)
+            },
+            avatarContent = {
+                UIAvatar(
+                    name = targetName,
+                    value = targetAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
+                    modifier = Modifier.size(72.dp),
+                )
+            },
+        )
+        return
+    }
+
     pendingLibraryUnlockId?.let { targetId ->
         val targetAssistant = settings.getAssistantById(targetId)
         val targetName = targetAssistant?.name?.ifBlank { "Assistant" } ?: "Assistant"
@@ -466,7 +636,7 @@ fun LibraryPage() {
         return
     }
 
-    if (!showAllUnlocked && securitySettings.isAssistantMediaLocked(activeLibraryAssistantId) && activeLibraryAssistantId !in unlockedAssistantIds) {
+    if (!showAllUnlocked && !viewingUnassigned && securitySettings.isAssistantMediaLocked(activeLibraryAssistantId) && activeLibraryAssistantId !in unlockedAssistantIds) {
         AppLockOverlayGate(
             securitySettings = securitySettings,
             credential = securitySettings.effectiveAssistantMediaCredential(activeLibraryAssistantId),
@@ -491,56 +661,43 @@ fun LibraryPage() {
         return
     }
 
-    if (showLibraryAssistantPicker) {
-        StudioAssistantPickerSheet(
-            title = "Switch Library View",
-            subtitle = "Locked assistants remain hidden until unlocked",
-            assistants = settings.assistants,
-            selectedAssistantId = activeLibraryAssistantId,
-            securitySettings = securitySettings,
-            unlockedAssistantIds = unlockedAssistantIds,
-            itemCounts = libraryAssistantCounts,
-            includeAllUnlockedOption = true,
-            isAllUnlockedSelected = showAllUnlocked,
-            onSelectAllUnlocked = {
-                showLibraryAssistantPicker = false
-                showAllUnlocked = true
-            },
-            onSelectAssistant = { assistant ->
-                showLibraryAssistantPicker = false
-                val idStr = assistant.id.toString()
-                if (securitySettings.isAssistantMediaLocked(idStr) && idStr !in unlockedAssistantIds) {
-                    pendingLibraryUnlockId = idStr
-                } else {
-                    showAllUnlocked = false
-                    libraryAssistantId = idStr
-                }
-            },
-            onDismiss = { showLibraryAssistantPicker = false },
-        )
-    }
-
     Scaffold(
         topBar = {
             OneUITopAppBar(
-                title = if (showAllUnlocked) "Library" else "$activeLibraryAssistantName's Library",
+                title = when {
+                    viewingUnassigned -> "Unassigned Library"
+                    showAllUnlocked -> "All Unlocked"
+                    else -> "$activeLibraryAssistantName's Library"
+                },
                 scrollBehavior = scrollBehavior,
                 navigationIcon = { BackButton() },
                 actions = {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        onClick = {
-                            haptics.perform(HapticPattern.Selection)
-                            showLibraryAssistantPicker = true
-                        },
-                        modifier = Modifier.size(36.dp),
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .clickable {
+                                haptics.perform(HapticPattern.Selection)
+                                showLibraryAssistantPicker = true
+                            },
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        if (showAllUnlocked || viewingUnassigned) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderShared,
+                                contentDescription = "Switch library view",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        } else {
                             UIAvatar(
                                 name = activeLibraryAssistantName,
                                 value = activeLibraryAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape),
+                                onClick = null,
                             )
                         }
                     }
@@ -624,6 +781,54 @@ fun LibraryPage() {
                                     selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
                             )
+                        }
+                    }
+                }
+            }
+
+            if (unassignedLibraryItems.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DriveFileMove,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = if (unassignedLibraryItems.size == 1) "1 unassigned item" else "${unassignedLibraryItems.size} unassigned items",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = {
+                                haptics.perform(HapticPattern.Selection)
+                                showAllUnlocked = false
+                                viewingUnassigned = !viewingUnassigned
+                            },
+                        ) {
+                            Text(if (viewingUnassigned) "Back" else "View")
+                        }
+                        TextButton(
+                            onClick = {
+                                haptics.perform(HapticPattern.Pop)
+                                showMoveUnassignedPicker = true
+                            },
+                        ) {
+                            Text("Move all")
                         }
                     }
                 }

@@ -44,6 +44,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -169,7 +172,9 @@ fun AssistantUISubPage(
         var autoRefreshPresets by remember(assistantIdStr) { mutableStateOf(true) }
         var savedPresets by remember(assistantIdStr) { mutableStateOf<List<StarterPromptPreset>>(emptyList()) }
         var isRefreshingPresets by remember(assistantIdStr) { mutableStateOf(false) }
+        var showPresetsList by remember(assistantIdStr) { mutableStateOf(false) }
         var showAddPresetDialog by remember { mutableStateOf(false) }
+        var editingPresetIndex by remember { mutableStateOf<Int?>(null) }
         var newPresetTitle by remember { mutableStateOf("") }
         var newPresetPrompt by remember { mutableStateOf("") }
         var newPresetIcon by remember { mutableStateOf("sparkle") }
@@ -182,7 +187,7 @@ fun AssistantUISubPage(
         if (showAddPresetDialog) {
             AlertDialog(
                 onDismissRequest = { showAddPresetDialog = false },
-                title = { Text("Add starter preset") },
+                title = { Text(if (editingPresetIndex != null) "Edit starter preset" else "Add starter preset") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
@@ -226,24 +231,36 @@ fun AssistantUISubPage(
                             val titleToSave = newPresetTitle
                             val promptToSave = newPresetPrompt
                             val iconToSave = newPresetIcon
+                            val targetEditIndex = editingPresetIndex
                             showAddPresetDialog = false
+                            editingPresetIndex = null
                             newPresetTitle = ""
                             newPresetPrompt = ""
                             presetsScope.launch {
-                                savedPresets = DailyStarterPromptsManager.addCustomPrompt(
-                                    context = presetsContext,
-                                    assistantId = assistantIdStr,
-                                    preset = StarterPromptPreset(
-                                        title = titleToSave,
-                                        prompt = promptToSave,
-                                        iconKey = iconToSave,
-                                    ),
+                                val preset = StarterPromptPreset(
+                                    title = titleToSave,
+                                    prompt = promptToSave,
+                                    iconKey = iconToSave,
                                 )
-                                presetsToaster.show("Preset added")
+                                savedPresets = if (targetEditIndex != null) {
+                                    DailyStarterPromptsManager.updatePrompt(
+                                        context = presetsContext,
+                                        assistantId = assistantIdStr,
+                                        index = targetEditIndex,
+                                        preset = preset,
+                                    )
+                                } else {
+                                    DailyStarterPromptsManager.addCustomPrompt(
+                                        context = presetsContext,
+                                        assistantId = assistantIdStr,
+                                        preset = preset,
+                                    )
+                                }
+                                presetsToaster.show(if (targetEditIndex != null) "Preset updated" else "Preset added")
                             }
                         },
                     ) {
-                        Text("Add")
+                        Text(if (editingPresetIndex != null) "Save" else "Add")
                     }
                 },
                 dismissButton = {
@@ -287,7 +304,13 @@ fun AssistantUISubPage(
                 title = "Add custom preset",
                 subtitle = "Type your own 2–3 word shortcut and prompt",
                 icon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                onClick = { showAddPresetDialog = true },
+                onClick = {
+                    editingPresetIndex = null
+                    newPresetTitle = ""
+                    newPresetPrompt = ""
+                    newPresetIcon = "sparkle"
+                    showAddPresetDialog = true
+                },
             )
 
             SettingGroupItem(
@@ -325,27 +348,62 @@ fun AssistantUISubPage(
                 },
             )
 
-            savedPresets.forEachIndexed { index, preset ->
+            if (savedPresets.isNotEmpty()) {
                 SettingGroupItem(
-                    title = preset.title,
-                    subtitle = preset.prompt.take(90) + if (preset.prompt.length > 90) "…" else "",
-                    trailing = {
-                        IconButton(
-                            onClick = {
-                                presetsScope.launch {
-                                    savedPresets = DailyStarterPromptsManager.deletePrompt(presetsContext, assistantIdStr, index)
+                    title = "Saved presets (${savedPresets.size})",
+                    subtitle = if (showPresetsList) "Tap to collapse" else "Tap to browse, edit, or delete",
+                    icon = {
+                        Icon(
+                            imageVector = if (showPresetsList) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    onClick = { showPresetsList = !showPresetsList },
+                )
+            }
+
+            if (showPresetsList) {
+                savedPresets.forEachIndexed { index, preset ->
+                    SettingGroupItem(
+                        title = preset.title,
+                        subtitle = preset.prompt.take(90) + if (preset.prompt.length > 90) "…" else "",
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        editingPresetIndex = index
+                                        newPresetTitle = preset.title
+                                        newPresetPrompt = preset.prompt
+                                        newPresetIcon = preset.iconKey
+                                        showAddPresetDialog = true
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Edit preset",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        presetsScope.launch {
+                                            savedPresets = DailyStarterPromptsManager.deletePrompt(presetsContext, assistantIdStr, index)
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Delete preset",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Delete,
-                                contentDescription = "Delete preset",
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                )
+                        },
+                    )
+                }
             }
         }
 

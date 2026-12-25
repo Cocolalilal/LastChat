@@ -897,6 +897,38 @@ private fun DefaultSummarizerModelSetting(
         }
     )
 
+    ModelFeatureCard(
+        title = {
+            Text("Background Model", maxLines = 1)
+        },
+        description = {
+            Text("Global fallback model for background tasks when an assistant has no custom background model set")
+        },
+        icon = {
+            Icon(Icons.Rounded.AutoAwesome, null)
+        },
+        actions = {
+            Box(modifier = Modifier.weight(1f)) {
+                ModelSelector(
+                    modelId = settings.backgroundModelId,
+                    type = ModelType.CHAT,
+                    allowBackendModels = true,
+                    onSelect = { selectedModel ->
+                        vm.updateSettings { s ->
+                            s.copy(backgroundModelId = s.findModelById(selectedModel.id)?.id)
+                        }
+                    },
+                    providers = settings.providers,
+                    allowClear = true,
+                    onClear = {
+                        vm.updateSettings { s -> s.copy(backgroundModelId = null) }
+                    },
+                    modifier = Modifier.wrapContentWidth()
+                )
+            }
+        }
+    )
+
     if (showModal) {
         ModalBottomSheet(
 containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerLow,

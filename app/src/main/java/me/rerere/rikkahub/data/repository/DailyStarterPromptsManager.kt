@@ -126,6 +126,32 @@ object DailyStarterPromptsManager {
         updatedList
     }
 
+    suspend fun updatePrompt(
+        context: Context,
+        assistantId: String,
+        index: Int,
+        preset: StarterPromptPreset,
+    ): List<StarterPromptPreset> = withContext(Dispatchers.IO) {
+        val existing = readCache(context, assistantId) ?: return@withContext emptyList()
+        if (index !in existing.prompts.indices) return@withContext existing.prompts
+        val cleanTitle = preset.title.trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .take(3)
+            .joinToString(" ")
+        val cleanPrompt = preset.prompt.trim()
+        if (cleanTitle.isBlank() || cleanPrompt.isBlank()) return@withContext existing.prompts
+        val cleanIcon = preset.iconKey.trim().lowercase().let {
+            if (it in allowedIcons) it else "sparkle"
+        }
+        val updatedList = existing.prompts.toMutableList().apply {
+            this[index] = StarterPromptPreset(title = cleanTitle, prompt = cleanPrompt, iconKey = cleanIcon)
+        }
+        val updated = existing.copy(prompts = updatedList)
+        writeCache(context, updated)
+        updatedList
+    }
+
     suspend fun deletePrompt(
         context: Context,
         assistantId: String,
@@ -270,6 +296,7 @@ object DailyStarterPromptsManager {
     ): List<StarterPromptPreset> {
         val candidateIds = listOfNotNull(
             assistant.backgroundModelId,
+            settings.backgroundModelId,
             assistant.chatModelId,
             settings.chatModelId,
         )

@@ -39,6 +39,11 @@ fun mergeSettingsEdit(base: Settings, edited: Settings, latest: Settings): Setti
             edited.summarizerModelId,
             latest.summarizerModelId,
         ),
+        backgroundModelId = selectEditedValue(
+            base.backgroundModelId,
+            edited.backgroundModelId,
+            latest.backgroundModelId,
+        ),
         summarizerThinkingBudget = selectEditedValue(
             base.summarizerThinkingBudget,
             edited.summarizerThinkingBudget,

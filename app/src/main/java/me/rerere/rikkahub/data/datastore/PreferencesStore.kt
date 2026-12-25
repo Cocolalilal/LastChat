@@ -97,6 +97,7 @@ class SettingsStore(
         val TITLE_MODEL = stringPreferencesKey("title_model")
         val TITLE_THINKING_BUDGET = intPreferencesKey("title_thinking_budget")
         val SUMMARIZER_MODEL = stringPreferencesKey("summarizer_model")
+        val BACKGROUND_MODEL = stringPreferencesKey("background_model")
         val SUMMARIZER_THINKING_BUDGET = intPreferencesKey("summarizer_thinking_budget")
         val SUBAGENT_MODEL = stringPreferencesKey("subagent_model")
         val SUBAGENT_THINKING_BUDGET = intPreferencesKey("subagent_thinking_budget")
@@ -210,6 +211,7 @@ class SettingsStore(
                     titleModelId = decodeUuid(preferences[TITLE_MODEL], GEMINI_2_5_FLASH_ID),
                     titleThinkingBudget = preferences[TITLE_THINKING_BUDGET] ?: 0,
                     summarizerModelId = decodeUuidOrNull(preferences[SUMMARIZER_MODEL]),
+                    backgroundModelId = decodeUuidOrNull(preferences[BACKGROUND_MODEL]),
                     summarizerThinkingBudget = preferences[SUMMARIZER_THINKING_BUDGET] ?: 0,
                     subagentModelId = decodeUuidOrNull(preferences[SUBAGENT_MODEL]),
                     subagentThinkingBudget = preferences[SUBAGENT_THINKING_BUDGET] ?: 0,
@@ -660,6 +662,9 @@ class SettingsStore(
             settings.summarizerModelId?.let {
                 preferences[SUMMARIZER_MODEL] = it.toString()
             } ?: preferences.remove(SUMMARIZER_MODEL)
+            settings.backgroundModelId?.let {
+                preferences[BACKGROUND_MODEL] = it.toString()
+            } ?: preferences.remove(BACKGROUND_MODEL)
             preferences[ASSISTANTS] = JsonInstant.encodeToString(settings.assistants)
         }
     }
@@ -715,6 +720,9 @@ class SettingsStore(
             normalizedSettings.summarizerModelId?.let {
                 preferences[SUMMARIZER_MODEL] = it.toString()
             } ?: preferences.remove(SUMMARIZER_MODEL)
+            normalizedSettings.backgroundModelId?.let {
+                preferences[BACKGROUND_MODEL] = it.toString()
+            } ?: preferences.remove(BACKGROUND_MODEL)
             preferences[SUMMARIZER_THINKING_BUDGET] = normalizedSettings.summarizerThinkingBudget
             normalizedSettings.subagentModelId?.let {
                 preferences[SUBAGENT_MODEL] = it.toString()

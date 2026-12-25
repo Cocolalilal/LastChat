@@ -200,6 +200,7 @@ class DefaultSummaryLlmExecutor(
         val candidates = listOfNotNull(
             settings.summarizerModelId,
             assistant.backgroundModelId,
+            settings.backgroundModelId,
             assistant.chatModelId,
             settings.chatModelId,
         )

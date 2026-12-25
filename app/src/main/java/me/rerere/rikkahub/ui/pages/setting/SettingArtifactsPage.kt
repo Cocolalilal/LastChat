@@ -293,84 +293,21 @@ fun SettingArtifactsPage(vm: SettingVM = koinViewModel()) {
             }
 
             // Group: Browse Artifacts
+            // Saved Artifacts are now browsed per-assistant inside Library (respecting Layer 5 locks).
             item {
-                var savedArtifacts by remember { mutableStateOf<List<SavedArtifact>>(emptyList()) }
-                var showBrowserSheet by remember { mutableStateOf(false) }
-                val context = LocalContext.current
-                val coroutineScope = rememberCoroutineScope()
-
-                LaunchedEffect(Unit) {
-                    savedArtifacts = ArtifactStorageManager.getSavedArtifacts(context)
-                }
-
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    shape = AppShapes.CardLarge,
-                    onClick = { showBrowserSheet = true }
+                Surface(
+                    shape = AppShapes.CardMedium,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    ListItem(
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        leadingContent = {
-                            Icon(
-                                Icons.Rounded.FolderOpen,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        headlineContent = {
-                            Text(
-                                text = stringResource(R.string.artifact_browse_title),
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        supportingContent = {
-                            val count = savedArtifacts.size
-                            val totalBytes = ArtifactStorageManager.getTotalSizeBytes(context)
-                            Text(
-                                text = if (count > 0) "$count saved (${totalBytes.fileSizeToString()}) • Tap to browse gallery"
-                                else stringResource(R.string.artifact_browse_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        trailingContent = {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    )
-                }
-
-                if (showBrowserSheet) {
-                    ArtifactBrowserModalSheet(
-                        artifacts = savedArtifacts,
-                        onDismissRequest = {
-                            coroutineScope.launch {
-                                savedArtifacts = ArtifactStorageManager.getSavedArtifacts(context)
-                            }
-                            showBrowserSheet = false
-                        },
-                        onArtifactDeleted = { deletedId ->
-                            coroutineScope.launch {
-                                ArtifactStorageManager.deleteArtifact(context, deletedId)
-                                savedArtifacts = ArtifactStorageManager.getSavedArtifacts(context)
-                            }
-                        },
-                        onClearAll = {
-                            coroutineScope.launch {
-                                ArtifactStorageManager.clearAll(context)
-                                savedArtifacts = emptyList()
-                            }
-                        }
+                    Text(
+                        text = "Saved artifacts are now browsed inside the Library under each assistant so locked assistants stay private.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
                     )
                 }
             }
-
-            // Group 2: System Prompt Instructions
             item {
                 Card(
                     colors = CardDefaults.cardColors(
