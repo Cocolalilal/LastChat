@@ -75,10 +75,14 @@ data class SecuritySettings(
     val dataBackupCredential: LockCredential? = null,
     val dataBackupTimeoutMinutes: Int? = null,
 
-    /** Layer 5: Per-assistant Creative Studio, Media & Library lock (independent of chat and settings locks). */
+    /** Layer 4: Per-assistant Creative Studio, Media & Library lock (independent of chat and settings locks). */
     val lockedAssistantMediaIds: Set<String> = emptySet(),
     val assistantMediaCredentials: Map<String, LockCredential> = emptyMap(),
     val assistantMediaTimeouts: Map<String, Int> = emptyMap(),
+    /** When enabled for an assistant, its Studio & Library stay unlocked until app close or switching assistants. */
+    val mediaLockOnlyOnSwitchOrCloseIds: Set<String> = emptySet(),
+    /** Assistant IDs granted access to the Environmental Variables vault (previously Browser Secrets). */
+    val envVaultAssistantIds: Set<String> = emptySet(),
 
     /** Default global timeout duration in minutes (0 = immediate, Int.MAX_VALUE = until screen off). */
     val unlockTimeoutMinutes: Int = 0,

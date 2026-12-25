@@ -232,7 +232,18 @@ fun SettingChatStoragePage(
     fun loadOtherUploads() {
         scope.launch {
             isLoadingOtherUploads = true
-            otherUploadFiles = appStorageRepository.listOtherUploadFiles()
+            val ownersFile = java.io.File(context.filesDir, "library_upload_owners.json")
+            val owners = if (ownersFile.exists()) {
+                runCatching {
+                    me.rerere.rikkahub.utils.JsonInstant.decodeFromString<Map<String, String>>(ownersFile.readText())
+                }.getOrDefault(emptyMap())
+            } else emptyMap()
+            val sec = settings.securitySettings
+            val unlockedMedia = me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantMediaIds.value
+            otherUploadFiles = appStorageRepository.listOtherUploadFiles().filter { upload ->
+                val ownerId = owners[upload.path]?.takeIf { it.isNotBlank() } ?: return@filter true
+                !sec.isAssistantMediaLocked(ownerId) || ownerId in unlockedMedia
+            }
             isLoadingOtherUploads = false
         }
     }

@@ -500,6 +500,7 @@ fun LibraryPage() {
     }
 
     DisposableEffect(activeLibraryAssistantId, securitySettings) {
+        AppLockManager.onAssistantMediaEntered(activeLibraryAssistantId, securitySettings)
         onDispose {
             if (securitySettings.isAssistantMediaLocked(activeLibraryAssistantId)) {
                 AppLockManager.onAssistantMediaExited(activeLibraryAssistantId, securitySettings)
@@ -542,7 +543,7 @@ fun LibraryPage() {
                     pendingLibraryUnlockId = idStr
                 } else {
                     if (libraryAssistantId != idStr && securitySettings.isAssistantMediaLocked(libraryAssistantId)) {
-                        AppLockManager.onAssistantMediaExited(libraryAssistantId, securitySettings)
+                        AppLockManager.onAssistantMediaExited(libraryAssistantId, securitySettings, forceRelock = true)
                     }
                     showAllUnlocked = false
                     viewingUnassigned = false
@@ -649,7 +650,10 @@ fun LibraryPage() {
                 UIAvatar(
                     name = activeLibraryAssistantName,
                     value = activeLibraryAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
-                    modifier = Modifier.size(72.dp),
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape),
+                    onClick = { showLibraryAssistantPicker = true },
                 )
             },
             bottomContent = {

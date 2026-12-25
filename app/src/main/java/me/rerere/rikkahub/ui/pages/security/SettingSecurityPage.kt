@@ -808,87 +808,9 @@ fun SettingSecurityPage(
                 }
             }
 
-            // Layer 4: Data Backup, Import & Export (moved into Security & Privacy!)
+            // Layer 4: Per-Assistant Creative Studio, Media & Library Lock
             item {
-                val customData = security.dataBackupCredential?.takeIf { it.hasCredential }
-                val dataLockActive = security.isDataBackupLocked()
-
-                SettingsGroup(title = "Data, Import & Export") {
-                    SettingGroupItem(
-                        title = "Lock data import & export",
-                        subtitle = when {
-                            dataLockActive && customData != null -> "Custom ${formatTypeLabel(customData.lockType)}"
-                            dataLockActive -> "Using master lock"
-                            else -> "Require unlock before backing up or restoring data"
-                        },
-                        icon = { Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(20.dp)) },
-                        contentPadding = itemPadding,
-                        trailing = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = {
-                                        val eff = security.effectiveDataBackupCredential()
-                                        requireCredentialIfSet(eff) {
-                                            openSetup(SetupTarget.DataBackup, eff.lockType)
-                                        }
-                                    },
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Tune,
-                                        contentDescription = "Set custom Data & Backup lock",
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                IconButton(onClick = { timeoutTarget = TimeoutTarget.DataBackup }) {
-                                    Icon(
-                                        AppLockTimerIcon,
-                                        contentDescription = "Auto-lock interval",
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                Switch(
-                                    checked = dataLockActive,
-                                    onCheckedChange = { enabled ->
-                                        val eff = security.effectiveDataBackupCredential()
-                                        if (enabled && !eff.hasCredential) {
-                                            openSetup(SetupTarget.DataBackup)
-                                        } else {
-                                            requireCredentialIfSet(eff) {
-                                                updateSecurity { it.copy(dataBackupLockEnabled = enabled) }
-                                                if (enabled) AppLockManager.lockDataBackup()
-                                            }
-                                        }
-                                    },
-                                )
-                            }
-                        },
-                        onClick = {
-                            val eff = security.effectiveDataBackupCredential()
-                            if (!eff.hasCredential) {
-                                openSetup(SetupTarget.DataBackup)
-                            } else {
-                                val next = !dataLockActive
-                                requireCredentialIfSet(eff) {
-                                    updateSecurity { it.copy(dataBackupLockEnabled = next) }
-                                    if (next) AppLockManager.lockDataBackup()
-                                }
-                            }
-                        },
-                    )
-
-                    SettingGroupItem(
-                        title = "Backup, import & export",
-                        subtitle = "Manage WebDAV & local backups (upstream-compatible; locks travel with settings)",
-                        icon = { Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.size(20.dp)) },
-                        contentPadding = itemPadding,
-                        onClick = { navController.navigate(Screen.Backup()) },
-                    )
-                }
-            }
-
-            // Layer 5: Per-Assistant Creative Studio, Media & Library Lock
-            item {
-                SettingsGroup(title = "Layer 5 · Studio, Media & Library Lock") {
+                SettingsGroup(title = "Layer 4 · Studio, Media & Library Lock") {
                     settings.assistants.forEach { assistant ->
                         val idStr = assistant.id.toString()
                         val displayName = assistant.name.ifBlank { "Unnamed Assistant" }
@@ -981,9 +903,131 @@ fun SettingSecurityPage(
                                 }
                             },
                         )
+                        if (directlyLocked) {
+                            val onlyOnSwitch = idStr in security.mediaLockOnlyOnSwitchOrCloseIds
+                            SettingGroupItem(
+                                title = "Keep unlocked until switch or close",
+                                subtitle = "Stay unlocked while using $displayName; re-lock when switching assistants or closing the app",
+                                contentPadding = itemPadding,
+                                trailing = {
+                                    Switch(
+                                        checked = onlyOnSwitch,
+                                        onCheckedChange = { enabled ->
+                                            updateSecurity { current ->
+                                                val updated = if (enabled) {
+                                                    current.mediaLockOnlyOnSwitchOrCloseIds + idStr
+                                                } else {
+                                                    current.mediaLockOnlyOnSwitchOrCloseIds - idStr
+                                                }
+                                                current.copy(mediaLockOnlyOnSwitchOrCloseIds = updated)
+                                            }
+                                        },
+                                    )
+                                },
+                                onClick = {
+                                    val next = !onlyOnSwitch
+                                    updateSecurity { current ->
+                                        val updated = if (next) {
+                                            current.mediaLockOnlyOnSwitchOrCloseIds + idStr
+                                        } else {
+                                            current.mediaLockOnlyOnSwitchOrCloseIds - idStr
+                                        }
+                                        current.copy(mediaLockOnlyOnSwitchOrCloseIds = updated)
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
+
+
+            // Layer 5: Data Backup, Import & Export (moved into Security & Privacy!)
+            item {
+                val customData = security.dataBackupCredential?.takeIf { it.hasCredential }
+                val dataLockActive = security.isDataBackupLocked()
+
+                SettingsGroup(title = "Data, Import & Export") {
+                    SettingGroupItem(
+                        title = "Lock data import & export",
+                        subtitle = when {
+                            dataLockActive && customData != null -> "Custom ${formatTypeLabel(customData.lockType)}"
+                            dataLockActive -> "Using master lock"
+                            else -> "Require unlock before backing up or restoring data"
+                        },
+                        icon = { Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(20.dp)) },
+                        contentPadding = itemPadding,
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        val eff = security.effectiveDataBackupCredential()
+                                        requireCredentialIfSet(eff) {
+                                            openSetup(SetupTarget.DataBackup, eff.lockType)
+                                        }
+                                    },
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Tune,
+                                        contentDescription = "Set custom Data & Backup lock",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                IconButton(onClick = { timeoutTarget = TimeoutTarget.DataBackup }) {
+                                    Icon(
+                                        AppLockTimerIcon,
+                                        contentDescription = "Auto-lock interval",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                Switch(
+                                    checked = dataLockActive,
+                                    onCheckedChange = { enabled ->
+                                        val eff = security.effectiveDataBackupCredential()
+                                        if (enabled && !eff.hasCredential) {
+                                            openSetup(SetupTarget.DataBackup)
+                                        } else {
+                                            requireCredentialIfSet(eff) {
+                                                updateSecurity { it.copy(dataBackupLockEnabled = enabled) }
+                                                if (enabled) AppLockManager.lockDataBackup()
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        },
+                        onClick = {
+                            val eff = security.effectiveDataBackupCredential()
+                            if (!eff.hasCredential) {
+                                openSetup(SetupTarget.DataBackup)
+                            } else {
+                                val next = !dataLockActive
+                                requireCredentialIfSet(eff) {
+                                    updateSecurity { it.copy(dataBackupLockEnabled = next) }
+                                    if (next) AppLockManager.lockDataBackup()
+                                }
+                            }
+                        },
+                    )
+
+                    SettingGroupItem(
+                        title = "Backup, import & export",
+                        subtitle = "Manage WebDAV & local backups (upstream-compatible; locks travel with settings)",
+                        icon = { Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.size(20.dp)) },
+                        contentPadding = itemPadding,
+                        onClick = { navController.navigate(Screen.Backup()) },
+                    )
+
+                    SettingGroupItem(
+                        title = "Environmental Variables",
+                        subtitle = "Master-lock protected vault for browser & agent variables ({{SECRET:KEY}})",
+                        icon = { Icon(Icons.Rounded.Key, null, modifier = Modifier.size(20.dp)) },
+                        contentPadding = itemPadding,
+                        onClick = { navController.navigate(Screen.BrowserSecrets) },
+                    )
+                }
+            }
+
 
             // Recovery Question & Answer
             item {

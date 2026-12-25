@@ -65,6 +65,14 @@ import me.rerere.rikkahub.ui.components.ui.ToastType
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.theme.AppShapes
 import me.rerere.rikkahub.utils.writeClipboardText
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.launch
+import me.rerere.rikkahub.ui.components.ui.UIAvatar
+import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate
 import org.koin.compose.koinInject
 
 @Composable
@@ -81,6 +89,23 @@ fun BrowserSecretsScreen() {
     var editingEntry by remember { mutableStateOf<BrowserSecretMetadata?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var pendingDeleteKey by remember { mutableStateOf<String?>(null) }
+    val navController = LocalNavController.current
+    val scope = rememberCoroutineScope()
+    val securitySettings = settings.securitySettings
+    var vaultUnlocked by remember { mutableStateOf(!securitySettings.hasCredential) }
+
+    if (securitySettings.hasCredential && !vaultUnlocked) {
+        AppLockOverlayGate(
+            securitySettings = securitySettings,
+            credential = securitySettings.masterCredential,
+            title = "Environmental Variables",
+            subtitle = "Enter your master lock to view or manage secrets and assistant access",
+            showCloseButton = true,
+            onClose = { navController.popBackStack() },
+            onUnlocked = { vaultUnlocked = true },
+        )
+        return
+    }
 
     val filtered = remember(entries, searchQuery) {
         if (searchQuery.isBlank()) entries
@@ -99,7 +124,7 @@ fun BrowserSecretsScreen() {
     Scaffold(
         topBar = {
             OneUITopAppBar(
-                title = "Browser Secrets",
+                title = "Environmental Variables",
                 scrollBehavior = scrollBehavior,
                 navigationIcon = { BackButton() },
             )
@@ -149,6 +174,76 @@ fun BrowserSecretsScreen() {
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             )
 
+            if (settings.assistants.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Assistant vault access",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        settings.assistants.forEach { assistant ->
+                            val idStr = assistant.id.toString()
+                            val hasAccess = idStr in securitySettings.envVaultAssistantIds
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                UIAvatar(
+                                    name = assistant.name.ifBlank { "Assistant" },
+                                    value = assistant.avatar,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                                Text(
+                                    text = assistant.name.ifBlank { "Assistant" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Switch(
+                                    checked = hasAccess,
+                                    onCheckedChange = { enabled ->
+                                        scope.launch {
+                                            settingsStore.update { cur ->
+                                                val sec = cur.securitySettings
+                                                val updated = if (enabled) {
+                                                    sec.envVaultAssistantIds + idStr
+                                                } else {
+                                                    sec.envVaultAssistantIds - idStr
+                                                }
+                                                cur.copy(securitySettings = sec.copy(envVaultAssistantIds = updated))
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (filtered.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -156,24 +251,37 @@ fun BrowserSecretsScreen() {
                         .padding(24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            Icons.Rounded.Key,
-                            contentDescription = null,
-                            modifier = Modifier.size(40.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = if (entries.isEmpty()) "No saved secrets yet" else "No matching secrets",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Add logins, API tokens, or cookie bundles. Reference them safely in browser actions as {{SECRET:KEY}}.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 28.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Key,
+                                contentDescription = null,
+                                modifier = Modifier.size(40.dp),
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = if (entries.isEmpty()) "No environmental variables yet" else "No matching variables",
+                                style = MaterialTheme.typography.titleMedium,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Store logins, API keys, or reusable values once. Allowed assistants can reference them safely as {{SECRET:KEY}} in browser actions and tools.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 }
             } else {

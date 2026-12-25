@@ -102,6 +102,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -481,7 +482,7 @@ fun StudioPage(
             pendingLockTarget = targetAssistantId to PendingStudioAction.SWITCH_ASSISTANT
         } else {
             if (studioAssistantId != targetAssistantId && securitySettings.isAssistantMediaLocked(studioAssistantId)) {
-                AppLockManager.onAssistantMediaExited(studioAssistantId, securitySettings)
+                AppLockManager.onAssistantMediaExited(studioAssistantId, securitySettings, forceRelock = true)
             }
             viewingUnassigned = false
             selectedKeys = emptySet()
@@ -684,6 +685,7 @@ fun StudioPage(
     }
 
     DisposableEffect(activeAssistantId, securitySettings) {
+        AppLockManager.onAssistantMediaEntered(activeAssistantId, securitySettings)
         onDispose {
             if (securitySettings.isAssistantMediaLocked(activeAssistantId)) {
                 AppLockManager.onAssistantMediaExited(activeAssistantId, securitySettings)
@@ -739,7 +741,7 @@ fun StudioPage(
                 when (action) {
                     PendingStudioAction.SWITCH_ASSISTANT -> {
                         if (studioAssistantId != targetId && securitySettings.isAssistantMediaLocked(studioAssistantId)) {
-                            AppLockManager.onAssistantMediaExited(studioAssistantId, securitySettings)
+                            AppLockManager.onAssistantMediaExited(studioAssistantId, securitySettings, forceRelock = true)
                         }
                         viewingUnassigned = false
                         selectedKeys = emptySet()
@@ -786,7 +788,12 @@ fun StudioPage(
                 UIAvatar(
                     name = activeAssistantName,
                     value = activeAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
-                    modifier = Modifier.size(72.dp),
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape),
+                    onClick = if (settings.assistants.size > 1) {
+                        { showAssistantSwitcher = true }
+                    } else null,
                 )
             },
             bottomContent = if (settings.assistants.size > 1) {
@@ -2010,6 +2017,7 @@ fun StudioPage(
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
                 ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     headlineContent = { Text("Color & background theme") },
                     leadingContent = { Icon(Icons.Rounded.Palette, contentDescription = null) },
                     modifier = Modifier.clickable {
@@ -2019,6 +2027,7 @@ fun StudioPage(
                     },
                 )
                 ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     headlineContent = { Text(if (item.isPinned) "Unpin" else "Pin to top") },
                     leadingContent = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
                     modifier = Modifier.clickable {
@@ -2028,6 +2037,7 @@ fun StudioPage(
                     },
                 )
                 ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     headlineContent = { Text(if (item.isArchived) "Unarchive" else "Archive") },
                     leadingContent = {
                         Icon(
@@ -2051,6 +2061,7 @@ fun StudioPage(
                     },
                 )
                 ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     headlineContent = { Text("Copy text") },
                     leadingContent = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
                     modifier = Modifier.clickable {
@@ -2066,6 +2077,7 @@ fun StudioPage(
                     },
                 )
                 ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     headlineContent = { Text("Move to another assistant") },
                     leadingContent = { Icon(Icons.Rounded.DriveFileMove, contentDescription = null) },
                     modifier = Modifier.clickable {
@@ -2077,6 +2089,7 @@ fun StudioPage(
                     },
                 )
                 ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     headlineContent = { Text("Select multiple items") },
                     leadingContent = { Icon(Icons.Rounded.SelectAll, contentDescription = null) },
                     modifier = Modifier.clickable {
@@ -2086,6 +2099,7 @@ fun StudioPage(
                     },
                 )
                 ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     headlineContent = { Text("Ask $activeAssistantName about this item") },
                     leadingContent = { Icon(Icons.Rounded.SmartToy, contentDescription = null) },
                     modifier = Modifier.clickable {
@@ -2095,6 +2109,7 @@ fun StudioPage(
                     },
                 )
                 ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     headlineContent = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                     leadingContent = {
                         Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)

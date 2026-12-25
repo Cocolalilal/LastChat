@@ -227,7 +227,14 @@ fun AssistantDetailPage(
     androidx.compose.runtime.DisposableEffect(id) {
         me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantSettingsEntered(id, latestSecuritySettings)
         onDispose {
-            me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantSettingsExited(id, latestSecuritySettings)
+            val nextRoute = rootNavController.currentDestination?.route.orEmpty()
+            val stayingInsideAssistantSubpage = nextRoute.contains("MemorySummary") ||
+                nextRoute.contains("Watchlist") ||
+                nextRoute.contains("Memory") ||
+                nextRoute.contains("AssistantDetail")
+            if (!stayingInsideAssistantSubpage) {
+                me.rerere.rikkahub.ui.pages.security.AppLockManager.onAssistantSettingsExited(id, latestSecuritySettings)
+            }
         }
     }
     val unlockedSettingsIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantSettingsIds.collectAsStateWithLifecycle()

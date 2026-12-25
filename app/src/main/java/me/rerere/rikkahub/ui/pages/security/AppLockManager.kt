@@ -130,6 +130,7 @@ object AppLockManager {
         val previous = activeAssistantId
         if (previous != null && previous != assistantId) {
             onAssistantExited(previous, securitySettings)
+            onAssistantMediaExited(previous, securitySettings, forceRelock = true)
         }
         activeAssistantId = assistantId
         onAssistantEntered(assistantId, securitySettings)
@@ -169,9 +170,24 @@ object AppLockManager {
         }
     }
 
-    fun onAssistantMediaExited(assistantId: String, securitySettings: SecuritySettings) {
+    fun onAssistantMediaEntered(assistantId: String, securitySettings: SecuritySettings) {
+        val leftAt = lastLeftAssistantMediaAtMs.remove(assistantId) ?: return
+        if (assistantId in securitySettings.mediaLockOnlyOnSwitchOrCloseIds) return
+        if (isExpired(leftAt, securitySettings.effectiveAssistantMediaTimeoutMinutes(assistantId))) {
+            _unlockedAssistantMediaIds.update { it - assistantId }
+        }
+    }
+
+    fun onAssistantMediaExited(
+        assistantId: String,
+        securitySettings: SecuritySettings,
+        forceRelock: Boolean = false,
+    ) {
+        if (!forceRelock && assistantId in securitySettings.mediaLockOnlyOnSwitchOrCloseIds) {
+            return
+        }
         val timeout = securitySettings.effectiveAssistantMediaTimeoutMinutes(assistantId)
-        if (timeout <= 0) {
+        if (forceRelock || timeout <= 0) {
             _unlockedAssistantMediaIds.update { it - assistantId }
             lastLeftAssistantMediaAtMs.remove(assistantId)
         } else {
