@@ -215,13 +215,13 @@ object DailyStarterPromptsManager {
                             .asReversed()
                             .mapNotNull { node ->
                                 val msg = node.messages.lastOrNull() ?: return@mapNotNull null
-                                val txt = msg.toContentText().replace(Regex("\s+"), " ").trim()
+                                val txt = msg.toContentText().replace(Regex("\\s+"), " ").trim()
                                 if (txt.isBlank()) null else "${msg.role.name.lowercase()}: ${txt.take(120)}"
                             }
                             .take(2)
                             .asReversed()
                             .joinToString(" | ")
-                            .ifBlank { conv.contextSummary.replace(Regex("\s+"), " ").trim().take(180) }
+                            .ifBlank { conv.contextSummary.replace(Regex("\\s+"), " ").trim().take(180) }
                         when {
                             title.isBlank() && excerpts.isBlank() -> null
                             excerpts.isNotBlank() -> "- $title ($excerpts)"
