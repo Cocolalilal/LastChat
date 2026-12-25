@@ -458,9 +458,7 @@ fun MemorySummaryPage(
                         }
                     },
                 )
-                if (uiState.isGenerating) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
+                // Single morphing shape indicator is shown inside the status banner below
             }
         },
         bottomBar = {
@@ -1303,6 +1301,7 @@ private fun SyncCadencePickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
         Column(
@@ -1479,6 +1478,7 @@ private fun SummaryThinkingEffortPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
         Column(
@@ -1598,7 +1598,13 @@ private fun resolveActivePipelineStage(agentState: MemorySummaryAgentState): Int
         agentState.reasoning.isNotBlank() -> 1
         else -> 0
     }
-    agentState.answer != null && !agentState.isWorking -> 3
+    !agentState.isWorking && (
+        agentState.answer != null ||
+            agentState.stage.contains("successfully", ignoreCase = true) ||
+            agentState.stage.contains("complete", ignoreCase = true) ||
+            agentState.stage.contains("finished", ignoreCase = true) ||
+            agentState.stage.contains("done", ignoreCase = true)
+        ) -> 3
     agentState.liveDelta.isNotBlank() -> 2
     agentState.reasoning.isNotBlank() -> 1
     agentState.stage.contains("writ", ignoreCase = true) ||
@@ -1847,13 +1853,7 @@ private fun AgentActivityBannerCard(
                 }
             }
 
-            if (agentState.isWorking) {
-                LinearWavyProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = badgeBg,
-                    trackColor = contentColor.copy(alpha = 0.16f),
-                )
-            }
+            // Morphing shape indicator in header row above serves as the single live indicator
 
             if (isError) {
                 Surface(
@@ -2226,14 +2226,7 @@ private fun MemoryAgentActivitySheet(
                 }
             }
 
-            // Live wavy progress bar while actively running
-            if (agentState.isWorking) {
-                LinearWavyProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                )
-            }
+            // Single morphing shape indicator above represents active progress
 
             // Function pipeline stepper (Read -> Think -> Write -> Done)
             AgentPipelineStepper(
