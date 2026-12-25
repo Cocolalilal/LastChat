@@ -228,15 +228,21 @@ class SettingsStore(
                     decodedAssistants
                 } else {
                     decodedAssistants.map { assistant ->
-                        val addedIds = migratedAc
-                            .filter { ctx ->
-                                if (ctx.allAssistants) assistant.id !in ctx.excludedAssistantIds
-                                else assistant.id in ctx.assistantIds
+                        val addedIds = mutableSetOf<Uuid>()
+                        val excludedIds = mutableSetOf<Uuid>()
+                        migratedAc.forEach { ctx ->
+                            val matches = if (ctx.allAssistants) {
+                                assistant.id !in ctx.excludedAssistantIds
+                            } else {
+                                assistant.id in ctx.assistantIds
                             }
-                            .map { it.id }
-                            .toSet()
-                        if (addedIds.isEmpty()) assistant
-                        else assistant.copy(enabledInstructionIds = assistant.enabledInstructionIds + addedIds)
+                            if (matches) addedIds.add(ctx.id) else excludedIds.add(ctx.id)
+                        }
+                        if (addedIds.isEmpty() && excludedIds.isEmpty()) assistant
+                        else assistant.copy(
+                            enabledInstructionIds = assistant.enabledInstructionIds + addedIds - excludedIds,
+                            excludedInstructionIds = assistant.excludedInstructionIds + excludedIds - addedIds,
+                        )
                     }
                 }
                 Settings(

@@ -581,10 +581,15 @@ internal fun ExtensionsPickerSheet(
     }
 
     // Instructions computation
-    val effectiveInstructionIds = (conversation.enabledInstructionIds
-        ?: assistant.enabledInstructionIds.takeIf { it.isNotEmpty() }
-        ?: settings.instructions.filter { it.enabled }.map { it.id }.toSet())
-    var localInstructionIds by remember(conversation.id, conversation.enabledInstructionIds, assistant.enabledInstructionIds) {
+    val effectiveInstructionIds = conversation.enabledInstructionIds
+        ?: ((assistant.enabledInstructionIds.takeIf { it.isNotEmpty() }
+            ?: settings.instructions.filter { it.enabled }.map { it.id }.toSet()) - assistant.excludedInstructionIds)
+    var localInstructionIds by remember(
+        conversation.id,
+        conversation.enabledInstructionIds,
+        assistant.enabledInstructionIds,
+        assistant.excludedInstructionIds,
+    ) {
         mutableStateOf(effectiveInstructionIds)
     }
 

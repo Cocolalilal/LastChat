@@ -107,6 +107,7 @@ data class Assistant(
     val enabledLorebookIds: Set<Uuid> = emptySet(), // Lorebooks enabled for this assistant
     val enabledSkillIds: Set<Uuid> = emptySet(), // Skills enabled for this assistant
     val enabledInstructionIds: Set<Uuid> = emptySet(), // Instructions enabled for this assistant
+    val excludedInstructionIds: Set<Uuid> = emptySet(), // Instructions explicitly excluded for this assistant
     val enableAutomaticSkillInvocation: Boolean = true, // Let the model discover and activate otherwise unselected skills
 
     // Context Management Settings

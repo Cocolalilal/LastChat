@@ -2340,6 +2340,8 @@ private fun MinimalPickerContent(
             val activeInstructionsCount = settings.instructions.count { inst ->
                 if (conversation.enabledInstructionIds != null) {
                     conversation.enabledInstructionIds.contains(inst.id)
+                } else if (assistant.excludedInstructionIds.contains(inst.id)) {
+                    false
                 } else if (assistant.enabledInstructionIds.isNotEmpty()) {
                     assistant.enabledInstructionIds.contains(inst.id)
                 } else {

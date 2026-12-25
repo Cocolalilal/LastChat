@@ -269,6 +269,8 @@ internal fun resolveActiveInstructions(
     return settings.instructions.filter { inst ->
         if (conversationEnabledInstructionIds != null) {
             activeInstructionIds.contains(inst.id)
+        } else if (assistant.excludedInstructionIds.contains(inst.id)) {
+            false
         } else if (assistant.enabledInstructionIds.isNotEmpty()) {
             activeInstructionIds.contains(inst.id)
         } else {
