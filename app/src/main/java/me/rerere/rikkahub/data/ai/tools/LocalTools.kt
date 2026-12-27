@@ -1428,6 +1428,9 @@ internal fun buildStudioHubTools(
                         media.modelId.lowercase().contains(query)
                 }
             } else emptyList()
+            val mirroredImageIds = if (genMediaRepository != null && generatedImages.isNotEmpty()) {
+                generatedImages.take(limit).filter { genMediaRepository.isMirroredInWorkspace(it.id) }.map { it.id }.toSet()
+            } else emptySet()
 
             buildJsonObject {
                 putJsonArray("items") {
@@ -1490,7 +1493,7 @@ internal fun buildStudioHubTools(
                                 put("path", resolvedFile.absolutePath)
                                 put("exists", resolvedFile.exists())
                                 put("workspace_path", "/workspace/images/image_${media.id}.png")
-                                put("workspace_exists", genMediaRepository?.isMirroredInWorkspace(media.id) == true)
+                                put("workspace_exists", media.id in mirroredImageIds)
                                 put("created_at", formatIso(media.createAt))
                             })
                         }

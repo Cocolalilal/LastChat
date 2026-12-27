@@ -2021,6 +2021,15 @@ private fun List<me.rerere.ai.ui.UIMessage>.findPendingToolApproval(): PendingTo
     }
 }
 
+private data class PendingToolApproval(
+    val toolCallId: String,
+    val toolName: String,
+    val arguments: String,
+) {
+    val isWorkspaceTool: Boolean
+        get() = toolName.startsWith("workspace_")
+}
+
 @Composable
 private fun ToolApprovalCard(
     approval: PendingToolApproval,

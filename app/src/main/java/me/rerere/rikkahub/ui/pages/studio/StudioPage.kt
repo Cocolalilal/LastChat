@@ -2576,9 +2576,7 @@ fun StudioPage(
                         modifier = Modifier.weight(1f),
                         onClick = {
                             haptics.perform(HapticPattern.Tick)
-                            context.writeClipboardText("${story.title}
-
-${story.premise}".trim())
+                            context.writeClipboardText("${story.title}\n\n${story.premise}".trim())
                             toaster.show("Copied premise")
                             quickActionStory = null
                         },
