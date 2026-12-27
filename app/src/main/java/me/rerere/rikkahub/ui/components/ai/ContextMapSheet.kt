@@ -689,7 +689,7 @@ private fun ContextMapSectionCard(
                                         )
                                     }
                                 }
-                                if (entry.tokens > 0 || entry.id != "tools:env_vault") {
+                                if (entry.tokens > 0 || entry.id != "feature:env_vault") {
                                     Text(
                                         text = formatCompactTokens(entry.tokens),
                                         style = MaterialTheme.typography.labelMedium,
@@ -835,7 +835,21 @@ private fun buildMapSections(
         )
     )
 
-    val featureItems = entriesByCategory[ContextMapCategory.FEATURE_PROMPTS].orEmpty()
+    val rawFeatureItems = entriesByCategory[ContextMapCategory.FEATURE_PROMPTS].orEmpty()
+    val featureItems = buildList {
+        addAll(rawFeatureItems)
+        if (hasEnvVaultAccess) {
+            add(
+                ContextMapEntry(
+                    category = ContextMapCategory.FEATURE_PROMPTS,
+                    id = "feature:env_vault",
+                    label = "Environmental Variables",
+                    subtitle = "Encrypted secrets vault & assistant access",
+                    tokens = 0,
+                )
+            )
+        }
+    }
     if (usage.featurePromptsTokens > 0 || featureItems.isNotEmpty()) {
         add(
             ContextMapSectionUi(
@@ -850,21 +864,7 @@ private fun buildMapSections(
         )
     }
 
-    val rawToolItems = entriesByCategory[ContextMapCategory.TOOL_DEFINITIONS].orEmpty()
-    val toolItems = buildList {
-        addAll(rawToolItems)
-        if (hasEnvVaultAccess) {
-            add(
-                ContextMapEntry(
-                    category = ContextMapCategory.TOOL_DEFINITIONS,
-                    id = "tools:env_vault",
-                    label = "Environmental Variables",
-                    subtitle = "Encrypted secrets vault & assistant access",
-                    tokens = 0,
-                )
-            )
-        }
-    }
+    val toolItems = entriesByCategory[ContextMapCategory.TOOL_DEFINITIONS].orEmpty()
     val hasBrowserTool = me.rerere.rikkahub.data.ai.tools.LocalToolOption.Browser in assistant.localTools
     add(
         ContextMapSectionUi(
@@ -1010,7 +1010,7 @@ private fun resolveEntryTarget(
     entry.id == "tools:mcp" ->
         ContextMapTarget.Route(Screen.SettingMcp)
 
-    entry.id == "tools:env_vault" ->
+    entry.id == "feature:env_vault" ->
         ContextMapTarget.Route(Screen.BrowserSecrets)
 
     entry.id == "tools:workspace" -> {
@@ -1042,7 +1042,7 @@ private fun iconForEntry(entry: ContextMapEntry): ImageVector = when {
     entry.id == "tools:local" -> Icons.Rounded.Build
     entry.id == "tools:mcp" -> Icons.Rounded.Widgets
     entry.id == "tools:workspace" -> Icons.Rounded.Terminal
-    entry.id == "tools:env_vault" -> Icons.Rounded.Shield
+    entry.id == "feature:env_vault" -> Icons.Rounded.Shield
     entry.category == ContextMapCategory.CUSTOM_INSTRUCTIONS -> Icons.Rounded.Tune
     entry.category == ContextMapCategory.SKILLS_MODES -> Icons.Rounded.AutoAwesome
     entry.category == ContextMapCategory.LOREBOOKS -> Icons.Rounded.Book

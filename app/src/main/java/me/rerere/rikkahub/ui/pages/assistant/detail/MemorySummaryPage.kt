@@ -1877,8 +1877,8 @@ private fun SummaryThinkingEffortPickerSheet(
                 subtitle = "Reasoning budget used when regenerating or updating this summary.",
                 icon = Icons.Rounded.Psychology,
                 badgeShape = MaterialShapes.Cookie6Sided,
-                badgeContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                badgeContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                badgeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                badgeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 activeBadgeText = "Active: $activeLabel",
                 onClose = onDismiss,
             )
@@ -1897,8 +1897,8 @@ private fun SummaryThinkingEffortPickerSheet(
                         badgeShape = preset.shape,
                         pillTag = preset.pillTag,
                         selected = currentThinkingBudget == preset.budget,
-                        accentContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        accentContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        accentContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        accentContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         onClick = { onSelectThinkingBudget(preset.budget) },
                     )
                 }
