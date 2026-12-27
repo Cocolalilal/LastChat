@@ -127,12 +127,11 @@ class MemoryConsolidationWorker(
                 // corresponding temporal/graph episodes were removed or disconnected. Reconcile
                 // those durable conversations too, but only when they meet the meaningful-message
                 // threshold so intentionally reviewed short chats do not churn every safety scan.
-                val missingEpisodes = database.conversationDao()
+                val missingEpisodes = conversationRepository
                     .getConsolidatedConversationsMissingEpisode(
-                        assistantId = assistant.id.toString(),
+                        assistantId = assistant.id,
                         limit = RECONCILE_BATCH_SIZE,
                     )
-                    .map(conversationRepository::conversationEntityToConversation)
                     .filter { conversation ->
                         conversation.meaningfulMemoryMessages().size >= MIN_MEANINGFUL_MESSAGES
                     }

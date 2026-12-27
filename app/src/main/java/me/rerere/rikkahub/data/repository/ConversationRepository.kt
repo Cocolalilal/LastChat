@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import me.rerere.rikkahub.data.db.NodesChunker
 import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import me.rerere.rikkahub.data.db.dao.DailyActivityDAO
 import me.rerere.rikkahub.data.db.dao.UsageStatsDAO
@@ -69,27 +70,72 @@ class ConversationRepository(
         )
     }
 
+    suspend fun readConversationNodesChunked(id: String): String? {
+        val totalLength = conversationDAO.getConversationNodesLength(id) ?: return null
+        return NodesChunker.assemble(totalLength) { start, length ->
+            conversationDAO.getConversationNodesChunk(id, start, length)
+        }
+    }
+
     suspend fun getRecentConversations(assistantId: Uuid, limit: Int = 10): List<Conversation> {
         return conversationDAO.getRecentConversationsOfAssistant(
             assistantId = assistantId.toString(),
             limit = limit
-        ).map { conversationEntityToConversation(it) }
+        ).mapNotNull { light ->
+            conversationDAO.getConversationById(light.id)?.let(::conversationEntityToConversation)
+        }
+    }
+
+    suspend fun getRecentConversationSummaries(assistantId: Uuid, limit: Int = 10): List<Conversation> {
+        return conversationDAO.getRecentConversationsOfAssistant(
+            assistantId = assistantId.toString(),
+            limit = limit
+        ).map { conversationSummaryToConversation(it) }
+    }
+
+    suspend fun getRecentConversationCount(assistantId: Uuid, limit: Int): Int {
+        return conversationDAO.getRecentConversationsOfAssistant(
+            assistantId = assistantId.toString(),
+            limit = limit
+        ).size
     }
 
     suspend fun getPendingMemoryConversations(assistantId: Uuid, limit: Int = 25): List<Conversation> {
         return conversationDAO.getPendingMemoryConversations(
             assistantId = assistantId.toString(),
             limit = limit,
-        ).map { conversationEntityToConversation(it) }
+        ).mapNotNull { light ->
+            conversationDAO.getConversationById(light.id)?.let(::conversationEntityToConversation)
+        }
+    }
+
+    suspend fun getConsolidatedConversationsMissingEpisode(
+        assistantId: Uuid,
+        limit: Int,
+    ): List<Conversation> {
+        return conversationDAO.getConsolidatedConversationsMissingEpisode(
+            assistantId = assistantId.toString(),
+            limit = limit,
+        ).mapNotNull { light ->
+            conversationDAO.getConversationById(light.id)?.let(::conversationEntityToConversation)
+        }
     }
 
     fun getConversationsOfAssistant(assistantId: Uuid): Flow<List<Conversation>> {
         return conversationDAO
             .getConversationsOfAssistant(assistantId.toString())
             .map { flow ->
-                flow.map { entity ->
-                    conversationEntityToConversation(entity)
+                flow.mapNotNull { light ->
+                    conversationDAO.getConversationById(light.id)?.let(::conversationEntityToConversation)
                 }
+            }
+    }
+
+    fun getConversationSummariesOfAssistant(assistantId: Uuid): Flow<List<Conversation>> {
+        return conversationDAO
+            .getConversationsOfAssistant(assistantId.toString())
+            .map { flow ->
+                flow.map { light -> conversationSummaryToConversation(light) }
             }
     }
 
@@ -225,7 +271,7 @@ class ConversationRepository(
     }
 
     suspend fun deleteConversationOfAssistant(assistantId: Uuid) {
-        getConversationsOfAssistant(assistantId).first().forEach { conversation ->
+        getConversationSummariesOfAssistant(assistantId).first().forEach { conversation ->
             deleteConversation(conversation)
         }
     }
@@ -353,23 +399,15 @@ class ConversationRepository(
     }
 
     fun getAllConversations(): Flow<List<Conversation>> {
-        return conversationDAO.getAll()
+        return conversationDAO.getAllLight()
             .map { list ->
-                list.map { entity ->
-                    runCatching { conversationEntityToConversation(entity) }.getOrElse { error ->
-                        Log.e(TAG, "Failed to load conversation ${entity.id}", error)
-                        conversationSummaryToConversation(
-                            LightConversationEntity(
-                                id = entity.id,
-                                assistantId = entity.assistantId,
-                                title = entity.title,
-                                isPinned = entity.isPinned,
-                                createAt = entity.createAt,
-                                updateAt = entity.updateAt,
-                                isConsolidated = entity.isConsolidated,
-                                isFork = entity.isFork,
-                            )
-                        )
+                list.map { light ->
+                    runCatching {
+                        val entity = requireNotNull(conversationDAO.getConversationById(light.id))
+                        conversationEntityToConversation(entity)
+                    }.getOrElse { error ->
+                        Log.e(TAG, "Failed to load conversation ${light.id}", error)
+                        conversationSummaryToConversation(light)
                     }
                 }
             }
@@ -427,13 +465,14 @@ class ConversationRepository(
             val batch = conversationDAO.getBackfillDataBatch(limit = batchSize, offset = offset)
             if (batch.isEmpty()) break
 
-            batch.forEach { entity ->
-                val fallbackDate = Instant.ofEpochMilli(entity.createAt)
+            batch.forEach { light ->
+                val fallbackDate = Instant.ofEpochMilli(light.createAt)
                     .atZone(ZoneId.systemDefault())
                     .toLocalDate()
                     .format(formatter)
 
-                val selectedDates = extractSelectedMessageDates(entity.nodes)
+                val nodesJson = runCatching { readConversationNodesChunked(light.id) }.getOrNull().orEmpty()
+                val selectedDates = extractSelectedMessageDates(nodesJson)
                 if (selectedDates.isEmpty()) {
                     dateCounts[fallbackDate] = (dateCounts[fallbackDate] ?: 0) + 1
                 } else {
@@ -489,9 +528,10 @@ class ConversationRepository(
                 var totalLength = 0L
                 var messageCount = 0
 
-                recent.forEach { entity ->
+                recent.forEach { light ->
                     try {
-                        val nodes = JsonInstant.decodeFromString<List<MessageNode>>(entity.nodes)
+                        val nodesJson = readConversationNodesChunked(light.id) ?: return@forEach
+                        val nodes = JsonInstant.decodeFromString<List<MessageNode>>(nodesJson)
                         nodes.forEach { node ->
                             node.messages.forEach { msg ->
                                 totalLength += msg.toText().length
@@ -523,7 +563,7 @@ class ConversationRepository(
      * Window is calendar-aligned: current month + previous 11 months.
      */
     fun getUsageStatsLast12MonthsFlow(): Flow<UsageStatsEntity> = combine(
-        conversationDAO.getAll(),
+        conversationDAO.getAllLight(),
         dailyActivityDAO.getAllActivityFlow(),
         usageStatsDAO.getStatsFlow()
     ) { allConversations, allActivity, persistedStats ->
@@ -538,12 +578,14 @@ class ConversationRepository(
             !createdDate.isBefore(windowStart) && !createdDate.isAfter(today)
         }.toLong()
 
-        val usageTotalsInWindow = allConversations.fold(HistoricalUsageTotals()) { acc, entity ->
+        var usageTotalsInWindow = HistoricalUsageTotals()
+        for (entity in allConversations) {
             val fallbackDate = Instant.ofEpochMilli(entity.createAt)
                 .atZone(ZoneId.systemDefault())
                 .toLocalDate()
-            acc + extractHistoricalUsage(
-                nodesJson = entity.nodes,
+            val nodesJson = runCatching { readConversationNodesChunked(entity.id) }.getOrNull().orEmpty()
+            usageTotalsInWindow += extractHistoricalUsage(
+                nodesJson = nodesJson,
                 windowStart = windowStart,
                 windowEnd = today,
                 fallbackDate = fallbackDate
@@ -601,8 +643,9 @@ class ConversationRepository(
             val batch = conversationDAO.getBackfillDataBatch(limit = batchSize, offset = offset)
             if (batch.isEmpty()) break
             
-            val batchTotals = batch.fold(HistoricalUsageTotals()) { acc, entity ->
-                acc + extractHistoricalUsage(entity.nodes)
+            val batchTotals = batch.fold(HistoricalUsageTotals()) { acc, light ->
+                val nodesJson = runCatching { readConversationNodesChunked(light.id) }.getOrNull().orEmpty()
+                acc + extractHistoricalUsage(nodesJson)
             }
             historicalTotals += batchTotals
             offset += batchSize

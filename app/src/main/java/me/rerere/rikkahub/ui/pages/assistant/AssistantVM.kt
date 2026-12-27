@@ -102,7 +102,7 @@ class AssistantVM(
         // Start delayed deletion of data — same window as the undo toast.
         val job = appScope.launch {
             kotlinx.coroutines.delay(DESTRUCTIVE_UNDO_WINDOW_MS)
-            val conversations = conversationRepo.getConversationsOfAssistant(assistant.id).first()
+            val conversations = conversationRepo.getConversationSummariesOfAssistant(assistant.id).first()
             conversations.forEach { conversation ->
                 chatService.tombstoneConversation(conversation.id)
             }

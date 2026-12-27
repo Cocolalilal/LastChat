@@ -1246,7 +1246,7 @@ class GenerationHandler(
         // Memories (Prepare effective memories including recent chats if enabled)
         val effectiveMemoriesCandidates = if (assistant.enableMemory) {
             val recentChatMemories = if (assistant.enableRecentChatsReference && messages.size <= 2) {
-                val recentConversations = conversationRepo.getRecentConversations(
+                val recentConversations = conversationRepo.getRecentConversationSummaries(
                     assistantId = assistant.id,
                     // The active conversation is normally the newest result, so fetch one
                     // extra before excluding it to retain up to three prior conversations.

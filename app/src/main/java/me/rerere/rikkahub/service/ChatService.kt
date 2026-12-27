@@ -971,10 +971,10 @@ class ChatService(
             if (assistant.cycleIntrosOnNewChat) {
                 val introCount = initialNodes.firstOrNull()?.messages?.size ?: 0
                 if (introCount > 1) {
-                    val pastConversations = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        conversationRepo.getRecentConversations(assistant.id, limit = 100)
+                    val pastConversationCount = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        conversationRepo.getRecentConversationCount(assistant.id, limit = 100)
                     }
-                    val index = pastConversations.size % introCount
+                    val index = pastConversationCount % introCount
                     initialNodes = initialNodes.map { node ->
                         if (node.role == me.rerere.ai.core.MessageRole.ASSISTANT && node.messages.size > 1) {
                             node.copy(selectIndex = index)
@@ -1002,10 +1002,10 @@ class ChatService(
         if (assistant.cycleIntrosOnNewChat) {
             val introCount = initialNodes.firstOrNull()?.messages?.size ?: 0
             if (introCount > 1) {
-                val pastConversations = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    conversationRepo.getRecentConversations(assistantId, limit = 100)
+                val pastConversationCount = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    conversationRepo.getRecentConversationCount(assistantId, limit = 100)
                 }
-                val index = pastConversations.size % introCount
+                val index = pastConversationCount % introCount
                 initialNodes = initialNodes.map { node ->
                     if (node.role == me.rerere.ai.core.MessageRole.ASSISTANT && node.messages.size > 1) {
                         node.copy(selectIndex = index)

@@ -363,7 +363,7 @@ private fun Route.webRoutes(
                     .distinctUntilChanged()
                     .collectLatest { assistantId ->
                         combine(
-                            conversationRepo.getConversationsOfAssistant(assistantId),
+                            conversationRepo.getConversationSummariesOfAssistant(assistantId),
                             chatService.getConversationJobs(),
                         ) { conversations, generationJobs ->
                             conversations.map { conversation ->

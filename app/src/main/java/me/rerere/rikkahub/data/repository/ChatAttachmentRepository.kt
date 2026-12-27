@@ -378,7 +378,8 @@ class ChatAttachmentRepository(
     }
 
     suspend fun indexAllConversationAttachments() = withContext(Dispatchers.IO) {
-        conversationDao.getAll().first().forEach { entity ->
+        conversationDao.getAllLight().first().forEach { light ->
+            val entity = conversationDao.getConversationById(light.id) ?: return@forEach
             val conversation = entity.toConversation()
             val syncedConversation = syncConversationAttachments(conversation)
             if (syncedConversation != conversation) {
