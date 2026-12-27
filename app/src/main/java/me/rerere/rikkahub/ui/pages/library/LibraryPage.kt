@@ -131,6 +131,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import me.rerere.rikkahub.ui.components.ui.ImagePreviewDialog
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.ui.pages.security.AppLockManager
+import me.rerere.rikkahub.ui.pages.security.isOnStudioFamilyRoute
 import me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate
 import me.rerere.rikkahub.ui.pages.studio.StudioAssistantPickerSheet
 import me.rerere.rikkahub.ui.context.LocalNavController
@@ -502,7 +503,7 @@ fun LibraryPage() {
     DisposableEffect(activeLibraryAssistantId, securitySettings) {
         AppLockManager.onAssistantMediaEntered(activeLibraryAssistantId, securitySettings)
         onDispose {
-            if (securitySettings.isAssistantMediaLocked(activeLibraryAssistantId)) {
+            if (securitySettings.isAssistantMediaLocked(activeLibraryAssistantId) && !navController.isOnStudioFamilyRoute()) {
                 val keepUntilSwitchOrClose = activeLibraryAssistantId in securitySettings.mediaLockOnlyOnSwitchOrCloseIds
                 val force = !keepUntilSwitchOrClose && securitySettings.effectiveAssistantMediaTimeoutMinutes(activeLibraryAssistantId) <= 0
                 AppLockManager.onAssistantMediaExited(activeLibraryAssistantId, securitySettings, forceRelock = force)

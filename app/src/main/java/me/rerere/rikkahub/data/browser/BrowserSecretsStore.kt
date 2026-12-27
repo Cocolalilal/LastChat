@@ -130,7 +130,7 @@ class BrowserSecretsStore(
         context: Context,
         workspaceRootsProvider: () -> List<File> = {
             val base = File(context.filesDir, "workspaces")
-            base.listFiles()?.filter { it.isDirectory }?.map { File(it, "workspace") } ?: emptyList()
+            base.listFiles()?.filter { it.isDirectory }?.map { File(it, "files") } ?: emptyList()
         },
     ) : this(
         metadataDir = File(context.filesDir, ".secrets"),
@@ -192,6 +192,25 @@ class BrowserSecretsStore(
     fun allSecretValues(): List<String> = synchronized(lock) {
         entries.mapNotNull { entry ->
             valueStorage.get(entry.key)?.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    /**
+     * Returns stored secrets as a KEY -> value map suitable for injection into
+     * the agent's workspace/PRoot shell process environment.
+     */
+    fun envMapForShell(): Map<String, String> = synchronized(lock) {
+        val reserved = setOf(
+            "PROOT_LOADER", "PROOT_LOADER_32", "PROOT_TMP_DIR", "PROOT_TMPDIR",
+            "TMPDIR", "LD_LIBRARY_PATH", "HOME", "PATH", "TERM", "LANG", "LC_ALL",
+        )
+        buildMap {
+            for (entry in entries) {
+                if (entry.key in reserved || entry.key.startsWith("PROOT_")) continue
+                if (!SECRET_KEY_REGEX.matches(entry.key)) continue
+                val raw = valueStorage.get(entry.key) ?: continue
+                if (raw.isNotEmpty()) put(entry.key, raw)
+            }
         }
     }
 

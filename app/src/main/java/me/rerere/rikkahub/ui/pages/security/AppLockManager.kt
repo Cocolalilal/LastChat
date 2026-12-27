@@ -5,7 +5,10 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.navigation.NavController
+import androidx.navigation.NavDestination.Companion.hasRoute
 import kotlinx.coroutines.flow.MutableStateFlow
+import me.rerere.rikkahub.Screen
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -280,4 +283,20 @@ fun vibrateLockFeedback(context: Context, durationMs: Long) {
     } catch (_: Exception) {
         // Ignore missing vibrator hardware
     }
+}
+
+/**
+ * Returns true when the navigation controller is currently on Creative Studio or any
+ * sub-page launched as part of a Creative Studio session (Story Studio, Voice Memos,
+ * Image Gen, Creations Library, or Default Models settings).
+ * Used to avoid triggering Layer 4's "Immediately" re-lock during in-Studio navigation.
+ */
+fun NavController.isOnStudioFamilyRoute(): Boolean {
+    val dest = currentBackStackEntry?.destination ?: return false
+    return dest.hasRoute<Screen.Studio>() ||
+        dest.hasRoute<Screen.StoryStudio>() ||
+        dest.hasRoute<Screen.VoiceMemos>() ||
+        dest.hasRoute<Screen.ImageGen>() ||
+        dest.hasRoute<Screen.Library>() ||
+        dest.hasRoute<Screen.SettingModels>()
 }

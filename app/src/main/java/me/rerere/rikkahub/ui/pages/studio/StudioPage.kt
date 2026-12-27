@@ -90,7 +90,9 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -168,6 +170,7 @@ import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.ImagePreviewDialog
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.ui.pages.security.AppLockManager
+import me.rerere.rikkahub.ui.pages.security.isOnStudioFamilyRoute
 import me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate
 import me.rerere.rikkahub.ui.components.ui.LastChatDestructiveConfirmDialog
 import me.rerere.rikkahub.ui.components.ui.ToastAction
@@ -333,6 +336,7 @@ fun StudioPage(
 
     var editingItem by remember { mutableStateOf<StudioHubItem?>(null) }
     var quickActionItem by remember { mutableStateOf<StudioHubItem?>(null) }
+    var quickActionImage by remember { mutableStateOf<GenMediaEntity?>(null) }
     var colorThemeItem by remember { mutableStateOf<StudioHubItem?>(null) }
     var itemToDelete by remember { mutableStateOf<StudioHubItem?>(null) }
     var genMediaToDelete by remember { mutableStateOf<GenMediaEntity?>(null) }
@@ -690,7 +694,7 @@ fun StudioPage(
     DisposableEffect(activeAssistantId, securitySettings) {
         AppLockManager.onAssistantMediaEntered(activeAssistantId, securitySettings)
         onDispose {
-            if (securitySettings.isAssistantMediaLocked(activeAssistantId)) {
+            if (securitySettings.isAssistantMediaLocked(activeAssistantId) && !navController.isOnStudioFamilyRoute()) {
                 val keepUntilSwitchOrClose = activeAssistantId in securitySettings.mediaLockOnlyOnSwitchOrCloseIds
                 val force = !keepUntilSwitchOrClose && securitySettings.effectiveAssistantMediaTimeoutMinutes(activeAssistantId) <= 0
                 AppLockManager.onAssistantMediaExited(activeAssistantId, securitySettings, forceRelock = force)
@@ -1335,7 +1339,13 @@ fun StudioPage(
                                                     onOpenVoiceMemos = { navController.navigate(Screen.VoiceMemos) },
                                                     onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
                                                     onZoomImages = { urls, caption -> zoomImages = urls to caption },
-                                                    onDeleteGeneratedImage = { media -> genMediaToDelete = media },
+                                                    onLongPressGeneratedImage = { media ->
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else {
+                                                            quickActionImage = media
+                                                        }
+                                                    },
                                                     modifier = Modifier.fillMaxWidth(),
                                                 )
                                                 if (isSelectionMode) {
@@ -1425,7 +1435,13 @@ fun StudioPage(
                                                 onOpenVoiceMemos = { navController.navigate(Screen.VoiceMemos) },
                                                 onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
                                                 onZoomImages = { urls, caption -> zoomImages = urls to caption },
-                                                onDeleteGeneratedImage = { media -> genMediaToDelete = media },
+                                                onLongPressGeneratedImage = { media ->
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else {
+                                                            quickActionImage = media
+                                                        }
+                                                    },
                                                 modifier = Modifier.fillMaxWidth(),
                                             )
                                             if (isSelectionMode) {
@@ -1518,7 +1534,13 @@ fun StudioPage(
                                                     onOpenVoiceMemos = { navController.navigate(Screen.VoiceMemos) },
                                                     onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
                                                     onZoomImages = { urls, caption -> zoomImages = urls to caption },
-                                                    onDeleteGeneratedImage = { media -> genMediaToDelete = media },
+                                                    onLongPressGeneratedImage = { media ->
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else {
+                                                            quickActionImage = media
+                                                        }
+                                                    },
                                                     modifier = Modifier.fillMaxWidth(),
                                                 )
                                                 if (isSelectionMode) {
@@ -1606,7 +1628,13 @@ fun StudioPage(
                                                 onOpenVoiceMemos = { navController.navigate(Screen.VoiceMemos) },
                                                 onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
                                                 onZoomImages = { urls, caption -> zoomImages = urls to caption },
-                                                onDeleteGeneratedImage = { media -> genMediaToDelete = media },
+                                                onLongPressGeneratedImage = { media ->
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else {
+                                                            quickActionImage = media
+                                                        }
+                                                    },
                                                 modifier = Modifier.fillMaxWidth(),
                                             )
                                             if (isSelectionMode) {
@@ -2129,7 +2157,168 @@ fun StudioPage(
         }
     }
 
-    // Color & Background Theme Picker Sheet (from long-press)
+    // Long-press Quick Actions Sheet for Generated Images
+    quickActionImage?.let { media ->
+        val imageFile = remember(media.path) { resolveGenMediaFile(context, media.path) }
+        ModalBottomSheet(
+            onDismissRequest = { quickActionImage = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AsyncImage(
+                        model = imageFile,
+                        contentDescription = media.prompt.ifBlank { "Generated image" },
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = media.prompt.ifBlank { "Generated image" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (media.modelId.isNotBlank()) {
+                            Text(
+                                text = media.modelId,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    headlineContent = { Text("View full size") },
+                    leadingContent = { Icon(Icons.Rounded.ZoomIn, contentDescription = null) },
+                    modifier = Modifier.clickable {
+                        haptics.perform(HapticPattern.Selection)
+                        quickActionImage = null
+                        zoomImages = listOf(imageFile.absolutePath) to media.prompt.ifBlank { null }
+                    },
+                )
+                if (media.prompt.isNotBlank()) {
+                    ListItem(
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        headlineContent = { Text("Copy prompt") },
+                        leadingContent = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                        modifier = Modifier.clickable {
+                            haptics.perform(HapticPattern.Tick)
+                            context.writeClipboardText(media.prompt)
+                            toaster.show("Copied prompt")
+                            quickActionImage = null
+                        },
+                    )
+                }
+                ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    headlineContent = { Text("Create image note") },
+                    leadingContent = { Icon(Icons.Rounded.EditNote, contentDescription = null) },
+                    modifier = Modifier.clickable {
+                        haptics.perform(HapticPattern.Pop)
+                        quickActionImage = null
+                        scope.launch {
+                            val created = studioRepo.createItem(
+                                type = StudioItemType.IMAGE_NOTE,
+                                title = "",
+                                body = media.prompt,
+                                attachmentSources = listOf(imageFile.absolutePath),
+                                colorToken = settings.studioAppearance.defaultNoteColorToken,
+                                themeId = settings.studioAppearance.defaultNoteThemeId,
+                                createdBy = "user",
+                                assistantId = activeAssistantId,
+                            )
+                            editingItem = created
+                        }
+                    },
+                )
+                ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    headlineContent = { Text("Move to another assistant") },
+                    leadingContent = { Icon(Icons.Rounded.DriveFileMove, contentDescription = null) },
+                    modifier = Modifier.clickable {
+                        haptics.perform(HapticPattern.Selection)
+                        quickActionImage = null
+                        singleMoveEntry = StudioFeedEntry.GeneratedImage(media)
+                        moveAllUnassignedMode = false
+                        showMovePicker = true
+                    },
+                )
+                ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    headlineContent = { Text("Select multiple items") },
+                    leadingContent = { Icon(Icons.Rounded.SelectAll, contentDescription = null) },
+                    modifier = Modifier.clickable {
+                        haptics.perform(HapticPattern.Selection)
+                        quickActionImage = null
+                        selectedKeys = setOf("image:${media.id}")
+                    },
+                )
+                ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    headlineContent = { Text("Ask $activeAssistantName about this image") },
+                    leadingContent = { Icon(Icons.Rounded.SmartToy, contentDescription = null) },
+                    modifier = Modifier.clickable {
+                        haptics.perform(HapticPattern.Pop)
+                        quickActionImage = null
+                        val promptText = buildString {
+                            appendLine("Let's talk about this image from Creative Studio:")
+                            if (media.prompt.isNotBlank()) {
+                                appendLine()
+                                appendLine("Prompt: ${media.prompt.trim()}")
+                            }
+                        }.trim()
+                        val fileUris = if (imageFile.exists()) {
+                            listOfNotNull(runCatching { Uri.fromFile(imageFile) }.getOrNull())
+                        } else {
+                            emptyList()
+                        }
+                        navigateToChatPage(
+                            navController = navController,
+                            initText = promptText.base64Encode(),
+                            initFiles = fileUris,
+                        )
+                    },
+                )
+                ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    headlineContent = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                    leadingContent = {
+                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    },
+                    modifier = Modifier.clickable {
+                        haptics.perform(HapticPattern.Pop)
+                        quickActionImage = null
+                        genMediaToDelete = media
+                    },
+                )
+            }
+        }
+    }
+
+        // Color & Background Theme Picker Sheet (from long-press)
     colorThemeItem?.let { item ->
         StudioColorAndThemePickerSheet(
             selectedColorToken = item.colorToken,
@@ -2385,7 +2574,7 @@ private fun StudioFeedCard(
     onOpenVoiceMemos: () -> Unit,
     onOpenStory: (String) -> Unit,
     onZoomImages: (List<String>, String?) -> Unit,
-    onDeleteGeneratedImage: (GenMediaEntity) -> Unit,
+    onLongPressGeneratedImage: (GenMediaEntity) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -2647,7 +2836,7 @@ private fun StudioFeedCard(
                         interactionSource = interactionSource,
                         indication = null,
                         onClick = { onZoomImages(listOf(imageFile.absolutePath), media.prompt) },
-                        onLongClick = { onDeleteGeneratedImage(media) },
+                        onLongClick = { onLongPressGeneratedImage(media) },
                     ),
             ) {
                 Column {
@@ -2663,7 +2852,7 @@ private fun StudioFeedCard(
                         Surface(
                             shape = CircleShape,
                             color = Color.Black.copy(alpha = 0.52f),
-                            onClick = { onDeleteGeneratedImage(media) },
+                            onClick = { onLongPressGeneratedImage(media) },
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(8.dp)
@@ -2671,10 +2860,10 @@ private fun StudioFeedCard(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Delete,
-                                    contentDescription = "Delete image",
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Image options",
                                     tint = Color.White,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
                             }
                         }

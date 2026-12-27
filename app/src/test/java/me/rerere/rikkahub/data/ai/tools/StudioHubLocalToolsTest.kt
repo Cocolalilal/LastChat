@@ -13,8 +13,13 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import androidx.paging.PagingSource
+import androidx.paging.PagingState
+import me.rerere.rikkahub.data.db.dao.GenMediaDAO
 import me.rerere.rikkahub.data.db.dao.WorkspaceDAO
+import me.rerere.rikkahub.data.db.entity.GenMediaEntity
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
+import me.rerere.rikkahub.data.repository.GenMediaRepository
 import me.rerere.rikkahub.data.repository.StudioHubItem
 import me.rerere.rikkahub.data.repository.StudioHubRepository
 import me.rerere.rikkahub.service.StudioReminderScheduler
@@ -129,5 +134,81 @@ class StudioHubLocalToolsTest {
             buildJsonObject { put("id", itemId) }
         ).jsonObject
         assertTrue(afterDelete.containsKey("error"))
+    }
+
+    @Test
+    fun studioToolsFetchGeneratedImagesWithAssistantIsolation() = runBlocking {
+        val sampleFile = File(appContext.filesDir, "gen_a.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val mediaItems = mutableListOf(
+            GenMediaEntity(
+                id = 1,
+                path = sampleFile.name,
+                modelId = "imagen-4",
+                prompt = "A sunlit courtyard in Lahore",
+                createAt = 1_700_000_000_000L,
+                assistantId = "assistant-a",
+            ),
+            GenMediaEntity(
+                id = 2,
+                path = "gen_b.png",
+                modelId = "imagen-4",
+                prompt = "Private sketch for assistant B",
+                createAt = 1_700_000_001_000L,
+                assistantId = "assistant-b",
+            ),
+        )
+        val fakeGenMediaDao = object : GenMediaDAO {
+            override fun getAll(): PagingSource<Int, GenMediaEntity> = object : PagingSource<Int, GenMediaEntity>() {
+                override fun getRefreshKey(state: PagingState<Int, GenMediaEntity>): Int? = null
+                override suspend fun load(params: LoadParams<Int>): LoadResult<Int, GenMediaEntity> =
+                    LoadResult.Page(mediaItems.toList(), prevKey = null, nextKey = null)
+            }
+            override suspend fun getAllMedia(): List<GenMediaEntity> = mediaItems.toList()
+            override suspend fun insert(media: GenMediaEntity) { mediaItems += media }
+            override suspend fun delete(id: Int) { mediaItems.removeAll { it.id == id } }
+            override suspend fun updateAssistantId(ids: List<Int>, assistantId: String) {
+                for (i in mediaItems.indices) {
+                    if (mediaItems[i].id in ids) mediaItems[i] = mediaItems[i].copy(assistantId = assistantId)
+                }
+            }
+            override suspend fun getMediaByAssistant(assistantId: String): List<GenMediaEntity> =
+                mediaItems.filter { it.assistantId == assistantId }
+        }
+        val genMediaRepo = GenMediaRepository(fakeGenMediaDao)
+
+        val toolsA = buildStudioHubTools(
+            studioHubRepository = studioRepo,
+            genMediaRepository = genMediaRepo,
+            filesDir = appContext.filesDir,
+            assistantName = "Alpha",
+            assistantId = "assistant-a",
+        ).associateBy { it.name }
+
+        val listRes = toolsA.getValue("studio_list_items").execute(
+            buildJsonObject { put("type", "IMAGE") }
+        ).jsonObject
+        val images = listRes["images"]!!.jsonArray
+        assertEquals(1, images.size)
+        assertEquals("image:1", images[0].jsonObject["id"]?.jsonPrimitive?.content)
+        assertEquals("true", images[0].jsonObject["exists"]?.jsonPrimitive?.content)
+
+        val readOwn = toolsA.getValue("studio_read_item").execute(
+            buildJsonObject { put("id", "image:1") }
+        ).jsonObject
+        assertEquals("GENERATED_IMAGE", readOwn["type"]?.jsonPrimitive?.content)
+        assertEquals("A sunlit courtyard in Lahore", readOwn["prompt"]?.jsonPrimitive?.content)
+        assertEquals("imagen-4", readOwn["model_id"]?.jsonPrimitive?.content)
+        assertEquals(sampleFile.absolutePath, readOwn["path"]?.jsonPrimitive?.content)
+
+        val readNumeric = toolsA.getValue("studio_read_item").execute(
+            buildJsonObject { put("id", "1") }
+        ).jsonObject
+        assertEquals("image:1", readNumeric["id"]?.jsonPrimitive?.content)
+
+        val readOther = toolsA.getValue("studio_read_item").execute(
+            buildJsonObject { put("id", "image:2") }
+        ).jsonObject
+        assertTrue(readOther.containsKey("error"))
+        sampleFile.delete()
     }
 }

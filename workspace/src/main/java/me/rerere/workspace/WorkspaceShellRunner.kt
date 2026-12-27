@@ -19,12 +19,18 @@ data class WorkspaceShellContext(
     val workingDir: File,
     val timeoutMillis: Long,
     val stdin: ByteArray? = null,
+    val env: Map<String, String> = emptyMap(),
 )
 
 class HostShellRunner : WorkspaceShellRunner {
     override fun execute(context: WorkspaceShellContext): WorkspaceCommandResult {
         val process = ProcessBuilder(defaultShell(), "-c", context.command)
             .directory(context.workingDir)
+            .apply {
+                if (context.env.isNotEmpty()) {
+                    environment().putAll(context.env)
+                }
+            }
             .redirectErrorStream(false)
             .start()
         return process.readResult(context.timeoutMillis, context.stdin)

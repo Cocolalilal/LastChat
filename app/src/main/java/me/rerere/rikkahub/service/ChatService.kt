@@ -2099,12 +2099,20 @@ class ChatService(
                 workspace != null &&
                 workspace.shellStatus == WorkspaceShellStatus.READY.name
             ) {
+                val hasEnvVaultAccess = assistant.id.toString() in settings.securitySettings.envVaultAssistantIds
+                val envSecretsStore = if (hasEnvVaultAccess) {
+                    runCatching {
+                        org.koin.core.context.GlobalContext.getOrNull()
+                            ?.getOrNull<me.rerere.rikkahub.data.browser.BrowserSecretsStore>()
+                    }.getOrNull()
+                } else null
                 addAll(
                     createWorkspaceTools(
                         workspaceId = workspaceId,
                         workspaceRepository = workspaceRepository,
                         model = model,
                         pythonPluginManager = pythonPluginManager,
+                        secretsStore = envSecretsStore,
                     )
                 )
             }

@@ -97,6 +97,17 @@ class ProotShellRunner(
                     environment()["TERM"] = "xterm-256color"
                     environment()["LANG"] = "C.UTF-8"
                     environment()["LC_ALL"] = "C.UTF-8"
+                    if (context.env.isNotEmpty()) {
+                        val reserved = setOf(
+                            "PROOT_LOADER", "PROOT_LOADER_32", "PROOT_TMP_DIR", "PROOT_TMPDIR",
+                            "TMPDIR", "LD_LIBRARY_PATH", "HOME", "PATH", "TERM", "LANG", "LC_ALL",
+                        )
+                        context.env.forEach { (k, v) ->
+                            if (k !in reserved && !k.startsWith("PROOT_")) {
+                                environment()[k] = v
+                            }
+                        }
+                    }
                     environment().putAll(mode.environment)
                 }
                 .start()

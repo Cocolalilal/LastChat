@@ -10,6 +10,8 @@ import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.data.ai.TOOL_RESULT_INJECT_USER_IMAGE_PARTS_KEY
 import me.rerere.rikkahub.data.ai.TOOL_RESULT_INJECT_USER_IMAGE_PROMPT_KEY
+import me.rerere.rikkahub.data.browser.BrowserSecretRedactor
+import me.rerere.rikkahub.data.browser.BrowserSecretsStore
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.workspace.WorkspaceCommandResult
 import me.rerere.workspace.WorkspaceFileEntry
@@ -42,6 +44,7 @@ suspend fun createWorkspaceTools(
     model: Model? = null,
     cwd: String? = null,
     pythonPluginManager: me.rerere.rikkahub.data.repository.PythonPluginManager? = null,
+    secretsStore: BrowserSecretsStore? = null,
 ): List<Tool> {
     if (workspaceId.isNullOrBlank()) return emptyList()
     val approvalOverrides = workspaceRepository.getById(workspaceId)?.toolApprovalOverrides().orEmpty()
@@ -52,7 +55,7 @@ suspend fun createWorkspaceTools(
         createReadFileTool(workspaceId, ::needsApproval, workspaceRepository, model),
         createWriteFileTool(workspaceId, ::needsApproval, workspaceRepository),
         createEditFileTool(workspaceId, ::needsApproval, workspaceRepository),
-        createShellTool(workspaceId, ::needsApproval, workspaceRepository, shellCwd),
+        createShellTool(workspaceId, ::needsApproval, workspaceRepository, shellCwd, secretsStore),
     )
 
     if (pythonPluginManager != null) {
@@ -213,9 +216,14 @@ private fun createShellTool(
     needsApproval: (String) -> Boolean,
     workspaceRepository: WorkspaceRepository,
     defaultCwd: String?,
+    secretsStore: BrowserSecretsStore? = null,
 ) = Tool(
     name = "workspace_shell",
-    description = "Execute a shell command inside the assistant's bound workspace Rootfs.",
+    description = if (secretsStore != null) {
+        "Execute a shell command inside the assistant's bound workspace Rootfs. Environmental Variables granted to this assistant are automatically exported as shell environment variables (e.g. \$KEY) and {{SECRET:KEY}} placeholders in commands are resolved securely. Raw secret values are redacted from stdout/stderr."
+    } else {
+        "Execute a shell command inside the assistant's bound workspace Rootfs."
+    },
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
@@ -245,13 +253,48 @@ private fun createShellTool(
             ?.coerceIn(1L, SHELL_TIMEOUT_MAX_SECONDS)
             ?.times(1_000L)
             ?: WorkspaceManager.DEFAULT_COMMAND_TIMEOUT_MS
-        val result = workspaceRepository.executeCommand(workspaceId, command, cwd, timeoutMillis)
+        val resolvedCommand = if (secretsStore != null && command.contains("{{SECRET:")) {
+            try {
+                secretsStore.resolvePlaceholders(command)
+            } catch (err: IllegalArgumentException) {
+                return@Tool buildJsonObject {
+                    put("exitCode", 1)
+                    put("stdout", "")
+                    put("stderr", err.message ?: "Unknown secret placeholder")
+                    put("timedOut", false)
+                }
+            }
+        } else {
+            command
+        }
+        val shellEnv = secretsStore?.envMapForShell().orEmpty()
+        val result = workspaceRepository.executeCommand(
+            id = workspaceId,
+            command = resolvedCommand,
+            cwd = cwd,
+            timeoutMillis = timeoutMillis,
+            env = shellEnv,
+        )
+        val secretValues = if (secretsStore != null) secretsStore.allSecretValues() else emptyList()
+        val (safeStdout, stdoutRedacted) = if (secretValues.isNotEmpty()) {
+            BrowserSecretRedactor.redact(result.stdout, secretValues)
+        } else {
+            result.stdout to 0
+        }
+        val (safeStderr, stderrRedacted) = if (secretValues.isNotEmpty()) {
+            BrowserSecretRedactor.redact(result.stderr, secretValues)
+        } else {
+            result.stderr to 0
+        }
         buildJsonObject {
             put("exitCode", result.exitCode)
-            put("stdout", result.stdout)
-            put("stderr", result.stderr)
+            put("stdout", safeStdout)
+            put("stderr", safeStderr)
             put("timedOut", result.timedOut)
             if (result.truncated) put("truncated", true)
+            if (stdoutRedacted > 0 || stderrRedacted > 0) {
+                put("secretsRedacted", true)
+            }
         }
     },
 )

@@ -388,12 +388,12 @@ fun LocalToolOption.toDefinitionPreviews(
     LocalToolOption.StudioHub -> listOf(
         LocalToolDefinitionPreview(
             name = "studio_list_items",
-            description = "List matching Studio Hub items (notes, task lists, reminders, voice memos, and stories) with IDs, titles, tags, status, and brief summaries.",
+            description = "List matching Studio Hub items (notes, task lists, reminders, image notes, voice memos, stories, and generated images) with IDs, titles/prompts, tags, status, and brief summaries.",
             schema = InputSchema.Obj(
                 properties = buildJsonObject {
                     put("type", buildJsonObject {
                         put("type", "string")
-                        put("description", "Optional filter: NOTE, TASK_LIST, REMINDER, IMAGE_NOTE, VOICE_MEMO, STORY, or ALL")
+                        put("description", "Optional filter: NOTE, TASK_LIST, REMINDER, IMAGE_NOTE, VOICE_MEMO, STORY, IMAGE (or GENERATED_IMAGE), or ALL")
                     })
                     put("query", buildJsonObject {
                         put("type", "string")
@@ -413,12 +413,12 @@ fun LocalToolOption.toDefinitionPreviews(
         ),
         LocalToolDefinitionPreview(
             name = "studio_read_item",
-            description = "Read the full content of a Studio Hub item (note, task list, reminder, image note), voice memo (full transcript, summary, bullets, action items), or story project by ID. Supports optional offset/maxChars slicing for long texts.",
+            description = "Read the full content of a Studio Hub item (note, task list, reminder, image note), voice memo (full transcript, summary, bullets, action items), story project (premise and beats), or generated image (prompt, model, file path, metadata) by ID (use 'image:<id>' or numeric ID for generated images). Supports optional offset/maxChars slicing for long texts.",
             schema = InputSchema.Obj(
                 properties = buildJsonObject {
                     put("id", buildJsonObject {
                         put("type", "string")
-                        put("description", "Studio item, voice memo, or story ID")
+                        put("description", "Studio item, voice memo, story, or generated image ID (e.g. 'image:12' or '12')")
                     })
                     put("offset", buildJsonObject {
                         put("type", "integer")
@@ -616,7 +616,7 @@ class LocalTools(
     private val settingsStore: SettingsStore,
     private val ttsManager: TTSManager,
     private val providerManager: ProviderManager,
-    genMediaRepository: GenMediaRepository,
+    private val genMediaRepository: GenMediaRepository,
     val phoneUseManager: me.rerere.rikkahub.phoneuse.PhoneUseManager = me.rerere.rikkahub.phoneuse.PhoneUseManager(),
     private val notificationPlatform: LocalToolNotificationPlatform = AndroidLocalToolNotificationPlatform(context),
     private val generatedToolImageSaver: GeneratedToolImageSaver = AndroidGeneratedToolImageSaver(
@@ -1320,6 +1320,8 @@ class LocalTools(
                     studioHubRepository = studioHubRepository,
                     storyStudioRepository = storyStudioRepository,
                     voiceMemoRepository = voiceMemoRepository,
+                    genMediaRepository = genMediaRepository,
+                    filesDir = context.filesDir,
                     assistantName = creatingAssistantName,
                     assistantId = assistantId.toString(),
                 )
@@ -1333,9 +1335,15 @@ internal fun buildStudioHubTools(
     studioHubRepository: StudioHubRepository,
     storyStudioRepository: me.rerere.rikkahub.data.repository.StoryStudioRepository? = null,
     voiceMemoRepository: me.rerere.rikkahub.data.repository.VoiceMemoRepository? = null,
+    genMediaRepository: GenMediaRepository? = null,
+    filesDir: File? = null,
     assistantName: String? = null,
     assistantId: String? = null,
 ): List<Tool> {
+    fun resolveMediaFile(rawPath: String): File {
+        val direct = File(rawPath)
+        return if (direct.isAbsolute || filesDir == null) direct else File(filesDir, rawPath)
+    }
     val previews = LocalToolOption.StudioHub.toDefinitionPreviews().associateBy { it.name }
     fun parseIsoMillis(raw: String): Long? {
         return runCatching { Instant.parse(raw).toEpochMilli() }.getOrNull()
@@ -1378,19 +1386,45 @@ internal fun buildStudioHubTools(
 
             val voiceMemos = if (typeFilter.isNullOrBlank() || typeFilter == "ALL" || typeFilter == "VOICE_MEMO") {
                 voiceMemoRepository?.recordingsFlow?.value.orEmpty().filter { memo ->
-                    query.isBlank() ||
-                        memo.title.lowercase().contains(query) ||
-                        memo.summary?.lowercase()?.contains(query) == true ||
-                        memo.transcript?.lowercase()?.contains(query) == true
+                    val matchesAssistant = assistantId.isNullOrBlank() || memo.assistantId == assistantId
+                    matchesAssistant && (
+                        query.isBlank() ||
+                            memo.title.lowercase().contains(query) ||
+                            memo.summary?.lowercase()?.contains(query) == true ||
+                            memo.transcript?.lowercase()?.contains(query) == true
+                    )
                 }
             } else emptyList()
 
             val stories = if (typeFilter.isNullOrBlank() || typeFilter == "ALL" || typeFilter == "STORY") {
                 storyStudioRepository?.projectsFlow?.value.orEmpty().filter { story ->
+                    val matchesAssistant = assistantId.isNullOrBlank() || story.assistantId == assistantId
+                    matchesAssistant && (
+                        query.isBlank() ||
+                            story.title.lowercase().contains(query) ||
+                            story.premise.lowercase().contains(query) ||
+                            story.genre.lowercase().contains(query)
+                    )
+                }
+            } else emptyList()
+
+            val generatedImages = if (
+                typeFilter.isNullOrBlank() ||
+                typeFilter == "ALL" ||
+                typeFilter == "IMAGE" ||
+                typeFilter == "GENERATED_IMAGE"
+            ) {
+                val rawMedia = if (genMediaRepository != null) {
+                    if (!assistantId.isNullOrBlank()) {
+                        genMediaRepository.getMediaByAssistant(assistantId)
+                    } else {
+                        genMediaRepository.getAllMediaList()
+                    }
+                } else emptyList()
+                rawMedia.filter { media ->
                     query.isBlank() ||
-                        story.title.lowercase().contains(query) ||
-                        story.premise.lowercase().contains(query) ||
-                        story.genre.lowercase().contains(query)
+                        media.prompt.lowercase().contains(query) ||
+                        media.modelId.lowercase().contains(query)
                 }
             } else emptyList()
 
@@ -1437,6 +1471,24 @@ internal fun buildStudioHubTools(
                                 put("total_words", story.totalWords)
                                 put("brief_summary", story.premise.take(140))
                                 put("workspace_path", "/workspace/studio/stories/${story.id}.md")
+                            })
+                        }
+                    }
+                }
+                if (generatedImages.isNotEmpty()) {
+                    putJsonArray("images") {
+                        generatedImages.take(limit).forEach { media ->
+                            val resolvedFile = resolveMediaFile(media.path)
+                            add(buildJsonObject {
+                                put("id", "image:${media.id}")
+                                put("media_id", media.id)
+                                put("type", "GENERATED_IMAGE")
+                                put("prompt", media.prompt)
+                                put("brief_summary", media.prompt.take(140))
+                                put("model_id", media.modelId)
+                                put("path", resolvedFile.absolutePath)
+                                put("exists", resolvedFile.exists())
+                                put("created_at", formatIso(media.createAt))
                             })
                         }
                     }
@@ -1562,12 +1614,63 @@ internal fun buildStudioHubTools(
                         put("truncated", true)
                         put("next_offset", nextOffset)
                     }
+                    val beats = story.bible?.beats.orEmpty()
+                    if (beats.isNotEmpty()) {
+                        putJsonArray("beats") {
+                            beats.forEach { beat ->
+                                add(buildJsonObject {
+                                    put("index", beat.index)
+                                    put("title", beat.title)
+                                    put("objective", beat.objective)
+                                    put("status", beat.status.name)
+                                    put("words_written", beat.wordsWritten)
+                                    if (beat.summary.isNotBlank()) put("summary", beat.summary)
+                                    if (beat.content.isNotBlank()) put("content", beat.content)
+                                })
+                            }
+                        }
+                    }
                     put("workspace_path", "/workspace/studio/stories/${story.id}.md")
                 }
             }
 
+            val targetMediaId = when {
+                id.startsWith("image:") -> id.removePrefix("image:").toIntOrNull()
+                else -> id.toIntOrNull()
+            }
+            if (targetMediaId != null && genMediaRepository != null) {
+                val media = genMediaRepository.getAllMediaList().firstOrNull { it.id == targetMediaId }
+                if (media != null) {
+                    val mediaOwner = media.assistantId?.takeIf { it.isNotBlank() }
+                    if (!assistantId.isNullOrBlank() && mediaOwner != null && mediaOwner != assistantId) {
+                        return@Tool buildJsonObject {
+                            put("error", "Generated image 'image:${media.id}' belongs to another assistant and cannot be accessed.")
+                        }
+                    }
+                    val resolvedFile = resolveMediaFile(media.path)
+                    val (promptSlice, truncated, nextOffset) = sliceText(media.prompt)
+                    return@Tool buildJsonObject {
+                        put("id", "image:${media.id}")
+                        put("media_id", media.id)
+                        put("type", "GENERATED_IMAGE")
+                        put("prompt", promptSlice)
+                        put("total_chars", media.prompt.length)
+                        if (truncated) {
+                            put("truncated", true)
+                            put("next_offset", nextOffset)
+                        }
+                        put("model_id", media.modelId)
+                        put("path", resolvedFile.absolutePath)
+                        put("relative_path", media.path)
+                        put("exists", resolvedFile.exists())
+                        put("created_at", formatIso(media.createAt))
+                        media.assistantId?.let { put("assistant_id", it) }
+                    }
+                }
+            }
+
             buildJsonObject {
-                put("error", "Studio item, voice memo, or story '$id' not found. Check /workspace/studio/index.json or call studio_list_items.")
+                put("error", "Studio item, voice memo, story, or generated image '$id' not found. Check /workspace/studio/index.json or call studio_list_items.")
             }
         }
     )
