@@ -220,7 +220,7 @@ private fun createShellTool(
 ) = Tool(
     name = "workspace_shell",
     description = if (secretsStore != null) {
-        "Execute a shell command inside the assistant's bound workspace Rootfs. Environmental Variables granted to this assistant are automatically exported as shell environment variables (e.g. \$KEY) and {{SECRET:KEY}} placeholders in commands are resolved securely. Raw secret values are redacted from stdout/stderr."
+        "Execute a shell command inside the assistant's bound workspace Rootfs. Granted Environmental Variables are injected into the shell process environment (use \$KEY, os.environ['KEY'], or process.env.KEY). {{SECRET:KEY}} placeholders are rewritten to \${KEY} so raw values never enter argv or /proc/<pid>/cmdline. Unknown keys abort before running; heredocs or file redirects containing {{SECRET:KEY}} are refused to avoid baking secrets to disk. Outputs are scrubbed for literal, case-insensitive, base64, hex, URL-encoded, and 6+ char window matches."
     } else {
         "Execute a shell command inside the assistant's bound workspace Rootfs."
     },
@@ -254,15 +254,34 @@ private fun createShellTool(
             ?.times(1_000L)
             ?: WorkspaceManager.DEFAULT_COMMAND_TIMEOUT_MS
         val resolvedCommand = if (secretsStore != null && command.contains("{{SECRET:")) {
-            try {
-                secretsStore.resolvePlaceholders(command)
-            } catch (err: IllegalArgumentException) {
+            // 1. Refuse heredocs or obvious file-write commands containing secret placeholders
+            val writesToFile = Regex("<<\\s*['\"]?\\w+|\\s>{1,2}\\s*\\S+|\\btee\\s+").containsMatchIn(command)
+            if (writesToFile) {
                 return@Tool buildJsonObject {
                     put("exitCode", 1)
                     put("stdout", "")
-                    put("stderr", err.message ?: "Unknown secret placeholder")
+                    put("stderr", "Refused: {{SECRET:KEY}} placeholder cannot be used inside a heredoc or file redirect (would write raw secret to disk). Reference \$KEY from the environment at runtime instead.")
                     put("timedOut", false)
                 }
+            }
+            // 2. Verify all referenced keys exist (abort command before running if any is missing)
+            val missingKeys = BrowserSecretsStore.PLACEHOLDER_REGEX.findAll(command)
+                .map { it.groupValues[1] }
+                .filterNot { secretsStore.hasKey(it) }
+                .distinct()
+                .toList()
+            if (missingKeys.isNotEmpty()) {
+                return@Tool buildJsonObject {
+                    put("exitCode", 1)
+                    put("stdout", "")
+                    put("stderr", "Unknown secret key(s): ${missingKeys.joinToString(", ")}. Check env_list or save them first.")
+                    put("timedOut", false)
+                }
+            }
+            // 3. Rewrite {{SECRET:KEY}} to \${KEY} so the raw secret NEVER sits in argv / /proc/<pid>/cmdline
+            BrowserSecretsStore.PLACEHOLDER_REGEX.replace(command) { match ->
+                val key = match.groupValues[1]
+                "\${$key}"
             }
         } else {
             command

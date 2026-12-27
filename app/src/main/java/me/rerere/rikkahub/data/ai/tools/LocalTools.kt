@@ -564,12 +564,12 @@ fun LocalToolOption.toDefinitionPreviews(
         ),
         LocalToolDefinitionPreview(
             name = "studio_delete_item",
-            description = "Delete a Studio Hub item by ID.",
+            description = "Delete a Studio item by ID: Hub items (NOTE, TASK_LIST, REMINDER, IMAGE_NOTE), generated images ('image:<id>' or numeric ID), voice memos ('<id>' or 'voice:<id>'), or stories ('<id>' or 'story:<id>').",
             schema = InputSchema.Obj(
                 properties = buildJsonObject {
                     put("id", buildJsonObject {
                         put("type", "string")
-                        put("description", "Studio item ID to delete")
+                        put("description", "Item ID to delete (supports Hub ID, 'image:<id>'/numeric ID, voice memo ID/'voice:<id>', or story ID/'story:<id>')")
                     })
                 },
                 required = listOf("id")
@@ -1864,24 +1864,113 @@ internal fun buildStudioHubTools(
         description = deleteDef.description,
         parameters = { deleteDef.schema },
         execute = { args ->
-            val id = args.jsonObject["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val existingToDelete = studioHubRepository.getItem(id)
-            if (existingToDelete != null) {
-                val delOwner = existingToDelete.assistantId ?: existingToDelete.createdByAssistantId
+            val rawId = args.jsonObject["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (rawId.isBlank()) {
+                return@Tool buildJsonObject {
+                    put("status", "error")
+                    put("error", "ID is required. Supported types: NOTE, TASK_LIST, REMINDER, IMAGE_NOTE, GENERATED_IMAGE ('image:<id>' or numeric id), VOICE_MEMO ('<id>' or 'voice:<id>'), STORY ('<id>' or 'story:<id>').")
+                }
+            }
+
+            // 1. Studio Hub items (NOTE, TASK_LIST, REMINDER, IMAGE_NOTE)
+            val existingHub = studioHubRepository.getItem(rawId)
+            if (existingHub != null) {
+                val delOwner = existingHub.assistantId ?: existingHub.createdByAssistantId
                 val canDelete = assistantId.isNullOrBlank() ||
                     delOwner == assistantId ||
                     (delOwner == null && !assistantName.isNullOrBlank() &&
-                        existingToDelete.createdByAssistantName.equals(assistantName, ignoreCase = true))
+                        existingHub.createdByAssistantName.equals(assistantName, ignoreCase = true))
                 if (!canDelete) {
                     return@Tool buildJsonObject {
-                        put("error", "Studio item '$id' belongs to another assistant and cannot be deleted.")
+                        put("error", "Studio item '$rawId' belongs to another assistant and cannot be deleted.")
+                    }
+                }
+                val deleted = studioHubRepository.deleteItem(rawId)
+                return@Tool buildJsonObject {
+                    put("status", if (deleted) "deleted" else "not_found")
+                    put("type", existingHub.type.name)
+                    put("id", rawId)
+                }
+            }
+
+            // 2. GENERATED_IMAGE ("image:<id>", "image_<id>", "GENERATED_IMAGE:<id>", "media:<id>", or numeric id)
+            val targetMediaId = when {
+                rawId.startsWith("image:", ignoreCase = true) -> rawId.substringAfter(":").toIntOrNull()
+                rawId.startsWith("image_", ignoreCase = true) -> rawId.substringAfter("_").toIntOrNull()
+                rawId.startsWith("GENERATED_IMAGE:", ignoreCase = true) -> rawId.substringAfter(":").toIntOrNull()
+                rawId.startsWith("media:", ignoreCase = true) -> rawId.substringAfter(":").toIntOrNull()
+                else -> rawId.toIntOrNull()
+            }
+            if (targetMediaId != null && genMediaRepository != null) {
+                val media = genMediaRepository.getAllMediaList().firstOrNull { it.id == targetMediaId }
+                if (media != null) {
+                    val mediaOwner = media.assistantId?.takeIf { it.isNotBlank() }
+                    if (!assistantId.isNullOrBlank() && mediaOwner != null && mediaOwner != assistantId) {
+                        return@Tool buildJsonObject {
+                            put("error", "Generated image 'image:${media.id}' belongs to another assistant and cannot be deleted.")
+                        }
+                    }
+                    runCatching {
+                        val srcFile = resolveMediaFile(media.path)
+                        if (srcFile.exists()) srcFile.delete()
+                    }
+                    genMediaRepository.deleteMedia(media.id)
+                    return@Tool buildJsonObject {
+                        put("status", "deleted")
+                        put("type", "GENERATED_IMAGE")
+                        put("id", "image:${media.id}")
                     }
                 }
             }
-            val deleted = studioHubRepository.deleteItem(id)
+
+            // 3. VOICE_MEMO ("<id>", "voice:<id>", or "VOICE_MEMO:<id>")
+            val voiceIdCandidate = when {
+                rawId.startsWith("voice:", ignoreCase = true) -> rawId.substringAfter(":")
+                rawId.startsWith("VOICE_MEMO:", ignoreCase = true) -> rawId.substringAfter(":")
+                else -> rawId
+            }
+            val memo = voiceMemoRepository?.recordingsFlow?.value?.firstOrNull { it.id == voiceIdCandidate }
+            if (memo != null) {
+                val memoOwner = memo.assistantId?.takeIf { it.isNotBlank() }
+                if (!assistantId.isNullOrBlank() && memoOwner != null && memoOwner != assistantId) {
+                    return@Tool buildJsonObject {
+                        put("error", "Voice memo '${memo.id}' belongs to another assistant and cannot be deleted.")
+                    }
+                }
+                voiceMemoRepository?.deleteRecording(memo)
+                return@Tool buildJsonObject {
+                    put("status", "deleted")
+                    put("type", "VOICE_MEMO")
+                    put("id", memo.id)
+                }
+            }
+
+            // 4. STORY ("<id>", "story:<id>", or "STORY:<id>")
+            val storyIdCandidate = when {
+                rawId.startsWith("story:", ignoreCase = true) -> rawId.substringAfter(":")
+                rawId.startsWith("STORY:", ignoreCase = true) -> rawId.substringAfter(":")
+                else -> rawId
+            }
+            val story = storyStudioRepository?.projectsFlow?.value?.firstOrNull { it.id == storyIdCandidate }
+            if (story != null) {
+                val storyOwner = story.assistantId?.takeIf { it.isNotBlank() }
+                if (!assistantId.isNullOrBlank() && storyOwner != null && storyOwner != assistantId) {
+                    return@Tool buildJsonObject {
+                        put("error", "Story '${story.id}' belongs to another assistant and cannot be deleted.")
+                    }
+                }
+                storyStudioRepository?.deleteProject(story.id)
+                return@Tool buildJsonObject {
+                    put("status", "deleted")
+                    put("type", "STORY")
+                    put("id", story.id)
+                }
+            }
+
             buildJsonObject {
-                put("status", if (deleted) "deleted" else "not_found")
-                put("id", id)
+                put("status", "not_found")
+                put("id", rawId)
+                put("error", "Item '$rawId' not found. Supported types for studio_delete_item: NOTE, TASK_LIST, REMINDER, IMAGE_NOTE, GENERATED_IMAGE ('image:<id>' or numeric id), VOICE_MEMO ('<id>' or 'voice:<id>'), STORY ('<id>' or 'story:<id>').")
             }
         }
     )
