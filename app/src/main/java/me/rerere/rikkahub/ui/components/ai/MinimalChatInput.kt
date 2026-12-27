@@ -1624,19 +1624,22 @@ private fun CharacterQuestionsCard(
     modifier: Modifier = Modifier,
 ) {
     val question = questionnaire.questions.getOrNull(currentIndex) ?: return
+    val totalCount = questionnaire.questions.size
     val canGoPrevious = currentIndex > 0
     val canGoNext = currentIndex < questionnaire.questions.lastIndex
+    val haptics = rememberPremiumHaptics()
 
     Surface(
-        shape = AppShapes.CardMedium,
+        shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        tonalElevation = 2.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Relay Expressive header: circular nav pills + expanding dot progress pill + morphing close
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1644,60 +1647,222 @@ private fun CharacterQuestionsCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    IconButton(
-                        onClick = onPrevious,
-                        enabled = canGoPrevious,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowLeft,
-                            contentDescription = stringResource(R.string.previous),
-                        )
-                    }
-                    Text(
-                        text = stringResource(
-                            R.string.character_questions_progress,
-                            currentIndex + 1,
-                            questionnaire.questions.size
-                        ),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    val prevInteraction = remember { MutableInteractionSource() }
+                    val prevPressed by prevInteraction.collectIsPressedAsState()
+                    val prevScale by animateFloatAsState(
+                        targetValue = if (prevPressed && canGoPrevious) 0.88f else 1f,
+                        animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+                        label = "ask_prev_scale",
                     )
-                    IconButton(
-                        onClick = onNext,
-                        enabled = canGoNext,
-                        modifier = Modifier.size(28.dp)
+                    Surface(
+                        onClick = {
+                            haptics.perform(HapticPattern.Tick)
+                            onPrevious()
+                        },
+                        enabled = canGoPrevious,
+                        shape = CircleShape,
+                        color = if (canGoPrevious) {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f)
+                        },
+                        interactionSource = prevInteraction,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .graphicsLayer {
+                                scaleX = prevScale
+                                scaleY = prevScale
+                            },
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowRight,
-                            contentDescription = stringResource(R.string.next),
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowLeft,
+                                contentDescription = stringResource(R.string.previous),
+                                tint = if (canGoPrevious) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.character_questions_progress,
+                                    currentIndex + 1,
+                                    totalCount,
+                                ),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            if (totalCount > 1) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    repeat(totalCount) { idx ->
+                                        val isActive = idx == currentIndex
+                                        val dotWidth by androidx.compose.animation.core.animateDpAsState(
+                                            targetValue = if (isActive) 14.dp else 5.dp,
+                                            animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+                                            label = "ask_dot_w_$idx",
+                                        )
+                                        val dotColor by androidx.compose.animation.animateColorAsState(
+                                            targetValue = if (isActive) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.28f)
+                                            },
+                                            animationSpec = spring(dampingRatio = 1.0f, stiffness = 1600f),
+                                            label = "ask_dot_c_$idx",
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = dotWidth, height = 5.dp)
+                                                .clip(CircleShape)
+                                                .background(dotColor),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val nextInteraction = remember { MutableInteractionSource() }
+                    val nextPressed by nextInteraction.collectIsPressedAsState()
+                    val nextScale by animateFloatAsState(
+                        targetValue = if (nextPressed && canGoNext) 0.88f else 1f,
+                        animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+                        label = "ask_next_scale",
+                    )
+                    Surface(
+                        onClick = {
+                            haptics.perform(HapticPattern.Tick)
+                            onNext()
+                        },
+                        enabled = canGoNext,
+                        shape = CircleShape,
+                        color = if (canGoNext) {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f)
+                        },
+                        interactionSource = nextInteraction,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .graphicsLayer {
+                                scaleX = nextScale
+                                scaleY = nextScale
+                            },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowRight,
+                                contentDescription = stringResource(R.string.next),
+                                tint = if (canGoNext) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(28.dp)
+
+                // Morphing close button (11.dp -> 17.dp, 90deg twist, errorContainer tint on press)
+                val closeInteraction = remember { MutableInteractionSource() }
+                val closePressed by closeInteraction.collectIsPressedAsState()
+                val closeCorner by androidx.compose.animation.core.animateDpAsState(
+                    targetValue = if (closePressed) 17.dp else 11.dp,
+                    animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+                    label = "ask_close_corner",
+                )
+                val closeRot by animateFloatAsState(
+                    targetValue = if (closePressed) 90f else 0f,
+                    animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+                    label = "ask_close_rot",
+                )
+                val closeBg by androidx.compose.animation.animateColorAsState(
+                    targetValue = if (closePressed) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    animationSpec = spring(dampingRatio = 1.0f, stiffness = 1600f),
+                    label = "ask_close_bg",
+                )
+                Surface(
+                    onClick = {
+                        haptics.perform(HapticPattern.Tick)
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(closeCorner),
+                    color = closeBg,
+                    interactionSource = closeInteraction,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .graphicsLayer { rotationZ = closeRot },
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.banner_dismiss),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.banner_dismiss),
+                            tint = if (closePressed) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
 
+            // High-contrast expressive headline
             Text(
                 text = question.question,
-                style = MaterialTheme.typography.titleMedium
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 18.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
             )
 
-            question.options.forEach { option ->
-                CharacterQuestionOptionRow(
-                    option = option,
-                    selected = selectedOptionLabel == option.label,
-                    onClick = { onSelectOption(option) }
-                )
+            // Grouped tonal option stack (22.dp outer, 8.dp inner, 4.dp gaps, no wireframe borders)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                question.options.forEachIndexed { index, option ->
+                    val isFirst = index == 0
+                    val isLast = index == question.options.lastIndex
+                    CharacterQuestionOptionRow(
+                        option = option,
+                        selected = selectedOptionLabel == option.label,
+                        badgeLabel = ('A' + index).toString(),
+                        topCorner = if (isFirst) 22.dp else 8.dp,
+                        bottomCorner = if (isLast) 22.dp else 8.dp,
+                        onClick = { onSelectOption(option) }
+                    )
+                }
             }
         }
     }
@@ -1707,6 +1872,9 @@ private fun CharacterQuestionsCard(
 private fun CharacterQuestionOptionRow(
     option: AskUserOption,
     selected: Boolean,
+    badgeLabel: String,
+    topCorner: androidx.compose.ui.unit.Dp,
+    bottomCorner: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1714,9 +1882,46 @@ private fun CharacterQuestionOptionRow(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.85f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 300f),
+        targetValue = if (isPressed) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
         label = "question_option_scale"
+    )
+    val animTop by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (isPressed || selected) 22.dp else topCorner,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+        label = "question_option_top",
+    )
+    val animBottom by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (isPressed || selected) 22.dp else bottomCorner,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+        label = "question_option_bottom",
+    )
+    val containerColor by androidx.compose.animation.animateColorAsState(
+        targetValue = when {
+            selected -> MaterialTheme.colorScheme.primaryContainer
+            isPressed -> MaterialTheme.colorScheme.surfaceContainerHighest
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = spring(dampingRatio = 1.0f, stiffness = 1600f),
+        label = "question_option_bg",
+    )
+    val badgeBg by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        },
+        animationSpec = spring(dampingRatio = 1.0f, stiffness = 1600f),
+        label = "question_badge_bg",
+    )
+    val badgeFg by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = spring(dampingRatio = 1.0f, stiffness = 1600f),
+        label = "question_badge_fg",
     )
 
     Surface(
@@ -1724,17 +1929,13 @@ private fun CharacterQuestionOptionRow(
             haptics.perform(HapticPattern.Pop)
             onClick()
         },
-        shape = RoundedCornerShape(20.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+        shape = RoundedCornerShape(
+            topStart = animTop,
+            topEnd = animTop,
+            bottomStart = animBottom,
+            bottomEnd = animBottom,
         ),
+        color = containerColor,
         interactionSource = interactionSource,
         modifier = modifier
             .fillMaxWidth()
@@ -1743,35 +1944,66 @@ private fun CharacterQuestionOptionRow(
                 scaleY = scale
             }
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = option.label,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-            )
-            option.description?.takeIf { it.isNotBlank() }?.let { description ->
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = badgeFg,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = badgeFg,
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    text = option.label,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                 )
+                option.description?.takeIf { it.isNotBlank() }?.let { description ->
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
-}
-
-private data class PendingToolApproval(
-    val toolCallId: String,
-    val toolName: String,
-    val arguments: String,
-) {
-    val isWorkspaceTool: Boolean
-        get() = toolName.startsWith("workspace_")
 }
 
 private fun List<me.rerere.ai.ui.UIMessage>.findPendingToolApproval(): PendingToolApproval? {

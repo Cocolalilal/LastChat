@@ -31,9 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -50,7 +47,6 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,10 +54,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import me.rerere.rikkahub.R
-import me.rerere.rikkahub.data.ai.tools.AskUserOption
-import me.rerere.rikkahub.data.ai.tools.AskUserQuestionnaire
 import me.rerere.rikkahub.phoneuse.PHONE_MOTION_DAMPING
 import me.rerere.rikkahub.phoneuse.PHONE_MOTION_STIFFNESS
 import me.rerere.rikkahub.ui.context.LocalSettings
@@ -70,40 +62,10 @@ import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
 import me.rerere.rikkahub.ui.motion.rememberSystemMotionPolicy
 import kotlin.math.roundToInt
 
-internal data class QuestionnaireCardState(
-    val toolCallId: String,
-    val questionnaire: AskUserQuestionnaire,
-    val currentIndex: Int,
-    val selectedOptionLabel: String?,
-)
-
 // Relay Expressive two-family spring tokens
 private fun <T> expressiveSpatialFast() = spring<T>(dampingRatio = 0.62f, stiffness = 780f)
 private fun <T> expressiveSpatial() = spring<T>(dampingRatio = 0.78f, stiffness = 380f)
 private fun <T> expressiveEffects() = spring<T>(dampingRatio = 1.0f, stiffness = 1600f)
-
-/** One tonal rounded surface owns geometry; outgoing question snapshots survive until their fade ends. */
-@Composable
-internal fun AnimatedQuestionnaireCard(
-    state: QuestionnaireCardState?,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-    onDismiss: () -> Unit,
-    onSelectOption: (AskUserOption) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    AnimatedComposerPopup(state, keyFor = { it.toolCallId to it.currentIndex }, modifier = modifier) { displayed, isCurrent ->
-        CharacterQuestionsContent(
-            state = displayed,
-            enabled = isCurrent(),
-            onPrevious = { if (isCurrent()) onPrevious() },
-            onNext = { if (isCurrent()) onNext() },
-            onDismiss = { if (isCurrent()) onDismiss() },
-            onSelectOption = { if (isCurrent()) onSelectOption(it) },
-            modifier = if (isCurrent()) Modifier else Modifier.clearAndSetSemantics {},
-        )
-    }
-}
 
 /** Shared in-composer Relay Expressive tonal popup geometry, motion, and outgoing-content policy. */
 @Composable
@@ -156,275 +118,6 @@ internal fun <T> AnimatedComposerPopup(
             }
         }
         Spacer(Modifier.height(gap))
-    }
-}
-
-@Composable
-private fun CharacterQuestionsContent(
-    state: QuestionnaireCardState,
-    enabled: Boolean,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-    onDismiss: () -> Unit,
-    onSelectOption: (AskUserOption) -> Unit,
-    modifier: Modifier,
-) {
-    val question = state.questionnaire.questions.getOrNull(state.currentIndex) ?: return
-    val totalCount = state.questionnaire.questions.size
-    val reduced = rememberSystemMotionPolicy().reduceMotion
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        // Header: expressive pill pagination controls + close morph button
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                ExpressiveMiniIconButton(
-                    icon = Icons.Rounded.KeyboardArrowLeft,
-                    contentDescription = stringResource(R.string.previous),
-                    enabled = enabled && state.currentIndex > 0,
-                    onClick = onPrevious,
-                )
-
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = stringResource(
-                                R.string.character_questions_progress,
-                                state.currentIndex + 1,
-                                totalCount,
-                            ),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        if (totalCount > 1) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                repeat(totalCount) { idx ->
-                                    val isActive = idx == state.currentIndex
-                                    val dotWidth by animateDpAsState(
-                                        targetValue = if (isActive) 14.dp else 5.dp,
-                                        animationSpec = if (reduced) snap() else expressiveSpatialFast(),
-                                        label = "questionDotWidth",
-                                    )
-                                    val dotColor by animateColorAsState(
-                                        targetValue = if (isActive) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.28f)
-                                        },
-                                        animationSpec = if (reduced) snap() else expressiveEffects(),
-                                        label = "questionDotColor",
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .size(width = dotWidth, height = 5.dp)
-                                            .clip(CircleShape)
-                                            .background(dotColor),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                ExpressiveMiniIconButton(
-                    icon = Icons.Rounded.KeyboardArrowRight,
-                    contentDescription = stringResource(R.string.next),
-                    enabled = enabled && state.currentIndex < state.questionnaire.questions.lastIndex,
-                    onClick = onNext,
-                )
-            }
-
-            ExpressiveCloseButton(
-                enabled = enabled,
-                contentDescription = stringResource(R.string.banner_dismiss),
-                onClick = onDismiss,
-            )
-        }
-
-        // Oversized question title for clear scale contrast
-        Text(
-            text = question.question,
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontSize = 18.sp,
-                lineHeight = 24.sp,
-                fontWeight = FontWeight.SemiBold,
-            ),
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-
-        // Grouped tonal option stack (22.dp outer, 8.dp inner, 4.dp gaps)
-        if (question.options.isNotEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                question.options.forEachIndexed { index, option ->
-                    val isFirst = index == 0
-                    val isLast = index == question.options.lastIndex
-                    val topCorner = if (isFirst) 22.dp else 8.dp
-                    val bottomCorner = if (isLast) 22.dp else 8.dp
-                    val badgeLabel = ('A' + index).toString()
-
-                    ComposerOptionRow(
-                        label = option.label,
-                        description = option.description,
-                        selected = state.selectedOptionLabel == option.label,
-                        enabled = enabled,
-                        topCorner = topCorner,
-                        bottomCorner = bottomCorner,
-                        badgeLabel = badgeLabel,
-                    ) {
-                        onSelectOption(option)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExpressiveMiniIconButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val haptics = rememberPremiumHaptics(enabled = LocalSettings.current.displaySetting.enableUIHaptics)
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val reduced = rememberSystemMotionPolicy().reduceMotion
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.88f else 1f,
-        animationSpec = if (reduced) snap() else expressiveSpatialFast(),
-        label = "miniIconScale",
-    )
-    Surface(
-        onClick = {
-            haptics.perform(HapticPattern.Tick)
-            onClick()
-        },
-        enabled = enabled,
-        shape = CircleShape,
-        color = if (enabled) {
-            MaterialTheme.colorScheme.surfaceContainerHighest
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f)
-        },
-        interactionSource = interactionSource,
-        modifier = Modifier
-            .size(34.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            },
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = if (enabled) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
-                },
-                modifier = Modifier.size(20.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ExpressiveCloseButton(
-    enabled: Boolean,
-    contentDescription: String,
-    onClick: () -> Unit,
-) {
-    val haptics = rememberPremiumHaptics(enabled = LocalSettings.current.displaySetting.enableUIHaptics)
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val reduced = rememberSystemMotionPolicy().reduceMotion
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.90f else 1f,
-        animationSpec = if (reduced) snap() else expressiveSpatialFast(),
-        label = "closeBtnScale",
-    )
-    val rotation by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 90f else 0f,
-        animationSpec = if (reduced) snap() else expressiveSpatialFast(),
-        label = "closeBtnRotate",
-    )
-    val corner by animateDpAsState(
-        targetValue = if (isPressed && enabled) 17.dp else 11.dp,
-        animationSpec = if (reduced) snap() else expressiveSpatialFast(),
-        label = "closeBtnCorner",
-    )
-    val bgColor by animateColorAsState(
-        targetValue = if (isPressed && enabled) {
-            MaterialTheme.colorScheme.errorContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHighest
-        },
-        animationSpec = if (reduced) snap() else expressiveEffects(),
-        label = "closeBtnBg",
-    )
-    val iconColor by animateColorAsState(
-        targetValue = if (isPressed && enabled) {
-            MaterialTheme.colorScheme.onErrorContainer
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        animationSpec = if (reduced) snap() else expressiveEffects(),
-        label = "closeBtnTint",
-    )
-    Surface(
-        onClick = {
-            haptics.perform(HapticPattern.Tick)
-            onClick()
-        },
-        enabled = enabled,
-        shape = RoundedCornerShape(corner),
-        color = bgColor,
-        interactionSource = interactionSource,
-        modifier = Modifier
-            .size(34.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                rotationZ = rotation
-            },
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = contentDescription,
-                tint = iconColor,
-                modifier = Modifier.size(18.dp),
-            )
-        }
     }
 }
 

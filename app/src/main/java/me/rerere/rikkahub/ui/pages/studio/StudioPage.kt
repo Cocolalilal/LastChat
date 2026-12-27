@@ -337,6 +337,8 @@ fun StudioPage(
     var editingItem by remember { mutableStateOf<StudioHubItem?>(null) }
     var quickActionItem by remember { mutableStateOf<StudioHubItem?>(null) }
     var quickActionImage by remember { mutableStateOf<GenMediaEntity?>(null) }
+    var quickActionVoiceMemo by remember { mutableStateOf<VoiceMemoItem?>(null) }
+    var quickActionStory by remember { mutableStateOf<me.rerere.rikkahub.data.repository.StoryProject?>(null) }
     var colorThemeItem by remember { mutableStateOf<StudioHubItem?>(null) }
     var itemToDelete by remember { mutableStateOf<StudioHubItem?>(null) }
     var genMediaToDelete by remember { mutableStateOf<GenMediaEntity?>(null) }
@@ -1336,8 +1338,28 @@ fun StudioPage(
                                                             playbackManager.play(memo.audioFile)
                                                         }
                                                     },
-                                                    onOpenVoiceMemos = { navController.navigate(Screen.VoiceMemos) },
-                                                    onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
+                                                    onOpenVoiceMemos = {
+                                                        if (isSelectionMode) {
+                                                            haptics.perform(HapticPattern.Selection)
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else navController.navigate(Screen.VoiceMemos)
+                                                    },
+                                                    onLongPressVoiceMemo = { memo ->
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else quickActionVoiceMemo = memo
+                                                    },
+                                                    onOpenStory = { storyId ->
+                                                        if (isSelectionMode) {
+                                                            haptics.perform(HapticPattern.Selection)
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else navController.navigate(Screen.StoryStudio(storyId = storyId))
+                                                    },
+                                                    onLongPressStory = { story ->
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else quickActionStory = story
+                                                    },
                                                     onZoomImages = { urls, caption -> zoomImages = urls to caption },
                                                     onLongPressGeneratedImage = { media ->
                                                         if (isSelectionMode) {
@@ -1432,8 +1454,28 @@ fun StudioPage(
                                                         playbackManager.play(memo.audioFile)
                                                     }
                                                 },
-                                                onOpenVoiceMemos = { navController.navigate(Screen.VoiceMemos) },
-                                                onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
+                                                onOpenVoiceMemos = {
+                                                        if (isSelectionMode) {
+                                                            haptics.perform(HapticPattern.Selection)
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else navController.navigate(Screen.VoiceMemos)
+                                                    },
+                                                    onLongPressVoiceMemo = { memo ->
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else quickActionVoiceMemo = memo
+                                                    },
+                                                onOpenStory = { storyId ->
+                                                        if (isSelectionMode) {
+                                                            haptics.perform(HapticPattern.Selection)
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else navController.navigate(Screen.StoryStudio(storyId = storyId))
+                                                    },
+                                                    onLongPressStory = { story ->
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else quickActionStory = story
+                                                    },
                                                 onZoomImages = { urls, caption -> zoomImages = urls to caption },
                                                 onLongPressGeneratedImage = { media ->
                                                         if (isSelectionMode) {
@@ -1531,8 +1573,28 @@ fun StudioPage(
                                                             playbackManager.play(memo.audioFile)
                                                         }
                                                     },
-                                                    onOpenVoiceMemos = { navController.navigate(Screen.VoiceMemos) },
-                                                    onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
+                                                    onOpenVoiceMemos = {
+                                                        if (isSelectionMode) {
+                                                            haptics.perform(HapticPattern.Selection)
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else navController.navigate(Screen.VoiceMemos)
+                                                    },
+                                                    onLongPressVoiceMemo = { memo ->
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else quickActionVoiceMemo = memo
+                                                    },
+                                                    onOpenStory = { storyId ->
+                                                        if (isSelectionMode) {
+                                                            haptics.perform(HapticPattern.Selection)
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else navController.navigate(Screen.StoryStudio(storyId = storyId))
+                                                    },
+                                                    onLongPressStory = { story ->
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else quickActionStory = story
+                                                    },
                                                     onZoomImages = { urls, caption -> zoomImages = urls to caption },
                                                     onLongPressGeneratedImage = { media ->
                                                         if (isSelectionMode) {
@@ -1625,8 +1687,28 @@ fun StudioPage(
                                                         playbackManager.play(memo.audioFile)
                                                     }
                                                 },
-                                                onOpenVoiceMemos = { navController.navigate(Screen.VoiceMemos) },
-                                                onOpenStory = { storyId -> navController.navigate(Screen.StoryStudio(storyId = storyId)) },
+                                                onOpenVoiceMemos = {
+                                                        if (isSelectionMode) {
+                                                            haptics.perform(HapticPattern.Selection)
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else navController.navigate(Screen.VoiceMemos)
+                                                    },
+                                                    onLongPressVoiceMemo = { memo ->
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else quickActionVoiceMemo = memo
+                                                    },
+                                                onOpenStory = { storyId ->
+                                                        if (isSelectionMode) {
+                                                            haptics.perform(HapticPattern.Selection)
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else navController.navigate(Screen.StoryStudio(storyId = storyId))
+                                                    },
+                                                    onLongPressStory = { story ->
+                                                        if (isSelectionMode) {
+                                                            selectedKeys = if (entry.stableKey in selectedKeys) selectedKeys - entry.stableKey else selectedKeys + entry.stableKey
+                                                        } else quickActionStory = story
+                                                    },
                                                 onZoomImages = { urls, caption -> zoomImages = urls to caption },
                                                 onLongPressGeneratedImage = { media ->
                                                         if (isSelectionMode) {
@@ -1974,7 +2056,7 @@ fun StudioPage(
         }
     }
 
-    // Long-press Quick Actions Sheet
+    // Long-press Quick Actions Sheet (Notes / Tasks / Reminders / Image Notes)
     quickActionItem?.let { item ->
         val isDark = LocalDarkMode.current
         val amoled by rememberAmoledDarkMode()
@@ -1982,28 +2064,64 @@ fun StudioPage(
         ModalBottomSheet(
             onDismissRequest = { quickActionItem = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            dragHandle = { StudioExpressiveSheetHandle() },
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(bottom = 16.dp),
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text(
-                    text = item.title.ifBlank { item.type.name.lowercase().replace('_', ' ') },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                StudioExpressiveSheetHeader(
+                    title = item.title.ifBlank { item.type.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() } },
+                    subtitle = item.tags.takeIf { it.isNotEmpty() }?.joinToString(" ") { "#$it" }
+                        ?: item.type.name.lowercase().replace('_', ' '),
+                    icon = when (item.type) {
+                        StudioItemType.TASK_LIST -> Icons.Rounded.Checklist
+                        StudioItemType.REMINDER -> Icons.Rounded.NotificationsActive
+                        StudioItemType.IMAGE_NOTE -> Icons.Rounded.AddPhotoAlternate
+                        else -> Icons.Rounded.EditNote
+                    },
+                    onClose = { quickActionItem = null },
                 )
 
-                // Quick color swatch rail
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                // Hero 2-column Relay Action Tiles
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    StudioExpressiveHeroActionTile(
+                        icon = Icons.Rounded.PushPin,
+                        label = if (item.isPinned) "Unpin" else "Pin to top",
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.perform(HapticPattern.Tick)
+                            scope.launch { studioRepo.togglePin(item.id) }
+                            quickActionItem = null
+                        },
+                    )
+                    StudioExpressiveHeroActionTile(
+                        icon = Icons.Rounded.SmartToy,
+                        label = "Ask $activeAssistantName",
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.perform(HapticPattern.Pop)
+                            quickActionItem = null
+                            launchAskAiForItem(item)
+                        },
+                    )
+                }
+
+                // Quick color swatch rail
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(STUDIO_NOTE_COLORS, key = { it.token ?: "default" }) { spec ->
                         val isSelected = normalizedSelected == spec.token
                         val swatchColor = if (spec.token == null) {
@@ -2018,13 +2136,13 @@ fun StudioPage(
                         } else if (isDark) spec.darkInk else spec.lightInk
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
                                 .background(swatchColor)
-                                .border(
-                                    width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                    shape = CircleShape,
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                    } else Modifier
                                 )
                                 .clickable {
                                     haptics.perform(HapticPattern.Selection)
@@ -2047,134 +2165,117 @@ fun StudioPage(
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("Color & background theme") },
-                    leadingContent = { Icon(Icons.Rounded.Palette, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Selection)
-                        quickActionItem = null
-                        colorThemeItem = item
-                    },
-                )
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text(if (item.isPinned) "Unpin" else "Pin to top") },
-                    leadingContent = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Tick)
-                        scope.launch { studioRepo.togglePin(item.id) }
-                        quickActionItem = null
-                    },
-                )
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text(if (item.isArchived) "Unarchive" else "Archive") },
-                    leadingContent = {
-                        Icon(
-                            if (item.isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
-                            contentDescription = null,
-                        )
-                    },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Tick)
-                        scope.launch {
-                            studioRepo.toggleArchive(item.id)
-                            toaster.show(
-                                message = if (item.isArchived) "Restored from archive" else "Archived",
-                                action = ToastAction(
-                                    label = "Undo",
-                                    onClick = { scope.launch { studioRepo.toggleArchive(item.id) } },
-                                ),
-                            )
-                        }
-                        quickActionItem = null
-                    },
-                )
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("Copy text") },
-                    leadingContent = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Tick)
-                        val copied = buildString {
-                            if (item.title.isNotBlank()) appendLine(item.title)
-                            if (item.body.isNotBlank()) appendLine(item.body)
-                            item.checklist.forEach { appendLine("- [${if (it.isChecked) "x" else " "}] ${it.text}") }
-                        }.trim()
-                        context.writeClipboardText(copied)
-                        toaster.show("Copied to clipboard")
-                        quickActionItem = null
-                    },
-                )
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("Move to another assistant") },
-                    leadingContent = { Icon(Icons.Rounded.DriveFileMove, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Selection)
-                        quickActionItem = null
-                        singleMoveEntry = StudioFeedEntry.HubItem(item)
-                        moveAllUnassignedMode = false
-                        showMovePicker = true
-                    },
-                )
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("Select multiple items") },
-                    leadingContent = { Icon(Icons.Rounded.SelectAll, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Selection)
-                        quickActionItem = null
-                        selectedKeys = setOf("hub:${item.id}")
-                    },
-                )
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("Ask $activeAssistantName about this item") },
-                    leadingContent = { Icon(Icons.Rounded.SmartToy, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Pop)
-                        quickActionItem = null
-                        launchAskAiForItem(item)
-                    },
-                )
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                    leadingContent = {
-                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                    },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Pop)
-                        quickActionItem = null
-                        itemToDelete = item
-                    },
-                )
+                // Grouped tonal action rows (3.dp gaps, 22.dp outer, 6.dp inner)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    StudioExpressiveSheetRow(
+                        icon = Icons.Rounded.Palette,
+                        title = "Color & background theme",
+                        topCorner = 22.dp,
+                        bottomCorner = 6.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
+                            quickActionItem = null
+                            colorThemeItem = item
+                        },
+                    )
+                    StudioExpressiveSheetRow(
+                        icon = if (item.isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                        title = if (item.isArchived) "Unarchive" else "Archive",
+                        topCorner = 6.dp,
+                        bottomCorner = 6.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Tick)
+                            scope.launch {
+                                studioRepo.toggleArchive(item.id)
+                                toaster.show(
+                                    message = if (item.isArchived) "Restored from archive" else "Archived",
+                                    action = ToastAction(
+                                        label = "Undo",
+                                        onClick = { scope.launch { studioRepo.toggleArchive(item.id) } },
+                                    ),
+                                )
+                            }
+                            quickActionItem = null
+                        },
+                    )
+                    StudioExpressiveSheetRow(
+                        icon = Icons.Rounded.ContentCopy,
+                        title = "Copy text",
+                        topCorner = 6.dp,
+                        bottomCorner = 6.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Tick)
+                            val copied = buildString {
+                                if (item.title.isNotBlank()) appendLine(item.title)
+                                if (item.body.isNotBlank()) appendLine(item.body)
+                                item.checklist.forEach { appendLine("- [${if (it.isChecked) "x" else " "}] ${it.text}") }
+                            }.trim()
+                            context.writeClipboardText(copied)
+                            toaster.show("Copied to clipboard")
+                            quickActionItem = null
+                        },
+                    )
+                    StudioExpressiveSheetRow(
+                        icon = Icons.Rounded.DriveFileMove,
+                        title = "Move to another assistant",
+                        topCorner = 6.dp,
+                        bottomCorner = 6.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
+                            quickActionItem = null
+                            singleMoveEntry = StudioFeedEntry.HubItem(item)
+                            moveAllUnassignedMode = false
+                            showMovePicker = true
+                        },
+                    )
+                    StudioExpressiveSheetRow(
+                        icon = Icons.Rounded.SelectAll,
+                        title = "Select multiple items",
+                        topCorner = 6.dp,
+                        bottomCorner = 6.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
+                            quickActionItem = null
+                            selectedKeys = setOf("hub:${item.id}")
+                        },
+                    )
+                    StudioExpressiveSheetRow(
+                        icon = Icons.Rounded.Delete,
+                        title = "Delete",
+                        isDestructive = true,
+                        topCorner = 6.dp,
+                        bottomCorner = 22.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Pop)
+                            quickActionItem = null
+                            itemToDelete = item
+                        },
+                    )
+                }
             }
         }
     }
 
-    // Long-press Quick Actions Sheet for Generated Images
+    // Long-press Quick Actions Sheet (Generated Images)
     quickActionImage?.let { media ->
         val imageFile = remember(media.path) { resolveGenMediaFile(context, media.path) }
         ModalBottomSheet(
             onDismissRequest = { quickActionImage = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            dragHandle = { StudioExpressiveSheetHandle() },
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(bottom = 16.dp),
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -2183,142 +2284,337 @@ fun StudioPage(
                         contentDescription = media.prompt.ifBlank { "Generated image" },
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = media.prompt.ifBlank { "Generated image" },
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (media.modelId.isNotBlank()) {
                             Text(
                                 text = media.modelId,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+                    StudioExpressiveSheetCloseButton(onClick = { quickActionImage = null })
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("View full size") },
-                    leadingContent = { Icon(Icons.Rounded.ZoomIn, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Selection)
-                        quickActionImage = null
-                        zoomImages = listOf(imageFile.absolutePath) to media.prompt.ifBlank { null }
-                    },
-                )
-                if (media.prompt.isNotBlank()) {
-                    ListItem(
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        headlineContent = { Text("Copy prompt") },
-                        leadingContent = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
-                        modifier = Modifier.clickable {
-                            haptics.perform(HapticPattern.Tick)
-                            context.writeClipboardText(media.prompt)
-                            toaster.show("Copied prompt")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    StudioExpressiveHeroActionTile(
+                        icon = Icons.Rounded.ZoomIn,
+                        label = "View full size",
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
                             quickActionImage = null
+                            zoomImages = listOf(imageFile.absolutePath) to media.prompt.ifBlank { null }
+                        },
+                    )
+                    StudioExpressiveHeroActionTile(
+                        icon = Icons.Rounded.SmartToy,
+                        label = "Ask $activeAssistantName",
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.perform(HapticPattern.Pop)
+                            quickActionImage = null
+                            val promptText = buildString {
+                                appendLine("Let's talk about this image from Creative Studio:")
+                                if (media.prompt.isNotBlank()) {
+                                    appendLine()
+                                    appendLine("Prompt: ${media.prompt.trim()}")
+                                }
+                            }.trim()
+                            val fileUris = if (imageFile.exists()) {
+                                listOfNotNull(runCatching { Uri.fromFile(imageFile) }.getOrNull())
+                            } else emptyList()
+                            navigateToChatPage(
+                                navController = navController,
+                                initText = promptText.base64Encode(),
+                                initFiles = fileUris,
+                            )
                         },
                     )
                 }
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("Create image note") },
-                    leadingContent = { Icon(Icons.Rounded.EditNote, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Pop)
-                        quickActionImage = null
-                        scope.launch {
-                            val created = studioRepo.createItem(
-                                type = StudioItemType.IMAGE_NOTE,
-                                title = "",
-                                body = media.prompt,
-                                attachmentSources = listOf(imageFile.absolutePath),
-                                colorToken = settings.studioAppearance.defaultNoteColorToken,
-                                themeId = settings.studioAppearance.defaultNoteThemeId,
-                                createdBy = "user",
-                                assistantId = activeAssistantId,
-                            )
-                            editingItem = created
-                        }
-                    },
-                )
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("Move to another assistant") },
-                    leadingContent = { Icon(Icons.Rounded.DriveFileMove, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Selection)
-                        quickActionImage = null
-                        singleMoveEntry = StudioFeedEntry.GeneratedImage(media)
-                        moveAllUnassignedMode = false
-                        showMovePicker = true
-                    },
-                )
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("Select multiple items") },
-                    leadingContent = { Icon(Icons.Rounded.SelectAll, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Selection)
-                        quickActionImage = null
-                        selectedKeys = setOf("image:${media.id}")
-                    },
-                )
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("Ask $activeAssistantName about this image") },
-                    leadingContent = { Icon(Icons.Rounded.SmartToy, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Pop)
-                        quickActionImage = null
-                        val promptText = buildString {
-                            appendLine("Let's talk about this image from Creative Studio:")
-                            if (media.prompt.isNotBlank()) {
-                                appendLine()
-                                appendLine("Prompt: ${media.prompt.trim()}")
-                            }
-                        }.trim()
-                        val fileUris = if (imageFile.exists()) {
-                            listOfNotNull(runCatching { Uri.fromFile(imageFile) }.getOrNull())
-                        } else {
-                            emptyList()
-                        }
-                        navigateToChatPage(
-                            navController = navController,
-                            initText = promptText.base64Encode(),
-                            initFiles = fileUris,
+
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (media.prompt.isNotBlank()) {
+                        StudioExpressiveSheetRow(
+                            icon = Icons.Rounded.ContentCopy,
+                            title = "Copy prompt",
+                            topCorner = 22.dp,
+                            bottomCorner = 6.dp,
+                            onClick = {
+                                haptics.perform(HapticPattern.Tick)
+                                context.writeClipboardText(media.prompt)
+                                toaster.show("Copied prompt")
+                                quickActionImage = null
+                            },
                         )
-                    },
-                )
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                    leadingContent = {
-                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                    },
-                    modifier = Modifier.clickable {
-                        haptics.perform(HapticPattern.Pop)
-                        quickActionImage = null
-                        genMediaToDelete = media
-                    },
-                )
+                    }
+                    StudioExpressiveSheetRow(
+                        icon = Icons.Rounded.EditNote,
+                        title = "Create image note",
+                        topCorner = if (media.prompt.isNotBlank()) 6.dp else 22.dp,
+                        bottomCorner = 6.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Pop)
+                            quickActionImage = null
+                            scope.launch {
+                                val created = studioRepo.createItem(
+                                    type = StudioItemType.IMAGE_NOTE,
+                                    title = "",
+                                    body = media.prompt,
+                                    attachmentSources = listOf(imageFile.absolutePath),
+                                    colorToken = settings.studioAppearance.defaultNoteColorToken,
+                                    themeId = settings.studioAppearance.defaultNoteThemeId,
+                                    createdBy = "user",
+                                    assistantId = activeAssistantId,
+                                )
+                                editingItem = created
+                            }
+                        },
+                    )
+                    StudioExpressiveSheetRow(
+                        icon = Icons.Rounded.DriveFileMove,
+                        title = "Move to another assistant",
+                        topCorner = 6.dp,
+                        bottomCorner = 6.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
+                            quickActionImage = null
+                            singleMoveEntry = StudioFeedEntry.GeneratedImage(media)
+                            moveAllUnassignedMode = false
+                            showMovePicker = true
+                        },
+                    )
+                    StudioExpressiveSheetRow(
+                        icon = Icons.Rounded.SelectAll,
+                        title = "Select multiple items",
+                        topCorner = 6.dp,
+                        bottomCorner = 6.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
+                            quickActionImage = null
+                            selectedKeys = setOf("image:${media.id}")
+                        },
+                    )
+                    StudioExpressiveSheetRow(
+                        icon = Icons.Rounded.Delete,
+                        title = "Delete",
+                        isDestructive = true,
+                        topCorner = 6.dp,
+                        bottomCorner = 22.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Pop)
+                            quickActionImage = null
+                            genMediaToDelete = media
+                        },
+                    )
+                }
             }
         }
     }
 
-        // Color & Background Theme Picker Sheet (from long-press)
+    // Long-press Quick Actions Sheet (Voice Memos)
+    quickActionVoiceMemo?.let { memo ->
+        val playingThis = isPlayingVoice && currentVoiceFile == memo.audioFile
+        val copyText = memo.summary?.takeIf { it.isNotBlank() } ?: memo.transcript?.takeIf { it.isNotBlank() }
+        ModalBottomSheet(
+            onDismissRequest = { quickActionVoiceMemo = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            dragHandle = { StudioExpressiveSheetHandle() },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                StudioExpressiveSheetHeader(
+                    title = memo.title,
+                    subtitle = "Voice memo · ${formatDuration(memo.durationMs)}",
+                    icon = Icons.Rounded.Mic,
+                    onClose = { quickActionVoiceMemo = null },
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    StudioExpressiveHeroActionTile(
+                        icon = if (playingThis) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        label = if (playingThis) "Pause" else "Play memo",
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.perform(HapticPattern.Tick)
+                            if (playingThis) playbackManager.pause() else playbackManager.play(memo.audioFile)
+                            quickActionVoiceMemo = null
+                        },
+                    )
+                    StudioExpressiveHeroActionTile(
+                        icon = Icons.Rounded.Collections,
+                        label = "Open memos",
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
+                            quickActionVoiceMemo = null
+                            navController.navigate(Screen.VoiceMemos)
+                        },
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (!copyText.isNullOrBlank()) {
+                        StudioExpressiveSheetRow(
+                            icon = Icons.Rounded.ContentCopy,
+                            title = if (!memo.summary.isNullOrBlank()) "Copy summary" else "Copy transcript",
+                            topCorner = 22.dp,
+                            bottomCorner = 6.dp,
+                            onClick = {
+                                haptics.perform(HapticPattern.Tick)
+                                context.writeClipboardText(copyText)
+                                toaster.show("Copied to clipboard")
+                                quickActionVoiceMemo = null
+                            },
+                        )
+                    }
+                    StudioExpressiveSheetRow(
+                        icon = Icons.Rounded.DriveFileMove,
+                        title = "Move to another assistant",
+                        topCorner = if (!copyText.isNullOrBlank()) 6.dp else 22.dp,
+                        bottomCorner = 6.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
+                            quickActionVoiceMemo = null
+                            singleMoveEntry = StudioFeedEntry.VoiceMemo(memo)
+                            moveAllUnassignedMode = false
+                            showMovePicker = true
+                        },
+                    )
+                    StudioExpressiveSheetRow(
+                        icon = Icons.Rounded.SelectAll,
+                        title = "Select multiple items",
+                        topCorner = 6.dp,
+                        bottomCorner = 22.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
+                            quickActionVoiceMemo = null
+                            selectedKeys = setOf("voice:${memo.id}")
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    // Long-press Quick Actions Sheet (Stories)
+    quickActionStory?.let { story ->
+        ModalBottomSheet(
+            onDismissRequest = { quickActionStory = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            dragHandle = { StudioExpressiveSheetHandle() },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                StudioExpressiveSheetHeader(
+                    title = story.title,
+                    subtitle = "${story.genre.ifBlank { "Story" }} · ${story.totalWords} words · ${story.status.name}",
+                    icon = Icons.AutoMirrored.Rounded.MenuBook,
+                    onClose = { quickActionStory = null },
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    StudioExpressiveHeroActionTile(
+                        icon = Icons.AutoMirrored.Rounded.MenuBook,
+                        label = "Open story",
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
+                            quickActionStory = null
+                            navController.navigate(Screen.StoryStudio(storyId = story.id))
+                        },
+                    )
+                    StudioExpressiveHeroActionTile(
+                        icon = Icons.Rounded.ContentCopy,
+                        label = "Copy premise",
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.perform(HapticPattern.Tick)
+                            context.writeClipboardText("${story.title}
+
+${story.premise}".trim())
+                            toaster.show("Copied premise")
+                            quickActionStory = null
+                        },
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    StudioExpressiveSheetRow(
+                        icon = Icons.Rounded.DriveFileMove,
+                        title = "Move to another assistant",
+                        topCorner = 22.dp,
+                        bottomCorner = 6.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
+                            quickActionStory = null
+                            singleMoveEntry = StudioFeedEntry.Story(story)
+                            moveAllUnassignedMode = false
+                            showMovePicker = true
+                        },
+                    )
+                    StudioExpressiveSheetRow(
+                        icon = Icons.Rounded.SelectAll,
+                        title = "Select multiple items",
+                        topCorner = 6.dp,
+                        bottomCorner = 22.dp,
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
+                            quickActionStory = null
+                            selectedKeys = setOf("story:${story.id}")
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    // Color & Background Theme Picker Sheet (from long-press)
     colorThemeItem?.let { item ->
         StudioColorAndThemePickerSheet(
             selectedColorToken = item.colorToken,
@@ -2572,7 +2868,9 @@ private fun StudioFeedCard(
     onToggleComplete: (itemId: String) -> Unit,
     onPlayPauseVoice: (VoiceMemoItem) -> Unit,
     onOpenVoiceMemos: () -> Unit,
+    onLongPressVoiceMemo: (VoiceMemoItem) -> Unit,
     onOpenStory: (String) -> Unit,
+    onLongPressStory: (me.rerere.rikkahub.data.repository.StoryProject) -> Unit,
     onZoomImages: (List<String>, String?) -> Unit,
     onLongPressGeneratedImage: (GenMediaEntity) -> Unit,
     modifier: Modifier = Modifier,
@@ -2638,10 +2936,11 @@ private fun StudioFeedCard(
                         scaleY = pressScale
                     }
                     .clip(AppShapes.CardSmall)
-                    .clickable(
+                    .combinedClickable(
                         interactionSource = interactionSource,
                         indication = null,
                         onClick = onOpenVoiceMemos,
+                        onLongClick = { onLongPressVoiceMemo(memo) },
                     ),
             ) {
                 Column(
@@ -2733,10 +3032,11 @@ private fun StudioFeedCard(
                         scaleY = pressScale
                     }
                     .clip(AppShapes.CardSmall)
-                    .clickable(
+                    .combinedClickable(
                         interactionSource = interactionSource,
                         indication = null,
                         onClick = { onOpenStory(project.id) },
+                        onLongClick = { onLongPressStory(project) },
                     ),
             ) {
                 Column(
@@ -3205,4 +3505,267 @@ private fun formatDuration(durationMs: Long): String {
     val mins = totalSeconds / 60L
     val secs = totalSeconds % 60L
     return String.format(Locale.US, "%d:%02d", mins, secs)
+}
+
+@Composable
+private fun StudioExpressiveSheetHandle() {
+    Box(
+        modifier = Modifier
+            .padding(top = 12.dp, bottom = 6.dp)
+            .size(width = 48.dp, height = 5.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)),
+    )
+}
+
+@Composable
+private fun StudioExpressiveSheetCloseButton(
+    onClick: () -> Unit,
+) {
+    val haptics = rememberPremiumHaptics()
+    val reduceMotion = LocalMotionPolicy.current.reduceMotion
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val corner by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (pressed) 17.dp else 11.dp,
+        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(0.62f, 780f),
+        label = "sheet_close_corner",
+    )
+    val rot by animateFloatAsState(
+        targetValue = if (pressed) 90f else 0f,
+        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(0.62f, 780f),
+        label = "sheet_close_rot",
+    )
+    val bg by animateColorAsState(
+        targetValue = if (pressed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(1.0f, 1600f),
+        label = "sheet_close_bg",
+    )
+    Surface(
+        onClick = {
+            haptics.perform(HapticPattern.Tick)
+            onClick()
+        },
+        shape = RoundedCornerShape(corner),
+        color = bg,
+        interactionSource = interaction,
+        modifier = Modifier
+            .size(34.dp)
+            .graphicsLayer { rotationZ = rot },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Close",
+                tint = if (pressed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioExpressiveSheetHeader(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClose: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        StudioExpressiveSheetCloseButton(onClick = onClose)
+    }
+}
+
+@Composable
+private fun StudioExpressiveHeroActionTile(
+    icon: ImageVector,
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val reduceMotion = LocalMotionPolicy.current.reduceMotion
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(0.62f, 780f),
+        label = "hero_tile_scale",
+    )
+    val radius by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (pressed) 32.dp else 24.dp,
+        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(0.62f, 780f),
+        label = "hero_tile_radius",
+    )
+    val badgeRot by animateFloatAsState(
+        targetValue = if (pressed) 18f else 0f,
+        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(0.62f, 780f),
+        label = "hero_tile_rot",
+    )
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(radius),
+        color = containerColor,
+        interactionSource = interaction,
+        modifier = modifier
+            .height(92.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .graphicsLayer { rotationZ = badgeRot }
+                    .clip(CircleShape)
+                    .background(contentColor.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioExpressiveSheetRow(
+    icon: ImageVector,
+    title: String,
+    topCorner: androidx.compose.ui.unit.Dp,
+    bottomCorner: androidx.compose.ui.unit.Dp,
+    isDestructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val reduceMotion = LocalMotionPolicy.current.reduceMotion
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.975f else 1f,
+        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(0.62f, 780f),
+        label = "sheet_row_scale",
+    )
+    val bg by animateColorAsState(
+        targetValue = when {
+            isDestructive && pressed -> MaterialTheme.colorScheme.errorContainer
+            pressed -> MaterialTheme.colorScheme.surfaceContainerHighest
+            else -> MaterialTheme.colorScheme.surfaceContainer
+        },
+        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(1.0f, 1600f),
+        label = "sheet_row_bg",
+    )
+    val badgeBg = if (isDestructive) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val iconTint = if (isDestructive) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val labelColor = if (isDestructive) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(
+            topStart = topCorner,
+            topEnd = topCorner,
+            bottomStart = bottomCorner,
+            bottomEnd = bottomCorner,
+        ),
+        color = bg,
+        interactionSource = interaction,
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = labelColor,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
 }

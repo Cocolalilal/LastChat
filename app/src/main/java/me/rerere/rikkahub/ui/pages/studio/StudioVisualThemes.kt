@@ -46,6 +46,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -903,6 +917,7 @@ internal fun StudioAppearanceSettingsSheet(
     val haptics = rememberPremiumHaptics()
     val appearance = settings.studioAppearance
     val previewPalette = rememberStudioPalette(appearance.defaultNoteColorToken ?: "teal")
+    val reduceMotion = LocalMotionPolicy.current.reduceMotion
     val labelPresets = listOf(
         "Created by {name}",
         "by {name}",
@@ -913,7 +928,17 @@ internal fun StudioAppearanceSettingsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp, bottom = 6.dp)
+                    .size(width = 48.dp, height = 5.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)),
+            )
+        },
     ) {
         Column(
             modifier = Modifier
@@ -922,16 +947,18 @@ internal fun StudioAppearanceSettingsSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
+            // Relay Expressive header with morphing close button
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -939,33 +966,79 @@ internal fun StudioAppearanceSettingsSheet(
                         imageVector = Icons.Rounded.Tune,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Studio Customization",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Studio Menu",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Assistant attribution, default canvas, and AI enhance model",
+                        text = "Attribution, theme, feed visibility & model",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                val closeInteraction = remember { MutableInteractionSource() }
+                val closePressed by closeInteraction.collectIsPressedAsState()
+                val closeCorner by animateDpAsState(
+                    targetValue = if (closePressed) 17.dp else 11.dp,
+                    animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(0.62f, 780f),
+                    label = "studio_menu_close_corner",
+                )
+                val closeRot by animateFloatAsState(
+                    targetValue = if (closePressed) 90f else 0f,
+                    animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(0.62f, 780f),
+                    label = "studio_menu_close_rot",
+                )
+                val closeBg by animateColorAsState(
+                    targetValue = if (closePressed) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(1.0f, 1600f),
+                    label = "studio_menu_close_bg",
+                )
+                Surface(
+                    onClick = {
+                        haptics.perform(HapticPattern.Tick)
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(closeCorner),
+                    color = closeBg,
+                    interactionSource = closeInteraction,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .graphicsLayer { rotationZ = closeRot },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close",
+                            tint = if (closePressed) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
 
-            // Live attribution preview card
+            // Signature Relay tucked-corner Hero live preview card
             val animPreviewBg by animateColorAsState(
                 targetValue = previewPalette.container,
-                animationSpec = tween(if (LocalMotionPolicy.current.reduceMotion) 0 else 220),
+                animationSpec = tween(if (reduceMotion) 0 else 220),
                 label = "preview_card_bg",
             )
             Surface(
-                shape = AppShapes.CardMedium,
+                shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp, bottomEnd = 32.dp, bottomStart = 14.dp),
                 color = animPreviewBg,
-                border = BorderStroke(1.dp, previewPalette.border),
+                tonalElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Box(modifier = Modifier.fillMaxWidth()) {
@@ -977,8 +1050,8 @@ internal fun StudioAppearanceSettingsSheet(
                         modifier = Modifier.matchParentSize(),
                     )
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         StudioAttributionBadge(
                             creatorName = activeAssistantName,
@@ -987,8 +1060,7 @@ internal fun StudioAppearanceSettingsSheet(
                         )
                         Text(
                             text = "Weekend reading list",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = previewPalette.onContainer,
                         )
                         Text(
@@ -1000,13 +1072,12 @@ internal fun StudioAppearanceSettingsSheet(
                 }
             }
 
-            // Attribution style selector
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Attribution style pill selector
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "ASSISTANT ATTRIBUTION STYLE",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "ASSISTANT ATTRIBUTION",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1026,26 +1097,25 @@ internal fun StudioAppearanceSettingsSheet(
                                 haptics.perform(HapticPattern.Selection)
                                 onUpdateAppearance(appearance.copy(attributionStyle = style))
                             },
-                            label = { Text(label) },
-                            shape = RoundedCornerShape(10.dp),
+                            label = {
+                                Text(
+                                    text = label,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                            },
+                            shape = CircleShape,
+                            border = null,
                             colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                labelColor = MaterialTheme.colorScheme.onSurface,
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                                 selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             ),
                         )
                     }
                 }
-            }
 
-            // Attribution format templates
-            if (appearance.attributionStyle != StudioAttributionStyle.HIDDEN) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "LABEL WORDING",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                if (appearance.attributionStyle != StudioAttributionStyle.HIDDEN) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1059,9 +1129,19 @@ internal fun StudioAppearanceSettingsSheet(
                                     onUpdateAppearance(appearance.copy(attributionLabelFormat = preset))
                                 },
                                 label = {
-                                    Text(formatStudioAttributionLabel(activeAssistantName, preset))
+                                    Text(
+                                        text = formatStudioAttributionLabel(activeAssistantName, preset),
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
                                 },
-                                shape = RoundedCornerShape(10.dp),
+                                shape = CircleShape,
+                                border = null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                ),
                             )
                         }
                     }
@@ -1070,13 +1150,17 @@ internal fun StudioAppearanceSettingsSheet(
                         onValueChange = { onUpdateAppearance(appearance.copy(attributionLabelFormat = it)) },
                         label = { Text("Custom template (use {name})") },
                         singleLine = true,
-                        shape = AppShapes.InputField,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
             // Main Studio Hub Page Theme (Color + Canvas Texture)
             val isDark = LocalDarkMode.current
@@ -1084,16 +1168,13 @@ internal fun StudioAppearanceSettingsSheet(
             val hubPreviewPalette = rememberStudioPalette(appearance.hubBackgroundColorToken)
             val normalizedHubColor = normalizeColorToken(appearance.hubBackgroundColorToken)
 
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = "STUDIO PAGE THEME",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
                 )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(STUDIO_NOTE_COLORS, key = { "hub_color_${it.token ?: "default"}" }) { spec ->
                         val isSelected = normalizedHubColor == spec.token
                         val swatchColor = if (spec.token == null) {
@@ -1111,7 +1192,7 @@ internal fun StudioAppearanceSettingsSheet(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     haptics.perform(HapticPattern.Selection)
                                     onUpdateAppearance(appearance.copy(hubBackgroundColorToken = spec.token))
@@ -1120,17 +1201,13 @@ internal fun StudioAppearanceSettingsSheet(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(40.dp)
                                     .clip(CircleShape)
                                     .background(swatchColor)
-                                    .border(
-                                        width = if (isSelected) 2.5.dp else 1.dp,
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.outlineVariant
-                                        },
-                                        shape = CircleShape,
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                        } else Modifier
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -1163,16 +1240,14 @@ internal fun StudioAppearanceSettingsSheet(
                     }
                 }
 
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(STUDIO_CANVAS_THEMES, key = { "hub_theme_${it.id ?: "clean"}" }) { theme ->
                         val isSelected = appearance.hubThemeId == theme.id
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .clickable {
                                     haptics.perform(HapticPattern.Selection)
                                     onUpdateAppearance(appearance.copy(hubThemeId = theme.id))
@@ -1180,17 +1255,13 @@ internal fun StudioAppearanceSettingsSheet(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(width = 66.dp, height = 48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .size(width = 72.dp, height = 52.dp)
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(hubPreviewPalette.container)
-                                    .border(
-                                        width = if (isSelected) 2.5.dp else 1.dp,
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            hubPreviewPalette.border
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
+                                        } else Modifier
                                     ),
                             ) {
                                 StudioCanvasThemeBackdrop(
@@ -1203,8 +1274,8 @@ internal fun StudioAppearanceSettingsSheet(
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .padding(4.dp)
-                                            .size(16.dp)
+                                            .padding(5.dp)
+                                            .size(18.dp)
                                             .clip(CircleShape)
                                             .background(MaterialTheme.colorScheme.primary),
                                         contentAlignment = Alignment.Center,
@@ -1213,7 +1284,7 @@ internal fun StudioAppearanceSettingsSheet(
                                             imageVector = Icons.Rounded.Check,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(11.dp),
+                                            modifier = Modifier.size(12.dp),
                                         )
                                     }
                                 }
@@ -1233,16 +1304,13 @@ internal fun StudioAppearanceSettingsSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-            // Feed Visibility Controls (hide Voice Memos / Stories / Generated Images from main hub)
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Grouped tonal section: Feed Visibility Controls (3.dp gaps, 22.dp outer, 6.dp inner)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "SHOW IN STUDIO FEED",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
                         text = "Hidden categories stay accessible in their own hubs and the + menu",
@@ -1251,141 +1319,193 @@ internal fun StudioAppearanceSettingsSheet(
                     )
                 }
 
-                StudioSettingsToggleRow(
-                    title = "Voice Memos",
-                    subtitle = "Include recordings from Voice Memos",
-                    checked = appearance.showVoiceMemosInHub,
-                    onCheckedChange = { enabled ->
-                        haptics.perform(HapticPattern.Pop)
-                        onUpdateAppearance(appearance.copy(showVoiceMemosInHub = enabled))
-                    },
-                )
-                StudioSettingsToggleRow(
-                    title = "Stories",
-                    subtitle = "Include story projects from Story Studio",
-                    checked = appearance.showStoriesInHub,
-                    onCheckedChange = { enabled ->
-                        haptics.perform(HapticPattern.Pop)
-                        onUpdateAppearance(appearance.copy(showStoriesInHub = enabled))
-                    },
-                )
-                StudioSettingsToggleRow(
-                    title = "Generated Images",
-                    subtitle = "Include images created in Image Studio",
-                    checked = appearance.showGeneratedImagesInHub,
-                    onCheckedChange = { enabled ->
-                        haptics.perform(HapticPattern.Pop)
-                        onUpdateAppearance(appearance.copy(showGeneratedImagesInHub = enabled))
-                    },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    StudioGroupedToggleRow(
+                        icon = Icons.Rounded.Mic,
+                        badgeContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                        badgeTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        title = "Voice Memos",
+                        subtitle = "Include recordings from Voice Memos",
+                        checked = appearance.showVoiceMemosInHub,
+                        topCorner = 22.dp,
+                        bottomCorner = 6.dp,
+                        onCheckedChange = { enabled ->
+                            haptics.perform(HapticPattern.Pop)
+                            onUpdateAppearance(appearance.copy(showVoiceMemosInHub = enabled))
+                        },
+                    )
+                    StudioGroupedToggleRow(
+                        icon = Icons.AutoMirrored.Rounded.MenuBook,
+                        badgeContainer = MaterialTheme.colorScheme.primaryContainer,
+                        badgeTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        title = "Stories",
+                        subtitle = "Include story projects from Story Studio",
+                        checked = appearance.showStoriesInHub,
+                        topCorner = 6.dp,
+                        bottomCorner = 6.dp,
+                        onCheckedChange = { enabled ->
+                            haptics.perform(HapticPattern.Pop)
+                            onUpdateAppearance(appearance.copy(showStoriesInHub = enabled))
+                        },
+                    )
+                    StudioGroupedToggleRow(
+                        icon = Icons.Rounded.Collections,
+                        badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
+                        badgeTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        title = "Generated Images",
+                        subtitle = "Include images created in Image Studio",
+                        checked = appearance.showGeneratedImagesInHub,
+                        topCorner = 6.dp,
+                        bottomCorner = 22.dp,
+                        onCheckedChange = { enabled ->
+                            haptics.perform(HapticPattern.Pop)
+                            onUpdateAppearance(appearance.copy(showGeneratedImagesInHub = enabled))
+                        },
+                    )
+                }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            // Grouped tonal section: Enhance Model & Welcome Header
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "PREFERENCES",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
 
-            // Default AI Enhance Model shortcut
-            Surface(
-                shape = AppShapes.CardSmall,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                onClick = {
-                    haptics.perform(HapticPattern.Selection)
-                    onDismiss()
-                    onOpenDefaultModelsSettings()
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Enhance Model",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = enhanceModelName,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        onClick = {
+                            haptics.perform(HapticPattern.Selection)
+                            onDismiss()
+                            onOpenDefaultModelsSettings()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.tertiaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Enhance Model",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = enhanceModelName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "Change model",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                        contentDescription = "Change model",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
 
-            // Greeting header toggle
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Welcome header",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = "Show time-of-day greeting and summary at top of Studio",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    StudioGroupedToggleRow(
+                        icon = Icons.Rounded.WbSunny,
+                        badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
+                        badgeTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        title = "Welcome header",
+                        subtitle = "Show time-of-day greeting and summary",
+                        checked = appearance.showGreetingHeader,
+                        topCorner = 6.dp,
+                        bottomCorner = 22.dp,
+                        onCheckedChange = { enabled ->
+                            haptics.perform(HapticPattern.Pop)
+                            onUpdateAppearance(appearance.copy(showGreetingHeader = enabled))
+                        },
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                Switch(
-                    checked = appearance.showGreetingHeader,
-                    onCheckedChange = { enabled ->
-                        haptics.perform(HapticPattern.Pop)
-                        onUpdateAppearance(appearance.copy(showGreetingHeader = enabled))
-                    },
-                )
             }
         }
     }
 }
 
 @Composable
-private fun StudioSettingsToggleRow(
+private fun StudioGroupedToggleRow(
+    icon: ImageVector,
+    badgeContainer: Color,
+    badgeTint: Color,
     title: String,
     subtitle: String,
     checked: Boolean,
+    topCorner: Dp,
+    bottomCorner: Dp,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
+    Surface(
+        shape = RoundedCornerShape(
+            topStart = topCorner,
+            topEnd = topCorner,
+            bottomStart = bottomCorner,
+            bottomEnd = bottomCorner,
+        ),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        onClick = { onCheckedChange(!checked) },
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(badgeContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = badgeTint,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
             )
         }
-        Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-        )
     }
 }

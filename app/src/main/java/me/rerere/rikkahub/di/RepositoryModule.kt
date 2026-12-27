@@ -87,7 +87,11 @@ val repositoryModule = module {
     }
 
     single {
-        GenMediaRepository(get())
+        GenMediaRepository(
+            dao = get(),
+            context = get(),
+            workspaceDao = get(),
+        )
     }
 
     single {

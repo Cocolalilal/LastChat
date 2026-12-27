@@ -1489,6 +1489,8 @@ internal fun buildStudioHubTools(
                                 put("model_id", media.modelId)
                                 put("path", resolvedFile.absolutePath)
                                 put("exists", resolvedFile.exists())
+                                put("workspace_path", "/workspace/images/image_${media.id}.png")
+                                put("workspace_exists", genMediaRepository?.isMirroredInWorkspace(media.id) == true)
                                 put("created_at", formatIso(media.createAt))
                             })
                         }
@@ -1664,6 +1666,8 @@ internal fun buildStudioHubTools(
                         put("path", resolvedFile.absolutePath)
                         put("relative_path", media.path)
                         put("exists", resolvedFile.exists())
+                        put("workspace_path", "/workspace/images/image_${media.id}.png")
+                        put("workspace_exists", genMediaRepository.isMirroredInWorkspace(media.id))
                         put("created_at", formatIso(media.createAt))
                         media.assistantId?.let { put("assistant_id", it) }
                     }
