@@ -9,6 +9,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -55,6 +56,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -66,18 +69,24 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.TrackChanges
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -109,6 +118,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -1288,6 +1298,364 @@ private fun DiveDeeperActionCard(
     }
 }
 
+@Composable
+private fun RelayExpressiveSheetHandle() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp, bottom = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(48.dp)
+                .height(5.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f)),
+        )
+    }
+}
+
+@Composable
+private fun RelayExpressiveSheetHeader(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    badgeShape: androidx.graphics.shapes.RoundedPolygon,
+    badgeContainerColor: Color,
+    badgeContentColor: Color,
+    activeBadgeText: String? = null,
+    onClose: () -> Unit,
+) {
+    val closeInteraction = remember { MutableInteractionSource() }
+    val closePressed by closeInteraction.collectIsPressedAsState()
+    val closeScale by animateFloatAsState(
+        targetValue = if (closePressed) 0.9f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
+        label = "relay_sheet_close_scale",
+    )
+    val closeRotation by animateFloatAsState(
+        targetValue = if (closePressed) 90f else 0f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
+        label = "relay_sheet_close_rotation",
+    )
+    val closeCorner by animateDpAsState(
+        targetValue = if (closePressed) 18.dp else 12.dp,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
+        label = "relay_sheet_close_corner",
+    )
+    val closeContainer by animateColorAsState(
+        targetValue = if (closePressed) {
+            MaterialTheme.colorScheme.errorContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = spring(dampingRatio = 1f, stiffness = 1600f),
+        label = "relay_sheet_close_container",
+    )
+    val closeTint by animateColorAsState(
+        targetValue = if (closePressed) {
+            MaterialTheme.colorScheme.onErrorContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = spring(dampingRatio = 1f, stiffness = 1600f),
+        label = "relay_sheet_close_tint",
+    )
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(badgeShape.toShape())
+                    .background(badgeContainerColor),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = badgeContentColor,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .graphicsLayer {
+                        scaleX = closeScale
+                        scaleY = closeScale
+                        rotationZ = closeRotation
+                    }
+                    .clip(RoundedCornerShape(closeCorner))
+                    .background(closeContainer)
+                    .clickable(
+                        interactionSource = closeInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onClose,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close",
+                    tint = closeTint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        if (!activeBadgeText.isNullOrBlank()) {
+            Surface(
+                shape = CircleShape,
+                color = badgeContainerColor.copy(alpha = 0.65f),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(badgeContentColor),
+                    )
+                    Text(
+                        text = activeBadgeText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = badgeContentColor,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RelayExpressivePickerRow(
+    index: Int,
+    totalCount: Int,
+    label: String,
+    description: String,
+    icon: ImageVector,
+    badgeShape: androidx.graphics.shapes.RoundedPolygon,
+    pillTag: String,
+    selected: Boolean,
+    accentContainerColor: Color,
+    accentContentColor: Color,
+    onClick: () -> Unit,
+) {
+    val haptics = rememberPremiumHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    val isFirst = index == 0
+    val isLast = index == totalCount - 1
+    val restTop = if (isFirst) 28.dp else 8.dp
+    val restBottom = if (isLast) 28.dp else 8.dp
+
+    val topRadius by animateDpAsState(
+        targetValue = when {
+            selected -> 24.dp
+            pressed -> (restTop + 8.dp).coerceAtMost(28.dp)
+            else -> restTop
+        },
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
+        label = "relay_row_top_radius",
+    )
+    val bottomRadius by animateDpAsState(
+        targetValue = when {
+            selected -> 24.dp
+            pressed -> (restBottom + 8.dp).coerceAtMost(28.dp)
+            else -> restBottom
+        },
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
+        label = "relay_row_bottom_radius",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.97f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
+        label = "relay_row_scale",
+    )
+    val badgeTwist by animateFloatAsState(
+        targetValue = when {
+            pressed -> 22f
+            selected -> 12f
+            else -> 0f
+        },
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
+        label = "relay_row_badge_twist",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) accentContainerColor else MaterialTheme.colorScheme.surfaceContainer,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 1600f),
+        label = "relay_row_container",
+    )
+    val badgeBg by animateColorAsState(
+        targetValue = if (selected) accentContentColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 1600f),
+        label = "relay_row_badge_bg",
+    )
+    val badgeTint by animateColorAsState(
+        targetValue = if (selected) accentContentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 1600f),
+        label = "relay_row_badge_tint",
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (selected) accentContentColor else MaterialTheme.colorScheme.onSurface,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 1600f),
+        label = "relay_row_title",
+    )
+    val descColor by animateColorAsState(
+        targetValue = if (selected) accentContentColor.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 1600f),
+        label = "relay_row_desc",
+    )
+
+    val rowShape = RoundedCornerShape(
+        topStart = topRadius,
+        topEnd = topRadius,
+        bottomStart = bottomRadius,
+        bottomEnd = bottomRadius,
+    )
+
+    Surface(
+        shape = rowShape,
+        color = containerColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(rowShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.RadioButton,
+                onClick = {
+                    haptics.perform(HapticPattern.Selection)
+                    onClick()
+                },
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .graphicsLayer { rotationZ = badgeTwist }
+                    .clip(badgeShape.toShape())
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = badgeTint,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = descColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            AnimatedContent(
+                targetState = selected,
+                label = "relay_row_trailing",
+            ) { isSelected ->
+                if (isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(MaterialShapes.Cookie9Sided.toShape())
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    ) {
+                        Text(
+                            text = pillTag,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class SyncCadenceMeta(
+    val cadence: MemorySummaryCadence,
+    val label: String,
+    val description: String,
+    val pillTag: String,
+    val icon: ImageVector,
+    val shape: androidx.graphics.shapes.RoundedPolygon,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SyncCadencePickerSheet(
@@ -1297,106 +1665,101 @@ private fun SyncCadencePickerSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val options = remember {
+        listOf(
+            SyncCadenceMeta(
+                cadence = MemorySummaryCadence.IMMEDIATE,
+                label = "Immediate",
+                description = "Coalesces changes and updates within seconds",
+                pillTag = "Live",
+                icon = Icons.Rounded.Bolt,
+                shape = MaterialShapes.Cookie9Sided,
+            ),
+            SyncCadenceMeta(
+                cadence = MemorySummaryCadence.DEBOUNCE_10M,
+                label = "10 Minutes",
+                description = "Waits 10 minutes after your last memory edit",
+                pillTag = "10m",
+                icon = Icons.Rounded.Timer,
+                shape = MaterialShapes.Cookie6Sided,
+            ),
+            SyncCadenceMeta(
+                cadence = MemorySummaryCadence.HOURLY,
+                label = "Hourly",
+                description = "Periodic background refresh every hour",
+                pillTag = "1h",
+                icon = Icons.Rounded.Schedule,
+                shape = MaterialShapes.Cookie4Sided,
+            ),
+            SyncCadenceMeta(
+                cadence = MemorySummaryCadence.DAILY,
+                label = "Daily",
+                description = "Periodic background refresh once a day",
+                pillTag = "24h",
+                icon = Icons.Rounded.CalendarMonth,
+                shape = MaterialShapes.Pentagon,
+            ),
+            SyncCadenceMeta(
+                cadence = MemorySummaryCadence.MANUAL,
+                label = "Manual only",
+                description = "Only updates when you regenerate or ask",
+                pillTag = "Manual",
+                icon = Icons.Rounded.Edit,
+                shape = MaterialShapes.Circle,
+            ),
+        )
+    }
+    val activeLabel = options.firstOrNull { it.cadence == currentCadence }?.label ?: currentCadence.name
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = { RelayExpressiveSheetHandle() },
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(top = 8.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            RelayExpressiveSheetHeader(
+                title = "Summary Sync Frequency",
+                subtitle = if (isAutoSyncEnabled) {
+                    "Choose how quickly memory changes update your summary."
+                } else {
+                    "Enable Memory Summary in Assistant Memory settings for background updates."
+                },
+                icon = Icons.Rounded.Sync,
+                badgeShape = MaterialShapes.Cookie9Sided,
+                badgeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                badgeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                activeBadgeText = if (isAutoSyncEnabled) "Active: $activeLabel" else "Auto-sync paused · $activeLabel",
+                onClose = onDismiss,
+            )
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Sync,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Column {
-                    Text(
-                        text = "Summary Sync Frequency",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                options.forEachIndexed { index, option ->
+                    RelayExpressivePickerRow(
+                        index = index,
+                        totalCount = options.size,
+                        label = option.label,
+                        description = option.description,
+                        icon = option.icon,
+                        badgeShape = option.shape,
+                        pillTag = option.pillTag,
+                        selected = option.cadence == currentCadence,
+                        accentContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        accentContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onClick = { onSelectCadence(option.cadence) },
                     )
-                    Text(
-                        text = if (isAutoSyncEnabled) {
-                            "Choose how quickly memory changes update your summary."
-                        } else {
-                            "Enable Memory Summary in Assistant Memory settings for background updates."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(2.dp))
-
-            MemorySummaryCadence.entries.forEach { cadence ->
-                val selected = cadence == currentCadence
-                val (label, description) = when (cadence) {
-                    MemorySummaryCadence.IMMEDIATE -> "Immediate" to "Coalesces changes and updates within seconds"
-                    MemorySummaryCadence.DEBOUNCE_10M -> "10 Minutes" to "Waits 10 minutes after your last memory edit"
-                    MemorySummaryCadence.HOURLY -> "Hourly" to "Periodic background refresh every hour"
-                    MemorySummaryCadence.DAILY -> "Daily" to "Periodic background refresh once a day"
-                    MemorySummaryCadence.MANUAL -> "Manual only" to "Only updates when you regenerate or ask"
-                }
-
-                Surface(
-                    onClick = { onSelectCadence(cadence) },
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainer
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                            )
-                            Text(
-                                text = description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Selected",
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -1418,6 +1781,9 @@ private data class SummaryThinkingPreset(
     val budget: Int?,
     val label: String,
     val description: String,
+    val pillTag: String,
+    val icon: ImageVector,
+    val shape: androidx.graphics.shapes.RoundedPolygon,
 )
 
 private val SUMMARY_THINKING_PRESETS = listOf(
@@ -1425,36 +1791,57 @@ private val SUMMARY_THINKING_PRESETS = listOf(
         budget = null,
         label = "Default",
         description = "Follow the global summarizer thinking setting",
+        pillTag = "Global",
+        icon = Icons.Rounded.Tune,
+        shape = MaterialShapes.Circle,
     ),
     SummaryThinkingPreset(
         budget = 0,
         label = "Off",
         description = "Fastest updates with reasoning disabled",
+        pillTag = "0t",
+        icon = Icons.Rounded.Speed,
+        shape = MaterialShapes.Pentagon,
     ),
     SummaryThinkingPreset(
         budget = -1,
         label = "Auto",
         description = "Let the provider choose how much to think",
+        pillTag = "Auto",
+        icon = Icons.Rounded.AutoAwesome,
+        shape = MaterialShapes.Cookie4Sided,
     ),
     SummaryThinkingPreset(
         budget = 1_024,
         label = "Low (1K tokens)",
         description = "Light reasoning for quick memory diffs",
+        pillTag = "1K",
+        icon = Icons.Rounded.Lightbulb,
+        shape = MaterialShapes.Cookie6Sided,
     ),
     SummaryThinkingPreset(
         budget = 4_096,
         label = "Medium (4K tokens)",
         description = "Balanced synthesis across memory sections",
+        pillTag = "4K",
+        icon = Icons.Rounded.Hub,
+        shape = MaterialShapes.Gem,
     ),
     SummaryThinkingPreset(
         budget = 16_384,
         label = "High (16K tokens)",
         description = "Deeper organization and conflict resolution",
+        pillTag = "16K",
+        icon = Icons.Rounded.Psychology,
+        shape = MaterialShapes.Cookie9Sided,
     ),
     SummaryThinkingPreset(
         budget = 32_768,
         label = "Max (32K tokens)",
         description = "Maximum reasoning budget for full regenerations",
+        pillTag = "32K",
+        icon = Icons.Rounded.RocketLaunch,
+        shape = MaterialShapes.Heart,
     ),
 )
 
@@ -1466,104 +1853,54 @@ private fun SummaryThinkingEffortPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val activeLabel = SUMMARY_THINKING_PRESETS.firstOrNull { it.budget == currentThinkingBudget }?.label
+        ?: formatSummaryThinkingEffortLabel(currentThinkingBudget).removePrefix("Thinking: ")
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = { RelayExpressiveSheetHandle() },
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 16.dp)
+                .padding(top = 8.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Row(
+            RelayExpressiveSheetHeader(
+                title = "Thinking Effort",
+                subtitle = "Reasoning budget used when regenerating or updating this summary.",
+                icon = Icons.Rounded.Psychology,
+                badgeShape = MaterialShapes.Cookie6Sided,
+                badgeContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                badgeContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                activeBadgeText = "Active: $activeLabel",
+                onClose = onDismiss,
+            )
+
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Psychology,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Thinking Effort",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                SUMMARY_THINKING_PRESETS.forEachIndexed { index, preset ->
+                    RelayExpressivePickerRow(
+                        index = index,
+                        totalCount = SUMMARY_THINKING_PRESETS.size,
+                        label = preset.label,
+                        description = preset.description,
+                        icon = preset.icon,
+                        badgeShape = preset.shape,
+                        pillTag = preset.pillTag,
+                        selected = currentThinkingBudget == preset.budget,
+                        accentContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        accentContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        onClick = { onSelectThinkingBudget(preset.budget) },
                     )
-                    Text(
-                        text = "Reasoning budget used when regenerating or updating this summary.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(2.dp))
-
-            SUMMARY_THINKING_PRESETS.forEach { preset ->
-                val selected = currentThinkingBudget == preset.budget
-                Surface(
-                    onClick = { onSelectThinkingBudget(preset.budget) },
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainer
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = preset.label,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                            )
-                            Text(
-                                text = preset.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Selected",
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
                 }
             }
         }

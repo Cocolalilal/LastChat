@@ -207,16 +207,6 @@ fun AssistantDetailPage(
         }
     }
     
-    // Auto-navigate to start route if specified (e.g., deep linking from Context Map or Memory)
-    LaunchedEffect(startRoute) {
-        if (startRoute != null && startRoute in AssistantDetailRoutes.DEEP_LINK_ROUTES) {
-            navController.navigate(startRoute) {
-                popUpTo(AssistantDetailRoutes.HOME) { inclusive = false }
-                launchSingleTop = true
-            }
-        }
-    }
-
     fun onUpdate(assistant: Assistant) {
         vm.update(assistant)
     }
@@ -253,6 +243,20 @@ fun AssistantDetailPage(
             onRecovered = { me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockAssistantSettings(id) },
         )
         return
+    }
+
+    // Auto-navigate to start route only after the lock gate passes and NavHost is composed
+    LaunchedEffect(startRoute) {
+        if (
+            startRoute != null &&
+            startRoute in AssistantDetailRoutes.DEEP_LINK_ROUTES &&
+            navController.currentDestination?.route != startRoute
+        ) {
+            navController.navigate(startRoute) {
+                popUpTo(AssistantDetailRoutes.HOME) { inclusive = false }
+                launchSingleTop = true
+            }
+        }
     }
 
     Scaffold(

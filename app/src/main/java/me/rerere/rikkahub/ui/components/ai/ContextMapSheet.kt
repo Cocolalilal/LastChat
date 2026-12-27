@@ -335,6 +335,8 @@ internal fun ContextMapSheet(
             ) { section ->
                 val isFocused = initialFocusCategory == section.category
                 val hasSubItems = section.items.size > 1 ||
+                    section.secondaryChips.isNotEmpty() ||
+                    section.category == ContextMapCategory.CUSTOM_INSTRUCTIONS ||
                     section.category == ContextMapCategory.FEATURE_PROMPTS ||
                     section.category == ContextMapCategory.TOOL_DEFINITIONS
                 val expanded = expandedCategories[section.category] == true
@@ -563,7 +565,7 @@ private fun ContextMapSectionCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(
-                        onClick = if (hasSubItems && section.items.isNotEmpty()) {
+                        onClick = if (hasSubItems && (section.items.isNotEmpty() || section.secondaryChips.isNotEmpty())) {
                             onToggleExpand
                         } else {
                             onPrimaryClick
@@ -635,8 +637,8 @@ private fun ContextMapSectionCard(
 
                 Icon(
                     imageVector = when {
-                        hasSubItems && section.items.isNotEmpty() && expanded -> Icons.Rounded.ExpandLess
-                        hasSubItems && section.items.isNotEmpty() -> Icons.Rounded.ExpandMore
+                        hasSubItems && (section.items.isNotEmpty() || section.secondaryChips.isNotEmpty()) && expanded -> Icons.Rounded.ExpandLess
+                        hasSubItems && (section.items.isNotEmpty() || section.secondaryChips.isNotEmpty()) -> Icons.Rounded.ExpandMore
                         else -> Icons.AutoMirrored.Rounded.KeyboardArrowRight
                     },
                     contentDescription = null,
@@ -645,7 +647,7 @@ private fun ContextMapSectionCard(
                 )
             }
 
-            if (hasSubItems && section.items.isNotEmpty()) {
+            if (hasSubItems && (section.items.isNotEmpty() || section.secondaryChips.isNotEmpty())) {
                 ExpandableContent(visible = expanded) {
                     Column(
                         modifier = Modifier
@@ -687,11 +689,13 @@ private fun ContextMapSectionCard(
                                         )
                                     }
                                 }
-                                Text(
-                                    text = formatCompactTokens(entry.tokens),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                if (entry.tokens > 0 || entry.id != "tools:env_vault") {
+                                    Text(
+                                        text = formatCompactTokens(entry.tokens),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                     contentDescription = null,
@@ -846,7 +850,21 @@ private fun buildMapSections(
         )
     }
 
-    val toolItems = entriesByCategory[ContextMapCategory.TOOL_DEFINITIONS].orEmpty()
+    val rawToolItems = entriesByCategory[ContextMapCategory.TOOL_DEFINITIONS].orEmpty()
+    val toolItems = buildList {
+        addAll(rawToolItems)
+        if (hasEnvVaultAccess) {
+            add(
+                ContextMapEntry(
+                    category = ContextMapCategory.TOOL_DEFINITIONS,
+                    id = "tools:env_vault",
+                    label = "Environmental Variables",
+                    subtitle = "Encrypted secrets vault & assistant access",
+                    tokens = 0,
+                )
+            )
+        }
+    }
     val hasBrowserTool = me.rerere.rikkahub.data.ai.tools.LocalToolOption.Browser in assistant.localTools
     add(
         ContextMapSectionUi(
@@ -871,9 +889,6 @@ private fun buildMapSections(
                     add("Additional Context Tools" to ContextMapTarget.Route(
                         Screen.AssistantDetail(id = assistantId, startRoute = AssistantDetailRoutes.TOOLS)
                     ))
-                }
-                if (hasEnvVaultAccess) {
-                    add("Environmental Variables" to ContextMapTarget.Route(Screen.BrowserSecrets))
                 }
             },
         )
@@ -983,6 +998,9 @@ private fun resolveEntryTarget(
     entry.id == "feature:time_awareness" ->
         ContextMapTarget.Route(Screen.AssistantDetail(id = assistantId, startRoute = AssistantDetailRoutes.ADVANCED))
 
+    entry.id == "feature:a2ui" ->
+        ContextMapTarget.Route(Screen.AssistantDetail(id = assistantId, startRoute = AssistantDetailRoutes.TOOLS))
+
     entry.id == "feature:visual_privacy" ->
         ContextMapTarget.Route(Screen.AssistantDetail(id = assistantId, startRoute = AssistantDetailRoutes.TOOLS))
 
@@ -991,6 +1009,9 @@ private fun resolveEntryTarget(
 
     entry.id == "tools:mcp" ->
         ContextMapTarget.Route(Screen.SettingMcp)
+
+    entry.id == "tools:env_vault" ->
+        ContextMapTarget.Route(Screen.BrowserSecrets)
 
     entry.id == "tools:workspace" -> {
         val wsId = assistant.workspaceId?.toString()
@@ -1016,10 +1037,12 @@ private fun iconForEntry(entry: ContextMapEntry): ImageVector = when {
     entry.id == "feature:voice_memos" -> Icons.Rounded.GraphicEq
     entry.id == "studio_hub" -> Icons.Rounded.EditNote
     entry.id == "feature:time_awareness" -> Icons.Rounded.Schedule
+    entry.id == "feature:a2ui" -> Icons.Rounded.Widgets
     entry.id == "feature:visual_privacy" -> Icons.Rounded.Shield
     entry.id == "tools:local" -> Icons.Rounded.Build
     entry.id == "tools:mcp" -> Icons.Rounded.Widgets
     entry.id == "tools:workspace" -> Icons.Rounded.Terminal
+    entry.id == "tools:env_vault" -> Icons.Rounded.Shield
     entry.category == ContextMapCategory.CUSTOM_INSTRUCTIONS -> Icons.Rounded.Tune
     entry.category == ContextMapCategory.SKILLS_MODES -> Icons.Rounded.AutoAwesome
     entry.category == ContextMapCategory.LOREBOOKS -> Icons.Rounded.Book
