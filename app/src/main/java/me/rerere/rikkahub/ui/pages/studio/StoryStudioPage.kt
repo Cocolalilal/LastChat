@@ -2,9 +2,7 @@ package me.rerere.rikkahub.ui.pages.studio
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -33,7 +31,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,25 +40,29 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Chat
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -85,7 +86,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -113,11 +113,7 @@ import me.rerere.rikkahub.ui.components.ui.ToastType
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
-import me.rerere.rikkahub.ui.modifier.lastChatBlurEffect
-import me.rerere.rikkahub.ui.modifier.lastChatSoftEdgeBorder
 import me.rerere.rikkahub.ui.motion.ExpandableContent
-import me.rerere.rikkahub.ui.motion.LocalMotionPolicy
-import me.rerere.rikkahub.ui.theme.AppShapes
 import me.rerere.rikkahub.utils.writeClipboardText
 import org.koin.compose.koinInject
 import java.text.SimpleDateFormat
@@ -137,7 +133,6 @@ fun StoryStudioPage(
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val lazyListState = rememberLazyListState()
     val directorChatListState = rememberLazyListState()
-    val reduceMotion = LocalMotionPolicy.current.reduceMotion
 
     val storyRepo = koinInject<StoryStudioRepository>()
     val settingsStore = koinInject<SettingsStore>()
@@ -159,7 +154,7 @@ fun StoryStudioPage(
     var steerText by remember { mutableStateOf("") }
     var isSteerDrawerOpen by remember { mutableStateOf(false) }
 
-    // Story Bible collapsible section flags
+    // Story Bible collapsible sections
     var charactersExpanded by remember { mutableStateOf(true) }
     var rulesExpanded by remember { mutableStateOf(true) }
     var beatsExpanded by remember { mutableStateOf(true) }
@@ -218,6 +213,7 @@ fun StoryStudioPage(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             OneUITopAppBar(
                 title = currentProject?.title ?: stringResource(R.string.studio_story_title),
@@ -228,7 +224,7 @@ fun StoryStudioPage(
                             onClick = {
                                 haptics.perform(HapticPattern.Tick)
                                 selectedProjectId = null
-                            }
+                            },
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Stories")
                         }
@@ -242,12 +238,16 @@ fun StoryStudioPage(
                             onClick = {
                                 haptics.perform(HapticPattern.Pop)
                                 projectToDelete = currentProject
-                            }
+                            },
                         ) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "Delete Story", tint = MaterialTheme.colorScheme.error)
+                            Icon(
+                                Icons.Rounded.Delete,
+                                contentDescription = "Delete Story",
+                                tint = MaterialTheme.colorScheme.error,
+                            )
                         }
                     } else {
-                        IconButton(
+                        FilledTonalIconButton(
                             onClick = {
                                 haptics.perform(HapticPattern.Tick)
                                 newTitle = ""
@@ -255,522 +255,115 @@ fun StoryStudioPage(
                                 newGenre = ""
                                 newTone = ""
                                 showNewStorySheet = true
-                            }
+                            },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = "New Story")
                         }
                     }
-                }
+                },
             )
         },
         bottomBar = {
             if (currentProject != null && selectedTabIndex == 0) {
-                val currentBeat = currentProject.bible?.beats?.getOrNull(currentProject.currentBeatIndex)
-                val isAllDone = currentProject.bible?.let { b ->
-                    b.beats.isNotEmpty() && currentProject.currentBeatIndex >= b.beats.size
-                } ?: false
-
-                val statusTitle = when {
-                    isGeneratingBible -> "Generating Story Bible…"
-                    currentProject.bible == null -> "Story Bible Not Built"
-                    isAllDone -> "Novel Completed"
-                    currentBeat != null -> "Beat ${currentBeat.index + 1}: ${currentBeat.title}"
-                    else -> "Outlining"
-                }
-
-                val statusSubtitle = when {
-                    isGeneratingBible -> "Architect drafting characters & outline…"
-                    isGenerating -> "Writing prose • ${currentProject.totalWords} words total"
-                    !currentProject.lastError.isNullOrBlank() -> "Error: ${currentProject.lastError}"
-                    isAllDone -> "All beats written • ${currentProject.totalWords} words total"
-                    else -> "Ready • ${currentProject.totalWords} words total"
-                }
-
-                val dockColor = MaterialTheme.colorScheme.surfaceContainerLow
-                Surface(
-                    color = dockColor,
-                    border = lastChatSoftEdgeBorder(dockColor),
-                    tonalElevation = 6.dp,
-                    shape = AppShapes.BottomSheet,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .imePadding()
-                        .lastChatBlurEffect(dockColor, AppShapes.BottomSheet),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                isGenerating || isGeneratingBible -> MaterialTheme.colorScheme.primary
-                                                !currentProject.lastError.isNullOrBlank() -> MaterialTheme.colorScheme.error
-                                                isAllDone -> MaterialTheme.colorScheme.tertiary
-                                                else -> MaterialTheme.colorScheme.outline
-                                            }
-                                        )
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = statusTitle,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        color = if (!currentProject.lastError.isNullOrBlank() && !isGenerating && !isGeneratingBible) {
-                                            MaterialTheme.colorScheme.error
-                                        } else MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = statusSubtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (!currentProject.lastError.isNullOrBlank() && !isGenerating && !isGeneratingBible) {
-                                            MaterialTheme.colorScheme.error
-                                        } else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        haptics.perform(HapticPattern.Selection)
-                                        isSteerDrawerOpen = !isSteerDrawerOpen
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Tune,
-                                        contentDescription = "Steer note",
-                                        tint = if (isSteerDrawerOpen || steerText.isNotBlank()) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                    )
-                                }
-
-                                if (isGenerating || isGeneratingBible) {
-                                    IconButton(
-                                        onClick = {
-                                            haptics.perform(HapticPattern.Pop)
-                                            storyRepo.cancelGeneration(currentProject.id)
-                                            isGenerating = false
-                                            isGeneratingBible = false
-                                            toaster.show("Generation cancelled")
-                                        }
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Stop,
-                                            contentDescription = "Cancel Generation",
-                                            tint = MaterialTheme.colorScheme.error,
-                                        )
-                                    }
-                                } else {
-                                    IconButton(
-                                        onClick = {
-                                            haptics.perform(HapticPattern.Tick)
-                                            triggerBeatWrite(currentProject, currentProject.currentBeatIndex)
-                                        }
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = "Start Beat",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-
-                                    IconButton(
-                                        onClick = {
-                                            haptics.perform(HapticPattern.Pop)
-                                            val maxIdx = currentProject.bible?.beats?.size ?: 0
-                                            val nextIdx = (currentProject.currentBeatIndex + 1).coerceAtMost(maxIdx)
-                                            scope.launch {
-                                                storyRepo.saveProject(currentProject.copy(currentBeatIndex = nextIdx))
-                                                toaster.show("Advanced to Beat ${nextIdx + 1}")
-                                            }
-                                        }
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.FastForward,
-                                            contentDescription = "Advance Beat",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
+                StoryStudioFloatingDock(
+                    project = currentProject,
+                    isGenerating = isGenerating,
+                    isGeneratingBible = isGeneratingBible,
+                    steerText = steerText,
+                    isSteerDrawerOpen = isSteerDrawerOpen,
+                    onSteerTextChange = { steerText = it },
+                    onToggleSteer = {
+                        haptics.perform(HapticPattern.Selection)
+                        isSteerDrawerOpen = !isSteerDrawerOpen
+                    },
+                    onQueueSteer = {
+                        if (steerText.isNotBlank()) {
+                            haptics.perform(HapticPattern.Tick)
+                            toaster.show("Director steer note queued!")
+                            isSteerDrawerOpen = false
                         }
-
-                        val targetWords = currentBeat?.targetWords ?: 1000
-                        val progressFraction = if (targetWords > 0) {
-                            ((currentBeat?.wordsWritten ?: 0).toFloat() / targetWords).coerceIn(0f, 1f)
-                        } else 0f
-
-                        LinearProgressIndicator(
-                            progress = { progressFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(5.dp)
-                                .clip(AppShapes.ButtonPill),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        )
-
-                        ExpandableContent(visible = isSteerDrawerOpen) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedTextField(
-                                    value = steerText,
-                                    onValueChange = { steerText = it },
-                                    placeholder = {
-                                        Text(
-                                            text = "Steer next beat: e.g. 'Focus on dialogue'…",
-                                            style = MaterialTheme.typography.bodySmall,
-                                        )
-                                    },
-                                    shape = AppShapes.ButtonPill,
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        unfocusedBorderColor = Color.Transparent,
-                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    ),
-                                    modifier = Modifier.weight(1f),
-                                    singleLine = true,
-                                )
-
-                                Button(
-                                    onClick = {
-                                        if (steerText.isNotBlank()) {
-                                            haptics.perform(HapticPattern.Tick)
-                                            toaster.show("Director steer note queued!")
-                                            isSteerDrawerOpen = false
-                                        }
-                                    },
-                                    shape = AppShapes.ButtonPill,
-                                ) {
-                                    Text("Queue", style = MaterialTheme.typography.labelLarge)
-                                }
-                            }
+                    },
+                    onCancel = {
+                        haptics.perform(HapticPattern.Pop)
+                        storyRepo.cancelGeneration(currentProject.id)
+                        isGenerating = false
+                        isGeneratingBible = false
+                        toaster.show("Generation cancelled")
+                    },
+                    onPlayBeat = {
+                        haptics.perform(HapticPattern.Tick)
+                        triggerBeatWrite(currentProject, currentProject.currentBeatIndex)
+                    },
+                    onAdvanceBeat = {
+                        haptics.perform(HapticPattern.Pop)
+                        val maxIdx = currentProject.bible?.beats?.size ?: 0
+                        val nextIdx = (currentProject.currentBeatIndex + 1).coerceAtMost(maxIdx)
+                        scope.launch {
+                            storyRepo.saveProject(currentProject.copy(currentBeatIndex = nextIdx))
+                            toaster.show("Advanced to Beat ${nextIdx + 1}")
                         }
-                    }
-                }
+                    },
+                )
             }
         },
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
     ) { contentPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .consumeWindowInsets(contentPadding)
-                .padding(top = contentPadding.calculateTopPadding())
+                .padding(top = contentPadding.calculateTopPadding()),
         ) {
             if (currentProject == null) {
                 // ========================================================
                 // EDITORIAL STORY LIBRARY VIEW
                 // ========================================================
-                val dateFmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    state = lazyListState,
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    item {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            ),
-                            border = lastChatSoftEdgeBorder(MaterialTheme.colorScheme.primaryContainer),
-                            shape = AppShapes.CardLarge,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    text = "Start a New Story",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontFamily = FontFamily.Serif,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = "Draft multi-beat novels with an AI Story Bible, distraction-free manuscript reader, and assistant director chat.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Button(
-                                    onClick = {
-                                        haptics.perform(HapticPattern.Tick)
-                                        newTitle = ""
-                                        newPremise = ""
-                                        newGenre = ""
-                                        newTone = ""
-                                        showNewStorySheet = true
-                                    },
-                                    shape = AppShapes.ButtonPill,
-                                ) {
-                                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Create Story", fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        Text(
-                            text = "YOUR SHELF (${projects.size})",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    }
-
-                    if (projects.isEmpty()) {
-                        item {
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                ),
-                                shape = AppShapes.CardLarge,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(32.dp)
-                                        .fillMaxWidth(),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "No stories created yet. Tap 'Create Story' above to start.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        items(projects, key = { it.id }) { project ->
-                            val beatsCount = project.bible?.beats?.size ?: 0
-                            val completed = project.bible?.beats?.count { it.status == BeatStatus.Done } ?: 0
-                            val progress = if (beatsCount > 0) (completed.toFloat() / beatsCount).coerceIn(0f, 1f) else 0f
-
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                ),
-                                border = lastChatSoftEdgeBorder(MaterialTheme.colorScheme.surfaceContainerLow),
-                                shape = AppShapes.CardLarge,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        haptics.perform(HapticPattern.Tick)
-                                        selectedProjectId = project.id
-                                    },
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = project.title,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontFamily = FontFamily.Serif,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-
-                                        Surface(
-                                            shape = AppShapes.ButtonPill,
-                                            color = when (project.status) {
-                                                StoryStatus.Completed -> MaterialTheme.colorScheme.tertiaryContainer
-                                                StoryStatus.Writing -> MaterialTheme.colorScheme.primaryContainer
-                                                StoryStatus.Outlining -> MaterialTheme.colorScheme.secondaryContainer
-                                                StoryStatus.Paused -> MaterialTheme.colorScheme.surfaceContainerHighest
-                                            },
-                                        ) {
-                                            Text(
-                                                text = project.status.name,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                            )
-                                        }
-                                    }
-
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        if (project.genre.isNotBlank()) {
-                                            EditorialPill(project.genre)
-                                        }
-                                        if (project.tone.isNotBlank()) {
-                                            EditorialPill(project.tone)
-                                        }
-                                    }
-
-                                    Text(
-                                        text = project.premise,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-
-                                    if (beatsCount > 0) {
-                                        LinearProgressIndicator(
-                                            progress = { progress },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(5.dp)
-                                                .clip(AppShapes.ButtonPill),
-                                        )
-                                    }
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = buildString {
-                                                if (beatsCount > 0) append("Beat $completed/$beatsCount • ")
-                                                append("${project.totalWords} words • ")
-                                                append(dateFmt.format(Date(project.updatedAt)))
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-
-                                        IconButton(
-                                            onClick = {
-                                                haptics.perform(HapticPattern.Pop)
-                                                projectToDelete = project
-                                            },
-                                            modifier = Modifier.size(28.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.Delete,
-                                                contentDescription = "Delete Story",
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                StoryLibraryShelf(
+                    projects = projects,
+                    listState = lazyListState,
+                    onCreateStory = {
+                        haptics.perform(HapticPattern.Tick)
+                        newTitle = ""
+                        newPremise = ""
+                        newGenre = ""
+                        newTone = ""
+                        showNewStorySheet = true
+                    },
+                    onOpenProject = { project ->
+                        haptics.perform(HapticPattern.Tick)
+                        selectedProjectId = project.id
+                    },
+                    onDeleteProject = { project ->
+                        haptics.perform(HapticPattern.Pop)
+                        projectToDelete = project
+                    },
+                )
             } else {
                 // ========================================================
-                // SLEEK SEGMENTED PILL SWITCHER
+                // EXPRESSIVE PILL TAB BAR (WITH NEIGHBOR FLINCH)
                 // ========================================================
-                val tabs = listOf(
-                    Triple(0, "Manuscript", Icons.AutoMirrored.Rounded.MenuBook),
-                    Triple(1, "Story Bible", Icons.Rounded.AutoAwesome),
-                    Triple(2, "Director", Icons.Rounded.Chat),
+                StudioPillTabBar(
+                    tabs = listOf(
+                        "Manuscript" to Icons.AutoMirrored.Rounded.MenuBook,
+                        "Bible" to Icons.Rounded.AutoAwesome,
+                        "Director" to Icons.Rounded.Chat,
+                    ),
+                    selectedIndex = selectedTabIndex,
+                    onSelect = {
+                        haptics.perform(HapticPattern.Selection)
+                        selectedTabIndex = it
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
-                Surface(
-                    shape = AppShapes.ButtonPill,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = lastChatSoftEdgeBorder(MaterialTheme.colorScheme.surfaceContainerHigh),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        tabs.forEach { (index, label, icon) ->
-                            val selected = selectedTabIndex == index
-                            Surface(
-                                shape = AppShapes.ButtonPill,
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                                onClick = {
-                                    haptics.perform(HapticPattern.Selection)
-                                    selectedTabIndex = index
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = null,
-                                        tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
 
                 AnimatedContent(
                     targetState = selectedTabIndex,
                     transitionSpec = {
-                        if (reduceMotion) {
-                            fadeIn(tween(80)) togetherWith fadeOut(tween(60))
-                        } else {
-                            fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) togetherWith
-                                fadeOut(tween(120))
-                        }
+                        fadeIn(StudioMotion.effects()) togetherWith fadeOut(StudioMotion.effects())
                     },
                     label = "story_workspace_tab",
                     modifier = Modifier.weight(1f),
@@ -783,49 +376,57 @@ fun StoryStudioPage(
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
                                 state = lazyListState,
-                                contentPadding = PaddingValues(16.dp),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 8.dp,
+                                    bottom = 148.dp,
+                                ),
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                item {
-                                    Card(
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                        ),
-                                        border = lastChatSoftEdgeBorder(MaterialTheme.colorScheme.surfaceContainerLow),
-                                        shape = AppShapes.CardLarge,
+                                item(key = "manuscript_card") {
+                                    Surface(
+                                        shape = StudioShapes.CardLarge,
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         SelectionContainer {
                                             Column(
                                                 modifier = Modifier.padding(22.dp),
-                                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                                verticalArrangement = Arrangement.spacedBy(18.dp),
                                             ) {
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    verticalAlignment = Alignment.Top,
                                                 ) {
-                                                    Column(modifier = Modifier.weight(1f)) {
+                                                    Column(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
                                                         Text(
                                                             text = currentProject.title,
-                                                            style = MaterialTheme.typography.headlineSmall,
+                                                            style = MaterialTheme.typography.headlineMedium,
                                                             fontWeight = FontWeight.Bold,
                                                             fontFamily = FontFamily.Serif,
                                                         )
-                                                        Text(
-                                                            text = listOfNotNull(
-                                                                currentProject.genre.takeIf { it.isNotBlank() },
-                                                                currentProject.tone.takeIf { it.isNotBlank() },
-                                                                "${currentProject.totalWords} words",
-                                                            ).joinToString(" • "),
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        )
+                                                        FlowRow(
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                        ) {
+                                                            if (currentProject.genre.isNotBlank()) EditorialPill(currentProject.genre)
+                                                            if (currentProject.tone.isNotBlank()) EditorialPill(currentProject.tone)
+                                                            StudioStatusPill(
+                                                                text = "${currentProject.totalWords} words",
+                                                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            )
+                                                        }
                                                     }
 
                                                     val beats = currentProject.bible?.beats ?: emptyList()
                                                     if (beats.any { it.content.isNotBlank() }) {
-                                                        IconButton(
+                                                        FilledTonalIconButton(
                                                             onClick = {
                                                                 haptics.perform(HapticPattern.Tick)
                                                                 val manuscriptText = buildString {
@@ -843,12 +444,16 @@ fun StoryStudioPage(
                                                                 }.trim()
                                                                 context.writeClipboardText(manuscriptText)
                                                                 toaster.show("Manuscript copied to clipboard")
-                                                            }
+                                                            },
+                                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                                contentColor = MaterialTheme.colorScheme.primary,
+                                                            ),
                                                         ) {
                                                             Icon(
                                                                 Icons.Rounded.ContentCopy,
                                                                 contentDescription = "Copy manuscript",
-                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(18.dp),
                                                             )
                                                         }
                                                     }
@@ -858,19 +463,23 @@ fun StoryStudioPage(
                                                 if (beats.isEmpty()) {
                                                     Column(
                                                         modifier = Modifier.padding(vertical = 8.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(12.dp),
                                                     ) {
                                                         Text(
-                                                            text = "Premise: ${currentProject.premise}",
-                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            text = currentProject.premise,
+                                                            style = MaterialTheme.typography.bodyLarge,
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            lineHeight = 24.sp,
                                                         )
 
                                                         if (!currentProject.lastError.isNullOrBlank()) {
                                                             StoryErrorBanner(currentProject.lastError.orEmpty())
                                                         }
 
-                                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        Row(
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
                                                             Button(
                                                                 onClick = {
                                                                     haptics.perform(HapticPattern.Pop)
@@ -886,20 +495,24 @@ fun StoryStudioPage(
                                                                     }
                                                                 },
                                                                 enabled = !isGeneratingBible,
-                                                                shape = AppShapes.ButtonPill,
+                                                                shapes = ButtonDefaults.shapes(
+                                                                    shape = StudioShapes.Pill,
+                                                                    pressedShape = StudioSquircleShape(14.dp),
+                                                                ),
                                                             ) {
                                                                 if (isGeneratingBible) {
-                                                                    CircularProgressIndicator(
-                                                                        modifier = Modifier.size(16.dp),
-                                                                        strokeWidth = 2.dp,
+                                                                    LoadingIndicator(
+                                                                        modifier = Modifier.size(18.dp),
                                                                         color = MaterialTheme.colorScheme.onPrimary,
                                                                     )
                                                                     Spacer(Modifier.width(8.dp))
-                                                                    Text("Generating…")
+                                                                    Text("Building Bible…")
                                                                 } else {
+                                                                    Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(16.dp))
+                                                                    Spacer(Modifier.width(6.dp))
                                                                     Text(
                                                                         if (currentProject.lastError != null) "Retry Story Bible"
-                                                                        else "Generate Story Bible"
+                                                                        else "Generate Story Bible",
                                                                     )
                                                                 }
                                                             }
@@ -916,7 +529,7 @@ fun StoryStudioPage(
                                                                         containerColor = MaterialTheme.colorScheme.errorContainer,
                                                                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
                                                                     ),
-                                                                    shape = AppShapes.ButtonPill,
+                                                                    shape = StudioShapes.Pill,
                                                                 ) {
                                                                     Text("Cancel")
                                                                 }
@@ -924,78 +537,80 @@ fun StoryStudioPage(
                                                         }
                                                     }
                                                 } else {
-                                                    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
                                                         beats.forEach { beat ->
                                                             if (beat.content.isNotBlank()) {
-                                                                Row(
-                                                                    modifier = Modifier.fillMaxWidth(),
-                                                                    verticalAlignment = Alignment.CenterVertically,
-                                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                                ) {
-                                                                    HorizontalDivider(
-                                                                        modifier = Modifier.weight(1f),
-                                                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                                                                    )
-                                                                    Surface(
-                                                                        shape = AppShapes.ButtonPill,
-                                                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                                    Row(
+                                                                        modifier = Modifier.fillMaxWidth(),
+                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                                     ) {
-                                                                        Row(
-                                                                            verticalAlignment = Alignment.CenterVertically,
-                                                                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                                                                        HorizontalDivider(
+                                                                            modifier = Modifier.weight(1f),
+                                                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                                                                        )
+                                                                        Surface(
+                                                                            shape = StudioShapes.Pill,
+                                                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                                                         ) {
-                                                                            Text(
-                                                                                text = "Beat ${beat.index + 1}: ${beat.title} • ${beat.wordsWritten}w",
-                                                                                style = MaterialTheme.typography.labelSmall,
-                                                                                fontWeight = FontWeight.Bold,
-                                                                                color = MaterialTheme.colorScheme.primary,
-                                                                                maxLines = 1,
-                                                                                overflow = TextOverflow.Ellipsis,
-                                                                            )
-                                                                            IconButton(
-                                                                                onClick = {
-                                                                                    haptics.perform(HapticPattern.Tick)
-                                                                                    context.writeClipboardText(beat.content)
-                                                                                    toaster.show("Beat ${beat.index + 1} copied")
-                                                                                },
-                                                                                modifier = Modifier.size(24.dp),
+                                                                            Row(
+                                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                                                                             ) {
-                                                                                Icon(
-                                                                                    Icons.Rounded.ContentCopy,
-                                                                                    contentDescription = "Copy beat",
-                                                                                    modifier = Modifier.size(13.dp),
-                                                                                    tint = MaterialTheme.colorScheme.primary,
+                                                                                Text(
+                                                                                    text = "Beat ${beat.index + 1}: ${beat.title} • ${beat.wordsWritten}w",
+                                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                                    fontWeight = FontWeight.Bold,
+                                                                                    color = MaterialTheme.colorScheme.primary,
+                                                                                    maxLines = 1,
+                                                                                    overflow = TextOverflow.Ellipsis,
                                                                                 )
-                                                                            }
-                                                                            IconButton(
-                                                                                onClick = {
-                                                                                    haptics.perform(HapticPattern.Pop)
-                                                                                    triggerBeatWrite(currentProject, beat.index)
-                                                                                },
-                                                                                enabled = !isGenerating && !isGeneratingBible,
-                                                                                modifier = Modifier.size(24.dp),
-                                                                            ) {
-                                                                                Icon(
-                                                                                    Icons.Rounded.Refresh,
-                                                                                    contentDescription = "Regenerate beat",
-                                                                                    modifier = Modifier.size(14.dp),
-                                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                                )
+                                                                                IconButton(
+                                                                                    onClick = {
+                                                                                        haptics.perform(HapticPattern.Tick)
+                                                                                        context.writeClipboardText(beat.content)
+                                                                                        toaster.show("Beat ${beat.index + 1} copied")
+                                                                                    },
+                                                                                    modifier = Modifier.size(24.dp),
+                                                                                ) {
+                                                                                    Icon(
+                                                                                        Icons.Rounded.ContentCopy,
+                                                                                        contentDescription = "Copy beat",
+                                                                                        modifier = Modifier.size(13.dp),
+                                                                                        tint = MaterialTheme.colorScheme.primary,
+                                                                                    )
+                                                                                }
+                                                                                IconButton(
+                                                                                    onClick = {
+                                                                                        haptics.perform(HapticPattern.Pop)
+                                                                                        triggerBeatWrite(currentProject, beat.index)
+                                                                                    },
+                                                                                    enabled = !isGenerating && !isGeneratingBible,
+                                                                                    modifier = Modifier.size(24.dp),
+                                                                                ) {
+                                                                                    Icon(
+                                                                                        Icons.Rounded.Refresh,
+                                                                                        contentDescription = "Regenerate beat",
+                                                                                        modifier = Modifier.size(14.dp),
+                                                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                                    )
+                                                                                }
                                                                             }
                                                                         }
+                                                                        HorizontalDivider(
+                                                                            modifier = Modifier.weight(1f),
+                                                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                                                                        )
                                                                     }
-                                                                    HorizontalDivider(
-                                                                        modifier = Modifier.weight(1f),
-                                                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+
+                                                                    Text(
+                                                                        text = beat.content,
+                                                                        style = MaterialTheme.typography.bodyLarge,
+                                                                        lineHeight = 27.sp,
+                                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
                                                                     )
                                                                 }
-
-                                                                Text(
-                                                                    text = beat.content,
-                                                                    style = MaterialTheme.typography.bodyLarge,
-                                                                    lineHeight = 26.sp,
-                                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
-                                                                )
                                                             }
                                                         }
 
@@ -1003,14 +618,12 @@ fun StoryStudioPage(
                                                             Text(
                                                                 text = activeProseChunk,
                                                                 style = MaterialTheme.typography.bodyLarge,
-                                                                lineHeight = 26.sp,
+                                                                lineHeight = 27.sp,
                                                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.95f),
                                                             )
                                                         }
                                                     }
                                                 }
-
-                                                Spacer(modifier = Modifier.height(72.dp))
                                             }
                                         }
                                     }
@@ -1026,30 +639,47 @@ fun StoryStudioPage(
                                 modifier = Modifier.fillMaxSize(),
                                 state = lazyListState,
                                 contentPadding = PaddingValues(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 val bible = currentProject.bible
                                 if (bible == null) {
-                                    item {
-                                        Card(
-                                            colors = CardDefaults.cardColors(
-                                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                            ),
-                                            shape = AppShapes.CardLarge,
+                                    item(key = "bible_empty") {
+                                        Surface(
+                                            shape = StudioShapes.Hero,
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
                                             Column(
-                                                modifier = Modifier.padding(20.dp),
+                                                modifier = Modifier.padding(24.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                                             ) {
+                                                if (isGeneratingBible) {
+                                                    LoadingIndicator(
+                                                        modifier = Modifier.size(56.dp),
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                } else {
+                                                    StudioShapeBadge(
+                                                        polygon = MaterialShapes.Cookie6Sided,
+                                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                        size = 58.dp,
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.AutoAwesome,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            modifier = Modifier.size(26.dp),
+                                                        )
+                                                    }
+                                                }
                                                 Text(
-                                                    text = if (isGeneratingBible) "Generating Story Bible…" else "Story Bible Not Built Yet",
+                                                    text = if (isGeneratingBible) "Architect Drafting Story Bible…" else "Story Bible Not Built Yet",
                                                     style = MaterialTheme.typography.titleMedium,
                                                     fontWeight = FontWeight.Bold,
                                                 )
                                                 Text(
-                                                    text = "Premise: ${currentProject.premise}",
+                                                    text = currentProject.premise,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
@@ -1072,22 +702,12 @@ fun StoryStudioPage(
                                                             }
                                                         },
                                                         enabled = !isGeneratingBible,
-                                                        shape = AppShapes.ButtonPill,
+                                                        shape = StudioShapes.Pill,
                                                     ) {
-                                                        if (isGeneratingBible) {
-                                                            CircularProgressIndicator(
-                                                                modifier = Modifier.size(16.dp),
-                                                                strokeWidth = 2.dp,
-                                                                color = MaterialTheme.colorScheme.onPrimary,
-                                                            )
-                                                            Spacer(Modifier.width(8.dp))
-                                                            Text("Architect Generating…")
-                                                        } else {
-                                                            Text(
-                                                                if (currentProject.lastError != null) "Retry Generating Story Bible"
-                                                                else "Generate Story Bible & Beats"
-                                                            )
-                                                        }
+                                                        Text(
+                                                            if (currentProject.lastError != null) "Retry Generating Story Bible"
+                                                            else "Generate Story Bible & Beats",
+                                                        )
                                                     }
                                                     if (isGeneratingBible) {
                                                         Button(
@@ -1101,7 +721,7 @@ fun StoryStudioPage(
                                                                 containerColor = MaterialTheme.colorScheme.errorContainer,
                                                                 contentColor = MaterialTheme.colorScheme.onErrorContainer,
                                                             ),
-                                                            shape = AppShapes.ButtonPill,
+                                                            shape = StudioShapes.Pill,
                                                         ) {
                                                             Text("Cancel")
                                                         }
@@ -1111,43 +731,40 @@ fun StoryStudioPage(
                                         }
                                     }
                                 } else {
-                                    // Premise & Tone Hero Card + Copy Action
-                                    item {
-                                        Card(
-                                            colors = CardDefaults.cardColors(
-                                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                                            ),
-                                            border = lastChatSoftEdgeBorder(MaterialTheme.colorScheme.primaryContainer),
-                                            shape = AppShapes.CardLarge,
+                                    // Tucked-Corner Premise Hero Card
+                                    item(key = "bible_hero") {
+                                        Surface(
+                                            shape = StudioShapes.Hero,
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
                                             SelectionContainer {
                                                 Column(
-                                                    modifier = Modifier.padding(18.dp),
+                                                    modifier = Modifier.padding(22.dp),
                                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                                 ) {
                                                     Row(
                                                         modifier = Modifier.fillMaxWidth(),
                                                         horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        verticalAlignment = Alignment.Top,
                                                     ) {
                                                         Column(modifier = Modifier.weight(1f)) {
                                                             Text(
                                                                 text = bible.title,
-                                                                style = MaterialTheme.typography.titleMedium,
+                                                                style = MaterialTheme.typography.headlineSmall,
                                                                 fontFamily = FontFamily.Serif,
                                                                 fontWeight = FontWeight.Bold,
                                                             )
                                                             FlowRow(
                                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                                modifier = Modifier.padding(top = 4.dp),
+                                                                modifier = Modifier.padding(top = 6.dp),
                                                             ) {
                                                                 if (bible.genre.isNotBlank()) EditorialPill(bible.genre)
                                                                 if (bible.tone.isNotBlank()) EditorialPill(bible.tone)
                                                             }
                                                         }
 
-                                                        IconButton(
+                                                        FilledTonalIconButton(
                                                             onClick = {
                                                                 haptics.perform(HapticPattern.Tick)
                                                                 val bibleText = buildString {
@@ -1176,12 +793,16 @@ fun StoryStudioPage(
                                                                 }.trim()
                                                                 context.writeClipboardText(bibleText)
                                                                 toaster.show("Story Bible copied to clipboard")
-                                                            }
+                                                            },
+                                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.65f),
+                                                                contentColor = MaterialTheme.colorScheme.primary,
+                                                            ),
                                                         ) {
                                                             Icon(
                                                                 Icons.Rounded.ContentCopy,
                                                                 contentDescription = "Copy Story Bible",
-                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(18.dp),
                                                             )
                                                         }
                                                     }
@@ -1189,15 +810,15 @@ fun StoryStudioPage(
                                                     Text(
                                                         text = bible.premise,
                                                         style = MaterialTheme.typography.bodyMedium,
-                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        lineHeight = 22.sp,
                                                     )
                                                 }
                                             }
                                         }
                                     }
 
-                                    // Collapsible Characters Roster
-                                    item {
+                                    // Grouped Collapsible Characters Roster
+                                    item(key = "bible_chars") {
                                         CollapsibleBibleCard(
                                             title = "Character Roster (${bible.characters.size})",
                                             expanded = charactersExpanded,
@@ -1207,44 +828,59 @@ fun StoryStudioPage(
                                             },
                                         ) {
                                             SelectionContainer {
-                                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                    bible.characters.forEach { char ->
+                                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    bible.characters.forEachIndexed { idx, char ->
                                                         Surface(
-                                                            shape = AppShapes.CardSmall,
-                                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                                                            shape = studioGroupedItemShape(idx, bible.characters.size, outer = 20.dp, inner = 6.dp),
+                                                            color = MaterialTheme.colorScheme.surfaceContainer,
                                                             modifier = Modifier.fillMaxWidth(),
                                                         ) {
-                                                            Column(
-                                                                modifier = Modifier.padding(12.dp),
-                                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                            Row(
+                                                                modifier = Modifier.padding(14.dp),
+                                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                                verticalAlignment = Alignment.Top,
                                                             ) {
-                                                                Row(
-                                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                StudioShapeBadge(
+                                                                    polygon = if (idx % 2 == 0) MaterialShapes.Cookie6Sided else MaterialShapes.Clover4Leaf,
+                                                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                                    size = 38.dp,
                                                                 ) {
                                                                     Text(
-                                                                        text = char.name,
-                                                                        style = MaterialTheme.typography.titleSmall,
+                                                                        text = (char.name.firstOrNull() ?: '?').uppercase(),
+                                                                        style = MaterialTheme.typography.labelLarge,
                                                                         fontWeight = FontWeight.Bold,
-                                                                        color = MaterialTheme.colorScheme.primary,
+                                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                                     )
-                                                                    if (char.role.isNotBlank()) {
-                                                                        EditorialPill(char.role)
+                                                                }
+                                                                Column(
+                                                                    modifier = Modifier.weight(1f),
+                                                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                                ) {
+                                                                    Row(
+                                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                    ) {
+                                                                        Text(
+                                                                            text = char.name,
+                                                                            style = MaterialTheme.typography.titleSmall,
+                                                                            fontWeight = FontWeight.Bold,
+                                                                            color = MaterialTheme.colorScheme.primary,
+                                                                        )
+                                                                        if (char.role.isNotBlank()) EditorialPill(char.role)
                                                                     }
-                                                                }
-                                                                if (char.description.isNotBlank()) {
-                                                                    Text(
-                                                                        text = char.description,
-                                                                        style = MaterialTheme.typography.bodySmall,
-                                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                                    )
-                                                                }
-                                                                if (char.motive.isNotBlank()) {
-                                                                    Text(
-                                                                        text = "Motive: ${char.motive}",
-                                                                        style = MaterialTheme.typography.labelSmall,
-                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                    )
+                                                                    if (char.description.isNotBlank()) {
+                                                                        Text(
+                                                                            text = char.description,
+                                                                            style = MaterialTheme.typography.bodySmall,
+                                                                        )
+                                                                    }
+                                                                    if (char.motive.isNotBlank()) {
+                                                                        Text(
+                                                                            text = "Motive: ${char.motive}",
+                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                        )
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -1255,7 +891,7 @@ fun StoryStudioPage(
                                     }
 
                                     // Collapsible World Rules & Style Guidelines
-                                    item {
+                                    item(key = "bible_rules") {
                                         CollapsibleBibleCard(
                                             title = "World Rules & Voice",
                                             expanded = rulesExpanded,
@@ -1269,7 +905,7 @@ fun StoryStudioPage(
                                                     Text(
                                                         text = bible.styleGuidelines,
                                                         style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        lineHeight = 20.sp,
                                                     )
                                                     if (bible.worldRules.isNotEmpty()) {
                                                         FlowRow(
@@ -1278,7 +914,7 @@ fun StoryStudioPage(
                                                         ) {
                                                             bible.worldRules.forEach { rule ->
                                                                 Surface(
-                                                                    shape = AppShapes.CardSmall,
+                                                                    shape = StudioShapes.CardSmall,
                                                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                                                 ) {
                                                                     Text(
@@ -1297,7 +933,7 @@ fun StoryStudioPage(
                                     }
 
                                     // Collapsible Interactive Beat Timeline
-                                    item {
+                                    item(key = "bible_beats") {
                                         CollapsibleBibleCard(
                                             title = "Beat Timeline (${bible.beats.size})",
                                             expanded = beatsExpanded,
@@ -1307,10 +943,12 @@ fun StoryStudioPage(
                                             },
                                         ) {
                                             SelectionContainer {
-                                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                    bible.beats.forEach { beat ->
+                                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    bible.beats.forEachIndexed { idx, beat ->
                                                         BeatTimelineRow(
                                                             beat = beat,
+                                                            index = idx,
+                                                            total = bible.beats.size,
                                                             isCurrent = beat.index == currentProject.currentBeatIndex,
                                                             isGenerating = isGenerating || isGeneratingBible,
                                                             onWriteOrJump = {
@@ -1333,7 +971,7 @@ fun StoryStudioPage(
 
                         else -> {
                             // ========================================================
-                            // TAB 2: POLISHED DIRECTOR CHAT
+                            // TAB 2: EXPRESSIVE DIRECTOR CHAT
                             // ========================================================
                             Column(
                                 modifier = Modifier
@@ -1343,12 +981,15 @@ fun StoryStudioPage(
                             ) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = StudioShapes.CardMedium,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp),
                                 ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
@@ -1356,19 +997,19 @@ fun StoryStudioPage(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.primaryContainer,
-                                                modifier = Modifier.size(30.dp),
+                                            StudioShapeBadge(
+                                                polygon = if (isDirectorStreaming) MaterialShapes.Cookie9Sided else MaterialShapes.Cookie6Sided,
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                size = 36.dp,
+                                                spinning = isDirectorStreaming,
+                                                spinDurationMs = 7_000,
                                             ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Text(
-                                                        text = (activeAssistant?.name?.firstOrNull() ?: 'A').uppercase(),
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    )
-                                                }
+                                                Text(
+                                                    text = (activeAssistant?.name?.firstOrNull() ?: 'A').uppercase(),
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                )
                                             }
                                             Column {
                                                 Text(
@@ -1385,9 +1026,8 @@ fun StoryStudioPage(
                                         }
 
                                         if (isDirectorStreaming) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
+                                            LoadingIndicator(
+                                                modifier = Modifier.size(22.dp),
                                                 color = MaterialTheme.colorScheme.primary,
                                             )
                                         }
@@ -1396,11 +1036,14 @@ fun StoryStudioPage(
 
                                 AnimatedVisibility(visible = bibleUpdatedBannerVisible) {
                                     Surface(
+                                        shape = StudioShapes.Pill,
                                         color = MaterialTheme.colorScheme.tertiaryContainer,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 6.dp),
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
@@ -1421,7 +1064,7 @@ fun StoryStudioPage(
                                                 onClick = {
                                                     bibleUpdatedBannerVisible = false
                                                     selectedTabIndex = 1
-                                                }
+                                                },
                                             ) {
                                                 Text("View Bible")
                                             }
@@ -1429,38 +1072,35 @@ fun StoryStudioPage(
                                     }
                                 }
 
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-
                                 LazyColumn(
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth(),
                                     state = directorChatListState,
-                                    contentPadding = PaddingValues(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     if (currentProject.directorChat.isEmpty()) {
                                         item {
-                                            Card(
-                                                colors = CardDefaults.cardColors(
-                                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                                ),
-                                                shape = AppShapes.CardLarge,
+                                            Surface(
+                                                shape = StudioShapes.Hero,
+                                                color = MaterialTheme.colorScheme.surfaceContainerLow,
                                                 modifier = Modifier.fillMaxWidth(),
                                             ) {
                                                 Column(
-                                                    modifier = Modifier.padding(20.dp),
+                                                    modifier = Modifier.padding(22.dp),
                                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                                 ) {
                                                     Text(
                                                         text = "Talk to ${activeAssistant?.name ?: "your assistant"}",
-                                                        style = MaterialTheme.typography.titleSmall,
+                                                        style = MaterialTheme.typography.titleMedium,
                                                         fontWeight = FontWeight.Bold,
                                                     )
                                                     Text(
                                                         text = "Brainstorm characters, change world rules, suggest plot twists, or steer future beats. Requested Story Bible changes apply automatically!",
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        lineHeight = 20.sp,
                                                     )
                                                 }
                                             }
@@ -1474,9 +1114,9 @@ fun StoryStudioPage(
                                             ) {
                                                 Surface(
                                                     shape = if (isUser) {
-                                                        AppShapes.CardMedium.copy(bottomEnd = CornerSize(4.dp))
+                                                        StudioSquircleShape(22.dp, 22.dp, 6.dp, 22.dp)
                                                     } else {
-                                                        AppShapes.CardMedium.copy(bottomStart = CornerSize(4.dp))
+                                                        StudioSquircleShape(22.dp, 22.dp, 22.dp, 6.dp)
                                                     },
                                                     color = if (isUser) {
                                                         MaterialTheme.colorScheme.primaryContainer
@@ -1485,7 +1125,7 @@ fun StoryStudioPage(
                                                     },
                                                     modifier = Modifier.fillMaxWidth(0.86f),
                                                 ) {
-                                                    Column(modifier = Modifier.padding(12.dp)) {
+                                                    Column(modifier = Modifier.padding(14.dp)) {
                                                         Row(
                                                             modifier = Modifier.fillMaxWidth(),
                                                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1509,7 +1149,11 @@ fun StoryStudioPage(
                                                                     Icons.Rounded.ContentCopy,
                                                                     contentDescription = "Copy message",
                                                                     modifier = Modifier.size(14.dp),
-                                                                    tint = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                                                                    tint = if (isUser) {
+                                                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+                                                                    } else {
+                                                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                                                                    },
                                                                 )
                                                             }
                                                         }
@@ -1534,11 +1178,11 @@ fun StoryStudioPage(
                                                 horizontalArrangement = Arrangement.Start,
                                             ) {
                                                 Surface(
-                                                    shape = AppShapes.CardMedium.copy(bottomStart = CornerSize(4.dp)),
+                                                    shape = StudioSquircleShape(22.dp, 22.dp, 22.dp, 6.dp),
                                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                                     modifier = Modifier.fillMaxWidth(0.86f),
                                                 ) {
-                                                    Column(modifier = Modifier.padding(12.dp)) {
+                                                    Column(modifier = Modifier.padding(14.dp)) {
                                                         Text(
                                                             text = activeAssistant?.name ?: "Director",
                                                             style = MaterialTheme.typography.labelSmall,
@@ -1549,7 +1193,6 @@ fun StoryStudioPage(
                                                         Text(
                                                             text = activeDirectorChunk,
                                                             style = MaterialTheme.typography.bodyMedium,
-                                                            color = MaterialTheme.colorScheme.onSurface,
                                                         )
                                                     }
                                                 }
@@ -1558,14 +1201,19 @@ fun StoryStudioPage(
                                     }
                                 }
 
+                                // Floating Director Pill Composer
                                 Surface(
+                                    shape = StudioShapes.Dock,
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                 ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
@@ -1578,12 +1226,12 @@ fun StoryStudioPage(
                                                     style = MaterialTheme.typography.bodySmall,
                                                 )
                                             },
-                                            shape = AppShapes.ButtonPill,
+                                            shape = StudioShapes.Pill,
                                             colors = OutlinedTextFieldDefaults.colors(
-                                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                                 unfocusedBorderColor = Color.Transparent,
-                                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                                focusedBorderColor = Color.Transparent,
                                             ),
                                             modifier = Modifier.weight(1f),
                                             maxLines = 3,
@@ -1620,12 +1268,14 @@ fun StoryStudioPage(
                                             },
                                             enabled = directorInputText.isNotBlank() && !isDirectorStreaming,
                                             modifier = Modifier
-                                                .size(44.dp)
+                                                .size(46.dp)
                                                 .clip(CircleShape)
                                                 .background(
                                                     if (directorInputText.isNotBlank() && !isDirectorStreaming) {
                                                         MaterialTheme.colorScheme.primary
-                                                    } else MaterialTheme.colorScheme.surfaceContainerHighest
+                                                    } else {
+                                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                                    },
                                                 ),
                                         ) {
                                             Icon(
@@ -1633,7 +1283,9 @@ fun StoryStudioPage(
                                                 contentDescription = "Send",
                                                 tint = if (directorInputText.isNotBlank() && !isDirectorStreaming) {
                                                     MaterialTheme.colorScheme.onPrimary
-                                                } else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
                                                 modifier = Modifier.size(20.dp),
                                             )
                                         }
@@ -1647,11 +1299,16 @@ fun StoryStudioPage(
         }
     }
 
-    // New Story Bottom Sheet
+    // ========================================================
+    // NEW STORY EXPRESSIVE MODAL SHEET
+    // ========================================================
     if (showNewStorySheet) {
         ModalBottomSheet(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = StudioShapes.Sheet,
             onDismissRequest = { showNewStorySheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            dragHandle = { BottomSheetDefaults.DragHandle() },
         ) {
             Column(
                 modifier = Modifier
@@ -1659,86 +1316,114 @@ fun StoryStudioPage(
                     .navigationBarsPadding()
                     .imePadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
                     text = "Create New Story",
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.headlineSmall,
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 4.dp),
                 )
 
-                OutlinedTextField(
-                    value = newTitle,
-                    onValueChange = { newTitle = it },
-                    label = { Text("Story Title") },
-                    shape = AppShapes.InputField,
+                // Group 1: Story details
+                Surface(
+                    shape = StudioShapes.CardMedium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                )
-
-                OutlinedTextField(
-                    value = newPremise,
-                    onValueChange = { newPremise = it },
-                    label = { Text("Premise / Core Idea") },
-                    shape = AppShapes.InputField,
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 3,
-                    maxLines = 5,
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OutlinedTextField(
-                        value = newGenre,
-                        onValueChange = { newGenre = it },
-                        label = { Text("Genre") },
-                        placeholder = { Text("Fantasy, Sci-Fi…") },
-                        shape = AppShapes.InputField,
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                    )
-
-                    OutlinedTextField(
-                        value = newTone,
-                        onValueChange = { newTone = it },
-                        label = { Text("Tone") },
-                        placeholder = { Text("Gritty, Playful…") },
-                        shape = AppShapes.InputField,
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                    )
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = newTitle,
+                            onValueChange = { newTitle = it },
+                            label = { Text("Story Title") },
+                            shape = StudioShapes.CardSmall,
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = newPremise,
+                            onValueChange = { newPremise = it },
+                            label = { Text("Premise / Core Idea") },
+                            shape = StudioShapes.CardSmall,
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 3,
+                            maxLines = 5,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = newGenre,
+                                onValueChange = { newGenre = it },
+                                label = { Text("Genre") },
+                                placeholder = { Text("Fantasy, Sci-Fi…") },
+                                shape = StudioShapes.CardSmall,
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                            )
+                            OutlinedTextField(
+                                value = newTone,
+                                onValueChange = { newTone = it },
+                                label = { Text("Tone") },
+                                placeholder = { Text("Gritty, Playful…") },
+                                shape = StudioShapes.CardSmall,
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                            )
+                        }
+                    }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Architect Model", style = MaterialTheme.typography.labelMedium)
-                    ModelSelector(
-                        modelId = newArchitectModelId ?: settings.chatModelId,
-                        type = ModelType.CHAT,
-                        onSelect = { newArchitectModelId = it.id },
-                        providers = settings.providers,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Prose Model", style = MaterialTheme.typography.labelMedium)
-                    ModelSelector(
-                        modelId = newProseModelId ?: settings.chatModelId,
-                        type = ModelType.CHAT,
-                        onSelect = { newProseModelId = it.id },
-                        providers = settings.providers,
-                    )
+                // Group 2: Model selection
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Surface(
+                        shape = studioGroupedItemShape(0, 2, outer = 20.dp, inner = 6.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Architect Model", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                            ModelSelector(
+                                modelId = newArchitectModelId ?: settings.chatModelId,
+                                type = ModelType.CHAT,
+                                onSelect = { newArchitectModelId = it.id },
+                                providers = settings.providers,
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = studioGroupedItemShape(1, 2, outer = 20.dp, inner = 6.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Prose Model", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                            ModelSelector(
+                                modelId = newProseModelId ?: settings.chatModelId,
+                                type = ModelType.CHAT,
+                                onSelect = { newProseModelId = it.id },
+                                providers = settings.providers,
+                            )
+                        }
+                    }
                 }
 
                 Row(
@@ -1747,8 +1432,10 @@ fun StoryStudioPage(
                 ) {
                     OutlinedButton(
                         onClick = { showNewStorySheet = false },
-                        shape = AppShapes.ButtonPill,
-                        modifier = Modifier.weight(1f),
+                        shape = StudioShapes.Pill,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
                     ) {
                         Text("Cancel")
                     }
@@ -1780,10 +1467,17 @@ fun StoryStudioPage(
                             }
                         },
                         enabled = newPremise.isNotBlank(),
-                        shape = AppShapes.ButtonPill,
-                        modifier = Modifier.weight(1.4f),
+                        shapes = ButtonDefaults.shapes(
+                            shape = StudioShapes.Pill,
+                            pressedShape = StudioSquircleShape(14.dp),
+                        ),
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .height(48.dp),
                     ) {
-                        Text("Build Story Bible")
+                        Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Build Story Bible", fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -1792,7 +1486,6 @@ fun StoryStudioPage(
         }
     }
 
-    // Delete Story Confirmation Dialog
     projectToDelete?.let { proj ->
         LastChatDestructiveConfirmDialog(
             title = "Delete Story",
@@ -1815,16 +1508,463 @@ fun StoryStudioPage(
 }
 
 @Composable
+private fun StoryLibraryShelf(
+    projects: List<StoryProject>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    onCreateStory: () -> Unit,
+    onOpenProject: (StoryProject) -> Unit,
+    onDeleteProject: (StoryProject) -> Unit,
+) {
+    val dateFmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        state = listState,
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        // Tucked-corner Hero Story Creation Card
+        item(key = "create_story_hero") {
+            Surface(
+                shape = StudioShapes.Hero,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Story Studio",
+                                style = MaterialTheme.typography.headlineLarge,
+                                fontFamily = FontFamily.Serif,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            Text(
+                                text = "Draft multi-beat novels with an AI Story Bible, calm reader, and live director chat.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                lineHeight = 19.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        StudioShapeBadge(
+                            polygon = MaterialShapes.Cookie6Sided,
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            size = 54.dp,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = onCreateStory,
+                        shapes = ButtonDefaults.shapes(
+                            shape = StudioShapes.Pill,
+                            pressedShape = StudioSquircleShape(14.dp),
+                        ),
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Create Story", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        item(key = "shelf_header") {
+            Text(
+                text = "Your Shelf (${projects.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+        }
+
+        if (projects.isEmpty()) {
+            item(key = "shelf_empty") {
+                Surface(
+                    shape = StudioShapes.CardLarge,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(32.dp)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "No stories created yet. Tap Create Story above to begin.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        } else {
+            item(key = "shelf_grouped_list") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    projects.forEachIndexed { index, project ->
+                        val beatsCount = project.bible?.beats?.size ?: 0
+                        val completed = project.bible?.beats?.count { it.status == BeatStatus.Done } ?: 0
+                        val progress = if (beatsCount > 0) (completed.toFloat() / beatsCount).coerceIn(0f, 1f) else 0f
+                        val isWriting = project.status == StoryStatus.Writing
+
+                        StudioSquishSurface(
+                            onClick = { onOpenProject(project) },
+                            shape = studioGroupedItemShape(index, projects.size, outer = 26.dp, inner = 8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            pressScale = 0.98f,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = project.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontFamily = FontFamily.Serif,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    StudioStatusPill(
+                                        text = project.status.name,
+                                        containerColor = when (project.status) {
+                                            StoryStatus.Completed -> MaterialTheme.colorScheme.tertiaryContainer
+                                            StoryStatus.Writing -> MaterialTheme.colorScheme.primaryContainer
+                                            StoryStatus.Outlining -> MaterialTheme.colorScheme.secondaryContainer
+                                            StoryStatus.Paused -> MaterialTheme.colorScheme.surfaceContainerHighest
+                                        },
+                                        contentColor = when (project.status) {
+                                            StoryStatus.Completed -> MaterialTheme.colorScheme.onTertiaryContainer
+                                            StoryStatus.Writing -> MaterialTheme.colorScheme.onPrimaryContainer
+                                            StoryStatus.Outlining -> MaterialTheme.colorScheme.onSecondaryContainer
+                                            StoryStatus.Paused -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        pulsing = isWriting,
+                                    )
+                                }
+
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (project.genre.isNotBlank()) EditorialPill(project.genre)
+                                    if (project.tone.isNotBlank()) EditorialPill(project.tone)
+                                }
+
+                                Text(
+                                    text = project.premise,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+
+                                if (beatsCount > 0) {
+                                    LinearWavyProgressIndicator(
+                                        progress = { progress },
+                                        amplitude = { if (isWriting) 0.7f else 0f },
+                                        color = MaterialTheme.colorScheme.primary,
+                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(10.dp),
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = buildString {
+                                            if (beatsCount > 0) append("Beat $completed/$beatsCount • ")
+                                            append("${project.totalWords} words • ")
+                                            append(dateFmt.format(Date(project.updatedAt)))
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(
+                                        onClick = { onDeleteProject(project) },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Delete,
+                                            contentDescription = "Delete Story",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoryStudioFloatingDock(
+    project: StoryProject,
+    isGenerating: Boolean,
+    isGeneratingBible: Boolean,
+    steerText: String,
+    isSteerDrawerOpen: Boolean,
+    onSteerTextChange: (String) -> Unit,
+    onToggleSteer: () -> Unit,
+    onQueueSteer: () -> Unit,
+    onCancel: () -> Unit,
+    onPlayBeat: () -> Unit,
+    onAdvanceBeat: () -> Unit,
+) {
+    val currentBeat = project.bible?.beats?.getOrNull(project.currentBeatIndex)
+    val isAllDone = project.bible?.let { b ->
+        b.beats.isNotEmpty() && project.currentBeatIndex >= b.beats.size
+    } ?: false
+    val isBusy = isGenerating || isGeneratingBible
+
+    val statusTitle = when {
+        isGeneratingBible -> "Building Story Bible…"
+        project.bible == null -> "Story Bible Not Built"
+        isAllDone -> "Novel Completed"
+        currentBeat != null -> "Beat ${currentBeat.index + 1}: ${currentBeat.title}"
+        else -> "Outlining"
+    }
+
+    val statusSubtitle = when {
+        isGeneratingBible -> "Architect drafting characters & outline…"
+        isGenerating -> "Writing prose • ${project.totalWords} words total"
+        !project.lastError.isNullOrBlank() -> "Error: ${project.lastError}"
+        isAllDone -> "All beats written • ${project.totalWords} words total"
+        else -> "Ready • ${project.totalWords} words total"
+    }
+
+    val targetWords = currentBeat?.targetWords ?: 1000
+    val progressFraction = if (targetWords > 0) {
+        ((currentBeat?.wordsWritten ?: 0).toFloat() / targetWords).coerceIn(0f, 1f)
+    } else 0f
+    val waveAmp by animateFloatAsState(
+        targetValue = if (isBusy) 1f else 0f,
+        animationSpec = StudioMotion.effectsSlow(),
+        label = "dock_wave_amp",
+    )
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shadowElevation = 6.dp,
+        tonalElevation = 4.dp,
+        shape = StudioShapes.Dock,
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (isBusy) {
+                        LoadingIndicator(
+                            modifier = Modifier.size(24.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        !project.lastError.isNullOrBlank() -> MaterialTheme.colorScheme.error
+                                        isAllDone -> MaterialTheme.colorScheme.tertiary
+                                        else -> MaterialTheme.colorScheme.primary
+                                    },
+                                ),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = statusTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (!project.lastError.isNullOrBlank() && !isBusy) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                        Text(
+                            text = statusSubtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (!project.lastError.isNullOrBlank() && !isBusy) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(onClick = onToggleSteer) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Steer note",
+                            tint = if (isSteerDrawerOpen || steerText.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+
+                    if (isBusy) {
+                        FilledTonalIconButton(
+                            onClick = onCancel,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.Stop, contentDescription = "Cancel Generation")
+                        }
+                    } else {
+                        FilledTonalIconButton(
+                            onClick = onPlayBeat,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Start Beat")
+                        }
+
+                        IconButton(onClick = onAdvanceBeat) {
+                            Icon(
+                                imageVector = Icons.Rounded.FastForward,
+                                contentDescription = "Advance Beat",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            LinearWavyProgressIndicator(
+                progress = { if (isGeneratingBible) 0.5f else progressFraction },
+                amplitude = { waveAmp },
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp),
+            )
+
+            ExpandableContent(visible = isSteerDrawerOpen) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = steerText,
+                        onValueChange = onSteerTextChange,
+                        placeholder = {
+                            Text(
+                                text = "Steer next beat: e.g. 'Focus on dialogue'…",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        },
+                        shape = StudioShapes.Pill,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        ),
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                    )
+                    Button(
+                        onClick = onQueueSteer,
+                        shape = StudioShapes.Pill,
+                    ) {
+                        Text("Queue", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun EditorialPill(text: String) {
     Surface(
-        shape = AppShapes.ButtonPill,
+        shape = StudioShapes.Pill,
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
         )
     }
 }
@@ -1832,9 +1972,9 @@ private fun EditorialPill(text: String) {
 @Composable
 private fun StoryErrorBanner(error: String) {
     Surface(
-        shape = AppShapes.CardSmall,
-        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+        shape = StudioShapes.CardSmall,
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -1860,12 +2000,9 @@ private fun CollapsibleBibleCard(
     onToggle: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        border = lastChatSoftEdgeBorder(MaterialTheme.colorScheme.surfaceContainerLow),
-        shape = AppShapes.CardLarge,
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = StudioShapes.CardLarge,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1892,7 +2029,7 @@ private fun CollapsibleBibleCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                 ) {
                     content()
                 }
@@ -1904,42 +2041,66 @@ private fun CollapsibleBibleCard(
 @Composable
 private fun BeatTimelineRow(
     beat: StoryBeat,
+    index: Int,
+    total: Int,
     isCurrent: Boolean,
     isGenerating: Boolean,
     onWriteOrJump: () -> Unit,
 ) {
     Surface(
-        shape = AppShapes.CardSmall,
+        shape = studioGroupedItemShape(index, total, outer = 20.dp, inner = 6.dp),
         color = if (isCurrent) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.34f)
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+            MaterialTheme.colorScheme.surfaceContainer
         },
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                shape = CircleShape,
-                color = when (beat.status) {
-                    BeatStatus.Done -> MaterialTheme.colorScheme.primary
-                    BeatStatus.Writing -> MaterialTheme.colorScheme.secondary
-                    BeatStatus.Queued -> MaterialTheme.colorScheme.surfaceContainerHigh
-                    BeatStatus.Failed -> MaterialTheme.colorScheme.error
-                },
-                modifier = Modifier.size(26.dp),
+            val badgePolygon = when (beat.status) {
+                BeatStatus.Done -> MaterialShapes.Cookie9Sided
+                BeatStatus.Writing -> MaterialShapes.SoftBurst
+                BeatStatus.Failed -> MaterialShapes.Square
+                BeatStatus.Queued -> MaterialShapes.Circle
+            }
+            val badgeColor = when (beat.status) {
+                BeatStatus.Done -> MaterialTheme.colorScheme.tertiary
+                BeatStatus.Writing -> MaterialTheme.colorScheme.primary
+                BeatStatus.Failed -> MaterialTheme.colorScheme.error
+                BeatStatus.Queued -> MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+            StudioShapeBadge(
+                polygon = badgePolygon,
+                containerColor = badgeColor,
+                size = 32.dp,
+                spinning = beat.status == BeatStatus.Writing,
+                spinDurationMs = 8_000,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
+                when (beat.status) {
+                    BeatStatus.Done -> Icon(
+                        Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onTertiary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    BeatStatus.Failed -> Icon(
+                        Icons.Rounded.PriorityHigh,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onError,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    else -> Text(
                         text = "${beat.index + 1}",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = when (beat.status) {
-                            BeatStatus.Done, BeatStatus.Writing, BeatStatus.Failed -> MaterialTheme.colorScheme.onPrimary
-                            BeatStatus.Queued -> MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (beat.status == BeatStatus.Writing) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
                 }
@@ -1962,7 +2123,7 @@ private fun BeatTimelineRow(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     Surface(
-                        shape = AppShapes.ButtonPill,
+                        shape = StudioShapes.Pill,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
                         Text(
@@ -1980,15 +2141,18 @@ private fun BeatTimelineRow(
                 )
             }
 
-            IconButton(
+            FilledTonalIconButton(
                 onClick = onWriteOrJump,
                 enabled = !isGenerating,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(34.dp),
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                ),
             ) {
                 Icon(
                     imageVector = if (beat.status == BeatStatus.Done) Icons.Rounded.Refresh else Icons.Rounded.PlayArrow,
                     contentDescription = if (beat.status == BeatStatus.Done) "Rewrite beat" else "Write beat",
-                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp),
                 )
             }

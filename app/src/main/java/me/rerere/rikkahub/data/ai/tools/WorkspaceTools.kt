@@ -253,10 +253,12 @@ private fun createShellTool(
             ?.coerceIn(1L, SHELL_TIMEOUT_MAX_SECONDS)
             ?.times(1_000L)
             ?: WorkspaceManager.DEFAULT_COMMAND_TIMEOUT_MS
+        val shellEnv = secretsStore?.envMapForShell().orEmpty()
         val resolvedCommand = if (secretsStore != null && command.contains("{{SECRET:")) {
-            // 1. Refuse heredocs or obvious file-write commands containing secret placeholders
-            val writesToFile = Regex("<<\\s*['\"]?\\w+|\\s>{1,2}\\s*\\S+|\\btee\\s+").containsMatchIn(command)
-            if (writesToFile) {
+            // 1. Refuse heredocs, file redirects (even without spaces, excluding 2>&1 / >&2), or tee
+            val hasHeredocOrTee = Regex("<<-?\\s*['\"]?\\w+|\\btee\\b").containsMatchIn(command)
+            val hasFileRedirect = Regex("(?<!2)>{1,2}(?!&[12]\\b)\\s*\\S+").containsMatchIn(command)
+            if (hasHeredocOrTee || hasFileRedirect) {
                 return@Tool buildJsonObject {
                     put("exitCode", 1)
                     put("stdout", "")
@@ -264,12 +266,12 @@ private fun createShellTool(
                     put("timedOut", false)
                 }
             }
-            // 2. Verify all referenced keys exist (abort command before running if any is missing)
-            val missingKeys = BrowserSecretsStore.PLACEHOLDER_REGEX.findAll(command)
+            val referencedKeys = BrowserSecretsStore.PLACEHOLDER_REGEX.findAll(command)
                 .map { it.groupValues[1] }
-                .filterNot { secretsStore.hasKey(it) }
                 .distinct()
                 .toList()
+            // 2. Verify all referenced keys exist in vault metadata
+            val missingKeys = referencedKeys.filterNot { secretsStore.hasKey(it) }
             if (missingKeys.isNotEmpty()) {
                 return@Tool buildJsonObject {
                     put("exitCode", 1)
@@ -278,7 +280,17 @@ private fun createShellTool(
                     put("timedOut", false)
                 }
             }
-            // 3. Rewrite {{SECRET:KEY}} to \${KEY} so the raw secret NEVER sits in argv / /proc/<pid>/cmdline
+            // 3. Fail loudly if any referenced key cannot be delivered in shellEnv (never expand to empty silently)
+            val undeliverableKeys = referencedKeys.filter { shellEnv[it].isNullOrEmpty() }
+            if (undeliverableKeys.isNotEmpty()) {
+                return@Tool buildJsonObject {
+                    put("exitCode", 1)
+                    put("stdout", "")
+                    put("stderr", "Secret key(s) cannot be delivered to the shell environment (value is empty, unreadable, or reserved): ${undeliverableKeys.joinToString(", ")}. Check env_list or re-save them.")
+                    put("timedOut", false)
+                }
+            }
+            // 4. Rewrite {{SECRET:KEY}} to \${KEY} so the raw secret NEVER sits in argv / /proc/<pid>/cmdline
             BrowserSecretsStore.PLACEHOLDER_REGEX.replace(command) { match ->
                 val key = match.groupValues[1]
                 "\${$key}"
@@ -286,7 +298,6 @@ private fun createShellTool(
         } else {
             command
         }
-        val shellEnv = secretsStore?.envMapForShell().orEmpty()
         val result = workspaceRepository.executeCommand(
             id = workspaceId,
             command = resolvedCommand,

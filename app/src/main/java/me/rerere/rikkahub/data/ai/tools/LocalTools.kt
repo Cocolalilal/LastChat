@@ -4,6 +4,8 @@ import android.content.Context
 import com.whl.quickjs.android.QuickJSLoader
 import com.whl.quickjs.wrapper.QuickJSContext
 import com.whl.quickjs.wrapper.QuickJSObject
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.SerialName
@@ -808,6 +810,7 @@ class LocalTools(
                 ## Image generation tool
                 When the user asks you to create, draw, render, or generate an image, call `generate_image`.
                 - Rewrite short or vague requests into a richer visual prompt before calling the tool.
+                - Use `count` (1 to 4) when the user asks for multiple variations or images at once.
                 - After the tool returns, include each returned `markdown_image` in your reply.
                 - Do not call this tool for ordinary image analysis.
                 """.trimIndent()
@@ -848,20 +851,35 @@ class LocalTools(
 
                     ImageGenerationMethod.MULTIMODAL -> {
                         val modelWithImageOutput = model.copy(outputModalities = model.outputModalities + Modality.IMAGE)
-                        val result = providerManager.getProviderByType(provider).generateText(
-                            providerSetting = provider,
-                            messages = listOf(me.rerere.ai.ui.UIMessage.user(prompt)),
-                            params = me.rerere.ai.provider.TextGenerationParams(
-                                model = modelWithImageOutput,
-                                tools = emptyList(),
-                                customHeaders = model.customHeaders,
-                                customBody = model.customBodies,
-                            )
+                        val effectivePrompt = when (aspectRatio) {
+                            me.rerere.ai.ui.ImageAspectRatio.LANDSCAPE -> "$prompt (16:9 landscape aspect ratio)"
+                            me.rerere.ai.ui.ImageAspectRatio.PORTRAIT -> "$prompt (9:16 portrait aspect ratio)"
+                            me.rerere.ai.ui.ImageAspectRatio.SQUARE -> prompt
+                        }
+                        val targetProvider = providerManager.getProviderByType(provider)
+                        val textParams = me.rerere.ai.provider.TextGenerationParams(
+                            model = modelWithImageOutput,
+                            tools = emptyList(),
+                            customHeaders = model.customHeaders,
+                            customBody = model.customBodies,
                         )
-                        result.choices.flatMap { choice ->
-                            choice.message?.parts.orEmpty().filterIsInstance<me.rerere.ai.ui.UIMessagePart.Image>()
-                        }.map { part ->
-                            me.rerere.ai.ui.ImageGenerationItem(data = part.url, mimeType = "image/png")
+                        kotlinx.coroutines.coroutineScope {
+                            (0 until count).map {
+                                async {
+                                    val result = targetProvider.generateText(
+                                        providerSetting = provider,
+                                        messages = listOf(me.rerere.ai.ui.UIMessage.user(effectivePrompt)),
+                                        params = textParams,
+                                    )
+                                    result.choices.flatMap { choice ->
+                                        choice.message?.parts.orEmpty()
+                                            .filterIsInstance<me.rerere.ai.ui.UIMessagePart.Image>()
+                                            .map { part ->
+                                                me.rerere.ai.ui.ImageGenerationItem(data = part.url, mimeType = "image/png")
+                                            }
+                                    }
+                                }
+                            }.awaitAll().flatten()
                         }.ifEmpty {
                             error("No images generated")
                         }

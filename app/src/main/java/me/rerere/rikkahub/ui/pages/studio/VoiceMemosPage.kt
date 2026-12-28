@@ -1,16 +1,18 @@
 package me.rerere.rikkahub.ui.pages.studio
 
 import android.text.format.Formatter
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,53 +27,50 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.MenuBook
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.foundation.text.selection.SelectionContainer
-import me.rerere.rikkahub.utils.writeClipboardText
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.FormatListBulleted
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.TaskAlt
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,22 +80,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.SecretKeyManager
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
@@ -106,18 +106,16 @@ import me.rerere.rikkahub.data.repository.VoiceMemoItem
 import me.rerere.rikkahub.data.repository.VoiceMemoRepository
 import me.rerere.rikkahub.data.repository.VoicePlaybackManager
 import me.rerere.rikkahub.data.repository.VoiceRecordingManager
-import me.rerere.rikkahub.data.repository.VoiceTranscriptSegment
-import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.nav.OneUITopAppBar
 import me.rerere.rikkahub.ui.components.ui.LastChatDestructiveConfirmDialog
-import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.components.ui.ToastType
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
-import me.rerere.rikkahub.ui.theme.AppShapes
 import me.rerere.rikkahub.utils.extractJsonPayload
 import me.rerere.rikkahub.utils.plus
+import me.rerere.rikkahub.utils.writeClipboardText
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -127,12 +125,12 @@ import org.json.JSONObject
 import org.koin.compose.koinInject
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VoiceMemosPage() {
     val context = LocalContext.current
-    val navController = LocalNavController.current
     val haptics = rememberPremiumHaptics()
     val toaster = LocalToaster.current
     val scope = rememberCoroutineScope()
@@ -162,17 +160,15 @@ fun VoiceMemosPage() {
     var memoToDelete by remember { mutableStateOf<VoiceMemoItem?>(null) }
     var isTranscribing by remember { mutableStateOf(false) }
     var isProcessingAI by remember { mutableStateOf(false) }
+    var insightTabIndex by remember { mutableIntStateOf(0) }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val lazyListState = rememberLazyListState()
 
     DisposableEffect(Unit) {
-        onDispose {
-            playbackManager.stop()
-        }
+        onDispose { playbackManager.stop() }
     }
 
-    // Auto-select latest recorded memo
     LaunchedEffect(recordings) {
         if (selectedMemo == null && recordings.isNotEmpty()) {
             selectedMemo = recordings.first()
@@ -181,371 +177,330 @@ fun VoiceMemosPage() {
         }
     }
 
+    // Reset insight tab smoothly when switching memos
+    LaunchedEffect(selectedMemo?.id) {
+        val m = selectedMemo
+        insightTabIndex = when {
+            m == null -> 0
+            !m.summary.isNullOrBlank() || m.bulletPoints.isNotEmpty() -> 0
+            m.actionItems.isNotEmpty() -> 1
+            !m.transcript.isNullOrBlank() -> 2
+            else -> 0
+        }
+    }
+
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             OneUITopAppBar(
                 title = stringResource(R.string.studio_voice_title),
                 scrollBehavior = scrollBehavior,
-                navigationIcon = {
-                    BackButton()
-                },
+                navigationIcon = { BackButton() },
                 actions = {
-                    IconButton(
+                    FilledTonalIconButton(
                         onClick = {
                             haptics.perform(HapticPattern.Tick)
                             memoRepository.refresh()
                             toaster.show("Refreshed recordings from device")
-                        }
+                        },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
                     ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
                     }
-                }
+                },
             )
         },
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
     ) { contentPadding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .consumeWindowInsets(contentPadding),
             state = lazyListState,
-            contentPadding = contentPadding + PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = contentPadding + PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             // ================================================================
-            // 1. TOP HERO CARD: READY TO RECORD (DEVICE VOICE RECORDER)
+            // 1. TUCKED-CORNER RECORDER HERO CARD
             // ================================================================
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    shape = AppShapes.CardLarge,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Surface(
-                            shape = AppShapes.ButtonPill,
-                            color = when (recState) {
-                                RecordingState.Recording -> MaterialTheme.colorScheme.errorContainer
-                                RecordingState.Paused -> MaterialTheme.colorScheme.tertiaryContainer
-                                else -> MaterialTheme.colorScheme.surfaceContainerHighest
+            item(key = "recorder_hero") {
+                VoiceRecorderHeroCard(
+                    recState = recState,
+                    elapsedTimeMs = elapsedTimeMs,
+                    currentAmp = currentAmp,
+                    onDiscard = {
+                        haptics.perform(HapticPattern.Tick)
+                        recordingManager.discardRecording()
+                        toaster.show("Recording discarded")
+                    },
+                    onToggleRecord = {
+                        haptics.perform(HapticPattern.Pop)
+                        if (recState == RecordingState.Idle) {
+                            recordingManager.startRecording().onSuccess {
+                                toaster.show("Recording saved to /sdcard/Recordings/LastChat/")
+                            }.onFailure {
+                                toaster.show("Failed to start recording: ${it.message}", type = ToastType.Error)
                             }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            when (recState) {
-                                                RecordingState.Recording -> MaterialTheme.colorScheme.error
-                                                RecordingState.Paused -> MaterialTheme.colorScheme.tertiary
-                                                else -> MaterialTheme.colorScheme.outline
-                                            }
-                                        )
-                                )
-                                Text(
-                                    text = when (recState) {
-                                        RecordingState.Recording -> "Recording Active"
-                                        RecordingState.Paused -> "Recording Paused"
-                                        RecordingState.Stopping -> "Finalizing Audio..."
-                                        RecordingState.Idle -> "Ready to Record"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = when (recState) {
-                                        RecordingState.Recording -> MaterialTheme.colorScheme.onErrorContainer
-                                        RecordingState.Paused -> MaterialTheme.colorScheme.onTertiaryContainer
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                        }
-
-                        // Formatted Duration Timer
-                        val seconds = (elapsedTimeMs / 1000) % 60
-                        val minutes = (elapsedTimeMs / 1000) / 60
-                        val hours = minutes / 60
-                        val timeString = if (hours > 0) {
-                            String.format(Locale.US, "%02d:%02d:%02d", hours, minutes % 60, seconds)
                         } else {
-                            String.format(Locale.US, "%02d:%02d", minutes, seconds)
-                        }
-
-                        Text(
-                            text = if (recState != RecordingState.Idle) timeString else "00:00",
-                            style = MaterialTheme.typography.displaySmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-
-                        // Live Dynamic Amplitude Waveform
-                        Row(
-                            modifier = Modifier
-                                .height(44.dp)
-                                .fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val count = 16
-                            for (i in 0 until count) {
-                                val distance = Math.abs(i - count / 2f) / (count / 2f)
-                                val scale = (1f - distance * 0.45f).coerceIn(0.2f, 1f)
-                                val ampHeight = if (recState == RecordingState.Recording) {
-                                    (8f + currentAmp * 36f * scale).coerceIn(6f, 44f)
-                                } else if (recState == RecordingState.Paused) {
-                                    8f
-                                } else {
-                                    6f
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .padding(horizontal = 2.5.dp)
-                                        .width(4.dp)
-                                        .height(ampHeight.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(
-                                            if (recState == RecordingState.Recording) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                            }
-                                        )
-                                )
+                            recordingManager.stopRecording().onSuccess { file ->
+                                toaster.show("Audio saved: ${file.name}", type = ToastType.Success)
+                                memoRepository.refresh()
+                            }.onFailure {
+                                toaster.show("Error saving: ${it.message}", type = ToastType.Error)
                             }
                         }
-
-                        // Recorder Controls
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(20.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Discard button
-                            IconButton(
-                                onClick = {
-                                    if (recState != RecordingState.Idle) {
-                                        haptics.perform(HapticPattern.Tick)
-                                        recordingManager.discardRecording()
-                                        toaster.show("Recording discarded")
-                                    }
-                                },
-                                enabled = recState != RecordingState.Idle
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Discard",
-                                    tint = if (recState != RecordingState.Idle) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
-                                )
-                            }
-
-                            // Big Record / Stop Button
-                            Surface(
-                                shape = CircleShape,
-                                color = if (recState == RecordingState.Recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.errorContainer,
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clickable {
-                                        haptics.perform(HapticPattern.Pop)
-                                        if (recState == RecordingState.Idle) {
-                                            recordingManager.startRecording().onSuccess {
-                                                toaster.show("Recording saved to /sdcard/Recordings/LastChat/")
-                                            }.onFailure {
-                                                toaster.show("Failed to start recording: ${it.message}")
-                                            }
-                                        } else {
-                                            recordingManager.stopRecording().onSuccess { file ->
-                                                toaster.show("Audio saved: ${file.name}")
-                                                memoRepository.refresh()
-                                            }.onFailure {
-                                                toaster.show("Error saving: ${it.message}")
-                                            }
-                                        }
-                                    }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (recState != RecordingState.Idle) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                        contentDescription = null,
-                                        tint = if (recState == RecordingState.Recording) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(32.dp)
-                                    )
-                                }
-                            }
-
-                            // Pause / Resume button
-                            IconButton(
-                                onClick = {
-                                    haptics.perform(HapticPattern.Tick)
-                                    if (recState == RecordingState.Recording) {
-                                        recordingManager.pauseRecording()
-                                    } else if (recState == RecordingState.Paused) {
-                                        recordingManager.resumeRecording()
-                                    }
-                                },
-                                enabled = recState == RecordingState.Recording || recState == RecordingState.Paused
-                            ) {
-                                Icon(
-                                    imageVector = if (recState == RecordingState.Paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                    contentDescription = "Pause/Resume",
-                                    tint = if (recState != RecordingState.Idle) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant
-                                )
-                            }
+                    },
+                    onTogglePause = {
+                        haptics.perform(HapticPattern.Tick)
+                        if (recState == RecordingState.Recording) {
+                            recordingManager.pauseRecording()
+                        } else if (recState == RecordingState.Paused) {
+                            recordingManager.resumeRecording()
                         }
-                    }
-                }
+                    },
+                )
             }
 
             // ================================================================
-            // 2. SELECTED AUDIO CONTROLLER & AI ACTIONS
+            // 2. NOW PLAYING, WAVY SCRUBBER & TABBED AI INSIGHTS
             // ================================================================
             val activeMemo = selectedMemo
             if (activeMemo != null) {
-                item {
-                    Text(
-                        text = "Now Playing & AI Tools",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(start = 8.dp)
-                    )
+                item(key = "active_player_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Now Playing",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = Formatter.formatFileSize(context, activeMemo.sizeBytes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                        ),
-                        shape = AppShapes.CardLarge,
-                        modifier = Modifier.fillMaxWidth()
+                item(key = "active_player_card") {
+                    val isThisPlaying = currentPlayingFile == activeMemo.audioFile && isPlaying
+                    val effectiveDur = if (playDurationMs > 0L && currentPlayingFile == activeMemo.audioFile) {
+                        playDurationMs
+                    } else {
+                        activeMemo.durationMs
+                    }
+                    val currentFraction = if (effectiveDur > 0L && currentPlayingFile == activeMemo.audioFile) {
+                        (playPositionMs.toFloat() / effectiveDur).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    val waveAmplitude by animateFloatAsState(
+                        targetValue = if (isThisPlaying) 1f else 0f,
+                        animationSpec = StudioMotion.effectsSlow(),
+                        label = "playback_wave_amp",
+                    )
+
+                    Surface(
+                        shape = StudioShapes.CardLarge,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
+                            // Title row
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                StudioShapeBadge(
+                                    polygon = if (isThisPlaying) MaterialShapes.Cookie9Sided else MaterialShapes.Circle,
+                                    containerColor = if (isThisPlaying) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    size = 44.dp,
+                                    spinning = isThisPlaying,
+                                    spinDurationMs = 10_000,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        tint = if (isThisPlaying) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+
+                                Spacer(Modifier.width(12.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = activeMemo.title,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = "${activeMemo.audioFile.name} • ${Formatter.formatFileSize(context, activeMemo.sizeBytes)}",
+                                        text = activeMemo.audioFile.name,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
 
                                 IconButton(
-                                    onClick = { memoToDelete = activeMemo }
+                                    onClick = { memoToDelete = activeMemo },
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Delete,
                                         contentDescription = "Delete",
-                                        tint = MaterialTheme.colorScheme.error
+                                        tint = MaterialTheme.colorScheme.error,
                                     )
                                 }
                             }
 
-                            // Scrubber Slider
-                            val effectiveDur = if (playDurationMs > 0L) playDurationMs else activeMemo.durationMs
-                            val currentFraction = if (effectiveDur > 0L && currentPlayingFile == activeMemo.audioFile) {
-                                (playPositionMs.toFloat() / effectiveDur).coerceIn(0f, 1f)
-                            } else 0f
+                            // Expressive Wavy Scrubber
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    LinearWavyProgressIndicator(
+                                        progress = { currentFraction },
+                                        amplitude = { waveAmplitude },
+                                        color = MaterialTheme.colorScheme.primary,
+                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(14.dp),
+                                    )
+                                    Slider(
+                                        value = currentFraction,
+                                        onValueChange = { fraction ->
+                                            if (currentPlayingFile == activeMemo.audioFile) {
+                                                playbackManager.seekToFraction(fraction)
+                                            }
+                                        },
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = MaterialTheme.colorScheme.primary,
+                                            activeTrackColor = Color.Transparent,
+                                            inactiveTrackColor = Color.Transparent,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
 
-                            Slider(
-                                value = currentFraction,
-                                onValueChange = { fraction ->
-                                    if (currentPlayingFile == activeMemo.audioFile) {
-                                        playbackManager.seekToFraction(fraction)
-                                    }
-                                },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = MaterialTheme.colorScheme.primary,
-                                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-
-                            // Time Labels
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                val currentSec = if (currentPlayingFile == activeMemo.audioFile) playPositionMs / 1000 else 0L
-                                val totalSec = effectiveDur / 1000
-                                Text(
-                                    text = String.format(Locale.US, "%02d:%02d", currentSec / 60, currentSec % 60),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = String.format(Locale.US, "%02d:%02d", totalSec / 60, totalSec % 60),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    val currentSec = if (currentPlayingFile == activeMemo.audioFile) playPositionMs / 1000 else 0L
+                                    val totalSec = effectiveDur / 1000
+                                    Text(
+                                        text = String.format(Locale.US, "%02d:%02d", currentSec / 60, currentSec % 60),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = String.format(Locale.US, "%02d:%02d", totalSec / 60, totalSec % 60),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
 
-                            // Player Transport Controls
+                            // Transport Row with morphing Play/Pause disc
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                IconButton(onClick = { playbackManager.skipBy(-15000L) }) {
+                                FilledTonalIconButton(
+                                    onClick = { playbackManager.skipBy(-15000L) },
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    ),
+                                ) {
                                     Icon(Icons.Rounded.FastRewind, contentDescription = "Rewind 15s")
                                 }
 
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary,
+                                val playInteraction = remember { MutableInteractionSource() }
+                                val playPressed by playInteraction.collectIsPressedAsState()
+                                val playScale by animateFloatAsState(
+                                    targetValue = if (playPressed) 0.90f else 1f,
+                                    animationSpec = StudioMotion.spatialFast(),
+                                    label = "play_scale",
+                                )
+                                Box(
                                     modifier = Modifier
-                                        .size(48.dp)
-                                        .clickable {
+                                        .graphicsLayer {
+                                            scaleX = playScale
+                                            scaleY = playScale
+                                        }
+                                        .clickable(
+                                            interactionSource = playInteraction,
+                                            indication = null,
+                                        ) {
                                             haptics.perform(HapticPattern.Tick)
-                                            if (currentPlayingFile == activeMemo.audioFile && isPlaying) {
+                                            if (isThisPlaying) {
                                                 playbackManager.pause()
                                             } else {
                                                 playbackManager.play(activeMemo.audioFile)
                                             }
-                                        }
+                                        },
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
+                                    StudioShapeBadge(
+                                        polygon = if (isThisPlaying) MaterialShapes.Cookie9Sided else MaterialShapes.Circle,
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        size = 58.dp,
+                                        spinning = isThisPlaying,
+                                        spinDurationMs = 14_000,
+                                    ) {
                                         Icon(
-                                            imageVector = if (currentPlayingFile == activeMemo.audioFile && isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimary
+                                            imageVector = if (isThisPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = if (isThisPlaying) "Pause" else "Play",
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(28.dp),
                                         )
                                     }
                                 }
 
-                                IconButton(onClick = { playbackManager.skipBy(15000L) }) {
+                                FilledTonalIconButton(
+                                    onClick = { playbackManager.skipBy(15000L) },
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    ),
+                                ) {
                                     Icon(Icons.Rounded.FastForward, contentDescription = "Forward 15s")
                                 }
 
-                                // Speed Multiplier
-                                TextButton(
+                                Surface(
+                                    shape = StudioShapes.Pill,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                     onClick = {
+                                        haptics.perform(HapticPattern.Tick)
                                         val nextSpeed = when (playSpeed) {
                                             1.0f -> 1.25f
                                             1.25f -> 1.5f
@@ -553,28 +508,25 @@ fun VoiceMemosPage() {
                                             else -> 1.0f
                                         }
                                         playbackManager.setSpeed(nextSpeed)
-                                    }
+                                    },
                                 ) {
                                     Text(
-                                        text = "${playSpeed}x",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold
+                                        text = "${playSpeed}×",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                     )
                                 }
                             }
 
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            )
-
-                            // AI Action Buttons Row
+                            // Connected AI Action Group (Transcribe / Analyze / Copy)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                             ) {
-                                // Transcribe Button
-                                AssistChip(
+                                // Transcribe
+                                Button(
                                     onClick = {
                                         if (!isTranscribing) {
                                             isTranscribing = true
@@ -585,51 +537,57 @@ fun VoiceMemosPage() {
                                                         file = activeMemo.audioFile,
                                                         settings = settings,
                                                         httpClient = httpClient,
-                                                        secretKeyManager = secretKeyManager
+                                                        secretKeyManager = secretKeyManager,
                                                     )
                                                     memoRepository.saveTranscript(
                                                         id = activeMemo.id,
                                                         transcript = transcript,
                                                         assistantId = settings.assistantId.toString(),
                                                     )
-                                                    toaster.show("Transcription complete & synced to workspace!")
+                                                    toaster.show("Transcription complete & synced to workspace!", type = ToastType.Success)
                                                 }.onFailure {
-                                                    toaster.show("Transcription failed: ${it.message}")
+                                                    toaster.show("Transcription failed: ${it.message}", type = ToastType.Error)
                                                 }
                                                 isTranscribing = false
                                             }
                                         }
                                     },
-                                    label = {
-                                        if (isTranscribing) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(14.dp),
-                                                strokeWidth = 2.dp,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        } else {
-                                            Text(if (activeMemo.isTranscribed) "Re-Transcribe" else "Transcribe")
-                                        }
-                                    },
-                                    leadingIcon = {
-                                        if (!isTranscribing) {
-                                            Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(16.dp))
-                                        }
-                                    },
-                                    colors = AssistChipDefaults.assistChipColors(
+                                    shapes = ButtonDefaults.shapes(
+                                        shape = StudioSquircleShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 6.dp, bottomEnd = 6.dp),
+                                        pressedShape = StudioSquircleShape(14.dp),
+                                    ),
+                                    colors = ButtonDefaults.buttonColors(
                                         containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        labelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                )
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(1.1f),
+                                ) {
+                                    if (isTranscribing) {
+                                        LoadingIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )
+                                    } else {
+                                        Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = if (activeMemo.isTranscribed) "Re-Sync" else "Transcribe",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
 
-                                // Summarize Button
-                                AssistChip(
+                                // Summarize & Analyze
+                                Button(
                                     onClick = {
                                         if (!isProcessingAI) {
                                             val text = activeMemo.transcript
                                             if (text.isNullOrBlank()) {
                                                 toaster.show("Please transcribe the audio first!")
-                                                return@AssistChip
+                                                return@Button
                                             }
                                             isProcessingAI = true
                                             haptics.perform(HapticPattern.Pop)
@@ -639,7 +597,7 @@ fun VoiceMemosPage() {
                                                         transcript = text,
                                                         settings = settings,
                                                         providerManager = providerManager,
-                                                        secretKeyManager = secretKeyManager
+                                                        secretKeyManager = secretKeyManager,
                                                     )
                                                     memoRepository.saveAnalysis(
                                                         id = activeMemo.id,
@@ -649,34 +607,43 @@ fun VoiceMemosPage() {
                                                         actionItems = actions,
                                                         assistantId = settings.assistantId.toString(),
                                                     )
-                                                    toaster.show("AI Summary saved & synced to /workspace/transcripts/!")
+                                                    toaster.show("AI Summary saved & synced to /workspace/transcripts/!", type = ToastType.Success)
                                                 }.onFailure {
-                                                    toaster.show("AI Analysis failed: ${it.message}")
+                                                    toaster.show("AI Analysis failed: ${it.message}", type = ToastType.Error)
                                                 }
                                                 isProcessingAI = false
                                             }
                                         }
                                     },
-                                    label = {
-                                        if (isProcessingAI) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(14.dp),
-                                                strokeWidth = 2.dp,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        } else {
-                                            Text("Summarize & Analyze")
-                                        }
-                                    },
-                                    leadingIcon = {
-                                        if (!isProcessingAI) {
-                                            Icon(Icons.Rounded.FormatListBulleted, null, modifier = Modifier.size(16.dp))
-                                        }
+                                    shapes = ButtonDefaults.shapes(
+                                        shape = StudioSquircleShape(6.dp),
+                                        pressedShape = StudioSquircleShape(14.dp),
+                                    ),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    if (isProcessingAI) {
+                                        LoadingIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    } else {
+                                        Icon(Icons.Rounded.FormatListBulleted, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = "Analyze",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                        )
                                     }
-                                )
+                                }
 
                                 // Copy Full Memo
-                                AssistChip(
+                                Button(
                                     onClick = {
                                         haptics.perform(HapticPattern.Tick)
                                         val memoContent = buildString {
@@ -709,38 +676,61 @@ fun VoiceMemosPage() {
                                             toaster.show("No content to copy")
                                         }
                                     },
-                                    label = { Text("Copy Memo") },
-                                    leadingIcon = {
-                                        Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
-                                    }
-                                )
+                                    shapes = ButtonDefaults.shapes(
+                                        shape = StudioSquircleShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp),
+                                        pressedShape = StudioSquircleShape(14.dp),
+                                    ),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(0.9f),
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = "Copy",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
 
-                            // Summary & Bullet Points Display
-                            if (!activeMemo.summary.isNullOrBlank() || activeMemo.bulletPoints.isNotEmpty()) {
-                                Surface(
-                                    shape = AppShapes.CardSmall,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "Executive Summary & Bullets",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                            IconButton(
-                                                onClick = {
-                                                    haptics.perform(HapticPattern.Tick)
+                            // Tabbed AI Insights (Summary / Actions / Transcript)
+                            val hasSummary = !activeMemo.summary.isNullOrBlank() || activeMemo.bulletPoints.isNotEmpty()
+                            val hasActions = activeMemo.actionItems.isNotEmpty()
+                            val hasTranscript = !activeMemo.transcript.isNullOrBlank()
+
+                            if (hasSummary || hasActions || hasTranscript) {
+                                StudioPillTabBar(
+                                    tabs = listOf(
+                                        "Summary" to Icons.Rounded.AutoAwesome,
+                                        "Actions" to Icons.Rounded.TaskAlt,
+                                        "Transcript" to Icons.Rounded.Subtitles,
+                                    ),
+                                    selectedIndex = insightTabIndex,
+                                    onSelect = {
+                                        haptics.perform(HapticPattern.Selection)
+                                        insightTabIndex = it
+                                    },
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                )
+
+                                AnimatedContent(
+                                    targetState = insightTabIndex,
+                                    transitionSpec = {
+                                        fadeIn(StudioMotion.effects()) togetherWith fadeOut(StudioMotion.effects())
+                                    },
+                                    label = "memo_insight_tab",
+                                ) { tab ->
+                                    when (tab) {
+                                        0 -> {
+                                            InsightPanel(
+                                                title = "Executive Summary",
+                                                isEmpty = !hasSummary,
+                                                emptyText = "Tap Analyze after transcribing to generate a concise summary and key takeaways.",
+                                                onCopy = {
                                                     val textToCopy = buildString {
                                                         if (!activeMemo.summary.isNullOrBlank()) {
                                                             appendLine("Executive Summary:")
@@ -755,93 +745,92 @@ fun VoiceMemosPage() {
                                                     context.writeClipboardText(textToCopy)
                                                     toaster.show("Summary and bullets copied!")
                                                 },
-                                                modifier = Modifier.size(28.dp)
                                             ) {
-                                                Icon(
-                                                    Icons.Rounded.ContentCopy,
-                                                    contentDescription = "Copy summary and bullets",
-                                                    modifier = Modifier.size(16.dp),
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-
-                                        SelectionContainer {
-                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                if (!activeMemo.summary.isNullOrBlank()) {
-                                                    Text(
-                                                        text = activeMemo.summary,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = MaterialTheme.colorScheme.onSurface
-                                                    )
-                                                }
-
-                                                if (activeMemo.bulletPoints.isNotEmpty()) {
-                                                    Text(
-                                                        text = "Key Takeaways",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                    activeMemo.bulletPoints.forEach { pt ->
-                                                        Text(
-                                                            text = "• $pt",
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
+                                                SelectionContainer {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        if (!activeMemo.summary.isNullOrBlank()) {
+                                                            Text(
+                                                                text = activeMemo.summary,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                lineHeight = 22.sp,
+                                                            )
+                                                        }
+                                                        if (activeMemo.bulletPoints.isNotEmpty()) {
+                                                            Text(
+                                                                text = "Key Takeaways",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.padding(top = 4.dp),
+                                                            )
+                                                            activeMemo.bulletPoints.forEach { pt ->
+                                                                Text(
+                                                                    text = "• $pt",
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
-                                    }
-                                }
-                            }
 
-                            // Transcript View
-                            if (!activeMemo.transcript.isNullOrBlank()) {
-                                Surface(
-                                    shape = AppShapes.CardSmall,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.3f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "Transcript",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                            IconButton(
-                                                onClick = {
-                                                    haptics.perform(HapticPattern.Tick)
-                                                    context.writeClipboardText(activeMemo.transcript)
-                                                    toaster.show("Transcript copied to clipboard!")
+                                        1 -> {
+                                            InsightPanel(
+                                                title = "Action Items (${activeMemo.actionItems.size})",
+                                                isEmpty = !hasActions,
+                                                emptyText = "No action items extracted yet. Run Analyze to detect tasks from this recording.",
+                                                onCopy = {
+                                                    val textToCopy = activeMemo.actionItems.joinToString("\n") { "- [ ] $it" }
+                                                    context.writeClipboardText(textToCopy)
+                                                    toaster.show("Action items copied!")
                                                 },
-                                                modifier = Modifier.size(28.dp)
                                             ) {
-                                                Icon(
-                                                    Icons.Rounded.ContentCopy,
-                                                    contentDescription = "Copy transcript",
-                                                    modifier = Modifier.size(16.dp),
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
+                                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    activeMemo.actionItems.forEach { item ->
+                                                        Row(
+                                                            verticalAlignment = Alignment.Top,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.CheckCircle,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier
+                                                                    .padding(top = 2.dp)
+                                                                    .size(16.dp),
+                                                            )
+                                                            Text(
+                                                                text = item,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
-                                        SelectionContainer {
-                                            Text(
-                                                text = activeMemo.transcript,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                lineHeight = 20.sp,
-                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
-                                            )
+
+                                        else -> {
+                                            InsightPanel(
+                                                title = "Full Transcript",
+                                                isEmpty = !hasTranscript,
+                                                emptyText = "Tap Transcribe to convert this audio memo into searchable text.",
+                                                onCopy = {
+                                                    context.writeClipboardText(activeMemo.transcript.orEmpty())
+                                                    toaster.show("Transcript copied to clipboard!")
+                                                },
+                                            ) {
+                                                SelectionContainer {
+                                                    Text(
+                                                        text = activeMemo.transcript.orEmpty(),
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        lineHeight = 22.sp,
+                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -852,151 +841,163 @@ fun VoiceMemosPage() {
             }
 
             // ================================================================
-            // 3. RECORDINGS LIBRARY LIST (FROM /sdcard/Recordings/LastChat/)
+            // 3. GROUPED TONAL RECORDINGS LIBRARY
             // ================================================================
-            item {
+            item(key = "library_header") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 6.dp, top = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Device Recordings (${recordings.size})",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
+                        text = "Recordings (${recordings.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(start = 8.dp)
                     )
                     Text(
-                        text = "/sdcard/Recordings/LastChat/",
+                        text = "/Recordings/LastChat",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
             if (recordings.isEmpty()) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                        ),
-                        shape = AppShapes.CardMedium,
-                        modifier = Modifier.fillMaxWidth()
+                item(key = "library_empty") {
+                    Surface(
+                        shape = StudioShapes.CardLarge,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(32.dp),
-                            contentAlignment = Alignment.Center
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            StudioShapeBadge(
+                                polygon = MaterialShapes.Cookie6Sided,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                size = 56.dp,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
                             Text(
-                                text = "No voice memos recorded yet. Tap the red record button above to start your first note.",
+                                text = "No voice memos yet. Tap the record button above to capture your first note.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                textAlign = TextAlign.Center,
                             )
                         }
                     }
                 }
             } else {
-                items(recordings, key = { it.id }) { memo ->
-                    val isSelected = selectedMemo?.id == memo.id
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow
-                        ),
-                        shape = AppShapes.CardMedium,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                haptics.perform(HapticPattern.Tick)
-                                selectedMemo = memo
-                                playbackManager.play(memo.audioFile)
-                            }
-                    ) {
-                        ListItem(
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            headlineContent = {
-                                Text(
-                                    text = memo.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                )
-                            },
-                            supportingContent = {
-                                val totalSec = memo.durationMs / 1000
-                                val timeStr = String.format(Locale.US, "%02d:%02d", totalSec / 60, totalSec % 60)
-                                Text(
-                                    text = "$timeStr • ${Formatter.formatFileSize(context, memo.sizeBytes)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            leadingContent = {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    modifier = Modifier.size(40.dp)
+                item(key = "recordings_grouped_list") {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        recordings.forEachIndexed { index, memo ->
+                            val isSelected = selectedMemo?.id == memo.id
+                            val isMemoPlaying = isSelected && currentPlayingFile == memo.audioFile && isPlaying
+                            val itemShape = studioGroupedItemShape(index, recordings.size)
+                            val totalSec = memo.durationMs / 1000
+                            val timeStr = String.format(Locale.US, "%02d:%02d", totalSec / 60, totalSec % 60)
+
+                            StudioSquishSurface(
+                                onClick = {
+                                    haptics.perform(HapticPattern.Tick)
+                                    selectedMemo = memo
+                                    playbackManager.play(memo.audioFile)
+                                },
+                                shape = itemShape,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                pressScale = 0.98f,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
+                                    StudioShapeBadge(
+                                        polygon = if (isMemoPlaying) MaterialShapes.Cookie9Sided else MaterialShapes.Circle,
+                                        containerColor = if (isSelected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHighest
+                                        },
+                                        size = 42.dp,
+                                        spinning = isMemoPlaying,
+                                        spinDurationMs = 9_000,
+                                    ) {
                                         Icon(
-                                            imageVector = if (isSelected && isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            imageVector = if (isMemoPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                             contentDescription = null,
-                                            tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp)
+                                            tint = if (isSelected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(20.dp),
                                         )
                                     }
-                                }
-                            },
-                            trailingContent = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (memo.isTranscribed) {
-                                        Surface(
-                                            shape = AppShapes.ButtonPill,
-                                            color = MaterialTheme.colorScheme.primaryContainer
-                                        ) {
-                                            Text(
-                                                text = "Transcribed",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = memo.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "$timeStr • ${Formatter.formatFileSize(context, memo.sizeBytes)}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (memo.isTranscribed) {
+                                            StudioStatusPill(
+                                                text = "Text",
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                             )
                                         }
-                                    }
-                                    if (memo.isSummarized) {
-                                        Surface(
-                                            shape = AppShapes.ButtonPill,
-                                            color = MaterialTheme.colorScheme.tertiaryContainer
-                                        ) {
-                                            Text(
-                                                text = "AI Ready",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        if (memo.isSummarized) {
+                                            StudioStatusPill(
+                                                text = "AI",
+                                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                                             )
                                         }
                                     }
                                 }
                             }
-                        )
+                        }
                     }
                 }
             }
 
-            item {
-                Spacer(modifier = Modifier.height(24.dp))
-            }
+            item { Spacer(modifier = Modifier.height(28.dp)) }
         }
     }
 
-    // Delete Confirmation Dialog
     memoToDelete?.let { memo ->
         LastChatDestructiveConfirmDialog(
             title = "Delete Recording",
@@ -1014,8 +1015,263 @@ fun VoiceMemosPage() {
                     toaster.show("Recording deleted")
                     memoToDelete = null
                 }
-            }
+            },
         )
+    }
+}
+
+@Composable
+private fun VoiceRecorderHeroCard(
+    recState: RecordingState,
+    elapsedTimeMs: Long,
+    currentAmp: Float,
+    onDiscard: () -> Unit,
+    onToggleRecord: () -> Unit,
+    onTogglePause: () -> Unit,
+) {
+    val isRecording = recState == RecordingState.Recording
+    val isPaused = recState == RecordingState.Paused
+    val isActive = recState != RecordingState.Idle
+
+    val containerColor by animateColorAsState(
+        targetValue = if (isRecording) {
+            MaterialTheme.colorScheme.surfaceContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        animationSpec = StudioMotion.effects(),
+        label = "hero_bg",
+    )
+
+    val seconds = (elapsedTimeMs / 1000) % 60
+    val minutes = (elapsedTimeMs / 1000) / 60
+    val hours = minutes / 60
+    val timeString = if (hours > 0) {
+        String.format(Locale.US, "%02d:%02d:%02d", hours, minutes % 60, seconds)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+
+    Surface(
+        shape = StudioShapes.Hero,
+        color = containerColor,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            StudioStatusPill(
+                text = when (recState) {
+                    RecordingState.Recording -> "Recording Active"
+                    RecordingState.Paused -> "Recording Paused"
+                    RecordingState.Stopping -> "Finalizing Audio…"
+                    RecordingState.Idle -> "Ready to Record"
+                },
+                containerColor = when (recState) {
+                    RecordingState.Recording -> MaterialTheme.colorScheme.errorContainer
+                    RecordingState.Paused -> MaterialTheme.colorScheme.tertiaryContainer
+                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                contentColor = when (recState) {
+                    RecordingState.Recording -> MaterialTheme.colorScheme.onErrorContainer
+                    RecordingState.Paused -> MaterialTheme.colorScheme.onTertiaryContainer
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                dotColor = when (recState) {
+                    RecordingState.Recording -> MaterialTheme.colorScheme.error
+                    RecordingState.Paused -> MaterialTheme.colorScheme.tertiary
+                    else -> MaterialTheme.colorScheme.outline
+                },
+                pulsing = isRecording,
+            )
+
+            Text(
+                text = if (isActive) timeString else "00:00",
+                style = MaterialTheme.typography.displayMedium.copy(
+                    fontFeatureSettings = "tnum",
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = (-1.5).sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+
+            // Mirrored live dynamic amplitude waveform
+            Row(
+                modifier = Modifier
+                    .height(48.dp)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val count = 20
+                for (i in 0 until count) {
+                    val distance = abs(i - (count - 1) / 2f) / (count / 2f)
+                    val envelope = (1f - distance * 0.55f).coerceIn(0.2f, 1f)
+                    val ripple = if (isRecording) (0.7f + 0.3f * ((i % 3) / 2f)) else 1f
+                    val targetHeight = when {
+                        isRecording -> (8f + currentAmp * 40f * envelope * ripple).coerceIn(6f, 48f).dp
+                        isPaused -> (6f + 6f * envelope).dp
+                        else -> 6.dp
+                    }
+                    val barHeight by animateDpAsState(
+                        targetValue = targetHeight,
+                        animationSpec = StudioMotion.spatialFast(),
+                        label = "wave_bar_$i",
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 2.5.dp)
+                            .width(4.dp)
+                            .height(barHeight)
+                            .clip(RoundedCornerShape(percent = 50))
+                            .background(
+                                when {
+                                    isRecording -> MaterialTheme.colorScheme.primary
+                                    isPaused -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f)
+                                    else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                },
+                            ),
+                    )
+                }
+            }
+
+            // Expressive Recorder Controls
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledTonalIconButton(
+                    onClick = onDiscard,
+                    enabled = isActive,
+                    modifier = Modifier.size(48.dp),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Discard")
+                }
+
+                val recordInteraction = remember { MutableInteractionSource() }
+                val recordPressed by recordInteraction.collectIsPressedAsState()
+                val recordScale by animateFloatAsState(
+                    targetValue = if (recordPressed) 0.90f else 1f,
+                    animationSpec = StudioMotion.spatialFast(),
+                    label = "record_btn_scale",
+                )
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = recordScale
+                            scaleY = recordScale
+                        }
+                        .clickable(
+                            interactionSource = recordInteraction,
+                            indication = null,
+                            onClick = onToggleRecord,
+                        ),
+                ) {
+                    StudioShapeBadge(
+                        polygon = if (isRecording) MaterialShapes.Cookie9Sided else MaterialShapes.Circle,
+                        containerColor = if (isRecording) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer
+                        },
+                        size = 76.dp,
+                        spinning = isRecording,
+                        spinDurationMs = 7_500,
+                    ) {
+                        Icon(
+                            imageVector = if (isActive) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                            contentDescription = if (isActive) "Stop" else "Record",
+                            tint = if (isRecording) {
+                                MaterialTheme.colorScheme.onError
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                            modifier = Modifier.size(34.dp),
+                        )
+                    }
+                }
+
+                FilledTonalIconButton(
+                    onClick = onTogglePause,
+                    enabled = isRecording || isPaused,
+                    modifier = Modifier.size(48.dp),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        contentDescription = "Pause/Resume",
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InsightPanel(
+    title: String,
+    isEmpty: Boolean,
+    emptyText: String,
+    onCopy: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        shape = StudioShapes.CardMedium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (!isEmpty) {
+                    IconButton(
+                        onClick = onCopy,
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+
+            if (isEmpty) {
+                Text(
+                    text = emptyText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                content()
+            }
+        }
     }
 }
 
@@ -1026,7 +1282,7 @@ private suspend fun transcribeAudio(
     file: File,
     settings: me.rerere.rikkahub.data.datastore.Settings,
     httpClient: OkHttpClient,
-    secretKeyManager: SecretKeyManager
+    secretKeyManager: SecretKeyManager,
 ): String = withContext(Dispatchers.IO) {
     val model = settings.findModelById(settings.sttModelId)
         ?: throw IllegalStateException("No STT model selected. Please select an STT model in Settings -> Models.")
@@ -1067,7 +1323,7 @@ private suspend fun transcribeAudio(
         .addFormDataPart(
             "file",
             file.name,
-            file.asRequestBody("audio/m4a".toMediaType())
+            file.asRequestBody("audio/m4a".toMediaType()),
         )
         .addFormDataPart("model", model.modelId)
         .build()
@@ -1101,7 +1357,7 @@ private suspend fun analyzeTranscript(
     transcript: String,
     settings: me.rerere.rikkahub.data.datastore.Settings,
     providerManager: ProviderManager,
-    secretKeyManager: SecretKeyManager
+    secretKeyManager: SecretKeyManager,
 ): Quadruple<String?, String?, List<String>, List<String>> = withContext(Dispatchers.IO) {
     val model = settings.findModelById(settings.summarizerModelId)
         ?: settings.findModelById(settings.chatModelId)
@@ -1120,7 +1376,7 @@ private suspend fun analyzeTranscript(
           "bullet_points": ["Key point 1", "Key point 2", "Key point 3"],
           "action_items": ["Action item 1", "Action item 2"]
         }
-        
+
         Transcript:
         $transcript
     """.trimIndent()
@@ -1131,8 +1387,8 @@ private suspend fun analyzeTranscript(
         params = TextGenerationParams(
             model = model,
             temperature = 0.2f,
-            maxTokens = 800
-        )
+            maxTokens = 800,
+        ),
     )
 
     val text = resp.choices.firstOrNull()?.message?.toContentText().orEmpty()

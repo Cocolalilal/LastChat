@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
+import java.util.Base64
 
 class BrowserSecretsAndRedactorTest {
 
@@ -64,5 +65,57 @@ class BrowserSecretsAndRedactorTest {
         assertFalse(masked.contains("sk-short-longer-token-99"))
         assertFalse(masked.contains("=sk-short"))
         assertTrue(masked.contains(BrowserSecretRedactor.mask("sk-short-longer-token-99")))
+    }
+
+    @Test
+    fun redactorScrubsEncodedUpperSpacedAndChunkedLeaks() {
+        val secret = "aquaSecretToken9876543210XYZ"
+        val b64 = Base64.getEncoder().encodeToString(secret.toByteArray(Charsets.UTF_8))
+        val b64Upper = Base64.getEncoder().encodeToString(secret.uppercase().toByteArray(Charsets.UTF_8))
+        val hex = secret.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }
+        val spaced = secret.toCharArray().joinToString(" ")
+        val prefix = secret.take(6)
+        val chunk = secret.substring(8, 16)
+
+        val leakInput = listOf(
+            "upper=${secret.uppercase()}",
+            "b64=$b64",
+            "b64u=$b64Upper",
+            "hex=$hex",
+            "spaced=$spaced",
+            "prefix=$prefix",
+            "chunk=$chunk",
+        ).joinToString("\n")
+
+        val (masked, hits) = BrowserSecretRedactor.redact(leakInput, listOf(secret))
+        assertTrue("Expected multiple redaction hits, got $hits", hits >= 6)
+        assertFalse(masked.contains(secret.uppercase()))
+        assertFalse(masked.contains(b64))
+        assertFalse(masked.contains(b64Upper))
+        assertFalse(masked.contains(hex))
+        assertFalse(masked.contains(spaced))
+        assertFalse(masked.contains(prefix))
+        assertFalse(masked.contains(chunk))
+    }
+
+    @Test
+    fun envMapForShellIncludesValidAndExcludesReservedKeys() {
+        val tmpDir = Files.createTempDirectory("browser_secrets_env_test").toFile()
+        try {
+            val store = BrowserSecretsStore(
+                metadataDir = tmpDir,
+                valueStorage = InMemorySecretValueStorage(),
+            )
+            store.saveSecret(key = "AQUA_API_KEY", value = "a".repeat(40), kind = BrowserSecretKind.ENV_SECRET)
+            store.saveSecret(key = "PATH", value = "/evil", kind = BrowserSecretKind.ENV_SECRET)
+            store.saveSecret(key = "PROOT_CUSTOM", value = "nope", kind = BrowserSecretKind.ENV_SECRET)
+
+            val envMap = store.envMapForShell()
+            assertEquals("a".repeat(40), envMap["AQUA_API_KEY"])
+            assertFalse(envMap.containsKey("PATH"))
+            assertFalse(envMap.containsKey("PROOT_CUSTOM"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 }
