@@ -58,6 +58,7 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.isNvidiaAuto
 import me.rerere.ai.provider.contextCapacityTokens
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.TextGenerationParams
@@ -1999,8 +2000,11 @@ class ChatService(
                     }
                 }
 
-                is AssistantSearchMode.BuiltIn -> Unit
-                is AssistantSearchMode.Off -> Unit
+                is AssistantSearchMode.BuiltIn, is AssistantSearchMode.Off -> {
+                    if (model.isNvidiaAuto()) {
+                        addAll(createSearchTool(settings, model = model))
+                    }
+                }
             }
 
             addAll(

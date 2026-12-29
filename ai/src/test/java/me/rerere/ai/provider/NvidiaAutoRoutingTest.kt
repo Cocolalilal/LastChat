@@ -1,0 +1,69 @@
+package me.rerere.ai.provider
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NvidiaAutoRoutingTest {
+    private val automatic = nvidiaAutoModel()
+    private val text = Model(modelId = "meta/llama-test")
+    private val omni = Model(modelId = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning")
+    private val kimi = Model(modelId = "moonshotai/kimi-k2.6")
+    private val vision = Model(modelId = "vision-test", inputModalities = listOf(Modality.TEXT, Modality.IMAGE))
+    private val embedding = Model(modelId = "embedding-test", type = ModelType.EMBEDDING)
+    private val provider = ProviderSetting.OpenAI(
+        baseUrl = "https://integrate.api.nvidia.com/v1",
+        models = listOf(automatic, text, omni, kimi, vision, embedding),
+    )
+    private val params = TextGenerationParams(model = automatic)
+
+    @Test
+    fun prefersNemotronAndNeverSendsVirtualOrEmbeddingModel() {
+        val candidates = nvidiaCandidates(provider, listOf(UIMessage.user("Hello")), params)
+        assertEquals(omni, candidates.first())
+        assertFalse(candidates.contains(automatic))
+        assertFalse(candidates.contains(embedding))
+        assertTrue(provider.isNvidiaNim())
+        assertFalse(provider.copy(baseUrl = "https://integrate.api.nvidia.com.example.org/v1").isNvidiaNim())
+    }
+
+    @Test
+    fun photoAndVideoOnlyUseCompatibleModels() {
+        val photo = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Image("test")))
+        val video = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Video("test")))
+        assertEquals(setOf(omni, kimi, vision), nvidiaCandidates(provider, listOf(photo), params).toSet())
+        assertEquals(listOf(omni, kimi), nvidiaCandidates(provider, listOf(video), params))
+    }
+
+    @Test
+    fun failedModelFallsBackAndCancellationIsNotFailure() = runBlocking {
+        val failed = mutableListOf<String>()
+        val answer = raceNvidiaModels(listOf(omni, text, kimi), parallelism = 2,
+            onFailure = { model, _ -> failed.add(model.modelId) },
+        ) { model ->
+            if (model != kimi) error("Unavailable")
+            "OK"
+        }
+        assertEquals("OK", answer)
+        assertEquals(setOf(omni.modelId, text.modelId), failed.toSet())
+        val winner = raceNvidiaModels(listOf(omni, text), onFailure = { _, _ -> error("Cancelled model marked failed") }) {
+            if (it == omni) delay(1000)
+            it.modelId
+        }
+        assertEquals(text.modelId, winner)
+    }
+
+    @Test
+    fun healthCheckFailureMovesModelDown() {
+        NvidiaModelHealth.update(provider.id, omni.modelId, NvidiaHealth.UNAVAILABLE)
+        NvidiaModelHealth.update(provider.id, text.modelId, NvidiaHealth.WORKING)
+        assertEquals(text, nvidiaCandidates(provider, listOf(UIMessage.user("Hi")), params).first())
+    }
+}

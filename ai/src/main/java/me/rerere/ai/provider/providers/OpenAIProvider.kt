@@ -5,6 +5,15 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
+import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.nvidiaCandidates
+import me.rerere.ai.provider.NvidiaModelHealth
+import me.rerere.ai.provider.NvidiaHealth
+import me.rerere.ai.provider.raceNvidiaModels
+import me.rerere.ai.provider.hasNvidiaContent
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -349,7 +358,23 @@ class OpenAIProvider(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams
-    ): Flow<MessageChunk> = if (providerSetting.useResponseApi) {
+    ): Flow<MessageChunk> = if (providerSetting.isNvidiaNim() && params.model.isNvidiaAuto()) {
+        flow {
+            val candidates = resolveNvidiaCandidates(providerSetting, messages, params)
+            // Commit only a completed stream so a failed model cannot leave duplicate text or tool calls.
+            // Use one request for media/history with tool results; race two ordinary text requests.
+            val parallelism = nvidiaParallelism(messages)
+            val chunks = raceNvidiaModels(candidates, parallelism,
+                onFailure = { model, status -> NvidiaModelHealth.update(providerSetting.id, model.modelId, status) },
+                onSuccess = { model -> NvidiaModelHealth.update(providerSetting.id, model.modelId, NvidiaHealth.WORKING) }
+            ) { model ->
+                chatCompletionsAPI.streamText(providerSetting, messages, params.forNvidiaModel(model)).toList().also {
+                    check(it.any { chunk -> chunk.hasNvidiaContent() }) { "Model returned no usable response" }
+                }
+            }
+            chunks.forEach { emit(it) }
+        }
+    } else if (providerSetting.useResponseApi) {
         responseAPI.streamText(
             providerSetting = providerSetting,
             messages = messages,
@@ -367,7 +392,18 @@ class OpenAIProvider(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams
-    ): MessageChunk = if (providerSetting.useResponseApi) {
+    ): MessageChunk = if (providerSetting.isNvidiaNim() && params.model.isNvidiaAuto()) {
+        raceNvidiaModels(
+            resolveNvidiaCandidates(providerSetting, messages, params),
+            nvidiaParallelism(messages),
+            onFailure = { model, status -> NvidiaModelHealth.update(providerSetting.id, model.modelId, status) },
+            onSuccess = { model -> NvidiaModelHealth.update(providerSetting.id, model.modelId, NvidiaHealth.WORKING) },
+        ) { model ->
+            chatCompletionsAPI.generateText(providerSetting, messages, params.forNvidiaModel(model)).also {
+                check(it.hasNvidiaContent()) { "Model returned no usable response" }
+            }
+        }
+    } else if (providerSetting.useResponseApi) {
         responseAPI.generateText(
             providerSetting = providerSetting,
             messages = messages,
@@ -380,6 +416,34 @@ class OpenAIProvider(
             params = params
         )
     }
+
+    private suspend fun resolveNvidiaCandidates(
+        provider: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+    ): List<Model> {
+        val candidates = nvidiaCandidates(provider, messages, params)
+        return candidates.ifEmpty {
+            nvidiaCandidates(provider, messages, params, listModels(provider))
+        }
+    }
+
+    private fun nvidiaParallelism(messages: List<UIMessage>): Int =
+        if (messages.any { msg ->
+                msg.parts.any { it is me.rerere.ai.ui.UIMessagePart.Image ||
+                    it is me.rerere.ai.ui.UIMessagePart.Video ||
+                    it is me.rerere.ai.ui.UIMessagePart.Audio ||
+                    it is me.rerere.ai.ui.UIMessagePart.Document ||
+                    it is me.rerere.ai.ui.UIMessagePart.ToolCall ||
+                    it is me.rerere.ai.ui.UIMessagePart.ToolResult }
+            }) 1 else 2
+
+    private fun TextGenerationParams.forNvidiaModel(candidate: Model): TextGenerationParams = copy(
+        model = candidate,
+        maxTokens = maxTokens?.let { candidate.maxOutputTokens?.let { limit -> minOf(limit, it) } ?: it },
+        customHeaders = customHeaders + candidate.customHeaders,
+        customBody = customBody + candidate.customBodies,
+    )
 
     override suspend fun generateImage(
         providerSetting: ProviderSetting,
