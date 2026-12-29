@@ -363,7 +363,7 @@ class OpenAIProvider(
             val candidates = resolveNvidiaCandidates(providerSetting, messages, params)
             // Commit only a completed stream so a failed model cannot leave duplicate text or tool calls.
             // Use one request for media/history with tool results; race two ordinary text requests.
-            val parallelism = nvidiaParallelism(messages)
+            val parallelism = nvidiaParallelism(messages, params)
             val chunks = raceNvidiaModels(candidates, parallelism,
                 onFailure = { model, status -> NvidiaModelHealth.update(providerSetting.id, model.modelId, status) },
                 onSuccess = { model -> NvidiaModelHealth.update(providerSetting.id, model.modelId, NvidiaHealth.WORKING) }
@@ -395,7 +395,7 @@ class OpenAIProvider(
     ): MessageChunk = if (providerSetting.isNvidiaNim() && params.model.isNvidiaAuto()) {
         raceNvidiaModels(
             resolveNvidiaCandidates(providerSetting, messages, params),
-            nvidiaParallelism(messages),
+            nvidiaParallelism(messages, params),
             onFailure = { model, status -> NvidiaModelHealth.update(providerSetting.id, model.modelId, status) },
             onSuccess = { model -> NvidiaModelHealth.update(providerSetting.id, model.modelId, NvidiaHealth.WORKING) },
         ) { model ->
@@ -428,8 +428,8 @@ class OpenAIProvider(
         }
     }
 
-    private fun nvidiaParallelism(messages: List<UIMessage>): Int =
-        if (messages.any { msg ->
+    private fun nvidiaParallelism(messages: List<UIMessage>, params: TextGenerationParams): Int =
+        if (params.tools.any { it.name == "phone_use" } || messages.any { msg ->
                 msg.parts.any { it is me.rerere.ai.ui.UIMessagePart.Image ||
                     it is me.rerere.ai.ui.UIMessagePart.Video ||
                     it is me.rerere.ai.ui.UIMessagePart.Audio ||
