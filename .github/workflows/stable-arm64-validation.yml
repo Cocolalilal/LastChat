@@ -256,7 +256,11 @@ jobs:
           run-id: ${{ needs.mode.outputs.existing_run_id || github.run_id }}
           github-token: ${{ github.token }}
       - run: sudo chmod a+rw /dev/kvm
-      - name: Verify stable release startup and Android backend
+      - name: Validate real Android UI smoke script
+        run: |
+          bash -n tools/ci/check-release-ui.sh
+          bash tools/ci/check-release-ui.sh --self-test
+      - name: Verify stable release startup, Android backend and UI evidence
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -266,7 +270,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
             bash tools/ci/check-release-startup.sh startup-apk stable
-            bash tools/ci/check-release-backend.sh backend-test-apk
+            bash -c 'backend_rc=0; bash tools/ci/check-release-backend.sh backend-test-apk || backend_rc=$?; ui_rc=0; bash tools/ci/check-release-ui.sh stable startup-smoke-logs/ui || ui_rc=$?; test "$backend_rc" -eq 0 && test "$ui_rc" -eq 0'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
