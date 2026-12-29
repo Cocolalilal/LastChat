@@ -15,7 +15,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   native:
-    runs-on: ubuntu-latest
+    # Keep the Android SDK and KVM image aligned with the proven stable APK workflow.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -27,13 +28,34 @@ jobs:
       - name: Prepare SDK
         run: |
           chmod +x gradlew
-          sdkmanager 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'build-tools;35.0.0'
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$sdk_root" || ! -d "$sdk_root" ]]; then
+            echo '::error::Android SDK directory is missing from the hosted runner.'
+            exit 1
+          fi
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            # Some runner images only expose a numbered command-line tools installation.
+            sdkmanager=$(find "$sdk_root/cmdline-tools" -maxdepth 3 -path '*/bin/sdkmanager' -type f -executable 2>/dev/null | sort -V | tail -n1 || true)
+          fi
+          if [[ -z "$sdkmanager" || ! -x "$sdkmanager" ]]; then
+            echo '::error::Android SDK command-line tools (sdkmanager) are missing from the runner.'
+            exit 1
+          fi
+          # Persist the same SDK paths for Gradle, adb and android-emulator-runner.
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          printf '%s\n' "$(dirname "$sdkmanager")" "$sdk_root/platform-tools" >> "$GITHUB_PATH"
+          "$sdkmanager" --sdk_root="$sdk_root" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'build-tools;35.0.0'
       - name: Include LastChat's actual typeface in the test-only APK (the host already bundles it)
         run: install -Dm644 app/src/main/res/font/google_sans_flex.ttf farmtools/src/androidTest/res/font/google_sans_flex.ttf
       - name: Compile native library, instrumented APK and run farm JUnit suite
         run: ./gradlew --configure-on-demand :farmtools:assembleDebug :farmtools:testDebugUnitTest :farmtools:assembleDebugAndroidTest --max-workers=2 --stacktrace
       - name: Enable emulator acceleration
-        run: sudo chmod a+rw /dev/kvm
+        run: |
+          test -c /dev/kvm || { echo '::error::Hosted runner does not expose hardware /dev/kvm.'; exit 1; }
+          sudo chmod a+rw /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
       - name: Click real feature pages on Android 35 and capture each route
         uses: reactivecircus/android-emulator-runner@v2
         with:
