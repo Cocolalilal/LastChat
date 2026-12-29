@@ -6,6 +6,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.NvidiaKeyInputException
+import me.rerere.ai.provider.NvidiaModelHealth
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.buildEffectiveApiKeyPool
 import me.rerere.ai.provider.isNvidiaAuto
@@ -111,10 +112,12 @@ internal fun Settings.applyNvidiaAutomaticSetup(
     expectedSelectedModel: Uuid?,
     preserveSelection: Boolean,
     catalog: List<Model>,
+    revision: NvidiaModelHealth.Revision?,
 ): Settings {
     val provider = providers.filterIsInstance<ProviderSetting.OpenAI>().firstOrNull { it.id == requestedProvider.id }
         ?: return this
-    if (!requestedProvider.sameNvidiaSetupConnection(provider) || !provider.hasSetupKey() ||
+    if (!NvidiaModelHealth.matches(revision, provider) ||
+        !requestedProvider.sameNvidiaSetupConnection(provider) || !provider.hasSetupKey() ||
         assistants.none { it.id == assistantId }) return this
     val current = catalog.filter { it.isNvidiaTextCandidate() }.distinctBy { it.modelId }
     if (current.isEmpty()) return this
@@ -124,4 +127,23 @@ internal fun Settings.applyNvidiaAutomaticSetup(
     val refreshed = copy(providers = providers.map { if (it.id == provider.id) updated else it })
     return if (preserveSelection || setupSelectedModel(assistantId) != expectedSelectedModel)
         refreshed else refreshed.activateNvidiaAuto(provider.id, assistantId)
+}
+
+/** Metadata refresh is applied onto the latest provider, not the captured
+ * provider object used for the HTTP request. The ticket rejects A→B→A races. */
+internal fun Settings.applyNvidiaCatalogRefresh(
+    providerId: Uuid,
+    revision: NvidiaModelHealth.Revision,
+    catalog: List<Model>,
+): Settings {
+    val current = providers.filterIsInstance<ProviderSetting.OpenAI>().singleOrNull { it.id == providerId }
+        ?: return this
+    if (!NvidiaModelHealth.matches(revision, current)) return this
+    val synced = syncFreshModelMetadata(catalog, current) as ProviderSetting.OpenAI
+    val updated = if (synced.models.any { it.isNvidiaAuto() })
+        synced.copy(nvidiaAutoCandidates = catalog.filter { it.isNvidiaTextCandidate() })
+    else synced
+    updated.resolvedApiKeyPool = current.resolvedApiKeyPool
+    return if (updated == current) this
+    else copy(providers = providers.map { if (it.id == providerId) updated else it })
 }

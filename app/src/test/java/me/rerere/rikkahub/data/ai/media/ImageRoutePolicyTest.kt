@@ -41,4 +41,18 @@ class ImageRoutePolicyTest {
         assertEquals("R", selectConfiguredImageRoute(routes, "still", true, true))
         assertEquals("R", selectConfiguredImageRoute(routes, "local", true, true))
     }
+    @Test fun chatAutomaticDoesNotSilentlySelectPotentiallyBillableRemoteModels() {
+        val local = ImageRouteCandidate("local", "L", true, false, localWorkflow = true)
+        val remote = ImageRouteCandidate("remote", "R", true, false)
+        val nvidia = ImageRouteCandidate("consented-nvidia", "N", true, false, authorizedHosted = true)
+        val disabled = ImageRouteCandidate("disabled", "D", false, false, authorizedHosted = true)
+        assertNull(selectChatImageRoute(listOf(remote), "remote", automatic = true, explicitCommand = false))
+        assertNull(selectChatImageRoute(listOf(remote), null, automatic = true, explicitCommand = true))
+        assertEquals("R", selectChatImageRoute(listOf(remote), "remote", automatic = false, explicitCommand = true))
+        assertEquals("L", selectChatImageRoute(listOf(remote, nvidia, local), "remote", automatic = true, explicitCommand = false))
+        assertEquals("N", selectChatImageRoute(listOf(remote, nvidia), "remote", automatic = true, explicitCommand = false))
+        assertEquals("N", selectChatImageRoute(listOf(nvidia, local), "consented-nvidia", automatic = false, explicitCommand = true))
+        assertNull(selectChatImageRoute(listOf(local, nvidia), null, automatic = false, explicitCommand = false))
+        assertNull(selectChatImageRoute(listOf(disabled), null, automatic = true, explicitCommand = false))
+    }
 }

@@ -61,7 +61,8 @@ internal suspend fun createDirectChatMedia(
     }
     return when (request.type) {
         CreationType.IMAGE -> {
-            val route = resolveConfiguredImageRoute(settings) ?: throw MediaSetupRequired(IMAGE_ROUTE_UNAVAILABLE)
+            val route = resolveChatImageRoute(settings, request.explicitCommand) ?: throw MediaSetupRequired(
+                "No compatible chat image generator is approved. $MODELS_LINK → Image generation: enable a local workflow or explicitly allow an eligible NVIDIA media account. For another remote generator, select its image-output model and use /image <description>. Remote services may charge; vision-only chat models cannot create images.")
             val items = generateConfiguredImages(manager, route, request.prompt, 1, ratio)
             val file = storeGeneratedImage(uploadDir, 0, items.first())
             listOf(UIMessagePart.Image("file://${file.absolutePath}"), UIMessagePart.Text("Created with ${route.label}."))

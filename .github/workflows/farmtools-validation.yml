@@ -7,6 +7,10 @@ on:
       - '**/ChatDrawer.kt'
       - 'gradle/libs.versions.toml'
       - '.github/workflows/farmtools-validation.yml'
+  push:
+    branches: [codex/lastchat-1.4.15-reliability]
+    paths:
+      - '.github/workflows/farmtools-validation.yml'
   workflow_dispatch:
 permissions:
   contents: read

@@ -110,6 +110,19 @@ internal fun resolveConfiguredImageRoute(settings: Settings, withReference: Bool
         }, settings.imageGenerationModelId, settings.imageGenerationAutoRouting, withReference,
     )
 
+/** Unlike the dedicated generator page, chat does not auto-select an
+ * arbitrary remote configured model. The NVIDIA route exists only after
+ * explicit account-bound media opt-in; vision input is not an output route. */
+internal fun resolveChatImageRoute(settings: Settings, explicitCommand: Boolean): ConfiguredImageRoute? =
+    selectChatImageRoute(
+        configuredImageRoutes(settings).map { route ->
+            val local = route.provider is ProviderSetting.ComfyUI &&
+                route.provider.baseUrl.urlHostOrNull()?.lowercase() in setOf("localhost", "127.0.0.1", "::1", "[::1]")
+            ImageRouteCandidate(route.model.id, route, true, route.canUseReference,
+                localWorkflow = local, authorizedHosted = route.kind == MediaRouteKind.NVIDIA_COSMOS)
+        }, settings.imageGenerationModelId, settings.imageGenerationAutoRouting, explicitCommand,
+    )
+
 internal const val IMAGE_ROUTE_UNAVAILABLE =
     "No compatible image generator is enabled for this request. [Open Models](lastchat://settings/models) → Image generation: choose an image-output model or enable the NVIDIA media account. Vision-only chat models cannot create images."
 

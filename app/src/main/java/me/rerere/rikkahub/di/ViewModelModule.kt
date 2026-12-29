@@ -50,6 +50,7 @@ val viewModelModule = module {
             sherpaModelStore = get(),
             sherpaModelInstall = get(),
             sherpaSttRuntime = get(),
+            nvidiaHealth = get(),
         )
     }
 

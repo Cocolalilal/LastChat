@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.runTest
 import me.rerere.ai.provider.ApiKeyEntry
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.NvidiaKeyInputException
+import me.rerere.ai.provider.NvidiaModelHealth
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.isNvidiaAuto
 import me.rerere.ai.provider.nvidiaAutoModel
@@ -40,7 +41,7 @@ class NvidiaAutomaticSetupTest {
         assertEquals(listOf(chat), catalog.models)
         assertNull(catalog.failure)
         val after = before.copy(providers = listOf(saved)).applyNvidiaAutomaticSetup(
-            saved, owner.id, manual.id, false, catalog.models,
+            saved, owner.id, manual.id, false, catalog.models, NvidiaModelHealth.capture(saved),
         )
         val ready = after.providers.single() as ProviderSetting.OpenAI
         val auto = ready.models.single { it.isNvidiaAuto() }
@@ -51,7 +52,7 @@ class NvidiaAutomaticSetupTest {
         assertEquals(listOf(chat), ready.nvidiaAutoCandidates)
         assertTrue(manual in ready.models)
         // A second key save refreshes the catalogue without duplicating Auto.
-        val second = after.applyNvidiaAutomaticSetup(ready, owner.id, auto.id, false, listOf(chat))
+        val second = after.applyNvidiaAutomaticSetup(ready, owner.id, auto.id, false, listOf(chat), NvidiaModelHealth.capture(ready))
         assertEquals(auto, (second.providers.single()).models.single { it.isNvidiaAuto() })
     }
 
@@ -64,7 +65,7 @@ class NvidiaAutomaticSetupTest {
             val active = Assistant(chatModelId = selection)
             val before = Settings(providers = listOf(saved, other), assistants = listOf(active), assistantId = active.id)
             assertTrue(before.preserveChatDuringNvidiaSetup(active.id, saved.id))
-            val after = before.applyNvidiaAutomaticSetup(saved, active.id, selection, true, listOf(chat))
+            val after = before.applyNvidiaAutomaticSetup(saved, active.id, selection, true, listOf(chat), NvidiaModelHealth.capture(saved))
             assertEquals(active, after.assistants.single())
             assertEquals(other, after.providers.last())
         }
@@ -80,7 +81,7 @@ class NvidiaAutomaticSetupTest {
         val assistant = Assistant(chatModelId = auto.id)
         val before = Settings(providers = listOf(saved), assistants = listOf(assistant), assistantId = assistant.id)
         assertFalse(before.preserveChatDuringNvidiaSetup(assistant.id, saved.id))
-        val after = before.applyNvidiaAutomaticSetup(saved, assistant.id, auto.id, false, listOf(chat))
+        val after = before.applyNvidiaAutomaticSetup(saved, assistant.id, auto.id, false, listOf(chat), NvidiaModelHealth.capture(saved))
         assertEquals(auto.id, after.setupSelectedModel(assistant.id))
         assertEquals(listOf(chat), (after.providers.single() as ProviderSetting.OpenAI).nvidiaAutoCandidates)
     }
@@ -89,13 +90,34 @@ class NvidiaAutomaticSetupTest {
         val saved = nvidia.copy(apiKey = "fixture-key")
         val active = Assistant(chatModelId = manual.id)
         val before = Settings(providers = listOf(saved), assistants = listOf(active), assistantId = active.id)
-        val changed = before.applyNvidiaAutomaticSetup(saved, active.id, null, false, listOf(chat))
+        val changed = before.applyNvidiaAutomaticSetup(saved, active.id, null, false, listOf(chat), NvidiaModelHealth.capture(saved))
         assertEquals(active, changed.assistants.single())
         val newConnection = before.copy(providers = listOf(saved.copy(apiKey = "fixture-replaced")))
-        assertSame(newConnection, newConnection.applyNvidiaAutomaticSetup(saved, active.id, manual.id, false, listOf(chat)))
+        assertSame(newConnection, newConnection.applyNvidiaAutomaticSetup(saved, active.id, manual.id, false, listOf(chat), NvidiaModelHealth.capture(saved)))
         val removed = before.copy(assistants = emptyList())
-        assertSame(removed, removed.applyNvidiaAutomaticSetup(saved, active.id, manual.id, false, listOf(chat)))
-        assertSame(before, before.applyNvidiaAutomaticSetup(saved, active.id, manual.id, false, listOf(specialist)))
+        assertSame(removed, removed.applyNvidiaAutomaticSetup(saved, active.id, manual.id, false, listOf(chat), NvidiaModelHealth.capture(saved)))
+        assertSame(before, before.applyNvidiaAutomaticSetup(saved, active.id, manual.id, false, listOf(specialist), NvidiaModelHealth.capture(saved)))
+    }
+
+    @Test fun catalogAndSetupRejectSameKeyReturnAndPreserveLatestModelEdits() {
+        val auto = nvidiaAutoModel()
+        val saved = nvidia.copy(apiKey = "fixture-a", models = listOf(auto, manual))
+        val owner = Assistant(chatModelId = auto.id)
+        val before = Settings(providers = listOf(saved), assistants = listOf(owner), assistantId = owner.id)
+        val old = checkNotNull(NvidiaModelHealth.capture(saved))
+        val replaced = saved.copy(apiKey = "fixture-b")
+        NvidiaModelHealth.connectionChanged(saved, replaced)
+        NvidiaModelHealth.connectionChanged(replaced, saved)
+        val latest = before.copy(providers = listOf(saved.copy(name = "New name", models = listOf(auto, manual, chat))))
+        assertSame(latest, latest.applyNvidiaCatalogRefresh(saved.id, old, listOf(chat)))
+        assertSame(latest, latest.applyNvidiaAutomaticSetup(saved, owner.id, auto.id, false, listOf(chat), old))
+        val fresh = checkNotNull(NvidiaModelHealth.capture(saved))
+        val updated = latest.applyNvidiaCatalogRefresh(saved.id, fresh, listOf(chat))
+        val provider = updated.providers.single() as ProviderSetting.OpenAI
+        assertEquals("New name", provider.name)
+        assertEquals("fixture-a", provider.apiKey)
+        assertEquals(listOf(auto.id, manual.id, chat.id), provider.models.map { it.id })
+        assertEquals(listOf(chat), provider.nvidiaAutoCandidates)
     }
 
     @Test fun onlySecretChangesTriggerAutomaticSetupNotReorderOrRename() {

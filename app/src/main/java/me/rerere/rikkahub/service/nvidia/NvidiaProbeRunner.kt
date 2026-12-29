@@ -6,6 +6,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -67,11 +69,14 @@ internal class NvidiaProbeRunner<M>(
     private val mutable = MutableStateFlow<Map<String, ProbeScan<M>>>(emptyMap())
     val scans = mutable.asStateFlow()
 
-    private fun update(id: String, transform: (ProbeScan<M>) -> ProbeScan<M>) {
-        mutable.update { states -> states + (id to transform(states[id] ?: ProbeScan())) }
+    private fun update(id: String, runId: Long, transform: (ProbeScan<M>) -> ProbeScan<M>) {
+        mutable.update { states ->
+            val scan = states[id]
+            if (scan == null || scan.runId != runId) states else states + (id to transform(scan))
+        }
     }
 
-    private fun row(id: String, index: Int, transform: (ProbeRow<M>) -> ProbeRow<M>) = update(id) { scan ->
+    private fun row(id: String, runId: Long, index: Int, transform: (ProbeRow<M>) -> ProbeRow<M>) = update(id, runId) { scan ->
         scan.copy(rows = scan.rows.mapIndexed { i, row -> if (index == i) transform(row) else row })
     }
 
@@ -82,27 +87,30 @@ internal class NvidiaProbeRunner<M>(
     ): Boolean = synchronized(lock) {
         if (current != null) return@synchronized false
         val runId = ++nextRun
-        update(id) { ProbeScan(runId = runId, rows = saved.distinctBy(key).map { ProbeRow(it) }, running = true, discovering = true) }
+        mutable.update { states ->
+            states + (id to ProbeScan(runId = runId, rows = saved.distinctBy(key).map { ProbeRow(it) }, running = true, discovering = true))
+        }
         val job = scope.launch(start = CoroutineStart.LAZY) {
             var stop: ProbeStatus? = null
             var cancelled = false
             try {
                 val discovered = try {
                     withTimeoutOrNull(discoveryTimeoutMs) { discover() } ?: run {
-                        update(id) { it.copy(discoveryFailed = true, discoveryStatus = ProbeStatus.TIMEOUT) }; emptyList()
+                        update(id, runId) { it.copy(discoveryFailed = true, discoveryStatus = ProbeStatus.TIMEOUT) }; emptyList()
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     val state = classify(e)
-                    update(id) { it.copy(discoveryFailed = true, discoveryStatus = state) }
+                    update(id, runId) { it.copy(discoveryFailed = true, discoveryStatus = state) }
                     if (state.isAccountStop) throw AccountProbeStop(state)
                     emptyList()
                 }
+                currentCoroutineContext().ensureActive()
                 val list = if (authoritativeDiscovery && scans.value[id]?.discoveryFailed != true) discovered
                     else saved + discovered
                 val all = list.distinctBy(key).sortedBy(key)
-                update(id) { it.copy(rows = all.map { model -> ProbeRow(model) }, discovering = false) }
+                update(id, runId) { it.copy(rows = all.map { model -> ProbeRow(model) }, discovering = false) }
                 val next = AtomicInteger(0)
                 val accountBlocked = AtomicBoolean(false)
                 coroutineScope {
@@ -115,7 +123,7 @@ internal class NvidiaProbeRunner<M>(
                                 var result: ProbeStatus
                                 var elapsed: Long
                                 while (true) {
-                                    row(id, index) { it.copy(status = if (attempt == 1) ProbeStatus.TESTING else ProbeStatus.RETRYING,
+                                    row(id, runId, index) { it.copy(status = if (attempt == 1) ProbeStatus.TESTING else ProbeStatus.RETRYING,
                                         attempts = attempt) }
                                     val started = now()
                                     val deadline = timeoutMs(model, attempt)
@@ -124,18 +132,20 @@ internal class NvidiaProbeRunner<M>(
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (e: Exception) { classify(e) }
+                                    currentCoroutineContext().ensureActive()
                                     elapsed = (now() - started).coerceAtLeast(0)
                                     if (result.isAccountStop) accountBlocked.set(true)
                                     if (attempt == 1 && result.isTransient) {
                                         attempt++
-                                        row(id, index) { it.copy(status = ProbeStatus.RETRYING) }
+                                        row(id, runId, index) { it.copy(status = ProbeStatus.RETRYING) }
                                         delay(retryDelayMs)
                                         if (accountBlocked.get()) return@launch
                                         continue
                                     }
                                     break
                                 }
-                                row(id, index) { it.copy(status = result, checkedAt = now(), attempts = attempt, latencyMs = elapsed) }
+                                row(id, runId, index) { it.copy(status = result, checkedAt = now(), attempts = attempt, latencyMs = elapsed) }
+                                currentCoroutineContext().ensureActive()
                                 onResult(model, result)
                                 if (result.isAccountStop) throw AccountProbeStop(result)
                             }
@@ -149,7 +159,7 @@ internal class NvidiaProbeRunner<M>(
                 throw e
             } finally {
                 synchronized(lock) {
-                    update(id) { scan -> scan.copy(
+                    update(id, runId) { scan -> scan.copy(
                         running = false, discovering = false, stopReason = stop,
                         cancelled = cancelled, rows = scan.rows.map {
                             if (it.status.isPending) it.copy(status = ProbeStatus.STOPPED) else it
@@ -165,12 +175,20 @@ internal class NvidiaProbeRunner<M>(
             synchronized(lock) {
                 if (current?.second == job) {
                     current = null
-                    update(id) { scan -> scan.copy(running = false, discovering = false, cancelled = true,
+                    update(id, runId) { scan -> if (!scan.running) scan else scan.copy(running = false, discovering = false, cancelled = true,
                         rows = scan.rows.map { row -> if (row.status.isPending) row.copy(status = ProbeStatus.STOPPED) else row }) }
                 }
             }
         }
         true
+    }
+
+    /** A connection change is different from a manual Stop: old results must
+     * disappear and a late non-cooperative test must not recreate the rows. */
+    fun discard(id: String) = synchronized(lock) {
+        mutable.update { it - id }
+        current?.takeIf { it.first == id }?.second?.cancel()
+        Unit
     }
 
     fun cancel(id: String, runId: Long? = null) = synchronized(lock) {

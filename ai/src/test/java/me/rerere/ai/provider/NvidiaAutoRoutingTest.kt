@@ -112,8 +112,24 @@ class NvidiaAutoRoutingTest {
 
     @Test
     fun healthCheckFailureMovesModelDown() {
-        NvidiaModelHealth.update(provider.id, omni.modelId, NvidiaHealth.UNAVAILABLE)
-        NvidiaModelHealth.update(provider.id, text.modelId, NvidiaHealth.WORKING)
+        NvidiaModelHealth.update(NvidiaModelHealth.capture(provider), omni.modelId, NvidiaHealth.UNAVAILABLE)
+        NvidiaModelHealth.update(NvidiaModelHealth.capture(provider), text.modelId, NvidiaHealth.WORKING)
         assertEquals(text, nvidiaCandidates(provider, listOf(UIMessage.user("Hi")), params).first())
+    }
+
+    @Test fun quickPlainTextPrefersLightweightOnlyAmongEqualHealth() {
+        val large = Model(modelId = "nvidia/nemotron-3-ultra-550b-a55b")
+        val light = Model(modelId = "example/model-lightning")
+        val p = provider.copy(id = kotlin.uuid.Uuid.random(), models = listOf(large, light))
+        val rev = NvidiaModelHealth.capture(p)
+        assertEquals(light, nvidiaCandidates(p, listOf(UIMessage.user("Hi")), params).first())
+        NvidiaModelHealth.update(rev, large.modelId, NvidiaHealth.WORKING)
+        assertEquals(large, nvidiaCandidates(p, listOf(UIMessage.user("Hi")), params).first())
+        NvidiaModelHealth.update(rev, light.modelId, NvidiaHealth.WORKING)
+        assertEquals(light, nvidiaCandidates(p, listOf(UIMessage.user("Hi")), params).first())
+        assertEquals(large, nvidiaCandidates(p, listOf(UIMessage.user("Debug this Kotlin code")), params).first())
+        assertEquals(large, nvidiaCandidates(p, listOf(UIMessage.user("x".repeat(300))), params).first())
+        NvidiaModelHealth.update(rev, light.modelId, NvidiaHealth.UNAVAILABLE)
+        assertEquals(listOf(large), nvidiaCandidates(p, listOf(UIMessage.user("Hi")), params))
     }
 }

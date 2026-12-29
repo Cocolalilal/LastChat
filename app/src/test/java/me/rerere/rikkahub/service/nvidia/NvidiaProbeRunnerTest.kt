@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.service.nvidia
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -123,6 +126,40 @@ class NvidiaProbeRunnerTest {
         assertTrue(result.cancelled)
         assertEquals(ProbeStatus.WORKING, result.rows[0].status)
         assertEquals(ProbeStatus.STOPPED, result.rows[1].status)
+    }
+
+    @Test fun changedConnectionDiscardsRowsCancelsOldWorkerAndKeepsOtherProvider() = runBlocking {
+        val r = runner(this)
+        r.start("other", listOf("x"), discover = { emptyList() }, test = { _, _ -> ProbeStatus.WORKING })
+        val unrelated = done(r, "other")
+        val began = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val results = AtomicInteger()
+        assertTrue(r.start("p", listOf("old"), discover = { emptyList() }, test = { _, _ ->
+            began.complete(Unit)
+            try { awaitCancellation() } catch (_: CancellationException) {
+                cancelled.complete(Unit)
+                // Adversarial delayed network adapter returns a stale 404 even after cancel.
+                withContext(NonCancellable) { release.await() }
+                ProbeStatus.UNAVAILABLE
+            }
+        }, onResult = { _, _ -> results.incrementAndGet() }))
+        try {
+            withTimeout(500) { began.await() }
+            r.discard("p")
+            withTimeout(500) { cancelled.await() }
+            assertFalse(r.scans.value.containsKey("p"))
+            assertEquals(unrelated, r.scans.value["other"])
+        } finally { release.complete(Unit) }
+        withTimeout(2_000) {
+            while (!r.start("p", listOf("new"), discover = { emptyList() }, test = { _, _ -> ProbeStatus.WORKING })) delay(1)
+        }
+        assertEquals(0, results.get())
+        val fresh = done(r)
+        assertEquals(listOf("new"), fresh.rows.map { it.model })
+        assertEquals(ProbeStatus.WORKING, fresh.rows.single().status)
+        assertEquals(unrelated, r.scans.value["other"])
     }
 
     @Test fun authoritativeCatalogNeverProbesAStaleSavedSpecialist() = runBlocking {

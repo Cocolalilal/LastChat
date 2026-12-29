@@ -24,7 +24,7 @@ on:
       - 'gradle/**'
       - '**/*.gradle.kts'
   push:
-    branches: [LastChat]
+    branches: [LastChat, codex/lastchat-1.4.15-reliability]
     paths: [.github/workflows/stable-arm64-validation.yml]
 
 permissions:
@@ -155,13 +155,13 @@ jobs:
           LASTCHAT_QEMU_ARM: /usr/bin/qemu-arm
         run: |
           chmod +x gradlew
-          ./gradlew --no-build-cache :ai:testDebugUnitTest --tests '*NvidiaAutoRoutingTest' --tests '*ProviderMultimodalToolSerializationTest' --tests '*AiPowerEffortTest' --tests '*OpenAIReasoningRequestTest' --tests '*NvidiaResponseStreamTest' --tests '*NvidiaHostedEndpointTest' --tests '*NvidiaKeyInputTest' --tests '*NvidiaAttemptHistoryTest' --tests '*ApiKeyResolutionTest' \
+          ./gradlew --no-build-cache :ai:testDebugUnitTest --tests '*NvidiaAutoRoutingTest' --tests '*NvidiaHealthRevisionTest' --tests '*NvidiaCatalogCacheTest' --tests '*ProviderMultimodalToolSerializationTest' --tests '*AiPowerEffortTest' --tests '*OpenAIReasoningRequestTest' --tests '*NvidiaResponseStreamTest' --tests '*NvidiaHostedEndpointTest' --tests '*NvidiaKeyInputTest' --tests '*NvidiaAttemptHistoryTest' --tests '*ApiKeyResolutionTest' \
             :common:testDebugUnitTest --tests '*StagedAttachmentTest' \
             :workspace:testDebugUnitTest --tests '*Rootfs*Test' \
             :speech:testDebugUnitTest --tests '*SherpaCatalogTest' --tests '*ConservativeSpeechEndpointDetectorTest' \
             :tts:testDebugUnitTest \
             :app:testStableDebugUnitTest \
-            --tests '*GenerationHandlerSkillToolTest' --tests '*AdditionalContextTest' --tests '*AiPowerBudgetPresetsTest' --tests '*LivePhoneInboxTest' --tests '*LiveVoicePolicyTest' --tests '*ChatFeatureAccessTest' --tests '*ProviderConnectionCheckTest' --tests '*BackgroundReplyPolicyTest' --tests '*WeatherPresentationTest' --tests 'me.rerere.rikkahub.weather.*' --tests '*UserTaskRulesTest' --tests '*UserTaskToolTest' --tests '*ScheduledMessageWorkSpecTest' --tests '*ScheduledTasksScreenMotionTest' --tests '*NvidiaAutomaticSetupTest' --tests '*CanvaMcpRegressionTest' --tests '*McpConnectionPresetsTest' --tests '*SettingMcpConfigTest' --tests '*McpOAuthDiscoveryTest' --tests '*DevicePermissionSetupStateTest' --tests '*NvidiaProbeRunnerTest' --tests '*NvidiaProbeFailureTest' --tests '*PhoneAutoNextTest' --tests '*RecurringTaskRulesTest' --tests '*ImageRoutePolicyTest' --tests '*ConfiguredImageGenerationTest' --tests '*AutomaticChatMediaTest' --tests '*GeneratedImagePayloadTest' --tests '*WebSecurityPolicyTest' --tests '*WebApiHelpersTest' --tests '*CredentialRedirectGuardTest' \
+            --tests '*GenerationHandlerSkillToolTest' --tests '*AdditionalContextTest' --tests '*AiPowerBudgetPresetsTest' --tests '*LivePhoneInboxTest' --tests '*LiveVoicePolicyTest' --tests '*ChatFeatureAccessTest' --tests '*ProviderConnectionCheckTest' --tests '*BackgroundReplyPolicyTest' --tests '*WeatherPresentationTest' --tests 'me.rerere.rikkahub.weather.*' --tests '*UserTaskRulesTest' --tests '*UserTaskToolTest' --tests '*ScheduledMessageWorkSpecTest' --tests '*ScheduledTasksScreenMotionTest' --tests '*NvidiaAutomaticSetupTest' --tests '*CanvaMcpRegressionTest' --tests '*McpConnectionPresetsTest' --tests '*SettingMcpConfigTest' --tests '*McpOAuthDiscoveryTest' --tests '*DevicePermissionSetupStateTest' --tests '*NvidiaProbeRunnerTest' --tests '*NvidiaProbeFailureTest' --tests '*PhoneAutoNextTest' --tests '*RecurringTaskRulesTest' --tests '*ImageRoutePolicyTest' --tests '*ConfiguredImageGenerationTest' --tests '*AutomaticChatMediaTest' --tests '*MediaCreationIntentTest' --tests '*GeneratedImagePayloadTest' --tests '*WebSecurityPolicyTest' --tests '*WebApiHelpersTest' --tests '*CredentialRedirectGuardTest' \
             --tests '*SettingsStoreDurabilityTest' --tests '*SettingsMergeTest' --tests '*AddonAssignmentTest' \
             --tests '*SkillExportImportTest' --tests '*PhoneUseContinuationTest' --tests '*PhoneUseToolTest' \
             --tests '*AvatarSerializationTest' --tests '*StartupDependenciesTest' \

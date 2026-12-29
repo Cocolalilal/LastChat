@@ -3,18 +3,14 @@ package me.rerere.ai.provider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.ui.MessageChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import kotlin.time.Clock
-import kotlin.uuid.Uuid
 
 const val NVIDIA_AUTO_MODEL_ID = "lastchat/nvidia-auto"
+private val quickNvidiaName = Regex("(^|[-_/])(lightning|flash|nano|mini|small)([-_/]|$)")
 
 fun ProviderSetting.isNvidiaNim(): Boolean =
     this is ProviderSetting.OpenAI && nvidiaHostedBaseUrl() != null
@@ -56,30 +52,6 @@ fun Model.isNvidiaTextCandidate(): Boolean =
     modelId.isNotBlank() && !isNvidiaAuto() && type == ModelType.CHAT && Modality.TEXT in outputModalities &&
         providerOverwrite == null && !modelId.isNvidiaSpecialist()
 
-enum class NvidiaHealth { WORKING, UNAVAILABLE, RATE_LIMITED, AUTH_ERROR, TIMEOUT, INCONCLUSIVE }
-
-data class NvidiaHealthResult(
-    val status: NvidiaHealth,
-    val checkedAt: Long = Clock.System.now().toEpochMilliseconds(),
-)
-
-object NvidiaModelHealth {
-    private val mutable = MutableStateFlow<Map<Pair<Uuid, String>, NvidiaHealthResult>>(emptyMap())
-    val results = mutable.asStateFlow()
-
-    fun update(providerId: Uuid, modelId: String, status: NvidiaHealth) {
-        mutable.update { it + ((providerId to modelId) to NvidiaHealthResult(status)) }
-    }
-
-    fun clear(providerId: Uuid) {
-        mutable.update { entries -> entries.filterKeys { it.first != providerId } }
-    }
-
-    fun status(providerId: Uuid, modelId: String): NvidiaHealth? {
-        val result = mutable.value[providerId to modelId] ?: return null
-        return result.status.takeIf { Clock.System.now().toEpochMilliseconds() - result.checkedAt < 5 * 60_000 }
-    }
-}
 
 fun nvidiaHealthFor(error: Throwable): NvidiaHealth {
     val message = error.message.orEmpty()
@@ -101,6 +73,7 @@ fun nvidiaCandidates(
     messages: List<UIMessage>,
     params: TextGenerationParams,
     discovered: List<Model> = provider.nvidiaAutoCandidates,
+    healthRevision: NvidiaModelHealth.Revision? = NvidiaModelHealth.capture(provider),
 ): List<Model> {
     val parts = messages.flatMap { it.parts }
     val imageCount = parts.count { it is UIMessagePart.Image }
@@ -115,9 +88,26 @@ fun nvidiaCandidates(
         (params.tools.isNotEmpty() && listOf("search", "google", "latest", "today", "current", "news", "weather",
             "aaj", "sarch", "खोज", "आज", "समाचार").any { it in prompt })
     val coding = listOf("code", "programming", "kotlin", "python", "javascript", "debug").any { it in prompt }
+    // Name-based preference only: no speed/availability claim. Keep large reasoning
+    // models, vision, coding and tool requests on the existing capability-first route.
+    val quickText = prompt.length in 1..240 && !coding && !requiresTools && params.tools.isEmpty() &&
+        !hasVideo && !audio && imageCount == 0 &&
+        parts.none { it is UIMessagePart.Document || it is UIMessagePart.ToolCall || it is UIMessagePart.ToolResult }
+    val possible = (provider.models + discovered).distinctBy { it.modelId.lowercase() }
+    // Freeze the health view during sorting; live scan results may change while
+    // sorting. A comparator must not observe two different states for one model.
+    val health = possible.associate { it.modelId to NvidiaModelHealth.status(healthRevision, it.modelId) }
+    fun healthRank(model: Model) = when (health[model.modelId]) {
+        NvidiaHealth.WORKING -> 3
+        null, NvidiaHealth.INCONCLUSIVE -> 2
+        NvidiaHealth.TIMEOUT -> 1
+        else -> 0
+    }
+    fun quickModel(model: Model) = quickNvidiaName
+        .containsMatchIn(model.modelId.lowercase())
     fun score(model: Model): Int = buildList {
         val id = model.modelId.lowercase()
-        val status = NvidiaModelHealth.status(provider.id, model.modelId)
+        val status = health[model.modelId]
         add(when (status) {
             NvidiaHealth.WORKING -> 40
             null, NvidiaHealth.INCONCLUSIVE -> 0
@@ -132,22 +122,26 @@ fun nvidiaCandidates(
         if (params.tools.isNotEmpty() && ModelAbility.TOOL in model.abilities) add(12)
     }.sum()
 
-    val ranked = (provider.models + discovered).distinctBy { it.modelId.lowercase() }
+    val ranked = possible
         .filter { model ->
             model.isNvidiaTextCandidate() && !model.backend &&
-                NvidiaModelHealth.status(provider.id, model.modelId) != NvidiaHealth.UNAVAILABLE &&
+                health[model.modelId] != NvidiaHealth.UNAVAILABLE &&
                 (!hasVideo || model.supportsNvidiaVideo()) &&
                 (imageCount == 0 || (Modality.IMAGE in model.inputModalities || model.supportsNvidiaVideo()) &&
                     (model.maxImagesInContext == null || imageCount <= model.maxImagesInContext)) &&
                 (!audio || Modality.AUDIO in model.inputModalities || model.modelId.supportsNvidiaOmniAudio()) &&
                 (!requiresTools || ModelAbility.TOOL in model.abilities)
         }
-        .sortedByDescending(::score)
+        .let { eligible ->
+            if (quickText) eligible.sortedWith(compareByDescending<Model>(::healthRank)
+                .thenByDescending(::quickModel).thenByDescending(::score))
+            else eligible.sortedByDescending(::score)
+        }
     // Direct or health-tested successes take priority over every unproven model, whatever
     // their family score. Spend the bounded retry budget across publishers, not four closely
     // related Nemotron deployments before considering a known-compatible alternative.
     val (working, unproven) = ranked.partition {
-        NvidiaModelHealth.status(provider.id, it.modelId) == NvidiaHealth.WORKING
+        health[it.modelId] == NvidiaHealth.WORKING
     }
     fun diversify(models: List<Model>): List<Model> {
         val groups = models.groupBy { it.modelId.substringBefore('/').lowercase() }.values

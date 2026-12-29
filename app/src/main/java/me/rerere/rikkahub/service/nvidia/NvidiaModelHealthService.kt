@@ -1,8 +1,11 @@
 package me.rerere.rikkahub.service.nvidia
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.NvidiaHealth
@@ -34,28 +37,60 @@ internal class NvidiaModelHealthService(
     )
     val scans = runner.scans
     val foreground = MutableStateFlow<Pair<String, Long>?>(null)
+    private val lock = Any()
+    private val scannedRevisions = mutableMapOf<String, NvidiaModelHealth.Revision>()
+
+    init {
+        // Covers settings writes outside the provider editor (e.g. backup
+        // restoration), without exposing credentials or initializing other tests.
+        appScope.launch {
+            NvidiaModelHealth.connectionChanges.collect { discardChangedScans() }
+        }
+    }
+
+    private fun discardChangedScans() = synchronized(lock) {
+        val stale = scannedRevisions.filterValues { !NvidiaModelHealth.isCurrent(it) }.keys
+        stale.forEach { id ->
+            scannedRevisions.remove(id)
+            runner.discard(id)
+        }
+    }
+
+    fun connectionEdited(before: ProviderSetting?, after: ProviderSetting?) {
+        NvidiaModelHealth.connectionChanged(before, after)
+        discardChangedScans()
+    }
+
     fun cancel(id: String, runId: Long) = runner.cancel(id, runId)
     fun cancel(provider: ProviderSetting.OpenAI) = runner.cancel(provider.id.toString())
 
-    fun start(provider: ProviderSetting.OpenAI): Boolean {
-        if (!provider.isNvidiaNim()) return false
+    fun start(provider: ProviderSetting.OpenAI): Boolean = synchronized(lock) {
+        if (!provider.isNvidiaNim()) return@synchronized false
         // Snapshot the settings; no key or file is persisted by the scan.
         val snapshot = snapshotNvidiaHealthProvider(provider)
+        val revision = NvidiaModelHealth.capture(snapshot) ?: return@synchronized false
+        fun checkCurrent() {
+            if (!NvidiaModelHealth.isCurrent(revision)) throw CancellationException("NVIDIA connection changed")
+        }
         val instance = manager.getProviderByType(snapshot)
         val saved = (snapshot.models + snapshot.nvidiaAutoCandidates)
             .filter { it.isNvidiaTextCandidate() }
-        return runner.start(
+        val started = runner.start(
             id = snapshot.id.toString(), saved = saved,
             discover = {
-                resolver.applyToModels(instance.listModels(snapshot), providerHint = snapshot)
-                    .filter { it.isNvidiaTextCandidate() }
+                withContext(revision) {
+                    checkCurrent()
+                    resolver.applyToModels(instance.listModels(snapshot), providerHint = snapshot)
+                        .filter { it.isNvidiaTextCandidate() }.also { checkCurrent() }
+                }
             },
             test = { model, timeout ->
+                checkCurrent()
                 var sawReasoning = false
                 // A real streamed answer proves text inference. Stop before generating unnecessary tokens.
                 // Leave the provider's native reasoning defaults intact instead of sending unsupported fields.
                 val result = withTimeoutOrNull((timeout - 500L).coerceAtLeast(1L)) {
-                    val reply = instance.streamText(
+                    val reply = withContext(revision) { instance.streamText(
                         snapshot, listOf(UIMessage.user("Reply with the word OK.")),
                         TextGenerationParams(
                             model = model,
@@ -74,7 +109,7 @@ internal class NvidiaModelHealthService(
                                 (it is UIMessagePart.Thinking && it.thinking.isNotBlank())
                         }) sawReasoning = true
                         parts.filterIsInstance<UIMessagePart.Text>().any { it.text.isNotBlank() }
-                    }
+                    } }
                     when {
                         reply != null -> ProbeStatus.WORKING
                         sawReasoning -> ProbeStatus.REASONING_ONLY
@@ -92,9 +127,16 @@ internal class NvidiaModelHealthService(
                     ProbeStatus.TIMEOUT -> NvidiaHealth.TIMEOUT
                     else -> NvidiaHealth.INCONCLUSIVE
                 }
-                NvidiaModelHealth.update(snapshot.id, model.modelId, health)
+                NvidiaModelHealth.update(revision, model.modelId, health)
             },
         )
+        if (started) {
+            scannedRevisions[snapshot.id.toString()] = revision
+            // A concurrent store update can occur between ticket capture and
+            // runner start; discard even if the observer already woke.
+            discardChangedScans()
+        }
+        started && NvidiaModelHealth.isCurrent(revision)
     }
 }
 

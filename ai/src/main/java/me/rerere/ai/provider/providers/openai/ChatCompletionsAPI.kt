@@ -100,7 +100,15 @@ class ChatCompletionsAPI(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
+    ): MessageChunk = generateText(providerSetting, messages, params, null)
+
+    internal suspend fun generateText(
+        providerSetting: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        requestGuard: (() -> Unit)?,
     ): MessageChunk = withContext(me.rerere.ai.util.providerIoDispatcher) {
+        requestGuard?.invoke()
         val requestBody =
             buildChatCompletionRequest(
                 messages = messages,
@@ -113,6 +121,7 @@ class ChatCompletionsAPI(
         PlatformLog.i(TAG, "generateText: ${encodedRequestBody.size} encoded bytes")
 
         withProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
+            requestGuard?.invoke()
             val response = httpClient.execute(
                 PlatformHttpRequest(
                     method = "POST",
@@ -185,18 +194,27 @@ class ChatCompletionsAPI(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): Flow<MessageChunk> {
-        return streamWithProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
-            streamTextWithKey(providerSetting, messages, params, selectedKey)
+    ): Flow<MessageChunk> = streamText(providerSetting, messages, params, null)
+
+    internal fun streamText(
+        providerSetting: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        requestGuard: (() -> Unit)?,
+    ): Flow<MessageChunk> =
+        streamWithProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
+            requestGuard?.invoke()
+            streamTextWithKey(providerSetting, messages, params, selectedKey, requestGuard)
         }
-    }
 
     private fun streamTextWithKey(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
         selectedKey: PooledKey,
+        requestGuard: (() -> Unit)?,
     ): Flow<MessageChunk> = callbackFlow {
+        requestGuard?.invoke()
         val requestBody = buildChatCompletionRequest(
             messages = messages,
             params = params,
@@ -223,6 +241,7 @@ class ChatCompletionsAPI(
         var completed = false
         val job = launch {
             try {
+                requestGuard?.invoke()
                 httpClient.streamEvents(request).collect { event ->
                     when (event) {
                         is PlatformServerEvent.Open -> Unit
@@ -311,6 +330,9 @@ class ChatCompletionsAPI(
                 // Explicitly close the callbackFlow instead of leaving a hung request.
                 if (hosted && (!completed || !hasUsableOutput)) close(ProviderStreamInterrupted(hasUsableOutput)) else close()
             } catch (cancel: CancellationException) {
+                // A revision guard may cancel this child while the callbackFlow is
+                // otherwise alive. Close it so no stale request waits indefinitely.
+                close(cancel)
                 throw cancel
             } catch (_: IOException) {
                 // close(cause) preserves already buffered chunks, unlike cancel(cause).

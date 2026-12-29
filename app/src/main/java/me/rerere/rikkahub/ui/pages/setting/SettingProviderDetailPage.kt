@@ -136,6 +136,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.NvidiaKeyInputException
 import me.rerere.ai.provider.buildEffectiveApiKeyPool
 import me.rerere.ai.provider.legacyApiKey
+import me.rerere.ai.provider.NvidiaModelHealth
 import me.rerere.ai.provider.isNvidiaNim
 import me.rerere.ai.util.KeyRequestException
 import me.rerere.ai.provider.hasNvidiaContent
@@ -422,14 +423,23 @@ private fun iconFileExtension(context: android.content.Context, uri: android.net
 
 private object ApiModelListCache {
     private val lock = Any()
-    private val modelsByProvider = mutableMapOf<String, List<Model>>()
+    private val modelsByProvider = mutableMapOf<Any, List<Model>>()
 
-    fun get(key: String): List<Model>? = synchronized(lock) {
-        modelsByProvider[key]
+    private fun pruneNvidia() {
+        modelsByProvider.keys.removeAll { key ->
+            key is NvidiaModelHealth.Revision && !NvidiaModelHealth.isCurrent(key)
+        }
     }
 
-    fun put(key: String, models: List<Model>) = synchronized(lock) {
-        modelsByProvider[key] = models
+    fun get(key: Any?): List<Model>? = synchronized(lock) {
+        pruneNvidia()
+        key?.let { modelsByProvider[it] }
+    }
+
+    fun put(key: Any?, models: List<Model>) = synchronized(lock) {
+        pruneNvidia()
+        if (key != null && (key !is NvidiaModelHealth.Revision || NvidiaModelHealth.isCurrent(key)))
+            modelsByProvider[key] = models
     }
 }
 
@@ -498,6 +508,7 @@ fun SettingProviderDetailPage(id: Uuid, recoveryAssistantId: Uuid? = null, vm: S
     val onDelete = {
         vm.flushProviderEditNow()
         val deletedId = provider.id
+        vm.invalidateNvidiaHealthForDeletion(provider)
         me.rerere.ai.provider.NvidiaAttemptHistory.ledger.removeProvider(deletedId)
         vm.updateSettings { latest -> latest.copy(providers = latest.providers.filterNot { it.id == deletedId }) }
         navController.popBackStack()
@@ -684,6 +695,9 @@ fun SettingProviderDetailPage(id: Uuid, recoveryAssistantId: Uuid? = null, vm: S
                         SettingProviderModelPage(
                             provider = provider, autoIsActive = autoIsActive, useAutomatic = useAutomatic,
                             onEdit = onEdit,
+                            onNvidiaCatalogRefresh = { revision, models ->
+                                vm.applyProviderCatalogRefresh(provider.id, revision, models)
+                            },
                             contentPadding = contentPadding
                         )
                     }
@@ -875,11 +889,13 @@ private fun NvidiaAutomaticSetupCard(
 private fun SettingProviderModelPage(
     provider: ProviderSetting, autoIsActive: Boolean, useAutomatic: () -> Unit,
     onEdit: (ProviderSetting) -> Unit,
+    onNvidiaCatalogRefresh: (NvidiaModelHealth.Revision, List<Model>) -> Boolean,
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     ModelList(
         providerSetting = provider, autoIsActive = autoIsActive, useAutomatic = useAutomatic,
         onUpdateProvider = onEdit,
+        onNvidiaCatalogRefresh = onNvidiaCatalogRefresh,
         contentPadding = contentPadding
     )
 }
@@ -1197,6 +1213,7 @@ private fun NvidiaModelHealthDialog(
 private fun ModelList(
     providerSetting: ProviderSetting, autoIsActive: Boolean, useAutomatic: () -> Unit,
     onUpdateProvider: (ProviderSetting) -> Unit,
+    onNvidiaCatalogRefresh: (NvidiaModelHealth.Revision, List<Model>) -> Boolean,
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     val providerManager = koinInject<ProviderManager>()
@@ -1212,20 +1229,31 @@ private fun ModelList(
     )
     val haptics = me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics()
     val modelMetadataResolver = koinInject<ModelMetadataResolver>()
-    val apiModelSource = rememberApiModelSource(providerSetting)
-    val apiModelCacheKey = apiModelSource.cacheKey
+    val hostedNvidia = providerSetting is ProviderSetting.OpenAI && providerSetting.isNvidiaNim()
+    val nvidiaProvider = (providerSetting as? ProviderSetting.OpenAI)?.takeIf { hostedNvidia }
+    // A pool entry keeps its UUID when the secret is replaced. Key UI state by a
+    // process-local revision, not UUID/enable flags or raw/small-hash key values.
+    val nvidiaRevision = if (nvidiaProvider != null) {
+        val change by NvidiaModelHealth.connectionChanges.collectAsStateWithLifecycle()
+        remember(nvidiaProvider, change) { NvidiaModelHealth.capture(nvidiaProvider) }
+    } else null
+    val apiModelSource = if (hostedNvidia) ApiModelSource("", providerSetting.canFetchApiModels())
+        else rememberApiModelSource(providerSetting)
+    val apiModelCacheKey: Any? = if (hostedNvidia) nvidiaRevision else apiModelSource.cacheKey
     var modelList by remember(apiModelCacheKey) { mutableStateOf(ApiModelListCache.get(apiModelCacheKey)) }
     var isReloadingModels by remember(apiModelCacheKey) { mutableStateOf(false) }
     var reloadModelsError by remember(apiModelCacheKey) { mutableStateOf<String?>(null) }
 
     fun reloadApiModels() {
-        if (isReloadingModels) return
-        if (!apiModelSource.canFetchModels) return
+        if (isReloadingModels || !apiModelSource.canFetchModels || apiModelCacheKey == null) return
+        val revision = nvidiaRevision
+        if (hostedNvidia && !NvidiaModelHealth.matches(revision, nvidiaProvider)) return
+        // Capture before dispatch. A delayed job must not acquire a new ticket.
+        isReloadingModels = true
+        reloadModelsError = null
         scope.launch {
-            isReloadingModels = true
-            reloadModelsError = null
-            runCatching {
-                withContext(Dispatchers.IO) {
+            try {
+                val freshModels = withContext(if (revision == null) Dispatchers.IO else Dispatchers.IO + revision) {
                     providerManager.getProviderByType(providerSetting)
                         .listModels(providerSetting)
                         .sortedBy { it.modelId }
@@ -1233,33 +1261,42 @@ private fun ModelList(
                 }.let { models ->
                     resolveProviderModels(modelMetadataResolver, providerSetting, models)
                 }
-            }.onSuccess { freshModels ->
-                ApiModelListCache.put(apiModelCacheKey, freshModels)
-                modelList = freshModels
-                val syncedProvider = syncFreshModelMetadata(
-                    freshModels = freshModels,
-                    currentProvider = providerSetting,
-                )
-                val updatedProvider = if (syncedProvider is ProviderSetting.OpenAI &&
-                    syncedProvider.isNvidiaNim() && syncedProvider.models.any { it.isNvidiaAuto() }
-                ) syncedProvider.copy(nvidiaAutoCandidates = freshModels.filter { it.isNvidiaTextCandidate() })
-                else syncedProvider
-                if (updatedProvider != providerSetting) {
-                    onUpdateProvider(updatedProvider)
+                if (hostedNvidia) {
+                    if (!NvidiaModelHealth.matches(revision, nvidiaProvider) ||
+                        !onNvidiaCatalogRefresh(checkNotNull(revision), freshModels) ||
+                        !NvidiaModelHealth.isCurrent(revision)) return@launch
+                    ApiModelListCache.put(revision, freshModels)
+                    modelList = freshModels
+                } else {
+                    // Unchanged non-NVIDIA flow.
+                    ApiModelListCache.put(apiModelCacheKey, freshModels)
+                    modelList = freshModels
+                    val syncedProvider = syncFreshModelMetadata(
+                        freshModels = freshModels,
+                        currentProvider = providerSetting,
+                    )
+                    if (syncedProvider != providerSetting) onUpdateProvider(syncedProvider)
                 }
-            }.onFailure { error ->
-                reloadModelsError = error.message ?: error::class.simpleName
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                // A stale response must not populate the next connection's list or error.
+                if (!hostedNvidia) reloadModelsError = cancel.message ?: cancel::class.simpleName
+                throw cancel
+            } catch (error: Exception) {
+                if (!hostedNvidia || NvidiaModelHealth.isCurrent(revision))
+                    reloadModelsError = if (hostedNvidia) "Could not refresh NVIDIA models. Check the connection and retry."
+                    else error.message ?: error::class.simpleName
+            } finally {
+                isReloadingModels = false
             }
-            isReloadingModels = false
         }
     }
 
     LaunchedEffect(apiModelCacheKey, apiModelSource.canFetchModels) {
-        if (modelList == null && apiModelSource.canFetchModels) {
+        if (modelList == null && apiModelSource.canFetchModels && apiModelCacheKey != null) {
             reloadApiModels()
         }
     }
-    
+
     val swipeNeighbors = rememberSwipeNeighborState()
     var pendingDeleteModel by remember { mutableStateOf<me.rerere.ai.provider.Model?>(null) }
     

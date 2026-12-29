@@ -5,6 +5,10 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -205,6 +209,89 @@ class NvidiaHostedEndpointTest {
         assertEquals(listOf("$base/chat/completions"), http.requests.map { it.url })
     }
 
+    @Test fun delayedOldKey404CannotRepopulateNewConnectionHealth() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val old = provider().copy(apiKey = "old-fixture-only")
+        val model = Model(modelId = "retired/model")
+        val http = object : PlatformHttpClient {
+            override suspend fun execute(request: PlatformHttpRequest): PlatformHttpResponse {
+                assertEquals("Bearer old-fixture-only", request.headers["Authorization"])
+                started.complete(Unit)
+                release.await()
+                return PlatformHttpResponse(404, emptyMap(), "{}".encodeToByteArray())
+            }
+            override fun streamEvents(request: PlatformHttpRequest): Flow<PlatformServerEvent> = error("not used")
+        }
+        val request = async { runCatching {
+            OpenAIProvider(http, media).generateText(old, messages, TextGenerationParams(model = model))
+        }.exceptionOrNull() }
+        val replacement = old.copy(apiKey = "new-fixture-only")
+        try {
+            withTimeout(2_000) { started.await() }
+            NvidiaModelHealth.connectionChanged(old, replacement)
+            assertNull(NvidiaModelHealth.capture(old))
+            val fresh = NvidiaModelHealth.capture(replacement)
+            assertTrue(NvidiaModelHealth.update(fresh, model.modelId, NvidiaHealth.WORKING))
+        } finally { release.complete(Unit) }
+        assertEquals(404, (withTimeout(2_000) { request.await() } as KeyRequestException).statusCode)
+        assertEquals(NvidiaHealth.WORKING, NvidiaModelHealth.status(replacement.id, model.modelId))
+    }
+
+    @Test fun staleAutomaticStreamCreatedBeforeEditCannotPoisonReplacement() = runBlocking {
+        val http = DeploymentFixture { 404 }
+        val old = provider()
+        val stream = OpenAIProvider(http, media).streamText(old, messages, TextGenerationParams(model = nvidiaAutoModel()))
+        val replacement = old.copy(apiKey = "another-fixture-only")
+        NvidiaModelHealth.connectionChanged(old, replacement)
+        val fresh = NvidiaModelHealth.capture(replacement)
+        assertTrue(NvidiaModelHealth.update(fresh, http.ultra, NvidiaHealth.WORKING))
+        assertNotNull(runCatching { stream.toList() }.exceptionOrNull())
+        assertEquals(NvidiaHealth.WORKING, NvidiaModelHealth.status(replacement.id, http.ultra))
+        assertNull(NvidiaModelHealth.status(replacement.id, http.alternate))
+    }
+
+    @Test fun oldRevisionDirectCatalogCannotSendGetEvenAfterReturningToSameKey() = runBlocking {
+        val p = provider()
+        val old = checkNotNull(NvidiaModelHealth.capture(p))
+        val changed = p.copy(apiKey = "another-fixture-only")
+        NvidiaModelHealth.connectionChanged(p, changed)
+        NvidiaModelHealth.connectionChanged(changed, p)
+        val http = RecordingClient()
+        val api = OpenAIProvider(http, media)
+        val failure = runCatching { withContext(old) { api.listModels(p) } }.exceptionOrNull()
+        assertTrue(failure is kotlinx.coroutines.CancellationException)
+        assertTrue("Stale discovery must not send even a GET", http.requests.isEmpty())
+        assertEquals(listOf("real/fresh-model"), api.listModels(p).map { it.modelId })
+        assertEquals(1, http.requests.size)
+    }
+
+    @Test fun directCatalogResponseAlreadyInFlightIsDiscardedAfterKeyEdit() = runBlocking {
+        val p = provider()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val http = object : PlatformHttpClient {
+            override suspend fun execute(request: PlatformHttpRequest): PlatformHttpResponse {
+                assertEquals("GET", request.method)
+                assertEquals("Bearer dummy-only", request.headers["Authorization"])
+                entered.complete(Unit)
+                release.await()
+                return PlatformHttpResponse(200, emptyMap(), """{"data":[{"id":"old-account/model"}]}""".encodeToByteArray())
+            }
+            override fun streamEvents(request: PlatformHttpRequest): Flow<PlatformServerEvent> = error("unused")
+        }
+        val request = async { runCatching { OpenAIProvider(http, media).listModels(p) }.exceptionOrNull() }
+        val changed = p.copy(apiKey = "new-fixture-only")
+        try {
+            withTimeout(2_000) { entered.await() }
+            NvidiaModelHealth.connectionChanged(p, changed)
+        } finally { release.complete(Unit) }
+        assertTrue(withTimeout(2_000) { request.await() } is kotlinx.coroutines.CancellationException)
+        val freshHttp = RecordingClient()
+        assertEquals(listOf("real/fresh-model"), OpenAIProvider(freshHttp, media).listModels(changed).map { it.modelId })
+        assertEquals("Bearer new-fixture-only", freshHttp.requests.single().headers["Authorization"])
+    }
+
     @Test fun virtualIdCannotBeSentToAThirdPartyHost() = runBlocking {
         val http = RecordingClient()
         val failure = runCatching {
@@ -308,7 +395,7 @@ class NvidiaHostedEndpointTest {
     @Test fun cachedWorkingPinnedModelCannotHideANewViableDeployment() = runBlocking {
         val http = DeploymentFixture { if (it == "google/gemma-3-12b-it") 200 else 404 }
         val p = provider().copy(models = listOf(nvidiaAutoModel(), Model(modelId = http.ultra)))
-        NvidiaModelHealth.update(p.id, http.ultra, NvidiaHealth.WORKING)
+        NvidiaModelHealth.update(NvidiaModelHealth.capture(p), http.ultra, NvidiaHealth.WORKING)
         val output = OpenAIProvider(http, media).streamText(p, messages,
             TextGenerationParams(model = nvidiaAutoModel())).toList()
         assertTrue(output.any { it.hasNvidiaContent() })
@@ -401,4 +488,185 @@ class NvidiaHostedEndpointTest {
         }
     }
 
+
+    private class CatalogFixture : PlatformHttpClient {
+        val requests = java.util.Collections.synchronizedList(mutableListOf<PlatformHttpRequest>())
+        var listingCode = 200
+        var listing = """{"data":[{"id":"test/fast-lightning"}]}"""
+        var inferenceCode = 200
+        override suspend fun execute(request: PlatformHttpRequest): PlatformHttpResponse {
+            requests += request
+            val get = request.method == "GET"
+            val code = if (get) listingCode else inferenceCode
+            val body = if (get) listing else """{"id":"fixture","model":"test/fast-lightning","choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop","index":0}]}"""
+            return PlatformHttpResponse(code, emptyMap(), body.encodeToByteArray())
+        }
+        override fun streamEvents(request: PlatformHttpRequest): Flow<PlatformServerEvent> {
+            requests += request
+            return if (inferenceCode != 200) flowOf(PlatformServerEvent.Failure(statusCode = inferenceCode))
+            else flowOf(PlatformServerEvent.Open(200),
+                PlatformServerEvent.Event(data = """{"id":"fixture","model":"test/fast-lightning","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"""),
+                PlatformServerEvent.Event(data = "[DONE]"))
+        }
+        fun methods() = requests.map { it.method }
+    }
+
+    @Test fun twoAutoTurnsOneRealGetThenTtlAndKeyChangeForceDiscovery() = runBlocking {
+        var clock = 10L
+        val http = CatalogFixture()
+        val api = OpenAIProvider(http, media, NvidiaCatalogCache(nowMs = { clock }, ttlMs = 60_000))
+        val p = provider()
+        val auto = TextGenerationParams(model = nvidiaAutoModel())
+        api.generateText(p, messages, auto)
+        api.generateText(p, messages, auto)
+        assertEquals(listOf("GET", "POST", "POST"), http.methods())
+        clock += 60_000
+        api.generateText(p, messages, auto)
+        assertEquals(listOf("GET", "POST", "POST", "GET", "POST"), http.methods())
+        val updated = p.copy(apiKey = "new-fixture-only")
+        NvidiaModelHealth.connectionChanged(p, updated)
+        api.generateText(updated, messages, auto)
+        assertEquals(listOf("GET", "POST", "POST", "GET", "POST", "GET", "POST"), http.methods())
+        assertEquals(listOf("Bearer new-fixture-only", "Bearer new-fixture-only"),
+            http.requests.takeLast(2).map { it.headers["Authorization"] })
+    }
+
+    @Test fun explicit404OrAccountFailureInvalidatesCacheAndNextTurnMustReallyList() = runBlocking {
+        for (status in listOf(404, 410, 401, 403, 429)) {
+            val http = CatalogFixture()
+            val p = provider()
+            val api = OpenAIProvider(http, media)
+            val auto = TextGenerationParams(model = nvidiaAutoModel())
+            api.generateText(p, messages, auto)
+            http.inferenceCode = status
+            assertNotNull(runCatching { api.generateText(p, messages,
+                TextGenerationParams(model = Model(modelId = "test/fast-lightning"))) }.exceptionOrNull())
+            http.listingCode = status
+            val failure = runCatching { api.generateText(p, messages, auto) }.exceptionOrNull()
+            assertEquals(status, (failure as KeyRequestException).statusCode)
+            assertEquals(listOf("GET", "POST", "POST", "GET"), http.methods())
+        }
+    }
+
+    @Test fun noCompatibleCacheRefreshesButNeverUsesStaleSavedAlternateOnFailure() = runBlocking {
+        val http = CatalogFixture()
+        val p = provider().copy(models = listOf(nvidiaAutoModel(),
+            Model(modelId = "retired/vision", inputModalities = listOf(Modality.TEXT, Modality.IMAGE))))
+        val api = OpenAIProvider(http, media)
+        val auto = TextGenerationParams(model = nvidiaAutoModel())
+        api.generateText(p, messages, auto)
+        val photo = UIMessage(role = me.rerere.ai.core.MessageRole.USER,
+            parts = listOf(me.rerere.ai.ui.UIMessagePart.Image("synthetic-fixture")))
+        http.listingCode = 503
+        assertNotNull(runCatching { api.generateText(p, listOf(photo), auto) }.exceptionOrNull())
+        assertEquals(listOf("GET", "POST", "GET"), http.methods())
+        http.listingCode = 200
+        http.listing = """{"data":[{"id":"new/vision","model_type":"vlm"}]}"""
+        api.generateText(p, listOf(photo), auto)
+        assertEquals(listOf("GET", "POST", "GET", "GET", "POST"), http.methods())
+        assertEquals("new/vision", Json.parseToJsonElement(http.requests.last().body!!.decodeToString())
+            .jsonObject.getValue("model").jsonPrimitive.content)
+    }
+
+    @Test fun accountChangedWhileDiscoveryInFlightPreventsAnyOldInferenceOrCache() = runBlocking {
+        val pending = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val seen = java.util.Collections.synchronizedList(mutableListOf<PlatformHttpRequest>())
+        val http = object : PlatformHttpClient {
+            override suspend fun execute(request: PlatformHttpRequest): PlatformHttpResponse {
+                seen += request
+                check(request.method == "GET") { "No stale request may send a POST" }
+                if (request.headers["Authorization"] == "Bearer dummy-only") {
+                    pending.complete(Unit); release.await()
+                }
+                return PlatformHttpResponse(200, emptyMap(), """{"data":[{"id":"test/fast-lightning"}]}""".encodeToByteArray())
+            }
+            override fun streamEvents(request: PlatformHttpRequest): Flow<PlatformServerEvent> =
+                error("No stale stream may start")
+        }
+        val p = provider()
+        val api = OpenAIProvider(http, media)
+        val auto = TextGenerationParams(model = nvidiaAutoModel())
+        val task = async { runCatching { api.generateText(p, messages, auto) }.exceptionOrNull() }
+        try {
+            withTimeout(2_000) { pending.await() }
+            NvidiaModelHealth.connectionChanged(p, p.copy(apiKey = "replacement-fixture-only"))
+        } finally { release.complete(Unit) }
+        assertTrue(withTimeout(2_000) { task.await() } is kotlinx.coroutines.CancellationException)
+        assertEquals(listOf("GET"), seen.map { it.method })
+        val stale = runCatching { api.streamText(p, messages, auto).toList() }.exceptionOrNull()
+        assertTrue(stale is kotlinx.coroutines.CancellationException)
+        assertEquals(listOf("GET"), seen.map { it.method })
+    }
+
+    @Test fun multiAccountPoolsAlwaysDiscoverWithoutUsingAnotherKeyCatalog() = runBlocking {
+        val http = CatalogFixture()
+        val p = provider().copy(apiKey = "", apiKeyPool = listOf(
+            ApiKeyEntry(key = "synthetic-a"), ApiKeyEntry(key = "synthetic-b")))
+        val api = OpenAIProvider(http, media)
+        val auto = TextGenerationParams(model = nvidiaAutoModel())
+        api.generateText(p, messages, auto)
+        api.generateText(p, messages, auto)
+        assertEquals(listOf("GET", "POST", "GET", "POST"), http.methods())
+    }
+
+    @Test fun streamingAutoSharesSuccessfulCatalogAndForcesRealGetAfter404() = runBlocking {
+        val http = CatalogFixture()
+        val p = provider()
+        val api = OpenAIProvider(http, media)
+        val auto = TextGenerationParams(model = nvidiaAutoModel())
+        assertTrue(api.streamText(p, messages, auto).toList().any { it.hasNvidiaContent() })
+        assertTrue(api.streamText(p, messages, auto).toList().any { it.hasNvidiaContent() })
+        assertEquals(listOf("GET", "POST", "POST"), http.methods())
+        http.inferenceCode = 404
+        assertEquals(404, (runCatching { api.streamText(p, messages, auto).toList() }.exceptionOrNull()
+            as KeyRequestException).statusCode)
+        http.listingCode = 404
+        assertEquals(404, (runCatching { api.streamText(p, messages, auto).toList() }.exceptionOrNull()
+            as KeyRequestException).statusCode)
+        assertEquals(listOf("GET", "POST", "POST", "POST", "GET"), http.methods())
+    }
+
+    @Test fun connectionEditDuringMediaEncodingStopsDirectPostAndStreamWithoutHanging() = runBlocking {
+        for (stream in listOf(false, true)) {
+            val p = provider()
+            val http = CatalogFixture()
+            val changingEncoder = object : PlatformMediaEncoder {
+                override fun encodeImage(url: String, withPrefix: Boolean): Result<String> {
+                    NvidiaModelHealth.connectionChanged(p, p.copy(apiKey = "updated-fixture"))
+                    return Result.success("data:image/png;base64,AA==")
+                }
+                override fun encodeVideo(url: String, withPrefix: Boolean) = error("Not needed")
+                override fun encodeAudio(url: String, withPrefix: Boolean) = error("Not needed")
+            }
+            val api = OpenAIProvider(http, changingEncoder)
+            val image = UIMessage(role = me.rerere.ai.core.MessageRole.USER,
+                parts = listOf(me.rerere.ai.ui.UIMessagePart.Image("synthetic-fixture")))
+            val params = TextGenerationParams(model = Model(modelId = "test/vision",
+                inputModalities = listOf(Modality.TEXT, Modality.IMAGE)))
+            val error = runCatching {
+                withTimeout(2_000) {
+                    if (stream) api.streamText(p, listOf(image), params).toList()
+                    else api.generateText(p, listOf(image), params)
+                }
+            }.exceptionOrNull()
+            assertTrue(error is kotlinx.coroutines.CancellationException)
+            assertFalse(error is kotlinx.coroutines.TimeoutCancellationException)
+            assertTrue("No stale image POST after key edit", http.requests.isEmpty())
+        }
+    }
+
+    @Test fun explicitRefreshAlwaysMakesRealGetAndInvalidatesAutomaticSnapshot() = runBlocking {
+        val p = provider()
+        val http = CatalogFixture()
+        val api = OpenAIProvider(http, media)
+        val auto = TextGenerationParams(model = nvidiaAutoModel())
+        api.generateText(p, messages, auto)
+        assertEquals(listOf("GET", "POST"), http.methods())
+        api.listModels(p)
+        http.listingCode = 403
+        assertEquals(403, (runCatching { api.generateText(p, messages, auto) }.exceptionOrNull()
+            as KeyRequestException).statusCode)
+        assertEquals(listOf("GET", "POST", "GET", "GET"), http.methods())
+    }
 }

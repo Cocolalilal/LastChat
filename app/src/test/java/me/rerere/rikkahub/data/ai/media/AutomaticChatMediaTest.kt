@@ -37,11 +37,17 @@ class AutomaticChatMediaTest {
         assertNull(send(listOf(UIMessagePart.Text("/video test"), UIMessagePart.Image("attachment")),true))
         assertNull(send(listOf(UIMessagePart.Text("describe my video")),true))
         assertTrue(send(listOf(UIMessagePart.Text("/image")),true)?.single() is UIMessagePart.Text)
+        assertTrue(send(listOf(UIMessagePart.Text("photo bna kar do")), true)?.single() is UIMessagePart.Text)
+        assertTrue(send(listOf(UIMessagePart.Text("video bana kar do")), true)?.single() is UIMessagePart.Text)
+        assertNull(send(listOf(UIMessagePart.Text("private notes\nphoto bna kar do")), true))
         assertTrue(send(listOf(UIMessagePart.Text("make a video of rain")),true,configured.copy(imageGenerationAutoRouting=false))?.single() is UIMessagePart.Text)
         assertEquals(0,calls)
         assertTrue(send(listOf(UIMessagePart.Text("मोर का वीडियो बनाओ")),true)?.single() is UIMessagePart.Video)
         assertTrue(send(listOf(UIMessagePart.Text("Create an image of a car")),true)?.single() is UIMessagePart.Image)
-        assertEquals(2,calls)
+        assertTrue(send(listOf(UIMessagePart.Text("mor ka video bana kar do")),true)?.single() is UIMessagePart.Video)
+        assertTrue(send(listOf(UIMessagePart.Text("peacock ka photo bna kar do")),true)?.single() is UIMessagePart.Image)
+        assertTrue(send(listOf(UIMessagePart.Text("/video a kite\n5 seconds")),true)?.single() is UIMessagePart.Video)
+        assertEquals(5,calls)
     }
     @Test fun optInIsBoundToThatExactTrustedNvidiaAccountAndCannotSelectInputOnlyModels() {
         val routes = configuredImageRoutes(configured)

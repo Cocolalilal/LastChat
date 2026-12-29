@@ -514,6 +514,23 @@ class SettingsStore(
         }
     }
 
+    /** Also fences writes outside SettingVM. Compare hydrated connection fields,
+     * never ordinary model ordering, names, tags, or unrelated provider edits.
+     * Always called under editLock before the new settings become observable. */
+    private fun publishSettings(next: Settings) {
+        val previous = mutableSettings.value
+        val oldProviders = previous.providers.associateBy { it.id }
+        val newProviders = next.providers.associateBy { it.id }
+        for (id in oldProviders.keys + newProviders.keys) {
+            val before = oldProviders[id]
+            val after = newProviders[id]
+            if (before != after) {
+                me.rerere.ai.provider.NvidiaModelHealth.connectionChanged(before, after)
+            }
+        }
+        mutableSettings.value = next
+    }
+
     /** Called under editLock; old DataStore reads can never replace a newer tap. */
     private fun adoptPersistedIfFresh() {
         val value = lastPersisted ?: return
@@ -521,16 +538,16 @@ class SettingsStore(
         if (settingsFlow.value.init && !value.init) {
             var current = value
             pendingEdits.forEach { edit -> current = prepareEdit(edit, current) }
-            mutableSettings.value = current
+            publishSettings(current)
         } else if (value != settingsFlow.value) {
-            mutableSettings.value = value
+            publishSettings(value)
         }
     }
 
     /** Apply each transform exactly once, including edits submitted before initial loading. */
     private fun prepareEdit(edit: SettingsWrite, current: Settings): Settings {
         return try {
-            val changed = edit.transform(current)
+            val changed = edit.transform(current).revokeChangedNvidiaMediaConsent(current)
             val after = if (changed.init || changed == current) current else {
                 val selected = if (changed.assistantId != current.assistantId &&
                     changed.assistants.any { it.id == changed.assistantId }) {
@@ -560,7 +577,7 @@ class SettingsStore(
             if (!settingsFlow.value.init) {
                 val before = settingsFlow.value
                 val after = prepareEdit(edit, before)
-                mutableSettings.value = after
+                publishSettings(after)
                 // Message templates are cached by assistant ID. A send immediately after
                 // editing must see the new template, even while its disk write is pending.
                 if (before.assistants != after.assistants) get<MessageTemplateCache>().invalidateAll()
@@ -666,7 +683,7 @@ class SettingsStore(
             .copy(storeRevision = revision)
         synchronized(editLock) {
             // A save finishing after another tap only acknowledges its own revision.
-            if (settingsFlow.value.storeRevision == revision) mutableSettings.value = saved
+            if (settingsFlow.value.storeRevision == revision) publishSettings(saved)
         }
         dataStore.edit { preferences ->
             preferences[STORE_REVISION] = revision

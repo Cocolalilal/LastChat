@@ -109,7 +109,7 @@ class NvidiaAttemptHistoryTest {
         ledger.clear(provider)
         val chunk = MessageChunk("reply", "manual/model", emptyList(),
             nvidiaReportedUsage = NvidiaReportedUsage(total = 22))
-        assertEquals(chunk, recordNvidiaDirectResponse(provider, "manual/model") { chunk })
+        assertEquals(chunk, recordNvidiaDirectResponse(provider, "manual/model", null) { chunk })
         val entry = ledger.entries.value.single { it.providerId == provider.toString() }
         assertEquals(NvidiaAttemptOrigin.DIRECT, entry.origin)
         assertEquals("manual/model", entry.modelId)

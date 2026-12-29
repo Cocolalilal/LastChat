@@ -155,7 +155,7 @@ internal class NvidiaAttemptHandle(
 /** Explicit model selections and direct provider tests share the same non-preemptive history.
  * Automatic routing calls the underlying API directly, so this wrapper never duplicates it. */
 internal fun recordNvidiaDirectStream(
-    provider: Uuid, model: String, request: suspend () -> Flow<MessageChunk>,
+    provider: Uuid, model: String, healthRevision: NvidiaModelHealth.Revision?, request: suspend () -> Flow<MessageChunk>,
 ): Flow<MessageChunk> = flow {
     val attempt = NvidiaAttemptHistory.ledger.begin(provider, model, NvidiaAttemptOrigin.DIRECT)
     attempt.selected()
@@ -166,34 +166,34 @@ internal fun recordNvidiaDirectStream(
             attempt.observe(chunk)
             emit(chunk)
         }
-        if (sawAnswer) NvidiaModelHealth.update(provider, model, NvidiaHealth.WORKING)
+        if (sawAnswer) NvidiaModelHealth.update(healthRevision, model, NvidiaHealth.WORKING)
         attempt.finish(NvidiaAttemptOutcome.SUCCEEDED)
     } catch (cancelled: CancellationException) {
         attempt.finish(NvidiaAttemptOutcome.CANCELLED)
         throw cancelled
     } catch (error: Exception) {
-        NvidiaModelHealth.update(provider, model, nvidiaHealthFor(error))
+        NvidiaModelHealth.update(healthRevision, model, nvidiaHealthFor(error))
         attempt.finish(NvidiaAttemptOutcome.FAILED, nvidiaAttemptError(error))
         throw error
     }
 }
 
 internal suspend fun recordNvidiaDirectResponse(
-    provider: Uuid, model: String, request: suspend () -> MessageChunk,
+    provider: Uuid, model: String, healthRevision: NvidiaModelHealth.Revision?, request: suspend () -> MessageChunk,
 ): MessageChunk {
     val attempt = NvidiaAttemptHistory.ledger.begin(provider, model, NvidiaAttemptOrigin.DIRECT)
     attempt.selected()
     try {
         return request().also {
             attempt.observe(it)
-            if (it.hasNvidiaContent()) NvidiaModelHealth.update(provider, model, NvidiaHealth.WORKING)
+            if (it.hasNvidiaContent()) NvidiaModelHealth.update(healthRevision, model, NvidiaHealth.WORKING)
             attempt.finish(NvidiaAttemptOutcome.SUCCEEDED)
         }
     } catch (cancelled: CancellationException) {
         attempt.finish(NvidiaAttemptOutcome.CANCELLED)
         throw cancelled
     } catch (error: Exception) {
-        NvidiaModelHealth.update(provider, model, nvidiaHealthFor(error))
+        NvidiaModelHealth.update(healthRevision, model, nvidiaHealthFor(error))
         attempt.finish(NvidiaAttemptOutcome.FAILED, nvidiaAttemptError(error))
         throw error
     }

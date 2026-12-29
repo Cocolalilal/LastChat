@@ -62,7 +62,7 @@ internal fun ConfiguredImageRouteSelector(
         }
         Text("NVIDIA media is optional: enabling it permits this account’s key and your explicit photo/video prompt to be sent to ai.api.nvidia.com (Cosmos3 Nano). NVIDIA may retain prompts; availability and credits depend on your account. No generation runs at setup. In chat use /image or /video followed by your description. Cosmos creates silent 480p/24fps video previews (1–12 seconds; about 2 seconds by default).",
             style = MaterialTheme.typography.bodySmall)
-        Text("Automatic selects one configured generator before sending; services may charge. No automatic repeat or provider switch after submission.",
+        Text("Automatic selects one configured generator. In chat, only local workflows or explicitly allowed NVIDIA media qualify for automatic creation; other remote models require selection and /image. Services may charge. No automatic repeat or provider switch after submission.",
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
