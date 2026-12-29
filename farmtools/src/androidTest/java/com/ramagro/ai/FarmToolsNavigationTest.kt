@@ -2,12 +2,13 @@ package com.ramagro.ai
 
 import android.graphics.Bitmap
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Rule
 import org.junit.Test
+import java.io.File
+import java.io.FileOutputStream
 
 /** Uses visible controls only; zero network, camera or location permissions required. */
 class FarmToolsNavigationTest {
@@ -19,15 +20,30 @@ class FarmToolsNavigationTest {
         if (Build.VERSION.SDK_INT < 31 || InstrumentationRegistry.getArguments().getString("farmEvidence") != "true") return
         require(route == "onboarding" || route in FarmDestinations.pages)
         ui.waitForIdle()
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        val bitmap = requireNotNull(automation.takeScreenshot()) { "Missing real emulator frame: $route" }
-        val io = automation.executeShellCommandRw("cat > /data/local/tmp/lastchat-farm-previews/$route.png")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot()) { "Missing real emulator frame: $route" }
         try {
-            ParcelFileDescriptor.AutoCloseOutputStream(io[1]).use {
-                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            // Encode to the test package's private cache, not a shell pipe. Some
+            // devices return a hardware Bitmap, so ensure CPU access for PNG encoding.
+            val bitmap = if (screenshot.config == Bitmap.Config.HARDWARE) {
+                requireNotNull(screenshot.copy(Bitmap.Config.ARGB_8888, false))
+            } else screenshot
+            try {
+                val folder = File(instrumentation.targetContext.cacheDir, "lastchat-farm-previews")
+                check(folder.isDirectory || folder.mkdirs()) { "Cannot create test evidence directory" }
+                val pending = File(folder, "$route.png.pending")
+                FileOutputStream(pending).use { output ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Cannot encode frame: $route" }
+                    output.flush()
+                    output.fd.sync()
+                }
+                check(pending.length() > 32L && pending.renameTo(File(folder, "$route.png"))) {
+                    "Cannot persist frame: $route"
+                }
+            } finally {
+                if (bitmap !== screenshot) bitmap.recycle()
             }
-            ParcelFileDescriptor.AutoCloseInputStream(io[0]).use { it.readBytes() }
-        } finally { bitmap.recycle() }
+        } finally { screenshot.recycle() }
     }
 
     @Test fun onboardingAndAllTwentyTwoPagesOpenAndNavigateBack() {

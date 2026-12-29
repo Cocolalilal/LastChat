@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ramagro.ai.ui.theme.AgroTheme
+import java.util.Locale
 
 // Finite, interaction-triggered only. Compose observes system animator duration scale,
 // so these transitions settle immediately with Remove animations enabled.
@@ -546,7 +547,7 @@ fun OfflineBanner(lang: String) {
         Icon(Icons.Rounded.WifiOff, contentDescription = null, tint = c.warning, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(6.dp))
         Text(
-            text = if (lang == "en") "Offline mode — showing saved data" else "ऑफ़लाइन मोड — सेव की गई जानकारी दिख रही है",
+            text = if (lang == "en") "Offline · live services unavailable" else "ऑफ़लाइन · लाइव सेवाएँ उपलब्ध नहीं",
             color = c.warning,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold
@@ -554,26 +555,49 @@ fun OfflineBanner(lang: String) {
     }
 }
 
+// Display only: a missing condition must never be drawn as guaranteed sunshine.
+internal enum class FarmWeatherIcon { SUN, CLOUD, RAIN, STORM, FOG, UNKNOWN }
+
+internal fun classifyWeatherGlyph(condition: String): FarmWeatherIcon {
+    val value = condition.trim().lowercase(Locale.ROOT)
+    return when {
+        value.contains("आँधी") || value.contains("तूफ़ान") || value.contains("thunder") || value.contains("storm") -> FarmWeatherIcon.STORM
+        value.contains("बारिश") || value.contains("बूंदाबांदी") || value.contains("बौछार") ||
+            value.contains("rain") || value.contains("drizzle") || value.contains("shower") -> FarmWeatherIcon.RAIN
+        value.contains("कोहरा") || value.contains("धुंध") || value.contains("fog") -> FarmWeatherIcon.FOG
+        value.contains("बादल") || value.contains("cloud") || value.contains("partly") || value.contains("overcast") -> FarmWeatherIcon.CLOUD
+        value.contains("साफ़") || value.contains("साफ") || value.contains("धूप") ||
+            value.contains("clear") || value.contains("sunny") -> FarmWeatherIcon.SUN
+        else -> FarmWeatherIcon.UNKNOWN
+    }
+}
+
+// The initial fallback is a labelled example only; actual selected names stay intact.
+internal fun isExampleFarmPlace(name: String): Boolean =
+    name == "जयपुर · उदाहरण / Jaipur · example"
+
+internal fun displayFarmPlaceName(name: String, lang: String): String = when {
+    isExampleFarmPlace(name) -> if (lang == "en") "Jaipur · example" else "जयपुर · उदाहरण"
+    name.isBlank() -> if (lang == "en") "Choose district" else "ज़िला चुनें"
+    else -> name
+}
+
 @Composable
 fun WeatherGlyph(condition: String, size: Dp = 36.dp) {
     val c = AgroTheme.colors
-    val lower = condition.lowercase()
-    val (icon, tint) = when {
-        lower.contains("आँधी") || lower.contains("thunder") || lower.contains("storm") ->
-            Icons.Rounded.Thunderstorm to (if (c.isDark) Color(0xFFCCB4F4) else Color(0xFF475569))
-        lower.contains("बारिश") || lower.contains("rain") ->
-            Icons.Rounded.WaterDrop to c.info
-        lower.contains("कोहरा") || lower.contains("fog") ->
-            Icons.Rounded.Cloud to c.textMuted
-        lower.contains("बादल") || lower.contains("cloud") || lower.contains("partly") ->
-            Icons.Rounded.WbCloudy to (if (c.isDark) Color(0xFF9DDDE0) else Color(0xFF0369A1))
-        else ->
-            Icons.Rounded.WbSunny to c.warning
+    val kind = classifyWeatherGlyph(condition)
+    val (icon, tint) = when (kind) {
+        FarmWeatherIcon.STORM -> Icons.Rounded.Thunderstorm to (if (c.isDark) Color(0xFFCCB4F4) else Color(0xFF475569))
+        FarmWeatherIcon.RAIN -> Icons.Rounded.WaterDrop to c.info
+        FarmWeatherIcon.FOG -> Icons.Rounded.Cloud to c.textMuted
+        FarmWeatherIcon.CLOUD -> Icons.Rounded.WbCloudy to (if (c.isDark) Color(0xFF9DDDE0) else Color(0xFF0369A1))
+        FarmWeatherIcon.SUN -> Icons.Rounded.WbSunny to c.warning
+        FarmWeatherIcon.UNKNOWN -> Icons.Rounded.CloudOff to c.textMuted
     }
     // A quick reveal on an actual weather change, never a perpetual icon animation.
     val reveal = remember(condition) { Animatable(0f) }
     LaunchedEffect(reveal) { reveal.animateTo(1f, animationSpec = tween(180)) }
-    Icon(icon, contentDescription = condition, tint = tint, modifier = Modifier.size(size).graphicsLayer {
+    Icon(icon, contentDescription = condition.takeIf { it.isNotBlank() }, tint = tint, modifier = Modifier.size(size).graphicsLayer {
         val phase = reveal.value
         alpha = .8f + .2f*phase
         scaleX = .9f + .1f*phase
@@ -621,25 +645,28 @@ fun BottomNavigationBar(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 64.dp)
-                        .clickable(onClick = onScan)
+                        .clickable(role = Role.Button, onClick = onScan)
                         .testTag("nav_scan"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .background(c.primary),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.Rounded.QrCodeScanner,
-                            contentDescription = "Scan",
+                            contentDescription = null,
                             tint = c.btnDarkFg,
                             modifier = Modifier.size(22.dp)
                         )
                     }
+                    Spacer(Modifier.height(2.dp))
+                    Text(if (lang == "en") "Scan" else "स्कैन", style = MaterialTheme.typography.labelSmall,
+                        color = c.text, maxLines = 1)
                 }
                 NavItem(
                     label = if (lang == "en") "Bazaar" else "बाज़ार",

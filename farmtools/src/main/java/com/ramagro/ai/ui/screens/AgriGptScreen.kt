@@ -162,7 +162,7 @@ fun AgriGptScreen(
                 item {
                     EmptyState(
                         title = if (en) "Find farming reference topics" else "खेती के संदर्भ विषय खोजें",
-                        desc = if (en) "Tap a topic or type/speak a question. Replies match a limited bundled guide." else "विषय चुनें या प्रश्न लिखें/बोलें। उत्तर सीमित ऑफ़लाइन संदर्भ से मिलते हैं।",
+                        desc = if (en) "Tap a topic or type a question. Replies match a limited bundled guide." else "विषय चुनें या प्रश्न लिखें। उत्तर सीमित ऑफ़लाइन संदर्भ से मिलते हैं।",
                         icon = Icons.Default.SupportAgent
                     )
                 }

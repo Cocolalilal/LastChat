@@ -141,7 +141,7 @@ fun GlobalSearchScreen(
             if (q.isBlank()) {
                 item {
                     EmptyState(
-                        title = if (en) "Search across Ram Agro AI" else "पूरे ऐप में खोजें",
+                        title = if (en) "Search Farm Tools" else "खेती के औज़ार खोजें",
                         desc = if (en) "Mandi rates, natural recipes, government schemes, articles." else "मंडी भाव, जैविक नुस्खे, योजनाएँ और लेख।",
                         icon = Icons.Default.Search
                     )

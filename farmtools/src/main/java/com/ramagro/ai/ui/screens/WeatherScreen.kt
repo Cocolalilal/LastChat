@@ -145,14 +145,16 @@ fun WeatherScreen(
                 }
             }
             WeatherLoadStatus.ERROR, WeatherLoadStatus.EMPTY -> item {
+                val needsDistrict = locationName.isBlank() || isExampleFarmPlace(locationName)
                 EmptyState(
                     title = t("मौसम डेटा उपलब्ध नहीं है", "Weather Unavailable"),
-                    desc = weather.errorMessage.ifBlank {
+                    desc = if (needsDistrict) t("सूची से ज़िला चुनें। पूर्वानुमान के लिए अलग अनुमति होगी।",
+                        "Choose an offline district, then approve an optional forecast.") else weather.errorMessage.ifBlank {
                         t("इंटरनेट या प्रदाता से संपर्क नहीं हुआ। कोई नकली मौसम संख्या नहीं दिखाई गई।", "Choose a town and enable the optional forecast, or retry an authorized forecast. No fabricated values displayed.")
                     },
                     icon = Icons.Default.CloudOff,
-                    actionLabel = t("पुनः प्रयास करें", "Retry"),
-                    onAction = { vm.refreshWeather(showFeedback = true, force = true) }
+                    actionLabel = if (needsDistrict) t("ज़िला चुनें", "Choose district") else t("पुनः प्रयास करें", "Retry"),
+                    onAction = { if (needsDistrict) showRegionSheet = true else vm.refreshWeather(showFeedback = true, force = true) }
                 )
             }
             WeatherLoadStatus.READY -> {

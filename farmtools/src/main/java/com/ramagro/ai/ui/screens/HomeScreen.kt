@@ -110,8 +110,9 @@ fun HomeScreen(
         }
     }
 
+    val displayLocation = displayFarmPlaceName(locationName, lang)
     val summary = GeoMath.buildHonestWeatherSummary(
-        location = locationName,
+        location = displayLocation,
         weather = weather,
         lang = lang
     )
@@ -161,7 +162,7 @@ fun HomeScreen(
                 ) {
                     FarmChromeButton(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
                         t("चैट पर वापस", "Back to chat"), onExit, Modifier.testTag("farm_back_to_chat"))
-                    Text(t("खेती के औज़ार", "Farm Tools"), style = MaterialTheme.typography.titleLarge,
+                    Text(t("खेती के औज़ार", "Farm Tools"), style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
                         color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -260,7 +261,7 @@ fun HomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(Icons.Default.LocationOn, contentDescription = null, tint = c.text2, modifier = Modifier.size(13.dp))
-                                    Text(locationName.ifBlank { t("स्थान चुनें", "Location") }, fontSize = 11.5.sp, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(displayLocation, fontSize = 11.5.sp, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             Surface(
@@ -315,7 +316,7 @@ fun HomeScreen(
                     ) {
                         Icon(Icons.Default.LocationOn, contentDescription = null, tint = c.primary, modifier = Modifier.size(15.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(locationName, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = wxFg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(displayLocation, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = wxFg, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(
                                 when {
                                     weather.status == WeatherLoadStatus.LOADING -> t("मौसम लोड हो रहा है…", "Loading forecast…")
