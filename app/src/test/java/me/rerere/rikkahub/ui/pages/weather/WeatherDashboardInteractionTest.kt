@@ -52,6 +52,55 @@ class WeatherDashboardInteractionTest {
             } }
         }
     }
+    @Test fun pickerDoesNotReadUntilUseOnceAndReturnsOnlyTheRoundedForecastArea(){
+        var reads = 0
+        var chosen: WeatherPlace? = null
+        val fake = object : WeatherLocationSource {
+            override fun hasPermission() = true
+            override fun isEnabled() = true
+            override fun providers() = listOf("network")
+            override suspend fun fix(provider: String) = (26.887654 to 75.802345).also { reads++ }
+        }
+        compose.setContent { MaterialTheme {
+            WeatherPlacePicker(PlaceSearchUi(), "en", { _, _ -> }, {}, {}, { chosen = it }, fake)
+        } }
+        compose.onNodeWithText("Town or village").assertExists()
+        compose.onNodeWithText("Use my location").performClick()
+        compose.onNodeWithText("Open-Meteo", substring = true).assertExists()
+        compose.runOnIdle { org.junit.Assert.assertEquals(0, reads) }
+        compose.onNodeWithText("Enter a town instead").performClick()
+        compose.onNodeWithText("Town or village").assertExists()
+        compose.onNodeWithText("Use my location").performClick()
+        compose.onNodeWithText("Use once").performClick()
+        compose.waitUntil(5_000) { chosen != null }
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals(1, reads)
+            org.junit.Assert.assertEquals("Current location", chosen!!.label)
+            org.junit.Assert.assertEquals(26.9, chosen!!.latitude, 0.0)
+            org.junit.Assert.assertEquals(75.8, chosen!!.longitude, 0.0)
+        }
+    }
+
+    @Test fun disabledDeviceLocationKeepsManualWeatherSearchAvailable(){
+        var query = ""
+        val source = object : WeatherLocationSource {
+            override fun hasPermission() = true
+            override fun isEnabled() = false
+            override fun providers(): List<String> = error("No location provider should be consulted")
+            override suspend fun fix(provider: String): Pair<Double, Double>? = error("No location fix should be read")
+        }
+        compose.setContent { MaterialTheme {
+            WeatherPlacePicker(PlaceSearchUi(), "en", { text, _ -> query = text }, {}, {}, { error("No place was chosen") }, source)
+        } }
+        compose.onNodeWithText("Use my location").performClick()
+        compose.onNodeWithText("Use once").performClick()
+        compose.onNodeWithText("Device location is off", substring=true).assertExists()
+        compose.onNodeWithText("Enter a town instead").performClick()
+        compose.onNodeWithText("Town or village").performTextInput("Jaipur")
+        compose.onNodeWithText("Search places").performClick()
+        compose.runOnIdle { org.junit.Assert.assertEquals("Jaipur", query) }
+    }
+
     @Test fun hourlySelectorShows24ActualRowsAndNoStale12HourLabel(){
         mount()
         compose.onNodeWithText("Next 12 hours").performScrollTo().performClick()

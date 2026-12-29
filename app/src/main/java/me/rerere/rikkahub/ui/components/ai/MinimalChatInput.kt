@@ -1139,7 +1139,7 @@ fun MinimalChatInput(
                                             LastChatComposerAction.QuestionnaireSubmit -> {
                                                 Icon(
                                                     imageVector = Icons.Rounded.ArrowUpward,
-                                                    contentDescription = null,
+                                                    contentDescription = if (action == LastChatComposerAction.Send) stringResource(R.string.send) else null,
                                                     modifier = Modifier.size(18.dp),
                                                     tint = MaterialTheme.colorScheme.onPrimary,
                                                 )
@@ -1429,7 +1429,7 @@ fun MinimalChatInput(
                                         LastChatComposerAction.QuestionnaireSubmit -> {
                                             Icon(
                                                 imageVector = Icons.Rounded.ArrowUpward,
-                                                contentDescription = null,
+                                                contentDescription = if (action == LastChatComposerAction.Send) stringResource(R.string.send) else null,
                                                 modifier = Modifier.size(24.dp),
                                                 tint = MaterialTheme.colorScheme.onPrimary,
                                             )

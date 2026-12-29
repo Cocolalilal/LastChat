@@ -5,10 +5,6 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.MoreVert
@@ -19,10 +15,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.R
@@ -95,31 +89,11 @@ import java.time.format.FormatStyle
             }
         }
     }
-    if (city) {
-        var query by rememberSaveable { mutableStateOf("") }
-        val keyboard = LocalSoftwareKeyboardController.current
-        val close = { city=false; vm.resetSearch() }
-        val submit = { if (query.trim().length>=2 && !results.searching) { keyboard?.hide(); vm.search(query, locale.language) } }
-        AlertDialog(onDismissRequest=close,title={Text(stringResource(R.string.wx_choose))},
-            text={
-                Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.wx_privacy),style=MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(query,{query=it.take(100);vm.resetSearch()},singleLine=true,
-                        label={Text(stringResource(R.string.wx_search_hint))}, modifier=Modifier.fillMaxWidth(),
-                        keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={submit()}))
-                    if (results.searching) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    results.issue?.let { Text(stringResource(it.label()),color=MaterialTheme.colorScheme.error) }
-                    if (results.searched && results.places.isEmpty() && results.issue==null) Text(stringResource(R.string.wx_no_places))
-                    results.places.forEach { p ->
-                        Surface(modifier=Modifier.fillMaxWidth(),shape=round,tonalElevation=2.dp,
-                            onClick={keyboard?.hide();vm.choose(p);city=false}) {
-                            Text(p.label,Modifier.padding(14.dp),style=MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-            },confirmButton={TextButton(onClick=submit, enabled=query.trim().length>=2 && !results.searching){Text(stringResource(R.string.wx_search))}},
-            dismissButton={TextButton(onClick=close){Text(stringResource(R.string.wx_cancel))}})
-    }
+    if (city) WeatherPlacePicker(
+        results = results, language = locale.language, search = vm::search, reset = vm::resetSearch,
+        onDismiss = { city = false; vm.resetSearch() },
+        onChoose = { place -> vm.choose(place); city = false },
+    )
     if (forget) AlertDialog(onDismissRequest={forget=false},title={Text(stringResource(R.string.wx_forget))},
         text={Text(stringResource(R.string.wx_forget_body))},
         confirmButton={TextButton(onClick={vm.forget();forget=false;detail=null}){Text(stringResource(R.string.wx_remove))}},

@@ -518,3 +518,12 @@ for row in "Weather" "Statistics" "Imagine"; do
   back_expect @home @drawer || die drawer-page-return "Could not return after a passive drawer page"
 done
 if ui find "$LAST" "$app" @drawer; then back_expect @home || die drawer-return "Drawer did not close"; fi
+
+
+# On this disposable emulator only, exercise an actually typed local command after the
+# passive screen sweep. No API key, network provider, Accessibility service or Gmail send.
+if [[ "$flavor" == stable ]]; then
+  python3 tools/ci/check-direct-app-open.py "$serial" "$app" "$out/direct-open" ||
+    die direct-app-open "Foreground typed command did not launch or return its local receipt"
+  record direct-app-open PASS "Real composer opened Android Settings; Back returned to the local receipt"
+fi

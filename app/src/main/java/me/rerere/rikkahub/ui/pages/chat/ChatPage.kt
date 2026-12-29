@@ -206,6 +206,9 @@ import me.rerere.rikkahub.ui.hooks.useEditState
 import me.rerere.rikkahub.service.ChatPersistenceMode
 import me.rerere.rikkahub.ui.components.ai.ContextOptimizationGlyph
 import me.rerere.rikkahub.ui.theme.AssistantChatTheme
+import me.rerere.rikkahub.navigation.DirectAppCommand
+import me.rerere.rikkahub.navigation.ForegroundAppLauncher
+import me.rerere.rikkahub.utils.getActivity
 import me.rerere.rikkahub.utils.base64Decode
 import me.rerere.rikkahub.utils.getFileNameFromUri
 import me.rerere.rikkahub.utils.getFileMimeType
@@ -1335,6 +1338,16 @@ private fun ChatPageContent(
     val toaster = LocalToaster.current
     val context = LocalContext.current
     val modelRequiredMessage = context.getString(R.string.chat_model_required)
+    // The picker fallback previews exactly the user's selection locally; never attach it to chat.
+    var pickedPhotoPreview by remember(conversation.id) { mutableStateOf<String?>(null) }
+    val localPhotoPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri?.scheme == android.content.ContentResolver.SCHEME_CONTENT) pickedPhotoPreview = uri.toString()
+    }
+    pickedPhotoPreview?.let { photo ->
+        me.rerere.rikkahub.ui.components.ui.ImagePreviewDialog(listOf(photo), { pickedPhotoPreview = null })
+    }
     val composerRecording by me.rerere.rikkahub.ui.context.LocalSTTState.current.state.collectAsStateWithLifecycle()
     var previewMode by rememberSaveable { mutableStateOf(false) }
     val activePersistenceMode = when {
@@ -2137,14 +2150,26 @@ private fun ChatPageContent(
                                 messageId = inputState.editingMessage!!,
                             )
                         } else {
-                            if (currentChatModel == null) {
-                                toaster.show(modelRequiredMessage, type = ToastType.Error)
-                                return@MinimalChatInput
+                            val content = inputState.getContents()
+                            val originalText = (content.singleOrNull() as? UIMessagePart.Text)?.text
+                            val localTarget = originalText?.let(DirectAppCommand::parse)
+                            if (localTarget != null && originalText != null) {
+                                // Only here, on a fresh user Send. Suggestions, edits, regenerations,
+                                // generated widgets, attachments and background jobs cannot launch apps.
+                                if (!conversationInitialized || loadingJob != null) return@MinimalChatInput
+                                val result = ForegroundAppLauncher.open(context.getActivity(), localTarget) {
+                                    localPhotoPicker.launch(androidx.activity.result.PickVisualMediaRequest(
+                                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    ))
+                                }
+                                vm.recordLocalAppOpenTurn(originalText, result.message(context, localTarget), activePersistenceMode)
+                            } else {
+                                if (currentChatModel == null) {
+                                    toaster.show(modelRequiredMessage, type = ToastType.Error)
+                                    return@MinimalChatInput
+                                }
+                                vm.handleMessageSend(content, persistenceMode = activePersistenceMode)
                             }
-                            vm.handleMessageSend(
-                                inputState.getContents(),
-                                persistenceMode = activePersistenceMode
-                            )
                         }
                         inputState.clearInput()
                     },

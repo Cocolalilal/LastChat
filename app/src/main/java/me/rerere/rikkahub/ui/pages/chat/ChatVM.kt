@@ -473,6 +473,10 @@ class ChatVM(
             originalComposerContent = content)
     }
 
+    internal fun recordLocalAppOpenTurn(prompt: String, receipt: String, mode: ChatPersistenceMode) {
+        chatService.recordLocalAppOpenTurn(_conversationId, prompt, receipt, mode)
+    }
+
     suspend fun executeGenerativeUiTurn(
         surfaceId: String,
         prompt: String,
