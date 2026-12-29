@@ -761,6 +761,8 @@ fun Model.findProvider(
     if (checkOverwrite && providerOverwrite != null) {
         return providerOverwrite
             .copyProvider(proxy = provider.proxy, models = emptyList())
+            // A user-configured destination key belongs to the override, not the parent.
+            .also { it.resolvedApiKeyPool = providerOverwrite.resolvedApiKeyPool.toList() }
             .withInheritedCredentials(provider)
     }
     return provider
