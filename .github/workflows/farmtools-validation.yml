@@ -91,7 +91,7 @@ jobs:
           done
           png_rc=0
           python3 - "$evidence" "${routes[@]}" <<'PYPNG' || png_rc=$?
-          import pathlib, struct, sys, zlib
+          import hashlib, pathlib, struct, sys, zlib
           folder, *routes = sys.argv[1:]
           folder = pathlib.Path(folder)
           assert len(routes) == len(set(routes)) == 23
@@ -112,11 +112,15 @@ jobs:
                       return
                   pos = end
               raise AssertionError('missing PNG end chunk')
-          invalid = []
+          invalid, hashes = [], {}
           for route in routes:
               pending = folder / f'{route}.png.pending'
               try:
-                  validate_png(pending.read_bytes())
+                  data = pending.read_bytes()
+                  validate_png(data)
+                  digest = hashlib.sha256(data).hexdigest()
+                  assert digest not in hashes, f'identical PNG to {hashes.get(digest)}'
+                  hashes[digest] = route
                   pending.rename(folder / f'{route}.png')
               except (AssertionError, OSError, struct.error) as error:
                   invalid.append(route)
@@ -124,7 +128,8 @@ jobs:
                   print(f'Invalid or missing screenshot {route}: {error}', file=sys.stderr)
           actual = {path.stem for path in folder.glob('*.png')}
           assert not invalid and actual == set(routes), f'Need all 23 fresh PNG frames; got {len(actual)}: {invalid}'
-          print('Verified all 23 genuine instrumented route PNGs.')
+          assert len(hashes) == 23, 'Expected 23 unique PNG content hashes'
+          print('Verified all 23 genuine instrumented route PNGs with unique SHA-256 hashes.')
           PYPNG
           # am instrument may exit with code 0 despite assertion failures, so
           # require its explicit successful JUnit result as well as all PNGs.
