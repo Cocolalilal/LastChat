@@ -151,6 +151,9 @@ class ApiKeyResolutionTest {
         assertEquals("", wrong.withInheritedCredentials(parent).legacyApiKey())
         val wrongPort = ProviderSetting.OpenAI(baseUrl = "https://integrate.api.nvidia.com:8443/v1")
         assertEquals("", wrongPort.withInheritedCredentials(parent).legacyApiKey())
+        val insecure = ProviderSetting.OpenAI(baseUrl = "http://integrate.api.nvidia.com/v1")
+        assertTrue(insecure.isNvidiaNim()) // chat route still upgrades to canonical HTTPS
+        assertEquals("", insecure.withInheritedCredentials(parent).legacyApiKey())
     }
 
     @Test

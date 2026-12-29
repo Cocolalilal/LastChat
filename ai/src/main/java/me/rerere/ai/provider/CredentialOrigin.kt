@@ -28,7 +28,14 @@ private fun originOf(url: String): CredentialOrigin? {
  * flows authenticate separately and may not actually use their displayed base URL. */
 private fun ProviderSetting.credentialOrigin(): CredentialOrigin? {
     val url = when (this) {
-        is ProviderSetting.OpenAI -> if (subscriptionAccount == null) nvidiaHostedBaseUrl() ?: baseUrl else return null
+        is ProviderSetting.OpenAI -> {
+            if (subscriptionAccount != null) return null
+            val hosted = nvidiaHostedBaseUrl()
+            // Chat/list calls normalize hosted NVIDIA to HTTPS, but not every generic
+            // provider operation does so. Never borrow a key into an explicitly HTTP base.
+            if (hosted != null && originOf(baseUrl)?.scheme != "https") return null
+            hosted ?: baseUrl
+        }
         is ProviderSetting.Google -> if (!vertexAI) baseUrl else return null
         is ProviderSetting.Claude -> baseUrl
         is ProviderSetting.ComfyUI, is ProviderSetting.LiteRtLocal -> return null
