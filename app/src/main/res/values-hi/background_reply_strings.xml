@@ -10,4 +10,9 @@
     <string name="background_reply_recovery_message">सेव किए संदेश और अधूरे जवाब इसी चैट में हैं। कोई अनुरोध अपने आप दोहराया नहीं गया। दोबारा करने से पहले जांचें कि कोई बाहरी काम पहले ही पूरा तो नहीं हुआ।</string>
     <string name="background_reply_recovery_dismiss">समझ गया</string>
     <string name="background_reply_failed_notification">दोबारा कोशिश से पहले चैट में सेव हुआ काम देखें।</string>
+    <string name="background_reply_status">बैकग्राउंड जवाब की स्थिति</string>
+    <string name="background_reply_status_disabled">बंद। ऐप जवाब के लिए बैकग्राउंड सुरक्षा नहीं माँगेगा।</string>
+    <string name="background_reply_status_blocked">सुरक्षा बंद है: ऐप या चालू चैट जवाब के नोटिफिकेशन बंद हैं। Android नोटिफिकेशन सेटिंग खोलने के लिए टैप करें।</string>
+    <string name="background_reply_status_ready">खुले ऐप में शुरू किए जवाबों के लिए तैयार। Android लंबे काम को फिर भी रोक सकता है।</string>
+    <string name="background_reply_status_settings_unavailable">Android सेटिंग में LastChat के नोटिफिकेशन खोलें और चालू चैट जवाब चालू करें।</string>
 </resources>

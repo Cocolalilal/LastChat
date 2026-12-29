@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reply_style_title">Reply style</string>
+    <string name="reply_style_description">For future replies from this assistant. Adaptive chooses the length and layout; you can always request a specific format in chat.</string>
+    <string name="reply_style_adaptive">Adaptive</string>
+    <string name="reply_style_concise">Concise</string>
+    <string name="reply_style_detailed">Detailed</string>
+    <string name="reply_style_model_default">Model default</string>
+</resources>

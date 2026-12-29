@@ -1,8 +1,5 @@
 package me.rerere.rikkahub.phoneuse
 
-import android.content.ComponentName
-import android.content.Intent
-import android.provider.Settings
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -23,12 +20,6 @@ fun PhoneUseSetting(assistant: Assistant, onUpdate: (Assistant) -> Unit) {
     val enabled = LocalToolOption.PhoneUse in assistant.localTools
     val context = LocalContext.current
     var showDisclosure by remember { mutableStateOf(false) }
-    fun openSettings() {
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-            putExtra("android.provider.extra.EXTRA_COMPONENT_NAME", ComponentName(context, PhoneUseAccessibilityService::class.java).flattenToString())
-        }
-        context.startActivity(intent)
-    }
     SettingGroupItem(
         title = "Phone use",
         subtitle = if (PhoneUseManager.isSupported) "Smart screen understanding and app control" else "Requires Android 11 or later",
@@ -42,11 +33,7 @@ fun PhoneUseSetting(assistant: Assistant, onUpdate: (Assistant) -> Unit) {
             })
         },
     )
-    if (enabled && PhoneUseManager.isSupported) SettingGroupItem(
-        title = if (controller != null) "Accessibility connected" else "Accessibility access needed",
-        subtitle = if (controller == null) "Enable LastChat Phone use in Android settings" else "Pause or stop from the on-screen controls",
-        trailing = { TextButton(onClick = ::openSettings) { Text("Settings") } },
-    )
+    PhoneAccessibilityPermissionCard()
     if (showDisclosure) AlertDialog(
         onDismissRequest = { showDisclosure = false },
         title = { Text("Enable phone use?") },
@@ -57,7 +44,7 @@ fun PhoneUseSetting(assistant: Assistant, onUpdate: (Assistant) -> Unit) {
         confirmButton = { TextButton(onClick = {
             showDisclosure = false
             onUpdate(assistant.copy(localTools = (assistant.localTools + LocalToolOption.PhoneUse).distinct()))
-            if (controller == null) openSettings()
+            if (controller == null) openPhoneAccessibilitySettings(context)
         }) { Text("Enable") } },
         dismissButton = { TextButton(onClick = { showDisclosure = false }) { Text("Cancel") } },
     )

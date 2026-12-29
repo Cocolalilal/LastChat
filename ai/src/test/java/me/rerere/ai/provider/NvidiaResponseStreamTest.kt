@@ -64,4 +64,27 @@ class NvidiaResponseStreamTest {
         job.cancel(CancellationException("stop")); job.join()
         assertTrue(failed.isEmpty())
     }
+    @Test fun transportFailureUsesSafeMessageAndNeverReplaysCommittedOutput() = runBlocking {
+        val attempted = mutableListOf<Int>()
+        val partial = mutableListOf<String>()
+        val interruption = me.rerere.ai.util.ProviderStreamInterrupted(true)
+        val error = runCatching {
+            stream(listOf(1, 2), mutableListOf(), mutableListOf()) { model ->
+                attempted.add(model)
+                flow { emit("partial tool argument or reply"); throw interruption }
+            }.toList(partial)
+        }.exceptionOrNull()
+        assertSame(interruption, error)
+        assertEquals(listOf(1), attempted)
+        assertEquals(listOf("partial tool argument or reply"), partial)
+        assertFalse(error!!.message!!.contains("HTTP 200"))
+        assertTrue(error.message!!.contains("actions already ran"))
+        assertNull(error.cause)
+        val recovered = stream(listOf(1, 2), mutableListOf(), mutableListOf()) { model ->
+            if (model == 1) flow { throw me.rerere.ai.util.ProviderStreamInterrupted(false) }
+            else flowOf("alternate")
+        }.toList()
+        assertEquals(listOf("alternate"), recovered)
+    }
+
 }

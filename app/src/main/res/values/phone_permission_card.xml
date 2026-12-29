@@ -1,0 +1,22 @@
+<resources>
+    <string name="phone_permission_title">Accessibility permission</string>
+    <string name="phone_permission_service_status">%1$s · %2$s</string>
+    <string name="phone_permission_off">Off</string>
+    <string name="phone_permission_connected">Connected</string>
+    <string name="phone_permission_enabled_waiting">Enabled in Android; waiting for connection</string>
+    <string name="phone_permission_unsupported">Android 11 or later required</string>
+    <string name="phone_permission_open">Open accessibility settings</string>
+    <string name="phone_permission_disclosure">Phone control can read your screen and, during a task you authorize, tap, scroll and type. Screen content, including screenshots when used, goes to your selected model. You can pause or stop the task.</string>
+    <string name="phone_permission_find_service">In Android Accessibility, look under Installed apps or Downloaded services for “%1$s”. Android controls the permission; this app cannot turn it on for you.</string>
+    <string name="phone_permission_character_requirement">To use it in a chat, also enable Phone use under that character’s Tools. Normal chat and API-key tests do not need this permission.</string>
+    <string name="phone_permission_older_android">This phone-control feature uses Android 11 or later. It is not registered on older Android versions; other chat features do not require it.</string>
+    <string name="phone_permission_manual_path">Open Android Settings → Accessibility and find LastChat Phone Control.</string>
+    <string name="phone_settings_nvidia">NVIDIA NIM</string>
+    <string name="phone_settings_open_named">Open: %1$s</string>
+    <string name="phone_settings_wifi">Android Wi-Fi settings</string>
+    <string name="phone_settings_bluetooth">Android Bluetooth settings</string>
+    <string name="phone_settings_notifications">LastChat notifications</string>
+    <string name="phone_settings_app_info">LastChat app info</string>
+    <string name="phone_settings_unavailable">This settings page is unavailable on this device.</string>
+    <string name="phone_settings_backup_entry">Settings (choose Data Management)</string>
+</resources>

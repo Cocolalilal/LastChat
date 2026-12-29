@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="task_scheduler_title">Scheduled tasks</string>
+    <string name="task_scheduler_close">Close</string>
     <string name="task_scheduler_timing">Choose a local time. Android may run the task later during battery saving, after a force-stop, or while offline.</string>
     <string name="task_scheduler_no_notifications">Notifications are off. You can still see results here.</string>
     <string name="task_scheduler_chat">Chat reply</string>

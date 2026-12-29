@@ -1,0 +1,6 @@
+# Local live voice
+Live voice is a foreground, user-started, turn-based conversation, not true simultaneous speech. With a local speech pack, the app resumes listening automatically after a fully played response, with a short speaker-echo settling interval. Native Android speech recognition stays manual because the system recognizer may play its own start/stop tones; this app never suppresses those OS indications. Android's standard installed offline TTS voices provide playback, with preview and user selection.
+
+Hindi: [Henil1/indic-lekhan](https://huggingface.co/Henil1/indic-lekhan), CC BY 4.0, pinned revision d13a34654cf84f5db266d3e36737f9f22e1183f4, 320 ms INT8 encoder/decoder and Hindi joiner, tokens, total 28,456,119 bytes. English: existing sherpa-streaming-zipformer-en-2023-06-26, 74,207,237 bytes. Both are optional downloads with per-file SHA-256 validation; the weights do not increase APK size. See catalog for exact sources.
+
+All microphone access stops when the dialog or foreground activity closes. The transcript uses the configured chat service, so model response latency depends on that service. The app does not claim zero-latency or studio-quality audio and does not bypass Android microphone permission.

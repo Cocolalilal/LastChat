@@ -39,9 +39,22 @@ fun Model.supportsNvidiaVideo(): Boolean = modelId.supportsNvidiaVideo()
 fun String.supportsNvidiaOmniAudio(): Boolean =
     equals("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", ignoreCase = true)
 
+// NVIDIA's /models is a product catalogue, not a list of interchangeable chat endpoints.
+// In the compact response even entity taggers, safety classifiers and encoders have no type
+// field. Leave those entries available to their intended APIs, never treat them as chat.
+internal fun String.isNvidiaSpecialist(): Boolean {
+    // NVIDIA documents Cosmos3 Nano as a media/action generator at its own
+    // /v1/cosmos endpoint, not as a chat-completions deployment.
+    if (trim().equals("nvidia/cosmos3-nano", ignoreCase = true)) return true
+    val slug = lowercase().substringAfterLast('/')
+    return slug == "starcoder2-15b" || listOf("gliner", "embed", "rerank", "nemoguard", "guardrail", "safety-guard",
+        "topic-control", "video-detector", "nvclip", "ising-calibration", "pplx-decider",
+        "nemotron-3.5-decision", "riva-translate").any { it in slug }
+}
+
 fun Model.isNvidiaTextCandidate(): Boolean =
     modelId.isNotBlank() && !isNvidiaAuto() && type == ModelType.CHAT && Modality.TEXT in outputModalities &&
-        providerOverwrite == null
+        providerOverwrite == null && !modelId.isNvidiaSpecialist()
 
 enum class NvidiaHealth { WORKING, UNAVAILABLE, RATE_LIMITED, AUTH_ERROR, TIMEOUT, INCONCLUSIVE }
 
@@ -56,6 +69,10 @@ object NvidiaModelHealth {
 
     fun update(providerId: Uuid, modelId: String, status: NvidiaHealth) {
         mutable.update { it + ((providerId to modelId) to NvidiaHealthResult(status)) }
+    }
+
+    fun clear(providerId: Uuid) {
+        mutable.update { entries -> entries.filterKeys { it.first != providerId } }
     }
 
     fun status(providerId: Uuid, modelId: String): NvidiaHealth? {
@@ -115,9 +132,10 @@ fun nvidiaCandidates(
         if (params.tools.isNotEmpty() && ModelAbility.TOOL in model.abilities) add(12)
     }.sum()
 
-    return (provider.models + discovered).distinctBy { it.modelId }
+    val ranked = (provider.models + discovered).distinctBy { it.modelId.lowercase() }
         .filter { model ->
-            model.isNvidiaTextCandidate() &&
+            model.isNvidiaTextCandidate() && !model.backend &&
+                NvidiaModelHealth.status(provider.id, model.modelId) != NvidiaHealth.UNAVAILABLE &&
                 (!hasVideo || model.supportsNvidiaVideo()) &&
                 (imageCount == 0 || (Modality.IMAGE in model.inputModalities || model.supportsNvidiaVideo()) &&
                     (model.maxImagesInContext == null || imageCount <= model.maxImagesInContext)) &&
@@ -125,6 +143,21 @@ fun nvidiaCandidates(
                 (!requiresTools || ModelAbility.TOOL in model.abilities)
         }
         .sortedByDescending(::score)
+    // Direct or health-tested successes take priority over every unproven model, whatever
+    // their family score. Spend the bounded retry budget across publishers, not four closely
+    // related Nemotron deployments before considering a known-compatible alternative.
+    val (working, unproven) = ranked.partition {
+        NvidiaModelHealth.status(provider.id, it.modelId) == NvidiaHealth.WORKING
+    }
+    fun diversify(models: List<Model>): List<Model> {
+        val groups = models.groupBy { it.modelId.substringBefore('/').lowercase() }.values
+        return buildList {
+            for (i in 0 until (groups.maxOfOrNull { it.size } ?: 0)) {
+                for (group in groups) group.getOrNull(i)?.let(::add)
+            }
+        }
+    }
+    return diversify(working) + diversify(unproven)
 }
 
 fun MessageChunk.hasNvidiaContent(): Boolean = choices.any { choice ->
@@ -152,6 +185,7 @@ internal suspend fun <T : Any> raceNvidiaModels(
     request: suspend (Model) -> T,
 ): T {
     require(candidates.isNotEmpty()) { "NVIDIA Automatic: no compatible model. Refresh models or check attachment capabilities." }
+    val lastFailure = java.util.concurrent.atomic.AtomicReference<Exception?>()
     for (batch in candidates.take(4).chunked(parallelism.coerceIn(1, 2))) {
         val result = coroutineScope {
             val channel = Channel<Result<Pair<T, NvidiaAttemptHandle?>?>>(batch.size)
@@ -161,6 +195,7 @@ internal suspend fun <T : Any> raceNvidiaModels(
                     val value = try {
                         withTimeoutOrNull(75_000L) { request(model) }.also {
                             if (it == null) {
+                                lastFailure.set(NvidiaStreamTimeout("A compatible NVIDIA model timed out."))
                                 attempt?.finish(NvidiaAttemptOutcome.FAILED, NvidiaAttemptError.TIMEOUT)
                                 onFailure(model, NvidiaHealth.TIMEOUT)
                             } else {
@@ -174,6 +209,7 @@ internal suspend fun <T : Any> raceNvidiaModels(
                         channel.trySend(Result.failure(e))
                         throw e
                     } catch (e: Exception) {
+                        lastFailure.set(e)
                         attempt?.finish(NvidiaAttemptOutcome.FAILED, nvidiaAttemptError(e))
                         val status = nvidiaHealthFor(e)
                         onFailure(model, status)
@@ -201,5 +237,5 @@ internal suspend fun <T : Any> raceNvidiaModels(
         }
         if (result != null) return result
     }
-    error("NVIDIA Automatic: No response from the attempted compatible models. Run Test all text models in provider settings.")
+    throw lastFailure.get() ?: IllegalStateException("No compatible NVIDIA chat model replied. Open the provider connection test.")
 }

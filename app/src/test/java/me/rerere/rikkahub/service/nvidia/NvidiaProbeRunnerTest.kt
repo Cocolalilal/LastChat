@@ -124,4 +124,19 @@ class NvidiaProbeRunnerTest {
         assertEquals(ProbeStatus.WORKING, result.rows[0].status)
         assertEquals(ProbeStatus.STOPPED, result.rows[1].status)
     }
+
+    @Test fun authoritativeCatalogNeverProbesAStaleSavedSpecialist() = runBlocking {
+        val calls = mutableListOf<String>()
+        val r = NvidiaProbeRunner<String>(scope = this, key = { it }, timeoutMs = { _, _ -> 1000L },
+            classify = { ProbeStatus.UNKNOWN_ERROR }, authoritativeDiscovery = true)
+        r.start("p", listOf("stale/specialist"), discover = { listOf("live/chat") }, test = { m, _ ->
+            calls.add(m); ProbeStatus.WORKING
+        })
+        assertEquals(listOf("live/chat"), done(r).rows.map { it.model })
+        r.start("p", listOf("stale/specialist"), discover = { emptyList() }, test = { m, _ ->
+            calls.add(m); ProbeStatus.WORKING
+        })
+        assertTrue(done(r).rows.isEmpty())
+        assertEquals(listOf("live/chat"), calls)
+    }
 }

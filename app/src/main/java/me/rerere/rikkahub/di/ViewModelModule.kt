@@ -78,6 +78,7 @@ val viewModelModule = module {
     viewModelOf(::ImgGenVM)
     viewModelOf(::DeveloperVM)
     viewModelOf(::MenuVM)
+    viewModel { me.rerere.rikkahub.ui.pages.weather.WeatherVM(me.rerere.rikkahub.weather.WeatherAndroid.repository(get())) }
     viewModel<OnboardingVM> {
         OnboardingVM(
             settingsStore = get(),

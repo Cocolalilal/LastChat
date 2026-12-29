@@ -11,6 +11,15 @@ import kotlin.uuid.Uuid
 
 class BackgroundReplyPolicyTest {
     @Test
+    fun readinessDoesNotMislabelBlockedNotificationProtectionAsReady() {
+        assertEquals(BackgroundReplyAvailability.DISABLED, backgroundReplyAvailability(false, false))
+        assertEquals(BackgroundReplyAvailability.DISABLED, backgroundReplyAvailability(false, true))
+        assertEquals(BackgroundReplyAvailability.NOTIFICATIONS_BLOCKED, backgroundReplyAvailability(true, false))
+        assertEquals(BackgroundReplyAvailability.READY, backgroundReplyAvailability(true, true))
+        assertFalse(shouldProtectReply(true, true, true, false))
+    }
+
+    @Test
     fun startRequiresUserVisiblePermissionAndForeground() {
         for (user in listOf(false, true)) for (foreground in listOf(false, true)) {
             for (enabled in listOf(false, true)) for (visible in listOf(false, true)) {

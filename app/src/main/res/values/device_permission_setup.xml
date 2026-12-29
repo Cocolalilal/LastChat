@@ -1,0 +1,21 @@
+<resources>
+    <string name="device_permission_title">Permissions</string>
+    <string name="device_permission_explanation">Optional Android permissions for voice, task updates and phone control. Review each one separately. You can skip any of them or return to Settings → Android Integration later. Normal chat and model setup do not require these permissions.</string>
+    <string name="device_permission_continue">Continue with selected permissions</string>
+    <string name="device_permission_notifications">Notifications</string>
+    <string name="device_permission_notifications_use">Task progress, scheduled results and other alerts.</string>
+    <string name="device_permission_microphone">Microphone</string>
+    <string name="device_permission_microphone_use">Record your voice during voice chat or voice input.</string>
+    <string name="device_permission_enabled">Allowed in Android</string>
+    <string name="device_permission_off">Not allowed</string>
+    <string name="device_permission_request">Review permission</string>
+    <string name="device_permission_settings">Open Android settings</string>
+    <string name="device_permission_setup_all">Set up all</string>
+    <string name="device_permission_guided_title">Review permissions one at a time</string>
+    <string name="device_permission_review_next">Review %1$s</string>
+    <string name="device_permission_skip_step">Skip this step</string>
+    <string name="device_permission_end_review">Stop review</string>
+    <string name="device_permission_review_done">Review complete. Check the actual status above. Optional permissions that remain off were not granted.</string>
+    <string name="device_permission_open_failed">Could not open Android settings. Review permissions in Android Settings → Apps → LastChat.</string>
+    <string name="device_permission_email_note">Email tasks use an installed mail app through phone control. Sign in yourself, verify the draft and authorize sending when requested. This does not connect your Gmail account or grant access to its data.</string>
+</resources>

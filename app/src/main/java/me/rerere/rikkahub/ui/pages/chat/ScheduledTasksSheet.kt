@@ -11,8 +11,11 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
@@ -28,7 +31,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun ScheduledTasksSheet(
     conversationId: String, modelId: String?, modelName: String?, needsNetwork: Boolean,
@@ -36,10 +39,11 @@ internal fun ScheduledTasksSheet(
 ) {
     val context = LocalContext.current
     val store = remember(context) { TaskScheduler.get(context) }
-    val jobs by remember(store, conversationId) { store.tasks(conversationId) }
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val loadedJobs: List<UserTask>? by remember(store, conversationId) { store.tasks(conversationId) }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val jobs = loadedJobs.orEmpty()
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
+    val listState = key(conversationId) { rememberLazyListState() }
     // Preserve only identity and the selected zone, never an entire task. Once the
     // private store reloads after rotation, re-resolve the exact generation. A stale
     // edit stays an edit and cannot silently become a new scheduled task.
@@ -62,6 +66,7 @@ internal fun ScheduledTasksSheet(
     var localStamp by rememberSaveable(conversationId) {
         mutableStateOf(LocalDateTime.now().plusMinutes(15).withSecond(0).withNano(0).toString())
     }
+    var picker by rememberSaveable(conversationId) { mutableStateOf<TaskPicker?>(null) }
     val local = LocalDateTime.parse(localStamp)
     val now = System.currentTimeMillis()
     val due = TaskRules.resolveLocal(local, zone, now)
@@ -70,22 +75,50 @@ internal fun ScheduledTasksSheet(
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { notice = context.getString(R.string.task_scheduler_queue_error) }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().imePadding(),
+    // Own the native picker, including rotation/dismissal; a recompose or double tap
+    // must not push a second dialog or refocus the text input behind it.
+    picker?.let { activePicker ->
+        DisposableEffect(activePicker, context) {
+            val dialog = when (activePicker) {
+                TaskPicker.DATE -> DatePickerDialog(context, { _, year, month, day ->
+                    localStamp = local.withDayOfMonth(1).withYear(year).withMonth(month + 1)
+                        .withDayOfMonth(day).toString()
+                }, local.year, local.monthValue - 1, local.dayOfMonth).apply {
+                    datePicker.minDate = System.currentTimeMillis()
+                }
+                TaskPicker.TIME -> TimePickerDialog(context, { _, hour, minute ->
+                    localStamp = local.withHour(hour).withMinute(minute).toString()
+                }, local.hour, local.minute, DateFormat.is24HourFormat(context))
+            }
+            dialog.setOnDismissListener { picker = null }
+            dialog.show()
+            onDispose {
+                dialog.setOnDismissListener(null)
+                dialog.dismiss()
+            }
+        }
+    }
+
+    ScheduledTasksFrame(onDismiss) {
+        // A transient empty list could clamp a restored scroll position before the
+        // real records arrive. Keep the frame, but don't measure the list until then.
+        if (loadedJobs == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            return@ScheduledTasksFrame
+        }
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-                Text(stringResource(R.string.task_scheduler_title), style = MaterialTheme.typography.headlineSmall)
+            item(key = "task:instructions") {
                 Text(stringResource(R.string.task_scheduler_timing), style = MaterialTheme.typography.bodySmall)
                 if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
                     Text(stringResource(R.string.task_scheduler_no_notifications),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                 }
             }
-            item {
+            item(key = "task:prompt") {
                 if (isEditing) Text(stringResource(R.string.task_scheduler_edit), style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = !phone, enabled = !isEditing && !busy, onClick = { phone = false },
                         label = { Text(stringResource(R.string.task_scheduler_chat)) })
                     FilterChip(selected = phone, enabled = !isEditing && !busy, onClick = { phone = true },
@@ -100,9 +133,16 @@ internal fun ScheduledTasksSheet(
                     label = { Text(stringResource(R.string.task_scheduler_prompt)) },
                     modifier = Modifier.fillMaxWidth(), maxLines = 5)
             }
-            item {
+            item(key = "task:when") {
+                val focus = LocalFocusManager.current
+                val keyboard = LocalSoftwareKeyboardController.current
+                fun openPicker(value: TaskPicker) {
+                    focus.clearFocus(force = true)
+                    keyboard?.hide()
+                    picker = value
+                }
                 Text(stringResource(R.string.task_scheduler_repeat), style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     RepeatInterval.entries.forEach { value ->
                         FilterChip(selected = interval == value, enabled = !busy, onClick = { interval = value },
                             label = { Text(stringResource(repeatString(value))) })
@@ -111,20 +151,13 @@ internal fun ScheduledTasksSheet(
                 if (interval != RepeatInterval.ONCE) Text(stringResource(R.string.task_scheduler_repeat_note),
                     style = MaterialTheme.typography.bodySmall)
                 Text(timeFormatter.format(local) + " · " + zone.id, style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = {
-                        DatePickerDialog(context, { _, year, month, day ->
-                            localStamp = local.withDayOfMonth(1).withYear(year).withMonth(month+1)
-                                .withDayOfMonth(day).toString()
-                        }, local.year, local.monthValue - 1, local.dayOfMonth).apply {
-                            datePicker.minDate = System.currentTimeMillis()
-                        }.show()
-                    }) { Text(stringResource(R.string.task_scheduler_date)) }
-                    OutlinedButton(onClick = {
-                        TimePickerDialog(context, { _, hour, minute ->
-                            localStamp = local.withHour(hour).withMinute(minute).toString()
-                        }, local.hour, local.minute, DateFormat.is24HourFormat(context)).show()
-                    }) { Text(stringResource(R.string.task_scheduler_time)) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(onClick = { openPicker(TaskPicker.DATE) }) {
+                        Text(stringResource(R.string.task_scheduler_date))
+                    }
+                    OutlinedButton(onClick = { openPicker(TaskPicker.TIME) }) {
+                        Text(stringResource(R.string.task_scheduler_time))
+                    }
                 }
                 if (due == null) Text(stringResource(R.string.task_scheduler_invalid_time),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -157,7 +190,7 @@ internal fun ScheduledTasksSheet(
                 }) { Text(stringResource(R.string.task_scheduler_cancel_edit)) }
                 if (notice.isNotBlank()) Text(notice, style = MaterialTheme.typography.bodySmall)
             }
-            if (jobs.isNotEmpty()) item {
+            if (jobs.isNotEmpty()) item(key = "task:history") {
                 HorizontalDivider()
                 Text(stringResource(R.string.task_scheduler_this_chat), style = MaterialTheme.typography.titleMedium)
             }
@@ -176,7 +209,7 @@ internal fun ScheduledTasksSheet(
                             Text(stringResource(R.string.task_scheduler_last_answer), style = MaterialTheme.typography.labelLarge)
                             SelectionContainer { Text(job.lastAnswer) }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(onClick = { expanded = !expanded }) {
                                 Text(stringResource(if (expanded) R.string.task_scheduler_less else R.string.task_scheduler_details))
                             }
@@ -202,7 +235,7 @@ internal fun ScheduledTasksSheet(
                             }) { Text(stringResource(if (TaskRules.cancellable(job.phase))
                                 R.string.task_scheduler_cancel else R.string.task_scheduler_remove)) }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (TaskRules.editable(job.phase)) TextButton(enabled = !busy, onClick = {
                                 editingId = job.id; editingRevision = job.revision; editingZoneId = taskZone.id
                                 prompt = job.prompt; phone = job.kind == TaskKind.PHONE_OR_SCREEN
@@ -238,6 +271,31 @@ internal fun ScheduledTasksSheet(
                 }
             }
         }
+    }
+}
+
+private enum class TaskPicker { DATE, TIME }
+
+/** A scrollable editor, not a draggable peek sheet. Keyboards and data updates
+ * can change the space *inside* it, never the anchor of the entire editor. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ScheduledTasksFrame(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.fillMaxHeight(),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetGesturesEnabled = false,
+        dragHandle = null,
+        contentWindowInsets = { WindowInsets.safeDrawing },
+    ) {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.task_scheduler_title), Modifier.weight(1f),
+                style = MaterialTheme.typography.headlineSmall)
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.task_scheduler_close)) }
+        }
+        Box(Modifier.fillMaxWidth().weight(1f)) { content() }
     }
 }
 

@@ -10,4 +10,9 @@
     <string name="background_reply_recovery_message">Saved messages and partial replies remain in this chat. No request was automatically repeated. Before retrying, check whether any external action already completed.</string>
     <string name="background_reply_recovery_dismiss">Understood</string>
     <string name="background_reply_failed_notification">Open the chat to review saved progress before retrying.</string>
+    <string name="background_reply_status">Background reply readiness</string>
+    <string name="background_reply_status_disabled">Off. The app will not request background reply protection.</string>
+    <string name="background_reply_status_blocked">Not protected: notifications or the Active chat replies channel are off. Tap to open Android notification settings.</string>
+    <string name="background_reply_status_ready">Ready for replies you start with the app open. Android may still interrupt long-running work.</string>
+    <string name="background_reply_status_settings_unavailable">In Android Settings, open LastChat notifications and enable Active chat replies.</string>
 </resources>

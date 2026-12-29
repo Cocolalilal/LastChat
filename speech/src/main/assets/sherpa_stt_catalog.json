@@ -489,6 +489,52 @@
           "sha256": "a8e0e4ec53810e433789b54a5c0134a7eaa2ffca595a6334d54c00da858841d3"
         }
       }
+    },
+    {
+      "id": "sherpa-streaming-indic-lekhan-hi-320ms",
+      "name": "Indic Lekhan (Hindi, 320 ms)",
+      "description": "Compact local streaming Hindi speech recognition, CC BY 4.0. Optional download, no microphone audio sent online.",
+      "family": "online_transducer",
+      "languages": [
+        "hi"
+      ],
+      "streaming": true,
+      "onlineModelType": "zipformer2",
+      "archiveUrl": "",
+      "archiveSizeBytes": 0,
+      "revision": "d13a34654cf84f5db266d3e36737f9f22e1183f4",
+      "files": {
+        "encoder": "encoder.int8.onnx",
+        "decoder": "decoder.int8.onnx",
+        "joiner": "joiner-hi.int8.onnx",
+        "tokens": "tokens.txt"
+      },
+      "defaultConfig": {
+        "language": "hi",
+        "numThreads": 2
+      },
+      "downloads": {
+        "encoder": {
+          "url": "https://huggingface.co/Henil1/indic-lekhan/resolve/d13a34654cf84f5db266d3e36737f9f22e1183f4/320ms/encoder.int8.onnx",
+          "sizeBytes": 26601373,
+          "sha256": "b164c1c0a413e48fa20caaefb723295f443e339f220174628765a931dacc89d9"
+        },
+        "decoder": {
+          "url": "https://huggingface.co/Henil1/indic-lekhan/resolve/d13a34654cf84f5db266d3e36737f9f22e1183f4/320ms/decoder.int8.onnx",
+          "sizeBytes": 1052689,
+          "sha256": "ffd6830adb9da04c91dfea514a8a5b546ee55dd3b0d61e82cb61ed1966db4100"
+        },
+        "joiner": {
+          "url": "https://huggingface.co/Henil1/indic-lekhan/resolve/d13a34654cf84f5db266d3e36737f9f22e1183f4/320ms/joiner-hi.int8.onnx",
+          "sizeBytes": 781479,
+          "sha256": "c78586bd1b181b739c68dde3ce1b966176bd56044ab9401a6ebd70eee167d0ed"
+        },
+        "tokens": {
+          "url": "https://huggingface.co/Henil1/indic-lekhan/resolve/d13a34654cf84f5db266d3e36737f9f22e1183f4/320ms/tokens.txt",
+          "sizeBytes": 20578,
+          "sha256": "7b954984d94ed30f54a41e1f24e397f97c81d77bf0436f1102b05fe2d5605c67"
+        }
+      }
     }
   ]
 }

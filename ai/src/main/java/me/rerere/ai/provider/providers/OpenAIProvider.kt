@@ -18,6 +18,7 @@ import me.rerere.ai.provider.normalizeNvidiaKey
 import me.rerere.ai.provider.openAiModelsUrl
 import me.rerere.ai.provider.openAiUsesResponsesForText
 import me.rerere.ai.provider.withCurrentNvidiaModels
+import me.rerere.ai.provider.isNvidiaSpecialist
 import me.rerere.ai.provider.isNvidiaAuto
 import me.rerere.ai.provider.isNvidiaNim
 import me.rerere.ai.provider.nvidiaCandidates
@@ -26,6 +27,8 @@ import me.rerere.ai.provider.NvidiaHealth
 import me.rerere.ai.provider.raceNvidiaModels
 import me.rerere.ai.provider.hasNvidiaContent
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonObject
@@ -241,6 +244,7 @@ class OpenAIProvider(
         val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
         val data = bodyJson["data"]?.jsonArray ?: return emptyList()
 
+        val hostedNvidia = providerSetting.isNvidiaNim()
         return data.mapNotNull { modelJson ->
             val modelObj = modelJson.jsonObject
             val id = modelObj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -258,13 +262,26 @@ class OpenAIProvider(
             val outputModalitiesRaw = (modelObj["output_modalities"] ?: architecture?.get("output_modalities"))?.jsonArray
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull }
                 ?: emptyList()
-            val inputModalities = inputModalitiesRaw.toModalities().ifEmpty { listOf(Modality.TEXT) }
+            // The hosted catalogue also lists services that do not speak chat completions.
+            // Honour the provider's explicit endpoint/capability fields rather than inferring
+            // "chat + tools" for e.g. the decisions and systemone deployments.
+            val endpoints = if (hostedNvidia) (modelObj["supported_endpoints"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.trimEnd('/') } else null
+            val embeddingEndpoint = endpoints?.any { it == "/v1/embeddings" || it == "/embeddings" } == true
+            if (!endpoints.isNullOrEmpty() && !embeddingEndpoint &&
+                endpoints.none { it == "/v1/chat/completions" || it == "/chat/completions" }) return@mapNotNull null
+            if (hostedNvidia && !embeddingEndpoint && !id.contains("embed", true) &&
+                id.isNvidiaSpecialist()) return@mapNotNull null
+            val supportsVision = hostedNvidia && modelObj["model_type"]?.jsonPrimitive?.contentOrNull == "vlm"
+            val inputModalities = inputModalitiesRaw.toModalities().ifEmpty {
+                if (supportsVision) listOf(Modality.TEXT, Modality.IMAGE) else listOf(Modality.TEXT)
+            }
             val outputModalities = outputModalitiesRaw.toModalities().ifEmpty { listOf(Modality.TEXT) }
             val supportedParameters = modelObj["supported_parameters"]?.jsonArray
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull?.lowercase() }
                 ?: emptyList()
             
-            val isEmbedding = forceEmbeddingType ||
+            val isEmbedding = forceEmbeddingType || embeddingEndpoint ||
                 id.contains("embed", ignoreCase = true) ||
                 modality?.contains("embedding", ignoreCase = true) == true ||
                 outputModalitiesRaw.any { it.contains("embedding", ignoreCase = true) }
@@ -277,11 +294,13 @@ class OpenAIProvider(
             val displayName = modelObj["name"]?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: id
             val contextLimits = parseOpenAIProviderContextLimits(modelObj)
             val abilities = buildList {
-                if (!isEmbedding && !isImageModel &&
+                val toolFlag = if (hostedNvidia) modelObj["supports_tools"]?.jsonPrimitive?.booleanOrNull else null
+                if (!isEmbedding && !isImageModel && toolFlag != false &&
                     (supportedParameters.isEmpty() || supportedParameters.any { it == "tools" || it == "tool_choice" })) {
                     add(ModelAbility.TOOL)
                 }
-                if ((modelObj["effort"] as? JsonObject)?.get("supported_levels")?.jsonArray?.isNotEmpty() == true ||
+                if ((hostedNvidia && modelObj["supports_thinking"]?.jsonPrimitive?.booleanOrNull == true) ||
+                    (modelObj["effort"] as? JsonObject)?.get("supported_levels")?.jsonArray?.isNotEmpty() == true ||
                     supportedParameters.any { it in setOf("reasoning", "include_reasoning", "reasoning_effort", "thinking") }) {
                     add(ModelAbility.REASONING)
                 }
@@ -474,13 +493,9 @@ class OpenAIProvider(
         params: TextGenerationParams,
     ): List<Model> {
         val cached = nvidiaCandidates(provider, messages, params)
-        if (cached.any { NvidiaModelHealth.status(provider.id, it.modelId) == NvidiaHealth.WORKING }) {
-            return cached.filter { NvidiaModelHealth.status(provider.id, it.modelId) == NvidiaHealth.WORKING } +
-                cached.filterNot { NvidiaModelHealth.status(provider.id, it.modelId) == NvidiaHealth.WORKING }
-        }
-        // A model list may have been saved before models were renamed or retired.
-        // Discover when Auto has no recently successful compatible model, then infer
-        // using only real current IDs rather than sending a stale or virtual alias.
+        // A recently working pinned deployment can disappear before health expires. A single
+        // working cached row is not a catalogue. Prefer fresh IDs; a transient network failure
+        // can fall back to saved compatible rows without treating discovery as inference.
         val fresh = try {
             withTimeoutOrNull(8_000L) { listModels(provider) }
         } catch (e: CancellationException) {

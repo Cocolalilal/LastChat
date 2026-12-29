@@ -23,20 +23,52 @@ def chain(e,parents):
 def enabled(nodes):
     return all(e.get("enabled","true")!="false" and e.get("visible-to-user","true")!="false" for e in nodes)
 def matches(e,labels):
-    return any(
-       (bool(re.fullmatch(r"View model history \([0-9]+\)",v)) if l=="@history_count" else v==l)
-       for v in (e.get("text",""),e.get("content-desc","")) for l in labels)
+    # Compose can flatten the caption and description of a single clickable row.
+    def hit(v,l):
+        if l=="@history_count": return bool(re.fullmatch(r"View model history \([0-9]+\)",v))
+        if l in ("@permission_row","@prompt_row","@style_anchor"):
+            title={"@permission_row":"Accessibility permission","@prompt_row":"Prompt","@style_anchor":"Adaptive"}[l]
+            return v==title or v.startswith((title+"\n",title+", "))
+        return v==l
+    return any(hit(v,l) for v in (e.get("text",""),e.get("content-desc","")) for l in labels)
 def find(root,p,labels):
     def has(*wanted):
         return any(local(e,p) and matches(e,wanted) for e in root.iter("node"))
+    vals=[v for e in root.iter("node") if local(e,p)
+          for v in (e.get("text",""),e.get("content-desc","")) if v]
+    phone_card=(has("@permission_row") and any(
+        re.search(r"LastChat Phone Control[^\w]*(?:Off|On)\b",v) for v in vals))
     for l in labels:
         if l=="@settings_root":
             rows=("Advanced Settings","Characters","Add-ons","Default Models","Providers","Plugins","Web Access","Android Integration","Workspace","Data Management","Chat Storage","About")
-            if has("Settings","General Settings","Models & Services","Data Settings") and sum(has(v) for v in rows)>=2: return True
+            if has("Settings","General Settings","Models & Services","Data Settings") and (sum(has(v) for v in rows)>=2 or (phone_card and has("Settings"))): return True
+        elif l=="@phone_card":
+            if phone_card: return True
+        elif l=="@phone_disclosure":
+            if has("Accessibility permission") and has("Open accessibility settings") and has("Cancel"): return True
+        elif l=="@characters":
+            if has("Characters") and has("Search characters...","Generical"): return True
+        elif l=="@character_home":
+            if has("Export") and has("Generical","Configuration","Profile","@prompt_row","Context Management","Models","Capabilities"): return True
+        elif l=="@prompt_page":
+            if has("Generical") and not has("Export","Search characters...") and (
+                has("System Prompt","Intros","Add intro to this character","Available Variables","Reply style")): return True
+        elif l=="@reply_style":
+            if has("Reply style") and has("@style_anchor"): return True
+        elif l=="@style_menu":
+            if all(has(t) for t in ("Concise","Detailed","Model default")): return True
+        elif l=="@integration":
+            if has("Android Integration") and not has("Settings") and (phone_card or has("Try It","Digital Assistant")): return True
         elif l=="@home":
             if has("Temporary Chat","Make Normal Chat","New Message") or (has("Messages") and has("Chat Model")): return True
         elif l=="@drawer":
             if has("Statistics") and has("Imagine","Search chats and messages"): return True
+        elif l=="@weather_home":
+            if has("Weather & Farm Tools") and has("Weather options") and has("LastChat Weather","Hourly Forecast","4-Day Forecast","Farm Tools","Next 12 hours","Next 24 hours","Forecast at a glance"): return True
+        elif l=="@weather_picker":
+            if has("Choose a location") and has("Town or village") and has("Search places") and has("Cancel"): return True
+        elif l=="@weather_calendar":
+            if has("Crop Calendar") and all(has(t) for t in ("Kharif","Rabi","Zaid")): return True
         elif l=="@chat_options":
             # Clickable Compose rows may merge title and disabled hint in one text node.
             def row(title):
@@ -119,6 +151,11 @@ if cmd=="self-test":
     assert find(root_drawer,p,["@drawer"]) and not find(root_drawer,p,["@home"])
     assert signature(root_settings,p)!=signature(root_home,p)
     assert signature(root_drawer,p)==signature(fixture("Statistics","Imagine"),p)
+    assert find(fixture("Weather & Farm Tools","Weather options","Farm Tools"),p,["@weather_home"])
+    assert not find(fixture("LastChat Weather","Hourly Forecast"),p,["@weather_home"])
+    assert find(fixture("Choose a location","Search places","Town or village","Cancel"),p,["@weather_picker"])
+    assert not find(fixture("Choose a location","Cancel"),p,["@weather_picker"])
+    assert find(fixture("Crop Calendar","Kharif","Rabi","Zaid"),p,["@weather_calendar"])
     other=ET.SubElement(root_drawer,"node",{"package":"com.android.systemui","text":"01:01","bounds":"[0,0][100,20]"})
     assert signature(root_drawer,p)==signature(fixture("Statistics","Imagine"),p)
     assert not signature(fixture(),p)
@@ -132,7 +169,24 @@ if cmd=="self-test":
     assert find(fixture(bg_title,bg_desc),p,["@background_replies"])
     assert find(fixture(bg_title+"\n"+bg_desc),p,["@background_replies"])
     assert not find(fixture(bg_title),p,["@background_replies"])
-    print("UI XML parser fixtures: 30/30 passed")
+    card=fixture("Accessibility permission","LastChat Phone Control · Off")
+    assert find(card,p,["@phone_card"])
+    assert not find(fixture("Accessibility permission","Not connected"),p,["@phone_card"])
+    assert find(fixture("Accessibility permission\nDescription","LastChat Phone Control · Off"),p,["@phone_card"])
+    assert not find(card,p,["@phone_disclosure"])
+    assert find(fixture("Accessibility permission","Open accessibility settings","Cancel"),p,["@phone_disclosure"])
+    assert find(fixture("Settings","Accessibility permission","LastChat Phone Control · Off"),p,["@settings_root"])
+    assert not find(fixture("Settings","Accessibility permission","LastChat Phone Control · Off"),p,["@integration"])
+    assert find(fixture("Android Integration","Accessibility permission","LastChat Phone Control · Off"),p,["@integration"])
+    assert find(fixture("Characters","Generical"),p,["@characters"])
+    assert find(fixture("Export","Prompt\nSystem prompts, quick messages, presets"),p,["@character_home"])
+    assert find(fixture("Generical","Add intro to this character"),p,["@prompt_page"])
+    assert not find(fixture("Export","Generical","System Prompt"),p,["@prompt_page"])
+    assert find(fixture("Reply style","Adaptive"),p,["@reply_style"])
+    assert not find(fixture("Reply style","Expand"),p,["@reply_style"])
+    assert find(fixture("Concise","Detailed","Model default"),p,["@style_menu"])
+    assert not find(fixture("Concise","Detailed"),p,["@style_menu"])
+    print("UI XML parser fixtures passed (including hotfix pages and negative controls)")
     sys.exit(0)
 path=sys.argv[2]
 if cmd=="png":
@@ -174,7 +228,7 @@ printf 'stage\tresult\tdetail\n' > "$out/status.tsv"
 record() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" | tee -a "$out/status.tsv"; }
 skip() { record "$1" "NOT FOUND" "$2"; }
 die() { record "$1" FAIL "$2"; exit 1; }
-deadline=$((SECONDS+480))
+deadline=$((SECONDS+570))
 budget() { (( SECONDS < deadline )); }
 remote="/data/local/tmp/lastchat-ui-smoke-$flavor.xml"
 started=0
@@ -260,7 +314,7 @@ tap_here() {
   case "$l" in
     "Skip intro"|"Messages"|"Settings"|"Providers"|"NVIDIA NIM"|"@history_count"|"More Options"|"AI Power"|"Cancel"|\
     "Advanced Settings"|"Characters"|"Add-ons"|"Default Models"|"Plugins"|"Web Access"|"Android Integration"|\
-    "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine") ;;
+    "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine"|"Weather"|"Choose a location"|"Next 12 hours"|"Next 24 hours"|"@permission_row"|"Generical"|"@prompt_row"|"@style_anchor") ;;
     *) return 1;;
   esac
   p=$(ui tap "$LAST" "$app" "$l") || return 1
@@ -309,6 +363,55 @@ capture_background_replies() {
   done
   skip background-replies "The named switch and help text were not both verified; no toggle changed"
 }
+# Capture passive proof. Never tap 'Open accessibility settings', grant service access,
+# change a style, send a message, add a key, or contact an inference endpoint.
+capture_phone_permission() {
+  local page="$1"
+  if ! expect "$page" || ! ui find "$LAST" "$app" @phone_card; then
+    skip phone-control-permission "Card not identifiable on this page; no permission requested"
+    return 0
+  fi
+  show phone-control-permission @phone_card || { skip phone-control-permission "Named card did not settle"; return 0; }
+  if tap_here @permission_row; then
+    if expect @phone_disclosure; then
+      show phone-control-disclosure @phone_disclosure || skip phone-control-disclosure "Disclosure verified but not stable for capture"
+      back_expect "$page" || die permission-return "Could not dismiss disclosure without leaving approved app UI"
+    elif expect "$page"; then skip phone-control-disclosure "Tap did not open the named disclosure"
+    else die permission-route "Unexpected destination; no system settings or permissions touched"; fi
+  else skip phone-control-disclosure "Permission card not uniquely clickable"; fi
+}
+capture_reply_style() {
+  local i p a b c d
+  if ! tap_from @characters "Generical"; then skip reply-style "Default character is not uniquely actionable"; return 0; fi
+  if ! expect @character_home; then
+    expect @characters && { skip reply-style "Default profile did not open"; return 0; }
+    die style-route "Cannot identify the opened profile"
+  fi
+  if seek_tap @character_home @prompt_row; then
+    if expect @prompt_page; then
+      for i in 0 1 2 3 4 5; do
+        if ui find "$LAST" "$app" @reply_style; then break; fi
+        [[ "$i" == 5 ]] && break
+        p=$(ui scroll "$LAST" "$app") || break
+        read -r a b c d <<< "$p"
+        ad shell input swipe "$a" "$b" "$c" "$d" 350 >/dev/null || break
+        observe && ui find "$LAST" "$app" "Generical" || break
+      done
+      if ui find "$LAST" "$app" @reply_style && show reply-style @reply_style; then
+        if tap_here @style_anchor; then
+          if expect @style_menu; then
+            show reply-style-options @style_menu || skip reply-style-options "Open style menu did not settle"
+            back_expect @reply_style || die style-options-return "Did not return from dropdown; no option selected"
+          elif expect @reply_style; then skip reply-style-options "Style menu did not open"
+          else die style-options-route "Unrecognized style dropdown tree"; fi
+        else skip reply-style-options "Default selector not uniquely clickable"; fi
+      else skip reply-style "Did not verify both the style label and default; no style changed"; fi
+      back_expect @character_home || die style-prompt-return "Could not return to character editor"
+    elif expect @character_home; then skip reply-style "Prompt page did not open"
+    else die style-prompt-route "Unrecognized page after opening Prompt"; fi
+  else skip reply-style "Prompt row not safely actionable"; fi
+  back_expect @characters || die style-character-return "Could not return to Characters"
+}
 settings_page() {
   local name="$1" row="$2"; shift 2
   if ! seek_tap @settings_root "$row"; then
@@ -317,6 +420,10 @@ settings_page() {
   fi
   if show "$name" "$@"; then
     if [[ "$name" == advanced-settings ]]; then capture_background_replies; fi
+    if [[ "$name" == characters ]]; then capture_reply_style; fi
+    if [[ "$name" == android-integration && ! -s "$out/pages/phone-control-permission.png" ]]; then
+      capture_phone_permission @integration
+    fi
     back_expect @settings_root || die "$name-return" "Settings did not return after Back"
   elif expect @settings_root; then
     skip "$name" "Tap did not leave Settings"
@@ -371,6 +478,7 @@ tap_here "AI Power" && show ai-power @ai_power ||
 back_expect @home || die ai-power-return "Could not return to fresh chat"
 tap_from @home "Messages" && show conversation-drawer @drawer || die conversation-drawer "Verified drawer required"
 tap_here "Settings" && show settings @settings_root || die settings "Release must expose its drawer Settings button"
+capture_phone_permission @settings_root
 # The root LazyColumn is traversed in source order (SettingPage.kt). Only inspect
 # the named entry pages; never touch their configuration switches, external links,
 # backup/import/export buttons, device permissions, server or generation buttons.
@@ -381,7 +489,7 @@ settings_page default-models "Default Models" "Global default chat model" "Proce
 providers
 settings_page plugins "Plugins" "No MCP servers found" "Add one to get started"
 settings_page web-access "Web Access" "LastChat in a browser" "Server is offline"
-settings_page android-integration "Android Integration" "Try It" "Digital Assistant"
+settings_page android-integration "Android Integration" @integration
 settings_page workspace "Workspace" "No workspaces found" "Create Workspace" "Click + to create your first workspace"
 # BackupVM loads the remote WebDAV listing in init; do not instantiate it even
 # with the unconfigured disposable profile.
@@ -390,12 +498,19 @@ settings_page chat-storage "Chat Storage" "App storage" "Memory embeddings"
 settings_page about "About" "Source Code" "Architecture" "Device"
 back_expect @home @drawer || die settings-return "Cannot safely return to the original chat or drawer"
 
-for row in "Statistics" "Imagine"; do
+for row in "Weather" "Statistics" "Imagine"; do
   if ! ui find "$LAST" "$app" @drawer; then
     if ! tap_from @home "Messages" || ! expect @drawer; then skip "$row" "Drawer unavailable"; continue; fi
   fi
   if ! tap_here "$row"; then skip "$row" "Drawer entry not uniquely actionable"; continue; fi
-  if [[ "$row" == Statistics ]]; then
+  if [[ "$row" == Weather ]]; then
+    show weather-home @weather_home || die weather-home "Selected native Weather page did not appear"
+    if tap_here "Choose a location" && show weather-location @weather_picker; then
+      tap_here Cancel && expect @weather_home || die weather-picker-back "Could not return from location picker"
+    else die weather-picker "Location picker was not verified (no search or live API access attempted)"; fi
+    seek_tap @weather_home "Next 12 hours" && expect "Next 24 hours" && tap_here "Next 24 hours" &&
+      show weather-hour-range "Next 24 hours" || die weather-range "12/24 hour selector did not change"
+  elif [[ "$row" == Statistics ]]; then
     show statistics "Conversations" "Activity Timeline" || skip statistics "Statistics page not verified"
   else
     show imagine "Describe the image you want to generate..." "Generate Image" "No generated images" || skip imagine "Gallery not verified"

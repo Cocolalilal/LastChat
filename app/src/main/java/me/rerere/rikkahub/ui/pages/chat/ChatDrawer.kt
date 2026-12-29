@@ -63,6 +63,7 @@ import androidx.navigation.NavHostController
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
@@ -338,7 +339,7 @@ fun ChatDrawerContent(
                 onPin = {
                     vm.updatePinnedStatus(it)
                 },
-                // Imagine + Stats buttons (visibility handled by ConversationList)
+                // Drawer shortcuts (visibility handled by ConversationList)
                 quickActions = {
                     val haptics = rememberPremiumHaptics()
                     LastChatDrawerQuickActionGroup {
@@ -366,6 +367,16 @@ fun ChatDrawerContent(
                             },
                             onHaptic = { haptics.perform(HapticPattern.Tick) },
                             icon = { LastChatBarChartIcon(contentDescription = null) },
+                        )
+                        LastChatDrawerQuickAction(
+                            label = stringResource(R.string.wx_drawer),
+                            onClick = {
+                                navController.navigate(Screen.Weather) { launchSingleTop = true }
+                                dismissDrawerAfterSelection()
+                            },
+                            onHaptic = { haptics.perform(HapticPattern.Tick) },
+                            icon = { Icon(Icons.Rounded.WbSunny, null, modifier = Modifier.size(24.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                         )
                     }
                 },
@@ -520,6 +531,7 @@ fun CollapsedChatSideRail(
     onExpand: () -> Unit,
     onOpenImageGen: () -> Unit,
     onOpenStatistics: () -> Unit,
+    onOpenWeather: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAssistant: () -> Unit,
     vm: ChatVM,
@@ -570,6 +582,14 @@ fun CollapsedChatSideRail(
                     icon = { LastChatBarChartIcon(contentDescription = null) },
                     label = stringResource(R.string.menu_statistics_title),
                     onClick = onOpenStatistics,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = RoundedCornerShape(10.dp),
+                    size = 48.dp
+                )
+                DrawerAction(
+                    icon = { Icon(Icons.Rounded.WbSunny, null) },
+                    label = stringResource(R.string.wx_drawer),
+                    onClick = onOpenWeather,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     shape = RoundedCornerShape(10.dp),
                     size = 48.dp

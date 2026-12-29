@@ -2,6 +2,7 @@ import org.apache.tools.ant.taskdefs.condition.Os
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import java.io.FileInputStream
+import java.net.URI
 import java.util.Properties
 import kotlin.math.sign
 
@@ -88,9 +89,18 @@ android {
         applicationId = "lastchat.rikkafork.cocolal"
         minSdk = 28
         targetSdk = 36
-        versionCode = 44
-        versionName = "1.4.10"
+        versionCode = 45
+        versionName = "1.4.11"
 
+        // Optional *public* client ID metadata URL approved by Canva for this app and callback.
+        val canvaClientMetadataUrl = providers.gradleProperty("lastchat.canva.publicClientMetadataUrl").orNull.orEmpty()
+        require(canvaClientMetadataUrl.isEmpty() || runCatching {
+            val uri = URI(canvaClientMetadataUrl)
+            canvaClientMetadataUrl.matches(Regex("[A-Za-z0-9._~:/%+-]+")) &&
+                uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.rawPath.length > 1 &&
+                uri.rawQuery == null && uri.rawFragment == null && uri.rawUserInfo == null
+        }.getOrDefault(false)) { "Canva requires a public HTTPS client metadata URL, never a secret." }
+        buildConfigField("String", "CANVA_MCP_CLIENT_METADATA_URL", "\"$canvaClientMetadataUrl\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {

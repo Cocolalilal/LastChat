@@ -1476,8 +1476,10 @@ class ChatService(
         persistenceMode: ChatPersistenceMode = ChatPersistenceMode.NORMAL,
         suppressCompletionNotification: Boolean = false,
         userInitiated: Boolean = false,
+        originalComposerContent: List<UIMessagePart>? = null,
     ) {
-        sendMessageInternal(conversationId, content, answer, persistenceMode, suppressCompletionNotification, false, userInitiated && answer)
+        sendMessageInternal(conversationId, content, answer, persistenceMode, suppressCompletionNotification, false,
+            userInitiated && answer, originalComposerContent)
     }
 
     /** The floating task inbox is a normal conversation turn, never a second device controller. */
@@ -1492,6 +1494,7 @@ class ChatService(
         conversationId: Uuid, content: List<UIMessagePart>, answer: Boolean,
         persistenceMode: ChatPersistenceMode, suppressCompletionNotification: Boolean, onlyIfIdle: Boolean,
         userInitiated: Boolean = false,
+        originalComposerContent: List<UIMessagePart>? = null,
     ): Boolean {
         // 标记为临时对话
         val currentMode = getConversationPersistenceMode(conversationId)
@@ -1574,8 +1577,21 @@ class ChatService(
                     conversationRepo.recordDailyActivity()
                 }
 
-                // 开始补全
-                if(answer){
+                // Only the posted user turn can authorize media inference. Do not spend a chat-model
+                // request just to select a generator; a text-only model may not implement tools at all.
+                val media = if (answer) me.rerere.rikkahub.data.ai.media.directChatMedia(
+                    originalComposerContent.orEmpty(), userInitiated, settings,
+                ) { request, accepted ->
+                    me.rerere.rikkahub.data.ai.media.createDirectChatMedia(
+                        request, accepted, providerManager, context.filesDir.resolve("upload"))
+                } else null
+                if (media != null) {
+                    currentCoroutineContext().ensureActive()
+                    val latest = getConversationFlow(conversationId).value
+                    saveConversation(conversationId, latest.copy(messageNodes = latest.messageNodes + UIMessage(
+                        role = MessageRole.ASSISTANT, parts = media,
+                    ).toMessageNode(), updateAt = Instant.now()))
+                } else if (answer) {
                     handleMessageComplete(
                         conversationId = conversationId,
                         suppressCompletionNotification = suppressCompletionNotification,

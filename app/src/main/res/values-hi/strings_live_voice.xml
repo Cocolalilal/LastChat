@@ -35,4 +35,12 @@
     <string name="live_voice_wake_timeout">वेक सुनना बंद हुआ। बोलें दबाएँ या फिर से चालू करें।</string>
     <string name="live_voice_wake_failed">वैकल्पिक वेक पैक इंस्टॉल नहीं हुआ। सामान्य वॉइस चैट अब भी चलती है।</string>
     <string name="live_voice_wake_help">वैकल्पिक: “हे जूली” के लिए 45 सेकंड तक फ़ोन पर सुनें। अपना अनुरोध “सुन रही हूँ” दिखने पर बोलें। स्क्रीन बंद करने या ऐप छोड़ने पर माइक बंद हो जाता है।</string>
+    <string name="live_voice_native_manual">Android में हर बार माइक की आवाज़ आ सकती है। लगातार बातचीत के लिए लोकल पैक जोड़ें।</string>
+    <string name="live_voice_language">बातचीत की भाषा: %1$s</string>
+    <string name="live_voice_choose_pack">इंस्टॉल किया गया स्पीच पैक चुनें</string>
+    <string name="live_voice_download_pack">सुझाया गया स्पीच पैक इंस्टॉल करें (%1$d MB)</string>
+    <string name="live_voice_pack_downloading">स्पीच पैक डाउनलोड हो रहा है… %1$d%%</string>
+    <string name="live_voice_android_tts_settings">Android टेक्स्ट-टू-स्पीच सेटिंग खोलें</string>
+    <string name="live_voice_interrupt">रोकें और बोलें</string>
+    <string name="live_voice_pause_cap">12 बार बातचीत के बाद सुनना रुका है। जारी रखने के लिए बोलें दबाएँ।</string>
 </resources>

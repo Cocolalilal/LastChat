@@ -24,7 +24,7 @@ internal class NvidiaModelHealthService(
     private val resolver: ModelMetadataResolver,
 ) {
     private val runner = NvidiaProbeRunner<Model>(
-        scope = appScope, key = { it.modelId }, classify = { error -> classifyProbeFailure(error, (error as? KeyRequestException)?.statusCode) },
+        scope = appScope, authoritativeDiscovery = true, key = { it.modelId }, classify = { error -> classifyProbeFailure(error, (error as? KeyRequestException)?.statusCode) },
         timeoutMs = { model, attempt ->
             val reasoning = ModelAbility.REASONING in model.abilities ||
                 model.reasoningConfig != null || model.modelId.contains("reason", ignoreCase = true)

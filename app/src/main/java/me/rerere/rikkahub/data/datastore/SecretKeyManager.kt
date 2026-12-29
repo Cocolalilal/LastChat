@@ -215,6 +215,9 @@ class SecretKeyManager(
 
     // ========== MCP OAuth Management ==========
 
+    fun hasMcpOAuthState(serverId: Uuid): Boolean =
+        listOf("client", "session", "tokens").any { secureStore.hasSecret("${MCP_OAUTH_PREFIX}${serverId}_$it") }
+
     fun getMcpOAuthSecret(serverId: Uuid, name: String): String? {
         return secureStore.getSecret("$MCP_OAUTH_PREFIX${serverId}_$name")
     }

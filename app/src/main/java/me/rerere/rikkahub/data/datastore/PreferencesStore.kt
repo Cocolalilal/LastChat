@@ -38,6 +38,7 @@ import me.rerere.rikkahub.data.ai.prompts.DEFAULT_SUGGESTION_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_TITLE_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_TRANSLATION_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.normalizeSuggestionPrompt
+import me.rerere.rikkahub.data.datastore.migration.CanvaPresetMigration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV1Migration
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
@@ -64,8 +65,10 @@ private const val TAG = "PreferencesStore"
 private val Context.settingsStore by preferencesDataStore(
     name = "settings",
     produceMigrations = { context ->
+        val secrets by lazy { SecretKeyManager(SecureStore(context.applicationContext)) }
         listOf(
-            PreferenceStoreV1Migration()
+            PreferenceStoreV1Migration(),
+            CanvaPresetMigration { id -> secrets.hasMcpOAuthState(id) },
         )
     }
 )
@@ -104,6 +107,8 @@ class SettingsStore(
         val SUGGESTION_MODEL = stringPreferencesKey("suggestion_model")
         val SUGGESTION_THINKING_BUDGET = intPreferencesKey("suggestion_thinking_budget")
         val IMAGE_GENERATION_MODEL = stringPreferencesKey("image_generation_model")
+        val IMAGE_GENERATION_AUTOMATIC = booleanPreferencesKey("image_generation_automatic")
+        val NVIDIA_MEDIA_ACCOUNT = stringPreferencesKey("nvidia_media_account")
         val TITLE_PROMPT = stringPreferencesKey("title_prompt")
         val TRANSLATION_PROMPT = stringPreferencesKey("translation_prompt")
         val SUGGESTION_PROMPT = stringPreferencesKey("suggestion_prompt")
@@ -200,6 +205,8 @@ class SettingsStore(
                     suggestionThinkingBudget = preferences[SUGGESTION_THINKING_BUDGET] ?: 0,
                     imageGenerationModelId = decodeUuidOrNull(preferences[IMAGE_GENERATION_MODEL])
                         ?: Uuid.random(),
+                    imageGenerationAutoRouting = preferences[IMAGE_GENERATION_AUTOMATIC] ?: false,
+                    nvidiaMediaAccountId = decodeUuidOrNull(preferences[NVIDIA_MEDIA_ACCOUNT]),
                     titlePrompt = preferences[TITLE_PROMPT] ?: DEFAULT_TITLE_PROMPT,
                     translatePrompt = preferences[TRANSLATION_PROMPT] ?: DEFAULT_TRANSLATION_PROMPT,
                     suggestionPrompt = normalizeSuggestionPrompt(
@@ -687,6 +694,9 @@ class SettingsStore(
             preferences[SUGGESTION_MODEL] = normalizedSettings.suggestionModelId.toString()
             preferences[SUGGESTION_THINKING_BUDGET] = normalizedSettings.suggestionThinkingBudget
             preferences[IMAGE_GENERATION_MODEL] = normalizedSettings.imageGenerationModelId.toString()
+            preferences[IMAGE_GENERATION_AUTOMATIC] = normalizedSettings.imageGenerationAutoRouting
+            normalizedSettings.nvidiaMediaAccountId?.let { preferences[NVIDIA_MEDIA_ACCOUNT] = it.toString() }
+                ?: preferences.remove(NVIDIA_MEDIA_ACCOUNT)
             preferences[TITLE_PROMPT] = normalizedSettings.titlePrompt
             preferences[TRANSLATION_PROMPT] = normalizedSettings.translatePrompt
             preferences[SUGGESTION_PROMPT] = normalizedSettings.suggestionPrompt

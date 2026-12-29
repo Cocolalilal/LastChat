@@ -959,6 +959,9 @@ private fun SettingsBottomSheet(
                     onAutomatic = { automatic ->
                         scope.launch { vm.settingsStore.update { it.copy(imageGenerationAutoRouting = automatic) } }
                     },
+                    onMediaAccount = { id -> scope.launch { vm.settingsStore.update {
+                        it.copy(nvidiaMediaAccountId = id, imageGenerationAutoRouting = id != null || it.imageGenerationAutoRouting)
+                    } } },
                 )
             }
 
