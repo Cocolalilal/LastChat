@@ -70,7 +70,6 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.asRequestBody
-import okhttp3.logging.HttpLoggingInterceptor
 import okio.Path.Companion.toOkioPath
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
@@ -286,9 +285,8 @@ val dataSourceModule = module {
                 chain.proceed(request)
             }
             .addInterceptor(AIRequestInterceptor(remoteConfig = get()))
-            .addInterceptor(HttpLoggingInterceptor().apply {
-                level = HttpLoggingInterceptor.Level.HEADERS
-            })
+            // Never send arbitrary custom headers, bearer keys or signed URLs to logcat.
+            .addNetworkInterceptor(CredentialRedirectGuard())
             .build()
     }
 
@@ -301,6 +299,7 @@ val dataSourceModule = module {
             .followRedirects(true)
             .retryOnConnectionFailure(true)
             .fastFallback(true)
+            .addNetworkInterceptor(CredentialRedirectGuard())
             .build()
     }
 

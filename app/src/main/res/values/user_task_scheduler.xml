@@ -31,4 +31,17 @@
     <string name="task_scheduler_status_cancelled">Cancelled</string>
     <string name="task_scheduler_notification_ready">Your reply is ready. Open the chat menu → Scheduled tasks.</string>
     <string name="task_scheduler_notification_review">Time to review your task. Open the chat menu → Scheduled tasks.</string>
+    <string name="task_scheduler_repeat">Repeat</string>
+    <string name="task_scheduler_once">Once</string>
+    <string name="task_scheduler_daily">Daily</string>
+    <string name="task_scheduler_weekly">Weekly</string>
+    <string name="task_scheduler_repeat_note">Runs at the chosen local time in this time zone. Missed dates are skipped. A phone task waits for your review before scheduling its next occurrence.</string>
+    <string name="task_scheduler_pause">Pause</string>
+    <string name="task_scheduler_paused">Paused</string>
+    <string name="task_scheduler_resume">Resume</string>
+    <string name="task_scheduler_edit">Edit schedule</string>
+    <string name="task_scheduler_save">Save and schedule</string>
+    <string name="task_scheduler_cancel_edit">Discard edits</string>
+    <string name="task_scheduler_last_answer">Latest completed answer</string>
+    <string name="task_scheduler_edit_stale">Waiting for this schedule to load, or it has changed. If it no longer appears, discard edits and reopen it.</string>
 </resources>

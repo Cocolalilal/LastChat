@@ -7,10 +7,13 @@
     <string name="phone_inbox_finishing">चल रही क्रिया पूरी होने पर आप लिख सकेंगे।</string>
     <string name="phone_inbox_approval">एक क्रिया को आपकी मंज़ूरी चाहिए। देखने के लिए यह पैनल बंद करें।</string>
     <string name="phone_inbox_yield">लिखते समय फ़ोन की क्रियाएँ रुकती हैं। जारी रखने के लिए पैनल बंद करें। आपकी सूची बनी रहेगी।</string>
-    <string name="phone_inbox_ready">अगला भेजें दबाने पर एक अनुरोध इसी चैट में जाएगा। कोई काम अपने आप शुरू नहीं होगा।</string>
+    <string name="phone_inbox_ready">अगला भेजें से एक काम शुरू होगा। ऑटो के लिए सत्यापित सफलता ज़रूरी है।</string>
     <string name="phone_inbox_remove">सूची से संदेश %1$d हटाएँ</string>
     <string name="phone_inbox_field">संदेश या अगला काम</string>
     <string name="phone_inbox_add">सूची में जोड़ें</string>
     <string name="phone_inbox_send">अगला भेजें</string>
     <string name="phone_inbox_still_busy">पिछला जवाब पूरा हो रहा है। आपका संदेश अभी सूची में है।</string>
+    <string name="phone_inbox_auto_next">अगला काम अपने आप</string>
+    <string name="phone_inbox_auto_next_desc">सत्यापित सफलता के बाद ही सूची का अगला काम शुरू करें। पैनल बंद करें। रुकने या गलती पर यह बंद हो जाएगा।</string>
+    <string name="phone_inbox_auto_status">%1$s · ऑटो %2$d</string>
 </resources>

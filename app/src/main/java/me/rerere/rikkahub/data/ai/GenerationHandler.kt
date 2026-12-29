@@ -770,12 +770,19 @@ class GenerationHandler(
                         ?: error("Tool ${toolCall.toolName} not found")
                     val args = parseToolCallArguments(toolCall.arguments)
                     if (tool.approvalMode == ToolApprovalMode.RequiresApproval) {
+                        currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
                         pendingToolCallIds += toolCall.toolCallId
                         return@runCatching
                     }
                     Log.i(TAG, "generateText: executing tool ${tool.name} with args: $args")
                     val result = tool.execute(args)
                     currentCoroutineContext().ensureActive()
+                    if (result is JsonObject) {
+                        val failure = result["error"]?.let { it != kotlinx.serialization.json.JsonNull } == true ||
+                            (result["isError"] as? JsonPrimitive)?.contentOrNull == "true" ||
+                            (result["success"] as? JsonPrimitive)?.contentOrNull == "false"
+                        if (failure) currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
+                    }
                     results += UIMessagePart.ToolResult(
                         toolName = toolCall.toolName,
                         toolCallId = toolCall.toolCallId,
@@ -784,6 +791,7 @@ class GenerationHandler(
                         metadata = toolCall.metadata
                     )
                 }.onFailure {
+                    currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
                     if (it is CancellationException) throw it
                     Log.e(TAG, "Tool execution failed: ${toolCall.toolName}", it)
                     results += UIMessagePart.ToolResult(

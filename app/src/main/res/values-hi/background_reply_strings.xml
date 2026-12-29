@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="background_reply_channel">चालू चैट जवाब</string>
+    <string name="background_reply_title">LastChat जवाब दे रहा है</string>
+    <string name="background_reply_count">चालू जवाब: %1$d</string>
+    <string name="background_reply_stop">जवाब रोकें</string>
+    <string name="background_reply_setting">ऐप छोटा करने पर जवाब जारी रखें</string>
+    <string name="background_reply_setting_desc">नोटिफिकेशन की अनुमति होने पर आपके शुरू किए जवाबों को अधिकतम 10 मिनट तक जारी रखने में मदद करता है। बैकग्राउंड में माइक्रोफ़ोन नहीं चलता।</string>
+    <string name="background_reply_recovery_title">पिछला जवाब बीच में रुका हो सकता है</string>
+    <string name="background_reply_recovery_message">सेव किए संदेश और अधूरे जवाब इसी चैट में हैं। कोई अनुरोध अपने आप दोहराया नहीं गया। दोबारा करने से पहले जांचें कि कोई बाहरी काम पहले ही पूरा तो नहीं हुआ।</string>
+    <string name="background_reply_recovery_dismiss">समझ गया</string>
+    <string name="background_reply_failed_notification">दोबारा कोशिश से पहले चैट में सेव हुआ काम देखें।</string>
+</resources>

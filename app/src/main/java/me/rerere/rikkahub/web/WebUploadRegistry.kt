@@ -119,16 +119,13 @@ object WebUploadRegistry {
     }
 
     suspend fun delete(context: Context, id: Long): Boolean = withContext(Dispatchers.IO) {
-        val record = locked {
-            val removed = recordsById.remove(id) ?: return@locked null
-            recordsByPath.remove(removed.relativePath)
-            removed
-        } ?: return@withContext false
-
-        val file = context.filesDir.resolve(record.relativePath)
-        if (file.exists()) {
-            file.delete()
-        } else {
+        locked {
+            val record = recordsById[id] ?: return@locked false
+            val file = context.filesDir.resolve(record.relativePath)
+            if (!WebSecurityPolicy.isAllowedMediaFile(context.filesDir, file)) return@locked false
+            if (file.exists() && !file.delete()) return@locked false
+            recordsById.remove(id)
+            recordsByPath.remove(record.relativePath)
             true
         }
     }

@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
 import me.rerere.rikkahub.R
 
 /** Both native overlays share this view. A queued turn stays local until its owner taps
- * Send next; a tool output / captured screenshot can never inject an inbox item. */
+ * Send next or explicitly enables Auto-next. A tool output / captured screenshot can never inject an inbox item. */
 @Composable
 internal fun PhoneTaskInboxPanel(
     task: PhoneUseTask, manager: PhoneUseManager, request: String, latestReply: String,
@@ -54,6 +54,14 @@ internal fun PhoneTaskInboxPanel(
                 else if (task.awaitingReply) R.string.phone_inbox_approval
                 else if (task.running) R.string.phone_inbox_yield else R.string.phone_inbox_ready),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.phone_inbox_auto_next), style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.phone_inbox_auto_next_desc), style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = task.autoNext, enabled = !task.deviceActionInFlight,
+                    onCheckedChange = { manager.setAutoNext(task.conversationId, it) })
+            }
             entries.forEachIndexed { index, entry ->
                 key(entry.id) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

@@ -15,6 +15,7 @@ import io.ktor.server.application.createRouteScopedPlugin
 import io.ktor.server.application.install
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveChannel
@@ -72,7 +73,7 @@ private const val MAX_UPLOAD_FILE_SIZE_BYTES = 20 * 1024 * 1024
 private const val WEB_JWT_ISSUER = "lastchat-web"
 private const val WEB_JWT_AUDIENCE = "lastchat-web-client"
 private const val WEB_JWT_SUBJECT = "web-access"
-private const val WEB_JWT_TTL_MILLIS = 30L * 24 * 60 * 60 * 1000
+private const val WEB_JWT_TTL_MILLIS = 24L * 60 * 60 * 1000
 private const val WEB_ACCESS_TOKEN_QUERY_KEY = "access_token"
 private const val WEB_AUTH_TOKEN_VERSION = "v1"
 private const val WEB_AUTH_HMAC_ALGORITHM = "HmacSHA256"
@@ -83,8 +84,8 @@ fun Application.configureWebApi(
     conversationRepo: ConversationRepository,
     settingsStore: SettingsStore,
 ) {
-    val jwtEnabled = settingsStore.settingsFlow.value.webServerJwtEnabled
 
+    val authLimiter = WebAuthAttemptLimiter()
     install(ContentNegotiation) {
         json(JsonInstant)
     }
@@ -96,7 +97,7 @@ fun Application.configureWebApi(
         exception<Throwable> { call, cause ->
             call.respond(
                 HttpStatusCode.InternalServerError,
-                ErrorResponse(cause.message ?: "Internal server error", HttpStatusCode.InternalServerError.value)
+                ErrorResponse("Internal server error", HttpStatusCode.InternalServerError.value)
             )
         }
     }
@@ -133,13 +134,24 @@ fun Application.configureWebApi(
 
         route("/api") {
             post("/auth/token") {
+                if (!authLimiter.allow()) {
+                    call.response.header("Retry-After", "60")
+                    call.respond(HttpStatusCode.TooManyRequests,
+                        ErrorResponse("Too many sign-in attempts. Try again in a minute.", 429))
+                    return@post
+                }
                 val settings = settingsStore.settingsFlow.value
                 val request = call.receive<WebAuthTokenRequest>()
-                call.respond(issueWebAuthToken(settings, request))
+                val token = issueWebAuthToken(settings, request)
+                authLimiter.successfulLogin()
+                call.response.header(HttpHeaders.CacheControl, "private, no-store")
+                call.response.header("Referrer-Policy", "no-referrer")
+                call.respond(token)
             }
 
             get("/bootstrap") {
                 val settings = settingsStore.settingsFlow.value
+                call.requirePrivateWebAccess(settings)
                 val generationJobs = chatService.getConversationJobs().first()
                 val conversations = withContext(Dispatchers.IO) {
                     conversationRepo.getConversationsOfAssistant(settings.assistantId).first()
@@ -214,7 +226,7 @@ fun Application.configureWebApi(
                 chatService = chatService,
                 conversationRepo = conversationRepo,
                 settingsStore = settingsStore,
-                requireAuth = jwtEnabled,
+                requireAuth = true,
             )
         }
 
@@ -247,18 +259,7 @@ private fun Route.webRoutes(
                     return@onCall
                 }
 
-                val settings = settingsStore.settingsFlow.value
-                val accessToken = extractAccessToken(
-                    authorizationHeader = call.request.headers[HttpHeaders.Authorization],
-                    queryToken = call.request.queryParameters[WEB_ACCESS_TOKEN_QUERY_KEY],
-                )
-                val status = validateWebAccessToken(settings, accessToken)
-                if (status != null) {
-                    when (status) {
-                        HttpStatusCode.Forbidden -> throw ForbiddenException("Access password is not configured")
-                        else -> throw UnauthorizedException("Unauthorized")
-                    }
-                }
+                call.requirePrivateWebAccess(settingsStore.settingsFlow.value)
             }
         })
     }
@@ -971,9 +972,8 @@ private fun Route.webRoutes(
             val file = withContext(Dispatchers.IO) {
                 context.filesDir.resolve(relativePath).canonicalFile
             }
-            val filesDir = withContext(Dispatchers.IO) { context.filesDir.canonicalFile }
-            if (!file.path.startsWith(filesDir.path + File.separator) && file.path != filesDir.path) {
-                throw BadRequestException("Invalid file path")
+            if (!withContext(Dispatchers.IO) { WebSecurityPolicy.isAllowedMediaFile(context.filesDir, file) }) {
+                throw NotFoundException("File not found")
             }
             if (!file.exists() || !file.isFile) {
                 throw NotFoundException("File not found")
@@ -982,8 +982,9 @@ private fun Route.webRoutes(
             val mime = WebUploadRegistry.getByRelativePath(relativePath)?.mime
                 ?: guessWebMediaMimeTypeFromName(file.name)
                 ?: "application/octet-stream"
-            call.response.header(HttpHeaders.ContentType, mime)
-            call.respondOutputStream(contentType = ContentType.parse(mime)) {
+            val safeType = WebSecurityPolicy.inlineMediaType(mime)
+            if (safeType == null) call.response.header(HttpHeaders.ContentDisposition, "attachment")
+            call.respondOutputStream(contentType = safeType?.let(ContentType::parse) ?: ContentType.Application.OctetStream) {
                 withContext(Dispatchers.IO) {
                     file.inputStream().use { input -> input.copyTo(this@respondOutputStream) }
                 }
@@ -1000,16 +1001,18 @@ private fun Route.webRoutes(
             val mimeOverride = call.request.queryParameters["mime"]?.trim().orEmpty()
             val fileName = call.request.queryParameters["name"]?.trim().takeUnless { it.isNullOrBlank() }
                 ?: media.fileName
-            val contentType = mimeOverride.takeIf { it.isNotBlank() }?.let(ContentType::parse) ?: media.contentType
+            val actualType = WebSecurityPolicy.inlineMediaType(media.contentType.toString())
+            val requestedType = WebSecurityPolicy.inlineMediaType(mimeOverride)
+            val safeType = if (actualType == null) null else requestedType?.takeIf { it == actualType } ?: actualType
+            val contentType = safeType?.let(ContentType::parse) ?: ContentType.Application.OctetStream
 
             media.use { content ->
-                fileName?.let { name ->
-                    call.response.header(
-                        HttpHeaders.ContentDisposition,
-                        ContentDisposition.Inline.withParameter(ContentDisposition.Parameters.FileName, name).toString()
-                    )
-                }
-                call.response.header(HttpHeaders.CacheControl, "public, max-age=86400")
+                val disposition = if (safeType != null) ContentDisposition.Inline else ContentDisposition.Attachment
+                call.response.header(
+                    HttpHeaders.ContentDisposition,
+                    fileName?.let { disposition.withParameter(ContentDisposition.Parameters.FileName, it).toString() }
+                        ?: disposition.toString()
+                )
                 call.respondOutputStream(contentType = contentType) {
                     withContext(Dispatchers.IO) {
                         content.inputStream.copyTo(this@respondOutputStream)
@@ -1026,8 +1029,24 @@ private fun ApplicationCall.isPublicWebApiPath(): Boolean {
 
 internal fun isPublicWebApiPath(path: String): Boolean {
     return path == "/api/auth/token" ||
-        path == "/api/bootstrap" ||
         path == "/api/ai-icon"
+}
+
+private fun ApplicationCall.requirePrivateWebAccess(settings: Settings) {
+    val accessToken = extractAccessToken(
+        authorizationHeader = request.headers[HttpHeaders.Authorization],
+        queryToken = request.queryParameters[WEB_ACCESS_TOKEN_QUERY_KEY]?.takeIf {
+            WebSecurityPolicy.permitsQueryToken(request.httpMethod.value, request.path())
+        },
+    )
+    when (validateWebAccessToken(settings, accessToken)) {
+        HttpStatusCode.Forbidden -> throw ForbiddenException("Web authentication is not configured")
+        null -> Unit
+        else -> throw UnauthorizedException("Unauthorized")
+    }
+    response.header("Referrer-Policy", "no-referrer")
+    response.header("X-Content-Type-Options", "nosniff")
+    response.header(HttpHeaders.CacheControl, "private, no-store")
 }
 
 private suspend fun ApplicationCall.respondBuiltClientAsset(
@@ -1044,6 +1063,9 @@ private suspend fun ApplicationCall.respondBuiltClientAsset(
     }
 
     if (assetPath == "index.html") {
+        response.header("Referrer-Policy", "no-referrer")
+        response.header("X-Content-Type-Options", "nosniff")
+        response.header(HttpHeaders.CacheControl, "private, no-store")
         val html = bytes.toString(Charsets.UTF_8)
         val content = bootConfig?.let { injectWebBootConfig(html, it) } ?: html
         respondText(content, contentType = guessAssetContentType(assetPath))
@@ -1273,11 +1295,11 @@ private fun createWebJwt(secret: String): Pair<String, Long> {
 }
 
 internal fun validateWebAccessToken(settings: Settings, token: String?): HttpStatusCode? {
-    if (settings.webServerAccessPassword.isBlank()) {
+    if (!WebSecurityPolicy.canStartWebServer(settings.webServerJwtEnabled, settings.webServerAccessPassword)) {
         return HttpStatusCode.Forbidden
     }
 
-    if (token.isNullOrBlank()) {
+    if (token.isNullOrBlank() || token.length > 2048) {
         return HttpStatusCode.Unauthorized
     }
 
@@ -1306,7 +1328,8 @@ internal fun validateWebAccessToken(settings: Settings, token: String?): HttpSta
     }
 
     val expiresAt = expiresAtText.toLongOrNull() ?: return HttpStatusCode.Unauthorized
-    if (System.currentTimeMillis() >= expiresAt) {
+    val now = System.currentTimeMillis()
+    if (now >= expiresAt || expiresAt - now > WEB_JWT_TTL_MILLIS) {
         return HttpStatusCode.Unauthorized
     }
 
@@ -1539,7 +1562,7 @@ private fun buildFallbackSvg(name: String, theme: String? = null): String {
 }
 
 internal fun buildWebClientBootConfig(settings: Settings): WebClientBootConfig {
-    return WebClientBootConfig(authRequired = settings.webServerJwtEnabled)
+    return WebClientBootConfig(authRequired = true)
 }
 
 internal fun issueWebAuthToken(

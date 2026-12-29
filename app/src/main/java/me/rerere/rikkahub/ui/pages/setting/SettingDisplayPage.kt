@@ -229,6 +229,25 @@ fun SettingDisplayPage(vm: SettingVM = koinViewModel()) {
                         }
                     )
                     SettingGroupItem(
+                        title = stringResource(R.string.background_reply_setting),
+                        subtitle = stringResource(R.string.background_reply_setting_desc),
+                        trailing = {
+                            HapticSwitch(
+                                checked = displaySetting.keepRepliesRunningInBackground,
+                                onCheckedChange = {
+                                    if (it && !permissionState.allPermissionsGranted) {
+                                        permissionState.requestPermissions()
+                                    }
+                                    if (!it) runCatching {
+                                        context.stopService(android.content.Intent(context,
+                                            me.rerere.rikkahub.service.ChatReplyForegroundService::class.java))
+                                    }
+                                    updateDisplaySetting(displaySetting.copy(keepRepliesRunningInBackground = it))
+                                }
+                            )
+                        }
+                    )
+                    SettingGroupItem(
                         title = stringResource(R.string.setting_display_page_notification_message_generated),
                         subtitle = stringResource(R.string.setting_display_page_notification_message_generated_desc),
                         trailing = {

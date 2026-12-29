@@ -767,6 +767,19 @@ fun ChatPage(
     val conversationInitialized by vm.conversationInitialized.collectAsStateWithLifecycle()
     val conversationAssistant by vm.conversationAssistant.collectAsStateWithLifecycle()
     val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
+    val interruptedReplyIds by vm.interruptedReplyIds.collectAsStateWithLifecycle()
+    if (conversationInitialized && loadingJob == null && id in interruptedReplyIds) {
+        AlertDialog(
+            onDismissRequest = vm::dismissInterruptedReply,
+            title = { Text(stringResource(R.string.background_reply_recovery_title)) },
+            text = { Text(stringResource(R.string.background_reply_recovery_message)) },
+            confirmButton = {
+                TextButton(onClick = vm::dismissInterruptedReply) {
+                    Text(stringResource(R.string.background_reply_recovery_dismiss))
+                }
+            },
+        )
+    }
     val conversationPersistenceMode by vm.conversationPersistenceMode.collectAsStateWithLifecycle()
     val currentChatModel by vm.currentChatModel.collectAsStateWithLifecycle()
     val enableWebSearch by vm.enableWebSearch.collectAsStateWithLifecycle()

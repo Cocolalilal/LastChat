@@ -1127,8 +1127,9 @@ private fun ModelList(
                             Text(stringResource(R.string.nvidia_app_token_quota), style = MaterialTheme.typography.titleMedium)
                             Text(stringResource(R.string.nvidia_provider_token_notice), style = MaterialTheme.typography.bodySmall)
                             Text("Automatic", style = MaterialTheme.typography.titleMedium)
-                            Text("Selects compatible NVIDIA models for text, photos and supported video analysis. " +
-                                "Prioritizes Nemotron and working models, retries failures, and can search the web. " +
+                            Text("Selects compatible NVIDIA models for text and photo/video analysis. Media input is not image or video generation. " +
+                                "Still-image generation uses a separately configured route in Image settings. " +
+                                "Prioritizes Nemotron and working models, uses bounded retry, and supports web search when the assistant's configured search is enabled. " +
                                 "Parallel text requests may use extra API quota.",
                                 style = MaterialTheme.typography.bodySmall)
                             if (installed) {

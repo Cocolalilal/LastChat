@@ -905,16 +905,14 @@ private fun DefaultImageGenerationModelSetting(
         },
         actions = {
             Box(modifier = Modifier.weight(1f)) {
-                ModelSelector(
-                    modelId = settings.imageGenerationModelId,
-                    type = ModelType.IMAGE,
-                    onSelect = {
-                        vm.updateSettings { settings -> settings.copy(
-                                imageGenerationModelId = it.id
-                            ) }
+                me.rerere.rikkahub.ui.components.ai.ConfiguredImageRouteSelector(
+                    settings = settings,
+                    onSelect = { modelId ->
+                        vm.updateSettings { it.copy(imageGenerationModelId = modelId) }
                     },
-                    providers = settings.providers,
-                    modifier = Modifier.wrapContentWidth()
+                    onAutomatic = { automatic ->
+                        vm.updateSettings { it.copy(imageGenerationAutoRouting = automatic) }
+                    },
                 )
             }
         }

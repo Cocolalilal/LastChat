@@ -90,16 +90,16 @@ class PhoneUseManager {
         val current = _session.value ?: return@synchronized
         if (current.running) {
             // A deliberate return to LastChat takes control away from screen automation.
-            _session.value = current.copy(paused = true, inboxOpen = false)
+            _session.value = current.copy(paused = true, inboxOpen = false, autoNext = false)
         } else if (!current.hasInboxDraft && current.followUps.entries.isEmpty()) retireCompletedResult(current)
-        else _session.value = current.copy(inboxOpen = false)
+        else _session.value = current.copy(inboxOpen = false, autoNext = false)
     }
 
     /** A fresh assist gesture interrupts its own work even during the compact handoff. */
     fun pauseForAssistantInvocation(id: Uuid) = synchronized(stateLock) {
         val current = _session.value ?: return@synchronized
         if (current.systemAssistant && current.conversationId == id && current.running) {
-            _session.value = current.copy(paused = true)
+            _session.value = current.copy(paused = true, autoNext = false)
         }
     }
 
@@ -148,26 +148,50 @@ class PhoneUseManager {
         }
     }
 
+    internal fun setAutoNext(id: Uuid, enabled: Boolean) = synchronized(stateLock) {
+        val task = _session.value ?: return@synchronized
+        if (task.conversationId == id && task.inboxOpen && controller.value != null) {
+            _session.value = task.copy(autoNext = enabled)
+        }
+    }
+
+    internal fun disarmAutoNext(id: Uuid) = synchronized(stateLock) {
+        val task = _session.value ?: return@synchronized
+        if (task.conversationId == id && task.autoNext) _session.value = task.copy(autoNext = false)
+    }
+
+    /** Every generation binds its own run ID. Ordinary chat replacements disarm Auto-next. */
+    internal fun bindGeneration(id: Uuid, generation: Uuid, queued: Boolean) = synchronized(stateLock) {
+        val task = _session.value ?: return@synchronized
+        if (task.conversationId == id) _session.value = task.copy(
+            generationId = generation, autoNext = task.autoNext && queued)
+    }
+
     /** Run exactly the item the user saw, at most once. Dispatch rejects a busy chat atomically. */
     internal fun runNextFollowUp(
         id: Uuid, shown: Uuid, cancel: () -> Unit, sendIfIdle: (String) -> Boolean,
-    ): Boolean = synchronized(stateLock) {
-        val task = _session.value ?: return@synchronized false
-        val next = task.followUps.entries.firstOrNull() ?: return@synchronized false
-        if (task.conversationId != id || next.id != shown || !task.inboxOpen || task.running ||
-            task.awaitingReply || controller.value == null || task.deviceActionInFlight) return@synchronized false
+    ): Boolean = synchronized(stateLock) { dispatchFollowUp(id, shown, cancel, sendIfIdle, automatic = false) }
+
+    private fun dispatchFollowUp(
+        id: Uuid, shown: Uuid, cancel: () -> Unit, sendIfIdle: (String) -> Boolean, automatic: Boolean,
+    ): Boolean {
+        val task = _session.value ?: return false
+        val next = task.followUps.entries.firstOrNull() ?: return false
+        if (task.conversationId != id || next.id != shown || (!automatic && !task.inboxOpen) || task.running ||
+            task.awaitingReply || controller.value == null || task.deviceActionInFlight) return false
         val oldCancel = cancelTask
         cancelTask = cancel
         _session.value = task.copy(running = true, paused = false, awaitingReply = false, action = "reply",
             reply = "", error = null, returnRequested = false, returnFailed = false, resultPresented = false,
-            inboxOpen = false, followUps = task.followUps.remove(shown))
+            inboxOpen = false, followUps = task.followUps.remove(shown),
+            needsFreshObservation = task.needsFreshObservation || automatic, generationId = null)
         val accepted = try {
             sendIfIdle(next.text)
         } catch (_: RuntimeException) {
             false // Preserve the request and let the user retry; never log its contents.
         }
         if (!accepted) { cancelTask = oldCancel; _session.value = task }
-        accepted
+        return accepted
     }
 
     fun attach(controller: PhoneController) { _controller.value = controller }
@@ -232,19 +256,37 @@ class PhoneUseManager {
     }
 
     fun setError(id: Uuid, message: String?) = synchronized(stateLock) {
-        _session.value = _session.value?.let { if (it.conversationId == id && it.running) it.copy(error = message) else it }
+        _session.value = _session.value?.let { if (it.conversationId == id && it.running) it.copy(error = message, autoNext = false) else it }
     }
 
-    fun generationSettled(id: Uuid, awaitingReply: Boolean, reply: String) {
+    fun generationSettled(id: Uuid, awaitingReply: Boolean, reply: String) =
+        settleGeneration(id, awaitingReply, reply, null, false, { false }, {}, { false })
+
+    internal fun settleGeneration(id: Uuid, awaitingReply: Boolean, reply: String,
+        generationId: Uuid?, verifiedSuccess: Boolean, authorized: () -> Boolean,
+        cancel: () -> Unit, sendIfIdle: (String) -> Boolean,
+    ) {
         synchronized(stateLock) {
             val current = _session.value ?: return
-            if (current.conversationId != id || !current.running) return
+            if (current.conversationId != id || !current.running ||
+                (generationId != null && current.generationId != generationId)) return
+            val auto = generationId != null && verifiedSuccess && current.autoNext && !awaitingReply &&
+                !current.paused && !current.inboxOpen && !current.hasInboxDraft && current.error == null &&
+                !current.deviceActionInFlight && !mainAppResumed && !appUiVisible.value &&
+                !capturing.value && !acting.value && controller.value != null && controlsReady.value == id &&
+                runCatching { authorized() }.getOrDefault(false)
             _session.value = current.copy(
                 running = awaitingReply, awaitingReply = awaitingReply, paused = false,
-                reply = reply, returnRequested = false,
+                reply = reply, returnRequested = false, autoNext = auto,
             )
             if (!awaitingReply) {
                 cancelTask = null
+                val next = current.followUps.entries.firstOrNull()
+                if (auto && next != null) {
+                    if (dispatchFollowUp(id, next.id, cancel, sendIfIdle, automatic = true)) return
+                    // Another send raced us, or permission was revoked: preserve queue, disarm.
+                    _session.value = _session.value?.copy(autoNext = false)
+                }
                 if (mainAppResumed && !current.hasInboxDraft && current.followUps.entries.isEmpty()) retireCompletedResult(_session.value ?: return)
             }
         }
@@ -258,7 +300,7 @@ class PhoneUseManager {
         val current = _session.value
         if (current?.conversationId == id && current.systemAssistant) {
             if (current.running || current.hasInboxDraft || current.followUps.entries.isNotEmpty()) {
-                _session.value = current.copy(systemAssistant = false, inboxOpen = false, returnRequested = false,
+                _session.value = current.copy(systemAssistant = false, inboxOpen = false, autoNext = false, returnRequested = false,
                     returnFailed = false, resultPresented = false)
             } else retireCompletedResult(current)
             assistantDocked.value = null
@@ -271,6 +313,7 @@ class PhoneUseManager {
         assistantId: Uuid,
         action: String,
         cancel: () -> Unit,
+        generationId: Uuid? = null,
         block: suspend () -> T,
     ): T = gate.withLock {
         check(controller.value != null) { "Enable LastChat Phone use in Android accessibility settings first." }
@@ -286,10 +329,15 @@ class PhoneUseManager {
                 val retained = current?.takeIf { it.conversationId == id && it.assistantId == assistantId }
                 if (retained == null) clearTaskInboxDraft()
                 _session.value = PhoneUseTask(id, assistantId, id in assistantConversations, action,
-                    followUps = retained?.followUps ?: PhoneFollowUpQueue(), hasInboxDraft = retained?.hasInboxDraft == true)
+                    followUps = retained?.followUps ?: PhoneFollowUpQueue(), hasInboxDraft = retained?.hasInboxDraft == true,
+                    generationId = generationId)
                 true
             } else {
-                _session.value = current.copy(action = action, awaitingReply = false, returnRequested = false, returnFailed = false, error = null)
+                check(generationId == null || current.generationId == null || generationId == current.generationId) {
+                    "Phone action belongs to a replaced generation."
+                }
+                _session.value = current.copy(generationId = generationId ?: current.generationId,
+                    action = action, awaitingReply = false, returnRequested = false, returnFailed = false, error = null)
                 false
             }
         }
@@ -341,7 +389,7 @@ class PhoneUseManager {
     }
 
     fun togglePause() = synchronized(stateLock) {
-        _session.value = _session.value?.let { if (it.running) it.copy(paused = !it.paused) else it }
+        _session.value = _session.value?.let { if (it.running) it.copy(paused = !it.paused, autoNext = false) else it }
     }
     fun finish(id: Uuid) {
         synchronized(stateLock) {
@@ -362,7 +410,7 @@ class PhoneUseManager {
             if (current.systemAssistant) {
                 _session.value = current.copy(running = false, paused = false, awaitingReply = false,
                     returnRequested = false, returnFailed = false, resultPresented = false,
-                    inboxOpen = false, followUps = PhoneFollowUpQueue(), hasInboxDraft = false)
+                    inboxOpen = false, followUps = PhoneFollowUpQueue(), hasInboxDraft = false, autoNext = false)
             } else {
                 _session.value = null
                 replyDraft = ""
@@ -409,4 +457,6 @@ data class PhoneUseTask(
     val deviceActionInFlight: Boolean = false,
     val inboxRevision: Long = 0,
     val needsFreshObservation: Boolean = false,
+    val autoNext: Boolean = false,
+    val generationId: Uuid? = null,
 )

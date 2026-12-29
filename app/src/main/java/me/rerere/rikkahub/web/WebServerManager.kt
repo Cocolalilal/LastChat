@@ -63,6 +63,14 @@ class WebServerManager(
 
         appScope.launch(Dispatchers.IO) {
             try {
+                val settings = settingsStore.settingsFlow.value
+                if (!WebSecurityPolicy.canStartWebServer(settings.webServerJwtEnabled, settings.webServerAccessPassword)) {
+                    _state.value = WebServerState(
+                        phase = WebServerPhase.Error, port = port, serviceName = serviceName,
+                        error = "Set a web access password and enable authentication before starting the web server."
+                    )
+                    return@launch
+                }
                 _state.value = _state.value.copy(
                     phase = WebServerPhase.Starting,
                     error = null,

@@ -28,6 +28,14 @@ class NvidiaAutoRoutingTest {
     private val params = TextGenerationParams(model = automatic)
 
     @Test
+    fun automaticVisionDoesNotAdvertiseAnImageGenerationEndpoint() {
+        val mislabeled = omni.copy(outputModalities = listOf(Modality.TEXT, Modality.IMAGE))
+        val configured = provider.copy(models = listOf(mislabeled))
+        assertTrue(nvidiaCandidates(configured, listOf(UIMessage.user("Generate an image")),
+            params.copy(model = automatic.copy(outputModalities = listOf(Modality.TEXT, Modality.IMAGE)))).isEmpty())
+    }
+
+    @Test
     fun nvidiaAccountLimitsDoNotRotateKeysOrModels() = runBlocking {
         listOf(401, 402, 403, 429).forEach { assertTrue(provider.stopsAtNvidiaAccountLimit(it)) }
         assertFalse(provider.stopsAtNvidiaAccountLimit(503))
