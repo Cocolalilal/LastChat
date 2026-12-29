@@ -144,7 +144,7 @@ jobs:
       - name: Regenerate bundled widget loading avatar
         run: |
           chmod +x gradlew
-          ./gradlew :app:testStableDebugUnitTest --tests '*WidgetAvatarPreviewTest.renderHandpickedWidgetOptions' \
+          ./gradlew :app:testStableDebugUnitTest --rerun --no-build-cache --tests '*WidgetAvatarPreviewTest.renderHandpickedWidgetOptions' \
             -Dlastchat.renderDir="$RUNNER_TEMP/widget-preview" --no-parallel --max-workers=2 \
             -Pkotlin.compiler.execution.strategy=in-process '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8'
           test -s "$RUNNER_TEMP/widget-preview/widget_generical_calm.png"
@@ -155,7 +155,7 @@ jobs:
           LASTCHAT_QEMU_ARM: /usr/bin/qemu-arm
         run: |
           chmod +x gradlew
-          ./gradlew :ai:testDebugUnitTest --tests '*NvidiaAutoRoutingTest' --tests '*ProviderMultimodalToolSerializationTest' --tests '*AiPowerEffortTest' --tests '*OpenAIReasoningRequestTest' --tests '*NvidiaResponseStreamTest' --tests '*NvidiaHostedEndpointTest' --tests '*NvidiaAttemptHistoryTest' --tests '*ApiKeyResolutionTest' \
+          ./gradlew --no-build-cache :ai:testDebugUnitTest --tests '*NvidiaAutoRoutingTest' --tests '*ProviderMultimodalToolSerializationTest' --tests '*AiPowerEffortTest' --tests '*OpenAIReasoningRequestTest' --tests '*NvidiaResponseStreamTest' --tests '*NvidiaHostedEndpointTest' --tests '*NvidiaAttemptHistoryTest' --tests '*ApiKeyResolutionTest' \
             :common:testDebugUnitTest --tests '*StagedAttachmentTest' \
             :workspace:testDebugUnitTest --tests '*Rootfs*Test' \
             :speech:testDebugUnitTest --tests '*SherpaCatalogTest' \
