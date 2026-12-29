@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       existing_run_id:
-        description: 'Run startup checks on an existing successful build without rebuilding'
+        description: 'Leave blank to build a NEW APK. Only enter a full successful Actions run ID to reuse artifacts.'
         required: false
         default: ''
         type: string
   push:
-    branches: [LastChat_dev, LastChat]
+    branches: [LastChat]
     paths: [.github/workflows/stable-arm64-validation.yml]
 
 permissions:
@@ -25,16 +25,34 @@ jobs:
       - id: mode
         env:
           INPUT_RUN_ID: ${{ inputs.existing_run_id }}
+          GH_TOKEN: ${{ github.token }}
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           python3 - <<'PYMODE'
-          import os, re
+          import json, os, re, subprocess
           run_id = os.environ.get('INPUT_RUN_ID', '').strip()
           match = re.search(r'\[reuse-build:(\d+)\]', os.environ.get('COMMIT_MESSAGE', ''))
           if not run_id and match:
               run_id = match.group(1)
-          if run_id and not run_id.isdigit():
-              raise SystemExit('existing_run_id must be a GitHub Actions run ID')
+          if run_id:
+              try:
+                  if not run_id.isdigit():
+                      raise ValueError('not a numeric run ID')
+                  repo = os.environ['GITHUB_REPOSITORY']
+                  run = json.loads(subprocess.check_output(
+                      ['gh', 'api', f'repos/{repo}/actions/runs/{run_id}'],
+                      stderr=subprocess.DEVNULL,
+                  ))
+                  artifacts = json.loads(subprocess.check_output(
+                      ['gh', 'api', f'repos/{repo}/actions/runs/{run_id}/artifacts'],
+                      stderr=subprocess.DEVNULL,
+                  ))
+                  names = {a['name'] for a in artifacts.get('artifacts', []) if not a.get('expired')}
+                  if run.get('conclusion') != 'success' or not {'stable-x86-startup', 'stable-backend-tests'}.issubset(names):
+                      raise ValueError('missing successful startup artifacts')
+              except (ValueError, KeyError, subprocess.CalledProcessError):
+                  print('::warning::Existing run is not reusable. Building fresh stable APK instead.')
+                  run_id = ''
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'existing_run_id={run_id}\n')
           PYMODE
