@@ -238,7 +238,7 @@ tap_here() {
   case "$l" in
     "Skip intro"|"Messages"|"Settings"|"Providers"|"NVIDIA NIM"|"@history_count"|"More Options"|"Scheduled tasks"|"Cancel"|\
     "Advanced Settings"|"Characters"|"Add-ons"|"Default Models"|"Plugins"|"Web Access"|"Android Integration"|\
-    "Workspace"|"Data Management"|"Chat Storage"|"About"|"Statistics"|"Imagine") ;;
+    "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine") ;;
     *) return 1;;
   esac
   p=$(ui tap "$LAST" "$app" "$l") || return 1
@@ -333,7 +333,9 @@ settings_page plugins "Plugins" "No MCP servers found" "Add one to get started"
 settings_page web-access "Web Access" "LastChat in a browser" "Server is offline"
 settings_page android-integration "Android Integration" "Try It" "Digital Assistant"
 settings_page workspace "Workspace" "No workspaces found" "Create Workspace" "Click + to create your first workspace"
-settings_page data-management "Data Management" "WebDAV Backup" "WebDAV Server Address" "Import & Export"
+# BackupVM loads the remote WebDAV listing in init; do not instantiate it even
+# with the unconfigured disposable profile.
+record data-management "NOT OPENED" "Opening Backup initializes a WebDAV listing; no remote I/O requested"
 settings_page chat-storage "Chat Storage" "App storage" "Memory embeddings"
 settings_page about "About" "Source Code" "Architecture" "Device"
 back_expect @home @drawer || die settings-return "Cannot safely return to the original chat or drawer"
