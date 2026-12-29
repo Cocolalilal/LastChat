@@ -395,3 +395,32 @@
 -keep,allowoptimization,includedescriptorclasses class me.rerere.tts.provider.providers.GeminiTTSProvider { public *; }
 -keep,allowoptimization,includedescriptorclasses class me.rerere.tts.provider.TTSProviderSetting$Gemini { public *; }
 -keep,allowoptimization,includedescriptorclasses class me.rerere.tts.model.** { public *; }
+
+# Scheduler release instrumentation executes separately against the minified app.
+# Keep only the concrete scheduler/WorkManager ABI used by AndroidTest.
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.service.scheduling.TaskScheduler { public *; }
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.service.scheduling.TaskScheduler$Companion { public *; }
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.service.scheduling.UserTask { public *; }
+-keep,allowoptimization enum me.rerere.rikkahub.service.scheduling.TaskKind { public *; }
+-keep,allowoptimization enum me.rerere.rikkahub.service.scheduling.TaskPhase { public *; }
+-keep,allowoptimization enum me.rerere.rikkahub.service.scheduling.RepeatInterval { public *; }
+-keep,allowoptimization,includedescriptorclasses class androidx.work.WorkManager {
+    public static androidx.work.WorkManager getInstance(android.content.Context);
+    public static final androidx.work.WorkManager$Companion Companion;
+    public kotlinx.coroutines.flow.Flow getWorkInfosForUniqueWorkFlow(java.lang.String);
+    public kotlinx.coroutines.flow.Flow getWorkInfoByIdFlow(java.util.UUID);
+}
+-keep,allowoptimization,includedescriptorclasses class androidx.work.WorkManager$Companion { public androidx.work.WorkManager getInstance(android.content.Context); }
+-keepclassmembers,allowoptimization class androidx.work.impl.WorkManagerImpl {
+    public kotlinx.coroutines.flow.Flow getWorkInfosForUniqueWorkFlow(java.lang.String);
+    public kotlinx.coroutines.flow.Flow getWorkInfoByIdFlow(java.util.UUID);
+}
+-keep,allowoptimization,includedescriptorclasses class androidx.work.WorkInfo {
+    public java.util.UUID getId();
+    public androidx.work.WorkInfo$State getState();
+    public java.util.Set getTags();
+}
+-keep,allowoptimization enum androidx.work.WorkInfo$State { public *; }
+-keep,allowoptimization class kotlinx.coroutines.flow.FlowKt { public java.lang.Object first(...); }
+-keep,allowoptimization class kotlinx.coroutines.flow.FlowKt__ReduceKt { public java.lang.Object first(...); }
+-keep,allowoptimization class kotlin.collections.CollectionsKt___CollectionsKt { public java.lang.Object single(...); }
