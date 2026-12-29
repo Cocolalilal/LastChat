@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nim_check_401">NVIDIA rejected the credentials (401). Check the saved key and whether it is enabled.</string>
+    <string name="nim_check_403">NVIDIA denied access (403). Check the account and model permissions.</string>
+    <string name="nim_check_404">NVIDIA could not find this endpoint or model (404). Refresh Models and check the selected model ID.</string>
+    <string name="nim_check_need_key">Add or enable an NVIDIA API key in this provider first.</string>
+    <string name="nim_check_need_model">Select or add a chat model in Models before testing.</string>
+    <string name="nim_check_catalog_hint">No chat model is selected. This reads the NVIDIA model list without sending a prompt.</string>
+    <string name="nim_check_catalog_button">Check model list</string>
+    <string name="nim_check_catalog_result">NVIDIA returned %1$d models. This checks the catalog, not chat access. In Models, add a chat model or add Automatic, then test a chat.</string>
+    <string name="nim_check_bad_format">Check the key format. Paste the key value or one Bearer authorization header, not a command.</string>
+    <string name="nim_check_quota">NVIDIA reported a credit or rate limit. Check the account limits before retrying.</string>
+    <string name="nim_check_server">NVIDIA reported a service error. Try again later.</string>
+    <string name="nim_check_timeout">The request timed out. That does not confirm a bad key.</string>
+    <string name="nim_check_network">Could not connect. Check your network or proxy, then retry.</string>
+    <string name="nim_check_unknown">The check could not complete. Chat access has not been confirmed.</string>
+    <string name="nim_check_chat_hint">Test selected model sends a short prompt; checking the model list does not.</string>
+    <string name="nim_check_chat_button">Test selected model</string>
+</resources>

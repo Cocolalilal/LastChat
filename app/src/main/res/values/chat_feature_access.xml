@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_feature_normal_chat_required">Switch to a normal saved chat.</string>
+    <string name="chat_feature_saved_chat_required">Send a message in this normal chat first.</string>
+    <string name="chat_feature_model_required">Choose a chat model first.</string>
+    <string name="chat_feature_voice_busy">Wait until the chat is ready and the current reply or recording finishes.</string>
+</resources>

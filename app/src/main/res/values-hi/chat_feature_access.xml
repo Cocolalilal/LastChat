@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_feature_normal_chat_required">सामान्य सेव की गई चैट खोलें।</string>
+    <string name="chat_feature_saved_chat_required">पहले इस सामान्य चैट में एक संदेश भेजें।</string>
+    <string name="chat_feature_model_required">पहले चैट मॉडल चुनें।</string>
+    <string name="chat_feature_voice_busy">चैट तैयार होने और मौजूदा जवाब या रिकॉर्डिंग खत्म होने तक रुकें।</string>
+</resources>

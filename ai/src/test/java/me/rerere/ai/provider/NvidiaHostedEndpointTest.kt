@@ -94,6 +94,40 @@ class NvidiaHostedEndpointTest {
         models = listOf(nvidiaAutoModel(), Model(modelId = "retired/old-model")),
     )
 
+    @Test fun keyOnlyCatalogUsesSingleCanonicalGetWithOneBearerFromAnExistingPoolEntry() = runBlocking {
+        val http = RecordingClient()
+        val p = provider().copy(apiKey = "", models = emptyList(),
+            apiKeyPool = listOf(ApiKeyEntry(name = "Test", key = "  Authorization: Bearer fixture-only  ")))
+        val found = OpenAIProvider(http, media).listModels(p)
+        assertEquals(listOf("real/fresh-model"), found.map { it.modelId })
+        val request = http.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("$base/models", request.url)
+        assertEquals("Bearer fixture-only", request.headers["Authorization"])
+        assertNull(request.body)
+    }
+
+    @Test fun manuallySelectedChatAddsOnlyOneBearerToLegacyNvidiaCredential() = runBlocking {
+        val http = RecordingClient()
+        OpenAIProvider(http, media).generateText(provider().copy(apiKey = "Bearer fixture-only"),
+            messages, TextGenerationParams(model = Model(modelId = "real/fresh-model")))
+        val request = http.requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("$base/chat/completions", request.url)
+        assertEquals("Bearer fixture-only", request.headers["Authorization"])
+    }
+
+    @Test fun malformedPoolEntryIsRejectedBeforeTransportAndWithoutEchoingInput() = runBlocking {
+        val http = RecordingClient()
+        val p = provider().copy(apiKey = "", apiKeyPool = listOf(
+            ApiKeyEntry(name = "Test", key = "fixture-only\r\nX-Other: header"),
+        ))
+        val err = runCatching { OpenAIProvider(http, media).listModels(p) }.exceptionOrNull()
+        assertTrue(err is NvidiaKeyInputException)
+        assertFalse(err!!.message.orEmpty().contains("fixture-only"))
+        assertTrue(http.requests.isEmpty())
+    }
+
     @Test fun autoDiscoversFreshModelAndNeverPostsVirtualIdOrStaleAuthorization() = runBlocking {
         val http = RecordingClient()
         val p = provider()

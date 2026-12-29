@@ -198,9 +198,9 @@ fun ReasoningPicker(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 16.dp)
             )
-            if (model != null && ModelAbility.REASONING !in model.abilities) {
+            if (model == null || ModelAbility.REASONING !in model.abilities) {
                 Text(
-                    text = stringResource(R.string.ai_power_unavailable),
+                    text = stringResource(if (model == null) R.string.chat_feature_model_required else R.string.ai_power_unavailable),
                     style = MaterialTheme.typography.bodyMedium
                 )
             } else when (config.type) {

@@ -58,21 +58,25 @@ fun ProviderSetting.withLegacyApiKey(newKey: String): ProviderSetting = when (th
  */
 fun KeyRoulette.selectProviderKey(providerSetting: ProviderSetting): PooledKey {
     val pool = providerSetting.buildEffectiveApiKeyPool()
-    if (pool.isNotEmpty()) {
-        return next(
+    val selected = if (pool.isNotEmpty()) {
+        next(
             keys = pool,
             providerId = providerSetting.id,
             config = providerSetting.keyPoolConfig,
         )
+    } else {
+        PooledKey(
+            id = Uuid.NIL,
+            name = "default",
+            value = next(providerSetting.legacyApiKey()),
+            priority = 0,
+            providerId = providerSetting.id,
+            providerName = providerSetting.name,
+        )
     }
-    return PooledKey(
-        id = Uuid.NIL,
-        name = "default",
-        value = next(providerSetting.legacyApiKey()),
-        priority = 0,
-        providerId = providerSetting.id,
-        providerName = providerSetting.name,
-    )
+    // Normalize only the managed NVIDIA endpoint. Keep the pool ID for retry accounting.
+    return if (providerSetting.isNvidiaNim()) selected.copy(value = normalizeNvidiaKey(selected.value))
+    else selected
 }
 
 /**
