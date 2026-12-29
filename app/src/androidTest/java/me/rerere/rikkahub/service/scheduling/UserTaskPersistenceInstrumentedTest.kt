@@ -7,6 +7,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,15 +28,21 @@ class UserTaskPersistenceInstrumentedTest {
             val task = store.tasks(conv).first().single()
             val wm = WorkManager.getInstance(ctx)
             val name = "lastchat.user-task." + task.id
-            val queued = wm.getWorkInfosForUniqueWork(name).get(10, TimeUnit.SECONDS).single()
+            val queued = withTimeout(10_000) {
+                wm.getWorkInfosForUniqueWorkFlow(name).first { it.isNotEmpty() }.single()
+            }
             assertEquals(TaskPhase.QUEUED, task.phase)
             assertEquals(WorkInfo.State.ENQUEUED, queued.state)
             assertTrue(queued.tags.none { it.contains(task.prompt) })
             store.reconcile(conv)
-            assertEquals(queued.id, wm.getWorkInfosForUniqueWork(name).get(10, TimeUnit.SECONDS).single().id)
+            assertEquals(queued.id, withTimeout(10_000) {
+                wm.getWorkInfosForUniqueWorkFlow(name).first { it.isNotEmpty() }.single().id
+            })
             store.cancel(task.id)
             assertEquals(TaskPhase.CANCELLED, store.find(task.id)?.phase)
-            assertEquals(WorkInfo.State.CANCELLED, wm.getWorkInfoById(queued.id).get(10, TimeUnit.SECONDS)?.state)
+            assertEquals(WorkInfo.State.CANCELLED, withTimeout(10_000) {
+                wm.getWorkInfoByIdFlow(queued.id).first { it?.state == WorkInfo.State.CANCELLED }?.state
+            })
             assertFalse(store.move(task.id, TaskPhase.CANCELLED, TaskPhase.AWAITING_USER))
         } finally { store.purgeConversation(conv) }
         assertTrue(store.tasks(conv).first().isEmpty())
@@ -74,8 +81,10 @@ class UserTaskPersistenceInstrumentedTest {
             assertFalse(store.pause(current))
             // The actual currently scheduled item is uniquely named by the new generation.
             val wm = WorkManager.getInstance(ctx)
-            val req = wm.getWorkInfosForUniqueWork(TaskScheduler.workName(edited.id, edited.revision))
-                .get(10, TimeUnit.SECONDS).single()
+            val req = withTimeout(10_000) {
+                wm.getWorkInfosForUniqueWorkFlow(TaskScheduler.workName(edited.id, edited.revision))
+                    .first { it.isNotEmpty() }.single()
+            }
             assertEquals(WorkInfo.State.ENQUEUED, req.state)
         } finally { store.purgeConversation(conv) }
         assertTrue(store.tasks(conv).first().isEmpty())
