@@ -28,16 +28,22 @@ object PdfParser {
         val document = PDFDocument.openDocument(file.absolutePath).asPDF()
         return try {
             val pages = document.countPages()
+            // A PDF's compressed size is not a bound on extraction or per-page OCR work.
+            require(pages in 0..120) { "PDF is stored locally. Select a section of at most 120 pages to send." }
+            var characters = 0L
             buildList(capacity = pages) {
                 for (pageIndex in 0 until pages) {
                     val page = document.loadPage(pageIndex)
                     try {
                         val structuredText = page.toStructuredText()
                         try {
+                            val text = structuredText.asText()
+                            characters += text.length
+                            require(characters <= 2_000_000L) { "PDF text is too large. Select an excerpt to send." }
                             add(
                                 PdfPageContent(
                                     pageNumber = pageIndex + 1,
-                                    text = structuredText.asText()
+                                    text = text
                                 )
                             )
                         } finally {

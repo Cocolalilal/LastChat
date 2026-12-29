@@ -52,6 +52,9 @@ kotlin {
 
 android {
     namespace = "me.rerere.common"
+    // JVM file/stream primitives are Android-only, not Kotlin/Native common sources.
+    sourceSets.getByName("main").java.srcDir("src/androidMain/java")
+    sourceSets.getByName("test").java.srcDir("src/androidUnitTest/java")
     compileSdk = 36
 
     defaultConfig {

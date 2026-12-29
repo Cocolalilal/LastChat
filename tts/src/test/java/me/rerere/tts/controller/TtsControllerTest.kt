@@ -34,6 +34,25 @@ class TtsControllerTest {
             emit(AudioChunk(byteArrayOf(1, 0), AudioFormat.PCM, 24000, isLast = true))
         }
     }
+    @Test fun localOverrideGetsPlaybackEndWithoutChangingDefaultProvider() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val player = Player()
+        val controller = TtsController(generator {}, player, dispatcher)
+        try {
+            controller.setProvider(null)
+            controller.speakWithProvider("Hello.", TTSProviderSetting.SystemTTS(voiceName = "test-offline"))
+            advanceUntilIdle()
+            player.playbackState.value = PlaybackState(status = PlaybackStatus.Ended, currentChunkIndex = 1, totalChunks = 1)
+            runCurrent()
+            assertFalse(controller.isAvailable.value) // default provider stays unset
+            assertEquals(PlaybackStatus.Ended, controller.playbackState.value.status)
+            controller.stop()
+            player.playbackState.value = PlaybackState(status = PlaybackStatus.Playing)
+            runCurrent()
+            assertEquals(PlaybackStatus.Idle, controller.playbackState.value.status)
+        } finally { controller.dispose(); Dispatchers.resetMain() }
+    }
     @Test fun retriesMakeFreshRequestsAndRetainEveryParagraph() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)

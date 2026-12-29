@@ -43,7 +43,8 @@ internal fun shouldShowPhoneOverlay(task: PhoneUseTask?, appVisible: Boolean, ca
     task != null && !appVisible && !capturing && !task.resultPresented
 
 internal fun shouldReturnToAssistant(task: PhoneUseTask): Boolean =
-    task.systemAssistant && (task.awaitingReply || !task.running) && !task.resultPresented
+    task.systemAssistant && (task.awaitingReply || (!task.running && !task.hasInboxDraft && task.followUps.entries.isEmpty())) &&
+        !task.inboxOpen && !task.resultPresented
 
 internal fun clampPhoneOverlayOffset(
     x: Int, y: Int, frameWidth: Int, frameHeight: Int, contentWidth: Int, contentHeight: Int,
@@ -123,7 +124,7 @@ internal class LegacyPhoneUseOverlay(
                     view?.animate()?.cancel()
                     view?.animate()?.alpha(1f)?.setDuration(180)?.start()
                 }
-                if (task.running || appVisible || capturing) inputRequested = false
+                if ((task.running && !task.inboxOpen) || appVisible || capturing) inputRequested = false
                 if (view == null || currentSystemMode != task.systemAssistant) {
                     remove()
                     currentSystemMode = task.systemAssistant
@@ -247,8 +248,10 @@ internal class LegacyPhoneUseOverlay(
         val managedFlags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_DIM_BEHIND or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+        val inbox = manager.session.value?.let { it.inboxOpen && !it.deviceActionInFlight } == true &&
+            !manager.capturing.value && !manager.appUiVisible.value
         val flags = (params.flags and managedFlags.inv()) or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            (if (inputRequested) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) or
+            (if (inputRequested || inbox) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) or
             (if (acting) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0)
         val radiusChanged = appliedBlurRadius != blurRadius
         if (params.flags != flags || radiusChanged) {

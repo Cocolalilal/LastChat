@@ -123,15 +123,17 @@ internal class PhoneUseOverlay(private val service: AccessibilityService, privat
             if (assistant !== scene || host == null) mountAssistant(scene)
             val normal = state.mode == AssistantPresentation.NORMAL
             val show = shouldShowAssistantOverlay(state.mode, state.visibility.other, state.visibility.capture)
-            viewport?.setInputEnabled(show && normal && !scene.modalActive && !scene.isClosing)
+            val allowInboxInput = task?.let { it.inboxOpen && !it.deviceActionInFlight } == true
+            viewport?.setInputEnabled(show && (normal || allowInboxInput) && !scene.modalActive && !scene.isClosing)
             viewport?.setTouchEnabled(show && !state.visibility.acting && !scene.modalActive && !scene.isClosing)
             viewport?.setBlurEnabled(state.blur)
             show(show, state.visibility.capture)
         } else {
             if (assistant != null || host == null) mountPopup()
             val show = shouldShowPhoneOverlay(task, state.visibility.app, state.visibility.capture)
-            if (task?.running == true || !show) inputRequested = false
-            viewport?.setInputEnabled(show && inputRequested)
+            if ((task?.running == true && !task.inboxOpen) || !show) inputRequested = false
+            val canType = task?.let { it.inboxOpen && !it.deviceActionInFlight } == true
+            viewport?.setInputEnabled(show && (inputRequested || canType))
             viewport?.setTouchEnabled(show && !state.visibility.acting)
             viewport?.setBlurEnabled(state.blur)
             show(show, state.visibility.capture)
@@ -153,7 +155,8 @@ internal class PhoneUseOverlay(private val service: AccessibilityService, privat
         scene.nativeBlurActive = false
         scene.bindWindow(window)
         scene.onModalInputChanged = { modal ->
-            viewport?.setInputEnabled(visible && scene.presentation.value == AssistantPresentation.NORMAL &&
+            val canType = manager.session.value?.let { it.inboxOpen && !it.deviceActionInFlight } == true
+            viewport?.setInputEnabled(visible && (scene.presentation.value == AssistantPresentation.NORMAL || canType) &&
                 !modal && !scene.isClosing)
             viewport?.setTouchEnabled(visible && !manager.acting.value && !modal && !scene.isClosing)
         }
@@ -449,7 +452,8 @@ internal class PhoneUseOverlay(private val service: AccessibilityService, privat
             view.setContent {
                 PhoneUseOverlayContent(manager, settings, { openConversation(it) }, drag) { enabled ->
                     inputRequested = enabled
-                    viewport?.setInputEnabled(enabled && visible)
+                    val inbox = manager.session.value?.let { it.inboxOpen && !it.deviceActionInFlight } == true
+                    viewport?.setInputEnabled((enabled || inbox) && visible)
                 }
             }
         }

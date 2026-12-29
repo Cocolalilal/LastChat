@@ -118,6 +118,7 @@ sealed class TTSProviderSetting {
         val pitch: Float = 1.0f,
         val enginePackageName: String? = null,
         val voiceName: String? = null,
+        val requireInstalledOfflineVoice: Boolean = false,
     ) : TTSProviderSetting() {
         override fun copyProvider(
             id: Uuid,

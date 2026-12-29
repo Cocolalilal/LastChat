@@ -1,0 +1,67 @@
+package me.rerere.ai.provider
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+
+class NvidiaResponseStreamTest {
+    private fun stream(models: List<Int>, failures: MutableList<Int>, ok: MutableList<Int>, request: suspend (Int) -> Flow<String>) =
+        nvidiaResponseStream(models, { it.isNotBlank() }, { it.message == "HTTP 429" }, { m, _ -> failures.add(m) },
+            { ok.add(it) }, firstResponseMs = 100, idleMs = 600, request = request)
+
+    @Test fun firstTokenIsDeliveredBeforeGenerationEnds() = runBlocking {
+        val release = CompletableDeferred<Unit>()
+        val begun = CompletableDeferred<Unit>()
+        val received = mutableListOf<String>()
+        val output = stream(listOf(1), mutableListOf(), mutableListOf()) { flow {
+            emit("one"); release.await(); emit("two")
+        } }
+        val job = launch { output.collect { received.add(it); begun.complete(Unit) } }
+        withTimeout(500) { begun.await() }
+        assertEquals(listOf("one"), received)
+        release.complete(Unit); job.join()
+        assertEquals(listOf("one","two"), received)
+    }
+
+    @Test fun boundedFallbackOnlyBeforeVisibleContent() = runBlocking {
+        val failed = mutableListOf<Int>(); val ok = mutableListOf<Int>()
+        val result = stream(listOf(1,2), failed, ok) { m ->
+            if (m == 1) flow { emit(""); error("offline") } else flowOf("answer")
+        }.toList()
+        assertEquals(listOf("answer"), result); assertEquals(listOf(1), failed); assertEquals(listOf(2), ok)
+        val tried = mutableListOf<Int>(); val seen = mutableListOf<String>()
+        val err = runCatching { stream(listOf(1,2), mutableListOf(), mutableListOf()) { m ->
+            tried.add(m); flow { emit("half"); error("connection") }
+        }.toList(seen) }.exceptionOrNull()
+        assertEquals("connection", err?.message); assertEquals(listOf("half"), seen); assertEquals(listOf(1), tried)
+    }
+
+    @Test fun rateLimitPropagatesWithoutRotatingAndTimeoutCanFallBack() = runBlocking {
+        val tried = mutableListOf<Int>()
+        val err = runCatching { stream(listOf(1,2), tried, mutableListOf()) { flow { error("HTTP 429") } }.toList() }.exceptionOrNull()
+        assertEquals("HTTP 429", err?.message); assertEquals(listOf(1), tried)
+        assertEquals(listOf("yes"), stream(listOf(1,2), mutableListOf(), mutableListOf()) { m ->
+            if (m == 1) flow { awaitCancellation() } else flowOf("yes")
+        }.toList())
+    }
+
+    @Test fun stopsAtFourAndCallerCancellationIsNotFailure() = runBlocking {
+        val failed = mutableListOf<Int>()
+        runCatching { stream((1..9).toList(), failed, mutableListOf()) { flow { error("offline") } }.toList() }
+        assertEquals(listOf(1,2,3,4), failed)
+        failed.clear()
+        val job = launch { stream(listOf(1,2), failed, mutableListOf()) { flow { awaitCancellation() } }.toList() }
+        job.cancel(CancellationException("stop")); job.join()
+        assertTrue(failed.isEmpty())
+    }
+}

@@ -89,6 +89,7 @@ class LastChatApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        me.rerere.rikkahub.data.repository.installNvidiaAttemptHistory(this)
         startKoin {
             androidLogger()
             androidContext(this@LastChatApp)
@@ -113,6 +114,11 @@ class LastChatApp : Application(), SingletonImageLoader.Factory {
         get<AppRemoteConfig>().initialize()
 
         val workManager = initializeLastChatWorkManager()
+        if (workManager != null) get<AppScope>().launch(Dispatchers.IO) {
+            try { me.rerere.rikkahub.service.scheduling.TaskScheduler.get(this@LastChatApp).reconcile() }
+            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (_: Exception) { Log.w("UserTasks", "Pending schedule recovery unavailable") }
+        }
         workManager?.enqueueUniquePeriodicWork(
             SPONTANEOUS_WORK_NAME,
             ExistingPeriodicWorkPolicy.UPDATE,

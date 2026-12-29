@@ -95,7 +95,9 @@ class SherpaASRController(
     }
 
     private suspend fun runOffline(model: InstalledSherpaModel) = coroutineScope {
-        val chunks = Channel<FloatArray>(capacity = Channel.UNLIMITED)
+        // Two 20-second segments max in the queue (~2.44 MiB PCM float at 16 kHz).
+        // Fail visibly rather than keeping an unbounded recording or silently dropping words.
+        val chunks = Channel<FloatArray>(capacity = 2)
         val completed = mutableListOf<String>()
         // A decode failure cancels this recording session and reaches start()'s error handler.
         val decoder = async(Dispatchers.Default) {
@@ -145,7 +147,9 @@ class SherpaASRController(
                 val longEnoughSilence = silentBuffers >= SILENT_BUFFERS_TO_FLUSH
                 val maxSegmentReached = segment.size() >= MAX_SEGMENT_BYTES
                 if (speechSeen && (longEnoughSilence || maxSegmentReached)) {
-                    chunks.send(pcm16ToFloat(segment.toByteArray()))
+                    check(chunks.trySend(pcm16ToFloat(segment.toByteArray())).isSuccess) {
+                        "Speech decoding is too slow. Try a smaller local model or a shorter turn."
+                    }
                     segment.reset()
                     speechSeen = false
                     silentBuffers = 0

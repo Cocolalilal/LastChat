@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="task_scheduler_title">शेड्यूल किए काम</string>
+    <string name="task_scheduler_timing">अपने समय क्षेत्र का समय चुनें। बैटरी सेवर, इंटरनेट बंद होने या ऐप को फ़ोर्स स्टॉप करने पर Android काम देर से चला सकता है।</string>
+    <string name="task_scheduler_no_notifications">सूचनाएँ बंद हैं। नतीजे फिर भी यहाँ मिलेंगे।</string>
+    <string name="task_scheduler_chat">चैट का जवाब</string>
+    <string name="task_scheduler_phone">फ़ोन या स्क्रीन</string>
+    <string name="task_scheduler_consent">तय समय पर आपको इस चैट में बुलाया जाएगा। आपकी मौजूदगी के बिना फ़ोन नहीं चलेगा और स्क्रीन शेयर नहीं होगी।</string>
+    <string name="task_scheduler_prompt_scope">%1$s को सिर्फ़ यह निर्देश भेजा जाएगा। जवाब यहीं मिलेगा। फ़ाइलें, पुरानी चैट या दूसरे टूल इस्तेमाल नहीं होंगे।</string>
+    <string name="task_scheduler_missing_model">कोई मॉडल नहीं चुना</string>
+    <string name="task_scheduler_prompt">क्या काम करना है?</string>
+    <string name="task_scheduler_date">तारीख</string>
+    <string name="task_scheduler_time">समय</string>
+    <string name="task_scheduler_invalid_time">अपने समय क्षेत्र में आगे का कोई मान्य समय चुनें।</string>
+    <string name="task_scheduler_schedule">समय तय करें</string>
+    <string name="task_scheduler_queued">समय तय हो गया। नीचे से इसे रद्द कर सकते हैं।</string>
+    <string name="task_scheduler_queue_error">शेड्यूल नहीं बदला। समय और तारीख जाँचें। सूची भरी हो तो पूरे हो चुके काम हटाएँ।</string>
+    <string name="task_scheduler_this_chat">इस चैट के काम</string>
+    <string name="task_scheduler_less">कम दिखाएँ</string>
+    <string name="task_scheduler_details">विवरण</string>
+    <string name="task_scheduler_prepare">ड्राफ़्ट खोलें</string>
+    <string name="task_scheduler_cancel">रद्द करें</string>
+    <string name="task_scheduler_remove">हटाएँ</string>
+    <string name="task_scheduler_draft_busy">आपका ड्राफ़्ट पहले से खुला है। उसे पूरा करें; उसका टेक्स्ट बदला नहीं जाएगा।</string>
+    <string name="task_scheduler_status_queued">इंतज़ार में</string>
+    <string name="task_scheduler_status_running">चल रहा है</string>
+    <string name="task_scheduler_status_ready">जवाब तैयार</string>
+    <string name="task_scheduler_status_waiting">आपकी मंज़ूरी चाहिए</string>
+    <string name="task_scheduler_status_opened">ड्राफ़्ट में खोला गया</string>
+    <string name="task_scheduler_status_failed">पूरा नहीं हुआ</string>
+    <string name="task_scheduler_status_cancelled">रद्द</string>
+    <string name="task_scheduler_notification_ready">जवाब तैयार है। चैट मेन्यू → शेड्यूल किए काम खोलें।</string>
+    <string name="task_scheduler_notification_review">काम देखने का समय हो गया। चैट मेन्यू → शेड्यूल किए काम खोलें।</string>
+</resources>

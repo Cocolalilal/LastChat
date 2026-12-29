@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nvidia_app_token_quota">ऐप टोकन कोटा: अनलिमिटेड (ऐप की ओर से)</string>
+    <string name="nvidia_provider_token_notice">हर मॉडल की इनपुट/आउटपुट सीमा और खाते की दर सीमा NVIDIA तय करता है। 1M कॉन्टेक्स्ट एक अनुरोध के लिए है, कुल बैलेंस नहीं।</string>
+    <string name="nvidia_dynamic_context">हर अनुरोध में चुने गए मॉडल की कॉन्टेक्स्ट सीमा अलग हो सकती है। NVIDIA की दर सीमाएँ लागू हैं।</string>
+    <string name="nvidia_reported_context">प्रदाता की बताई कॉन्टेक्स्ट सीमा: प्रति अनुरोध %1$,d टोकन। NVIDIA की दर सीमाएँ लागू हैं।</string>
+    <string name="nvidia_unreported_context">इस मॉडल की सत्यापित कॉन्टेक्स्ट सीमा यहाँ NVIDIA से उपलब्ध नहीं है। नीचे का मीटर अनुमान या सेट की गई सीमा दिखाता है।</string>
+</resources>

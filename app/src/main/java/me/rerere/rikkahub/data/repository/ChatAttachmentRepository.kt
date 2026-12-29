@@ -3,7 +3,6 @@ package me.rerere.rikkahub.data.repository
 import android.util.Log
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import androidx.core.net.toFile
@@ -46,13 +45,21 @@ import me.rerere.rikkahub.utils.ImageUtils
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.getFileMimeType
 import me.rerere.rikkahub.utils.getFileNameFromUri
-import okio.Buffer
 import okio.buffer
-import okio.sink
 import okio.source
 import java.io.File
 import java.io.InputStream
+import java.security.DigestOutputStream
 import java.security.MessageDigest
+import me.rerere.common.io.StagedAttachment
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.time.Instant
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -103,6 +110,8 @@ class ChatAttachmentRepository(
     private val settingsStore: SettingsStore,
     private val appScope: AppScope,
 ) {
+    private val importSlots = Semaphore(2)
+    private val registrationLock = Mutex()
     private val storageSyncCount = MutableStateFlow(0)
     private val initialStorageSyncStarted = AtomicBoolean(false)
 
@@ -218,7 +227,8 @@ class ChatAttachmentRepository(
             runCatching {
                 importChatFile(uri)?.uri
             }.onFailure { error ->
-                android.util.Log.w("ChatAttachmentRepository", "Failed to import chat attachment: $uri", error)
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Attachment import failed: " + error.javaClass.simpleName)
             }.getOrNull()
         }
     }
@@ -232,9 +242,11 @@ class ChatAttachmentRepository(
         val kind = resolveKind(mime)
         val displayName = fileNameHint ?: context.getFileNameFromUri(sourceUri) ?: "file"
         val settings = settingsStore.settingsFlow.value.chatStorage
-        val storedEntity = when (kind) {
-            ChatAttachmentKind.IMAGE -> storeImageAttachment(sourceUri, displayName, mime, settings)
-            else -> storeBinaryAttachment(sourceUri, displayName, mime, kind)
+        val storedEntity = importSlots.withPermit {
+            when (kind) {
+                ChatAttachmentKind.IMAGE -> storeImageAttachment(sourceUri, displayName, mime, settings)
+                else -> storeBinaryAttachment(sourceUri, displayName, mime, kind)
+            }
         } ?: return@withContext null
 
         ImportedChatFile(
@@ -595,28 +607,9 @@ class ChatAttachmentRepository(
                 buildStoredFileName(displayName, effectiveMime)
             )
             val input = openInputStream(sourceUri) ?: return null
-            val copyResult = copyAndHash(input, file) ?: return null
-            val existing = chatAttachmentDao.getActiveBySha256(copyResult.sha256)
-            if (existing != null) {
-                file.delete()
-                return existing
-            }
-            val entity = ChatAttachmentEntity(
-                id = Uuid.random().toString(),
-                filePath = file.absolutePath,
-                displayName = displayName,
-                sha256 = copyResult.sha256,
-                mime = effectiveMime,
-                kind = ChatAttachmentKind.IMAGE.name,
-                sizeBytes = file.length(),
-                width = imageInfo?.width,
-                height = imageInfo?.height,
-                ocrStatus = ChatAttachmentOcrStatus.NONE.name,
-                createdAt = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis(),
-            )
-            chatAttachmentDao.insert(entity)
-            return entity
+            val copyResult = copyAndHash(input, file)
+            return registerImportedFile(file, displayName, effectiveMime, ChatAttachmentKind.IMAGE,
+                copyResult.sha256, imageInfo?.width, imageInfo?.height)
         }
 
         val bitmap = ImageUtils.loadOptimizedBitmap(
@@ -633,51 +626,26 @@ class ChatAttachmentRepository(
         val scaledBitmap = scaleBitmapIfNeeded(bitmap, longEdgeLimit)
         val preserveAlpha = scaledBitmap.hasAlpha()
         val outputMime = if (preserveAlpha) "image/png" else "image/jpeg"
-        val outputBuffer = Buffer()
-        outputBuffer.outputStream().use { output ->
-            scaledBitmap.compress(
-                if (preserveAlpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,
-                if (preserveAlpha) 100 else 90,
-                output,
-            )
+        val file = getUploadDirectory().resolve(buildStoredFileName(displayName, outputMime))
+        val width = scaledBitmap.width
+        val height = scaledBitmap.height
+        val digest = MessageDigest.getInstance("SHA-256")
+        try {
+            StagedAttachment(file, -1, Long.MAX_VALUE).use { staged ->
+                val output = DigestOutputStream(staged, digest)
+                check(scaledBitmap.compress(
+                    if (preserveAlpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,
+                    if (preserveAlpha) 100 else 90, output,
+                )) { "Couldn't encode attachment" }
+                currentCoroutineContext().ensureActive()
+                staged.commit()
+            }
+        } finally {
+            if (scaledBitmap !== bitmap) scaledBitmap.recycle()
+            bitmap.recycle()
         }
-        val outputBytes = outputBuffer.readByteArray()
-        if (scaledBitmap !== bitmap) {
-            scaledBitmap.recycle()
-        }
-        bitmap.recycle()
-
-        val sha = sha256(outputBytes)
-        chatAttachmentDao.getActiveBySha256(sha)?.let { return it }
-
-        val file = getUploadDirectory().resolve(
-            buildStoredFileName(
-                displayName = displayName,
-                mime = outputMime,
-            )
-        )
-        file.sink().buffer().use { output ->
-            output.write(outputBytes)
-        }
-        // Use inJustDecodeBounds to get dimensions without allocating a full bitmap
-        val outputBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(outputBytes, 0, outputBytes.size, outputBounds)
-        val entity = ChatAttachmentEntity(
-            id = Uuid.random().toString(),
-            filePath = file.absolutePath,
-            displayName = displayName,
-            sha256 = sha,
-            mime = outputMime,
-            kind = ChatAttachmentKind.IMAGE.name,
-            sizeBytes = file.length(),
-            width = outputBounds.outWidth.takeIf { it > 0 } ?: imageInfo?.width,
-            height = outputBounds.outHeight.takeIf { it > 0 } ?: imageInfo?.height,
-            ocrStatus = ChatAttachmentOcrStatus.NONE.name,
-            createdAt = System.currentTimeMillis(),
-            updatedAt = System.currentTimeMillis(),
-        )
-        chatAttachmentDao.insert(entity)
-        return entity
+        val sha = digest.digest().toHex()
+        return registerImportedFile(file, displayName, outputMime, ChatAttachmentKind.IMAGE, sha, width, height)
     }
 
     private suspend fun storeBinaryAttachment(
@@ -699,29 +667,35 @@ class ChatAttachmentRepository(
             buildStoredFileName(displayName, mime)
         )
         val input = openInputStream(sourceUri) ?: return null
-        val copyResult = copyAndHash(input, file) ?: return null
-        val existing = chatAttachmentDao.getActiveBySha256(copyResult.sha256)
-        if (existing != null) {
-            file.delete()
-            return existing
-        }
+        val copyResult = copyAndHash(input, file)
+        return registerImportedFile(file, displayName, mime, kind, copyResult.sha256)
+    }
 
-        val entity = ChatAttachmentEntity(
-            id = Uuid.random().toString(),
-            filePath = file.absolutePath,
-            displayName = displayName,
-            sha256 = copyResult.sha256,
-            mime = mime.ifBlank { "application/octet-stream" },
-            kind = kind.name,
-            sizeBytes = file.length(),
-            width = null,
-            height = null,
-            ocrStatus = ChatAttachmentOcrStatus.NONE.name,
-            createdAt = System.currentTimeMillis(),
-            updatedAt = System.currentTimeMillis(),
-        )
-        chatAttachmentDao.insert(entity)
-        return entity
+    private suspend fun registerImportedFile(
+        file: File, displayName: String, mime: String, kind: ChatAttachmentKind,
+        sha256: String, width: Int? = null, height: Int? = null,
+    ): ChatAttachmentEntity = try {
+        currentCoroutineContext().ensureActive()
+        // Finish this short disk/row commit together: don't delete a file after Room has committed its row.
+        withContext(NonCancellable) { registrationLock.withLock {
+            chatAttachmentDao.getActiveBySha256(sha256)?.let { existing ->
+                file.delete()
+                return@withLock existing
+            }
+            val now = System.currentTimeMillis()
+            val entity = ChatAttachmentEntity(
+                id = Uuid.random().toString(), filePath = file.absolutePath, displayName = displayName,
+                sha256 = sha256, mime = mime.ifBlank { "application/octet-stream" }, kind = kind.name,
+                sizeBytes = file.length(), width = width, height = height, ocrStatus = ChatAttachmentOcrStatus.NONE.name,
+                createdAt = now, updatedAt = now,
+            )
+            chatAttachmentDao.insert(entity)
+            entity
+        } }
+    } catch (failure: Exception) {
+        // Includes cancellation after copying and before the database row is registered.
+        file.delete()
+        throw failure
     }
 
     private suspend fun compactOversizedImages() {
@@ -813,12 +787,8 @@ class ChatAttachmentRepository(
         }
     }
 
-    private fun isInsideChatUploadDirectory(file: File): Boolean {
-        val uploadDir = getUploadDirectory()
-        return runCatching {
-            file.canonicalPath.startsWith(uploadDir.canonicalPath)
-        }.getOrDefault(false)
-    }
+    private fun isInsideChatUploadDirectory(file: File): Boolean =
+        StagedAttachment.isStoredChild(getUploadDirectory(), file)
 
     private suspend fun indexExistingAttachmentFile(
         file: File,
@@ -902,26 +872,23 @@ class ChatAttachmentRepository(
         }
     }
 
-    private fun copyAndHash(input: InputStream, outputFile: File): CopyAndHashResult? {
-        return runCatching {
-            val digest = MessageDigest.getInstance("SHA-256")
-            outputFile.parentFile?.mkdirs()
-            outputFile.sink().buffer().outputStream().use { output ->
-                input.use { inputStream ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    while (true) {
-                        val read = inputStream.read(buffer)
-                        if (read <= 0) break
-                        digest.update(buffer, 0, read)
-                        output.write(buffer, 0, read)
-                    }
+    private suspend fun copyAndHash(input: InputStream, outputFile: File): CopyAndHashResult {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val size = input.use { source ->
+            StagedAttachment(outputFile, -1, Long.MAX_VALUE).use { staged ->
+                val buffer = ByteArray(StagedAttachment.CHUNK)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = source.read(buffer)
+                    if (read < 0) break
+                    staged.write(buffer, 0, read)
+                    digest.update(buffer, 0, read)
                 }
+                currentCoroutineContext().ensureActive()
+                staged.commit()
             }
-            CopyAndHashResult(
-                sha256 = digest.digest().toHex(),
-                sizeBytes = outputFile.length(),
-            )
-        }.getOrNull()
+        }
+        return CopyAndHashResult(digest.digest().toHex(), size)
     }
 
     private fun sha256(file: File): String {
@@ -937,9 +904,6 @@ class ChatAttachmentRepository(
         return digest.digest().toHex()
     }
 
-    private fun sha256(bytes: ByteArray): String {
-        return MessageDigest.getInstance("SHA-256").digest(bytes).toHex()
-    }
 
     private fun scaleBitmapIfNeeded(
         source: Bitmap,

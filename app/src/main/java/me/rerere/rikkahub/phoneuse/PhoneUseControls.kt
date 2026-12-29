@@ -168,6 +168,8 @@ internal fun PhoneUseOverlayContent(
                         popupTask, assistant, manager, { onOpen(current) }, floating = true,
                         drag = drag, needsReply = needsReply,
                         reply = latestReply.ifBlank { current.reply },
+                        taskTitle = conversation.currentMessages.getOrNull(lastUser)?.toContentText().orEmpty(),
+                        onRunQueued = { text -> chatService.trySendPhoneFollowUp(current.conversationId, text) },
                         onReplyFocus = onReplyFocus,
                         onStopGeneration = { chatService.stopGeneration(current.conversationId) },
                         onSendReply = { text ->
@@ -200,12 +202,14 @@ fun PhoneUseControls(
     onReplyFocus: (Boolean) -> Unit = {},
     onSendReply: ((String) -> Unit)? = null,
     onStopGeneration: (() -> Unit)? = null,
+    taskTitle: String = "",
+    onRunQueued: ((String) -> Boolean)? = null,
 ) {
     val phase = phonePopupPhase(task, needsReply)
     // A new work cycle yields a compact capsule again. Manual expansion is retained
     // through individual tap/read/scroll updates, but never leaks from the previous reply.
     var manualExpansion by remember(task.conversationId, phase, floating) { mutableStateOf<Boolean?>(null) }
-    val expanded = manualExpansion ?: phonePopupDefaultsExpanded(phase, floating)
+    val expanded = task.inboxOpen || (manualExpansion ?: phonePopupDefaultsExpanded(phase, floating))
     LaunchedEffect(phase) {
         if (!phonePopupDefaultsExpanded(phase, floating)) onReplyFocus(false)
     }
@@ -247,7 +251,7 @@ fun PhoneUseControls(
                                 onClickLabel = if (expanded) "Collapse controls" else "Expand controls") {
                                 haptics.perform(HapticPattern.Tick)
                                 manualExpansion = !expanded
-                                if (expanded) onReplyFocus(false)
+                                if (expanded) { manager.showTaskInbox(task.conversationId, false); onReplyFocus(false) }
                             }) {
                             PhoneUseAvatar(assistant, Modifier.size(40.dp), task.running && !task.paused)
                         }
@@ -280,9 +284,8 @@ fun PhoneUseControls(
                                 modifier = Modifier.align(Alignment.CenterEnd).padding(end = headerInset).size(40.dp),
                                 onClick = {
                                     haptics.perform(HapticPattern.Tick)
-                                    if (task.running && task.action == "reply" && onStopGeneration != null) {
-                                        onStopGeneration()
-                                    } else manager.stop()
+                                    manager.stop()
+                                    if (task.running && task.action == "reply") onStopGeneration?.invoke()
                                 },
                             ) {
                                 Crossfade(task.running,
@@ -304,7 +307,16 @@ fun PhoneUseControls(
                             dampingRatio = PHONE_MOTION_DAMPING, stiffness = PHONE_MOTION_STIFFNESS,
                             visibilityThreshold = IntSize(1, 1)))
                         .graphicsLayer { alpha = expansion }) {
-                        if (task.error != null || reply.isNotBlank()) {
+                        if (expanded && onRunQueued != null && (task.running || task.inboxOpen || task.hasInboxDraft || task.followUps.entries.isNotEmpty())) {
+                            if (task.inboxOpen) PhoneTaskInboxPanel(task, manager, taskTitle, reply, onRunQueued,
+                                onStopGeneration ?: {}, Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                            else TextButton(onClick = { manager.showTaskInbox(task.conversationId, true) },
+                                modifier = Modifier.padding(horizontal = 8.dp)) {
+                                Text(androidx.compose.ui.res.stringResource(me.rerere.rikkahub.R.string.phone_inbox_count,
+                                    task.followUps.entries.size))
+                            }
+                        }
+                        if (!task.inboxOpen && (task.error != null || reply.isNotBlank())) {
                             Column(Modifier.fillMaxWidth().heightIn(max = 220.dp)
                                 .verticalScroll(rememberScrollState())
                                 .padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
@@ -316,7 +328,7 @@ fun PhoneUseControls(
                                 }
                             }
                         }
-                        if (onSendReply != null && !task.running) PhoneUseReplyComposer(
+                        if (onSendReply != null && !task.running && !task.inboxOpen && task.followUps.entries.isEmpty()) PhoneUseReplyComposer(
                             task, manager, onReplyFocus, onSendReply,
                             modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp, top = 8.dp),
                             onStopGeneration = onStopGeneration, nested = true, haptics = haptics,

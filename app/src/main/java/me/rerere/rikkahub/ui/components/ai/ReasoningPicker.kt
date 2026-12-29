@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.LightbulbCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ReasoningConfig
 import me.rerere.ai.provider.ReasoningModeType
 import me.rerere.rikkahub.ui.activity.PrepareAssistantDialog
@@ -97,7 +98,7 @@ fun resolveReasoningConfig(model: Model?): ReasoningConfig {
         // OpenAI o-series / gpt-5 / Gemini 3 -> Effort
         modelId.contains(Regex("o[134]|gpt-5|gemini-3")) -> ReasoningConfig(
             type = ReasoningModeType.EFFORT,
-            supportedLevels = listOf("off", "auto", "low", "medium", "high", "max")
+            supportedLevels = listOf("off", "auto", "low", "medium", "high")
         )
         // Default backward compatible effort
         else -> ReasoningConfig(
@@ -150,10 +151,10 @@ fun ReasoningButton(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Lightbulb,
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.ai_power_title),
                 )
             }
-            if (!onlyIcon) Text(stringResource(R.string.setting_provider_page_reasoning))
+            if (!onlyIcon) Text(stringResource(R.string.ai_power_title))
         }
     }
 }
@@ -185,7 +186,24 @@ fun ReasoningPicker(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 16.dp),
         ) {
-            when (config.type) {
+            Text(
+                text = stringResource(R.string.ai_power_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
+            Text(
+                text = stringResource(R.string.ai_power_description),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 16.dp)
+            )
+            if (model != null && ModelAbility.REASONING !in model.abilities) {
+                Text(
+                    text = stringResource(R.string.ai_power_unavailable),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            } else when (config.type) {
                 ReasoningModeType.BINARY -> {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         ReasoningOptionItem(
@@ -210,7 +228,7 @@ fun ReasoningPicker(
                 }
 
                 ReasoningModeType.EFFORT -> {
-                    val supported = config.supportedLevels.ifEmpty { listOf("off", "auto", "low", "medium", "high", "max") }
+                    val supported = config.supportedLevels.ifEmpty { listOf("off", "auto", "low", "medium", "high") }
                     val showOff = supported.contains("off")
                     val showAuto = supported.contains("auto")
 
@@ -251,16 +269,16 @@ fun ReasoningPicker(
 
                     val effortOptions = buildList {
                         if (supported.contains("low")) {
-                            add(EffortOption(ReasoningLevel.LOW, 1024, stringResource(R.string.reasoning_light), stringResource(R.string.reasoning_light_desc)))
+                            add(EffortOption(ReasoningLevel.LOW, 1024, stringResource(R.string.ai_power_low), stringResource(R.string.reasoning_light_desc)))
                         }
                         if (supported.contains("medium")) {
-                            add(EffortOption(ReasoningLevel.MEDIUM, 16_000, stringResource(R.string.reasoning_medium), stringResource(R.string.reasoning_medium_desc)))
+                            add(EffortOption(ReasoningLevel.MEDIUM, 16_000, stringResource(R.string.ai_power_standard), stringResource(R.string.reasoning_medium_desc)))
                         }
                         if (supported.contains("high")) {
-                            add(EffortOption(ReasoningLevel.HIGH, 32_000, stringResource(R.string.reasoning_heavy), stringResource(R.string.reasoning_heavy_desc)))
+                            add(EffortOption(ReasoningLevel.HIGH, 32_000, stringResource(R.string.ai_power_pro), stringResource(R.string.reasoning_heavy_desc)))
                         }
                         if (supported.contains("max") || supported.contains("xhigh")) {
-                            add(EffortOption(ReasoningLevel.MAX, 64_000, "Max", "Maximum reasoning effort"))
+                            add(EffortOption(ReasoningLevel.MAX, 64_000, stringResource(R.string.ai_power_max), stringResource(R.string.ai_power_max_description)))
                         }
                     }
 
@@ -320,7 +338,31 @@ fun ReasoningPicker(
                         modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
                     )
 
-                    val presets = config.presetTokens.filter { it in config.minTokens..config.maxTokens }
+                    val powerPresets = aiPowerBudgetPresets(config)
+                    if (powerPresets.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            powerPresets.forEachIndexed { index, preset ->
+                                val position = when {
+                                    powerPresets.size == 1 -> ItemPosition.SINGLE
+                                    index == 0 -> ItemPosition.FIRST
+                                    index == powerPresets.lastIndex -> ItemPosition.LAST
+                                    else -> ItemPosition.MIDDLE
+                                }
+                                ReasoningOptionItem(
+                                    selected = reasoningTokens == preset.tokens,
+                                    icon = { Icon(Icons.Rounded.Lightbulb, null, modifier = Modifier.size(20.dp)) },
+                                    title = stringResource(preset.labelRes),
+                                    subtitle = stringResource(R.string.ai_power_budget, preset.tokens),
+                                    onClick = { onUpdateReasoningTokens(preset.tokens) },
+                                    position = position,
+                                    isAmoled = isAmoled
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                    val namedTokens = powerPresets.map { it.tokens }.toSet()
+                    val presets = config.presetTokens.filter { it > 0 && it in config.minTokens..config.maxTokens && it !in namedTokens }.distinct().sorted()
                     if (presets.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             presets.forEachIndexed { index, tokens ->

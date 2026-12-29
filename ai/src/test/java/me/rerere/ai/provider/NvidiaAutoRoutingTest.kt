@@ -3,6 +3,7 @@ package me.rerere.ai.provider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import me.rerere.ai.util.stopsAtNvidiaAccountLimit
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import kotlinx.serialization.json.JsonNull
@@ -25,6 +26,22 @@ class NvidiaAutoRoutingTest {
         models = listOf(automatic, text, omni, kimi, vision, embedding),
     )
     private val params = TextGenerationParams(model = automatic)
+
+    @Test
+    fun nvidiaAccountLimitsDoNotRotateKeysOrModels() = runBlocking {
+        listOf(401, 402, 403, 429).forEach { assertTrue(provider.stopsAtNvidiaAccountLimit(it)) }
+        assertFalse(provider.stopsAtNvidiaAccountLimit(503))
+        assertFalse(provider.copy(baseUrl = "https://example.com/v1").stopsAtNvidiaAccountLimit(429))
+        val attempted = mutableListOf<String>()
+        val result = runCatching {
+            raceNvidiaModels<String>(listOf(omni, kimi), parallelism = 1) { m ->
+                attempted.add(m.modelId)
+                throw me.rerere.ai.util.KeyRequestException(429, "HTTP 429")
+            }
+        }
+        assertEquals(listOf(omni.modelId), attempted)
+        assertEquals(429, (result.exceptionOrNull() as me.rerere.ai.util.KeyRequestException).statusCode)
+    }
 
     @Test
     fun prefersNemotronAndNeverSendsVirtualOrEmbeddingModel() {

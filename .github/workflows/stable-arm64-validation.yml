@@ -8,6 +8,19 @@ on:
         required: false
         default: ''
         type: string
+  pull_request:
+    branches: [LastChat]
+    paths:
+      - '.github/workflows/stable-arm64-validation.yml'
+      - 'app/**'
+      - 'ai/**'
+      - 'shared/**'
+      - 'common/**'
+      - 'speech/**'
+      - 'tts/**'
+      - 'web-ui/**'
+      - 'gradle/**'
+      - '**/*.gradle.kts'
   push:
     branches: [LastChat]
     paths: [.github/workflows/stable-arm64-validation.yml]
@@ -106,7 +119,7 @@ jobs:
                       android.testBuildType = 'release'
                       // Legacy window tests require debug-only lab Activities. The release
                       // instrumentation APK contains the backend ART regression suite.
-                      android.sourceSets.androidTest.java.setSrcDirs(['src/releaseRuntimeTest/java'])
+                      android.sourceSets.androidTest.java.setSrcDirs(['src/releaseRuntimeTest/java', 'src/androidTest/java/me/rerere/rikkahub/service/scheduling'])
                       android.defaultConfig.ndk.abiFilters.clear()
                       android.splits.abi.reset()
                       android.splits.abi.include('arm64-v8a', 'x86_64')
@@ -129,7 +142,7 @@ jobs:
       - name: Regenerate bundled widget loading avatar
         run: |
           chmod +x gradlew
-          ./gradlew :app:testStableDebugUnitTest --tests '*WidgetAvatarPreviewTest.renderHandpickedWidgetOptions' \
+          ./gradlew :app:testStableDebugUnitTest --rerun --no-build-cache --tests '*WidgetAvatarPreviewTest.renderHandpickedWidgetOptions' \
             -Dlastchat.renderDir="$RUNNER_TEMP/widget-preview" --no-parallel --max-workers=2 \
             -Pkotlin.compiler.execution.strategy=in-process '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8'
           test -s "$RUNNER_TEMP/widget-preview/widget_generical_calm.png"
@@ -140,12 +153,13 @@ jobs:
           LASTCHAT_QEMU_ARM: /usr/bin/qemu-arm
         run: |
           chmod +x gradlew
-          ./gradlew :ai:testDebugUnitTest --tests '*NvidiaAutoRoutingTest' --tests '*ProviderMultimodalToolSerializationTest' \
+          ./gradlew --no-build-cache :ai:testDebugUnitTest --tests '*NvidiaAutoRoutingTest' --tests '*ProviderMultimodalToolSerializationTest' --tests '*AiPowerEffortTest' --tests '*OpenAIReasoningRequestTest' --tests '*NvidiaResponseStreamTest' --tests '*NvidiaHostedEndpointTest' --tests '*NvidiaAttemptHistoryTest' \
+            :common:testDebugUnitTest --tests '*StagedAttachmentTest' \
             :workspace:testDebugUnitTest --tests '*Rootfs*Test' \
             :speech:testDebugUnitTest --tests '*SherpaCatalogTest' \
             :tts:testDebugUnitTest \
             :app:testStableDebugUnitTest \
-            --tests '*GenerationHandlerSkillToolTest' --tests '*AdditionalContextTest' \
+            --tests '*GenerationHandlerSkillToolTest' --tests '*AdditionalContextTest' --tests '*AiPowerBudgetPresetsTest' --tests '*LivePhoneInboxTest' --tests '*LiveVoicePolicyTest' --tests '*UserTaskRulesTest' --tests '*UserTaskToolTest' --tests '*ScheduledMessageWorkSpecTest' --tests '*NvidiaProbeRunnerTest' --tests '*NvidiaProbeFailureTest' \
             --tests '*SettingsStoreDurabilityTest' --tests '*SettingsMergeTest' --tests '*AddonAssignmentTest' \
             --tests '*SkillExportImportTest' --tests '*PhoneUseContinuationTest' --tests '*PhoneUseToolTest' \
             --tests '*AvatarSerializationTest' --tests '*StartupDependenciesTest' \
@@ -168,6 +182,25 @@ jobs:
           ./gradlew -I ci-stable.init.gradle :app:assembleStableRelease :app:assembleStableReleaseAndroidTest -Plastchat.releaseRuntimeTests=true \
             --no-parallel --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process \
             '-Dorg.gradle.jvmargs=-Xmx5g -Dfile.encoding=UTF-8'
+      - name: Verify ARM64 deliverable size and digest
+        run: |
+          python3 - <<'PYAPK'
+          from pathlib import Path
+          import hashlib
+          files = list(Path("app/build/outputs/apk").rglob("*stable-arm64-v8a-release.apk"))
+          if len(files) != 1:
+              raise SystemExit(f"Expected exactly one ARM64 stable APK; got {len(files)}")
+          apk = files[0]
+          size = apk.stat().st_size
+          print(f"ARM64 APK bytes: {size} ({size / 1_000_000:.2f} MB)")
+          digest = hashlib.sha256()
+          with apk.open("rb") as stream:
+              for chunk in iter(lambda: stream.read(1 << 20), b""):
+                  digest.update(chunk)
+          print("APK SHA256:", digest.hexdigest())
+          if size > 110_000_000:
+              raise SystemExit("ARM64 APK exceeds the requested 110 MB maximum")
+          PYAPK
       - uses: actions/upload-artifact@v4
         with:
           name: stable-arm64-release

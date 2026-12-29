@@ -11,14 +11,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.ui.MessageChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.common.http.urlHostOrNull
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 const val NVIDIA_AUTO_MODEL_ID = "lastchat/nvidia-auto"
 
 fun ProviderSetting.isNvidiaNim(): Boolean =
-    this is ProviderSetting.OpenAI && baseUrl.urlHostOrNull()?.lowercase() == "integrate.api.nvidia.com"
+    this is ProviderSetting.OpenAI && nvidiaHostedBaseUrl() != null
 
 fun Model.isNvidiaAuto(): Boolean = modelId == NVIDIA_AUTO_MODEL_ID
 
@@ -41,10 +40,10 @@ fun String.supportsNvidiaOmniAudio(): Boolean =
     equals("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", ignoreCase = true)
 
 fun Model.isNvidiaTextCandidate(): Boolean =
-    !isNvidiaAuto() && type == ModelType.CHAT && Modality.TEXT in outputModalities &&
+    modelId.isNotBlank() && !isNvidiaAuto() && type == ModelType.CHAT && Modality.TEXT in outputModalities &&
         providerOverwrite == null
 
-enum class NvidiaHealth { WORKING, UNAVAILABLE, RATE_LIMITED, AUTH_ERROR, TIMEOUT }
+enum class NvidiaHealth { WORKING, UNAVAILABLE, RATE_LIMITED, AUTH_ERROR, TIMEOUT, INCONCLUSIVE }
 
 data class NvidiaHealthResult(
     val status: NvidiaHealth,
@@ -69,10 +68,13 @@ fun nvidiaHealthFor(error: Throwable): NvidiaHealth {
     val message = error.message.orEmpty()
     val code = (error as? me.rerere.ai.util.KeyRequestException)?.statusCode
         ?: Regex("HTTP (\\d{3})").find(message)?.groupValues?.get(1)?.toIntOrNull()
+    if (error is NvidiaStreamTimeout) return NvidiaHealth.TIMEOUT
     return when (code) {
         401, 403 -> NvidiaHealth.AUTH_ERROR
         429, 402 -> NvidiaHealth.RATE_LIMITED
-        else -> NvidiaHealth.UNAVAILABLE
+        404, 410 -> NvidiaHealth.UNAVAILABLE
+        408 -> NvidiaHealth.TIMEOUT
+        else -> NvidiaHealth.INCONCLUSIVE
     }
 }
 
@@ -100,7 +102,8 @@ fun nvidiaCandidates(
         val status = NvidiaModelHealth.status(provider.id, model.modelId)
         add(when (status) {
             NvidiaHealth.WORKING -> 40
-            null -> 0
+            null, NvidiaHealth.INCONCLUSIVE -> 0
+            NvidiaHealth.TIMEOUT -> -15
             else -> -100
         })
         if ("nemotron" in id) add(35)
@@ -145,31 +148,50 @@ internal suspend fun <T : Any> raceNvidiaModels(
     parallelism: Int = 2,
     onFailure: (Model, NvidiaHealth) -> Unit = { _, _ -> },
     onSuccess: (Model) -> Unit = {},
+    trace: (Model) -> NvidiaAttemptHandle? = { null },
     request: suspend (Model) -> T,
 ): T {
     require(candidates.isNotEmpty()) { "NVIDIA Automatic: no compatible model. Refresh models or check attachment capabilities." }
-    for (batch in candidates.take(8).chunked(parallelism.coerceIn(1, 2))) {
+    for (batch in candidates.take(4).chunked(parallelism.coerceIn(1, 2))) {
         val result = coroutineScope {
-            val channel = Channel<T?>(batch.size)
+            val channel = Channel<Result<Pair<T, NvidiaAttemptHandle?>?>>(batch.size)
             val jobs = batch.map { model ->
                 launch {
+                    val attempt = trace(model)
                     val value = try {
-                        withTimeoutOrNull(150_000L) { request(model) }.also {
-                            if (it == null) onFailure(model, NvidiaHealth.TIMEOUT)
-                            else onSuccess(model)
+                        withTimeoutOrNull(75_000L) { request(model) }.also {
+                            if (it == null) {
+                                attempt?.finish(NvidiaAttemptOutcome.FAILED, NvidiaAttemptError.TIMEOUT)
+                                onFailure(model, NvidiaHealth.TIMEOUT)
+                            } else {
+                                attempt?.observe(it)
+                                attempt?.finish(NvidiaAttemptOutcome.SUCCEEDED)
+                                onSuccess(model)
+                            }
                         }
                     } catch (e: CancellationException) {
+                        attempt?.finish(NvidiaAttemptOutcome.CANCELLED)
+                        channel.trySend(Result.failure(e))
                         throw e
                     } catch (e: Exception) {
-                        onFailure(model, nvidiaHealthFor(e))
+                        attempt?.finish(NvidiaAttemptOutcome.FAILED, nvidiaAttemptError(e))
+                        val status = nvidiaHealthFor(e)
+                        onFailure(model, status)
+                        if (status == NvidiaHealth.RATE_LIMITED || status == NvidiaHealth.AUTH_ERROR) {
+                            channel.trySend(Result.failure(e))
+                            return@launch
+                        }
                         null
                     }
-                    channel.send(value)
+                    channel.send(Result.success(value?.let { it to attempt }))
                 }
             }
             try {
                 repeat(batch.size) {
-                    channel.receive()?.let { return@coroutineScope it }
+                    channel.receive().getOrThrow()?.let { (response, attempt) ->
+                        attempt?.selected()
+                        return@coroutineScope response
+                    }
                 }
                 null
             } finally {

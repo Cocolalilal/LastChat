@@ -36,7 +36,14 @@ internal class ConversationGenerationJobs(private val scope: CoroutineScope) {
 
     fun get(id: Uuid): Job? = jobs.value[id]
 
-    fun launch(id: Uuid, onCompletion: () -> Unit = {}, block: suspend () -> Unit): Job {
+    fun launch(id: Uuid, onCompletion: () -> Unit = {}, block: suspend () -> Unit): Job =
+        checkNotNull(start(id, false, onCompletion, block))
+
+    /** Enqueueing a user follow-up must never replace a newer stream or its final flush. */
+    fun launchIfIdle(id: Uuid, onCompletion: () -> Unit = {}, block: suspend () -> Unit): Boolean =
+        start(id, true, onCompletion, block) != null
+
+    private fun start(id: Uuid, onlyIfIdle: Boolean, onCompletion: () -> Unit, block: suspend () -> Unit): Job? {
         val lane = retainLane(id)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             lane.mutex.withLock {
@@ -45,10 +52,16 @@ internal class ConversationGenerationJobs(private val scope: CoroutineScope) {
             }
         }
         val previous = synchronized(lock) {
+            if (onlyIfIdle && lane.jobs.isNotEmpty()) return@synchronized null
             val previous = lane.jobs.toList()
             lane.jobs += job
             mutableJobs.value = mutableJobs.value + (id to job)
             previous
+        }
+        if (previous == null) {
+            job.cancel()
+            releaseLane(id, lane)
+            return null
         }
         job.invokeOnCompletion {
             synchronized(lock) {

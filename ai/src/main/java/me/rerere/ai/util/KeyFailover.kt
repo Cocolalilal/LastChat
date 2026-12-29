@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.isNvidiaNim
 import me.rerere.ai.provider.buildEffectiveApiKeyPool
 import me.rerere.ai.provider.selectProviderKey
 import me.rerere.ai.ui.MessageChunk
@@ -95,7 +96,7 @@ suspend fun <T> withProviderKeyFailover(
             throw e
         } catch (e: KeyRequestException) {
             lastError = e
-            if (!e.isFailoverEligible) throw e
+            if (!e.isFailoverEligible || providerSetting.stopsAtNvidiaAccountLimit(e.statusCode)) throw e
             PlatformLog.w(
                 logTag,
                 "Key '${key.name}' failed with HTTP ${e.statusCode}; " +
@@ -139,7 +140,7 @@ fun streamWithProviderKeyFailover(
             lastError = e
             if (emittedChunk) throw e
             val keyError = e as? KeyRequestException
-            if (keyError?.isFailoverEligible != true) throw e
+            if (keyError?.isFailoverEligible != true || providerSetting.stopsAtNvidiaAccountLimit(keyError.statusCode)) throw e
             PlatformLog.w(
                 logTag,
                 "Stream with key '${key.name}' failed before first chunk " +
@@ -151,3 +152,7 @@ fun streamWithProviderKeyFailover(
     throw lastError
         ?: IllegalStateException("All API keys failed for provider ${providerSetting.name}")
 }
+
+/** Account and entitlement limits are not transport failures. Do not rotate NIM credentials on these errors. */
+internal fun ProviderSetting.stopsAtNvidiaAccountLimit(status: Int): Boolean =
+    (status == 401 || status == 402 || status == 403 || status == 429) && isNvidiaNim()

@@ -923,8 +923,10 @@ class ChatService(
 
     private fun getGenerationJob(conversationId: Uuid): Job? = generationTasks.get(conversationId)
 
-    private fun launchGeneration(conversationId: Uuid, block: suspend () -> Unit) {
-        generationTasks.launch(conversationId, onCompletion = {
+    private fun launchGeneration(
+        conversationId: Uuid, onlyIfIdle: Boolean = false, block: suspend () -> Unit,
+    ): Boolean {
+        val onCompletion: () -> Unit = {
             appScope.launch {
                 if (getGenerationJob(conversationId) == null) {
                     getConversationState(conversationId)?.value?.let { conversation ->
@@ -938,7 +940,10 @@ class ChatService(
                 delay(500)
                 checkAllConversationsReferences()
             }
-        }, block = block)
+        }
+        if (onlyIfIdle) return generationTasks.launchIfIdle(conversationId, onCompletion, block)
+        generationTasks.launch(conversationId, onCompletion, block)
+        return true
     }
 
     // 初始化对话
@@ -1420,6 +1425,21 @@ class ChatService(
         persistenceMode: ChatPersistenceMode = ChatPersistenceMode.NORMAL,
         suppressCompletionNotification: Boolean = false,
     ) {
+        sendMessageInternal(conversationId, content, answer, persistenceMode, suppressCompletionNotification, false)
+    }
+
+    /** The floating task inbox is a normal conversation turn, never a second device controller. */
+    internal fun trySendPhoneFollowUp(conversationId: Uuid, text: String): Boolean {
+        val chat = getConversationState(conversationId)?.value ?: return false
+        if (chat.hasPendingToolApprovals()) return false
+        return sendMessageInternal(conversationId, listOf(UIMessagePart.Text(text)), true,
+            getConversationPersistenceMode(conversationId), true, true)
+    }
+
+    private fun sendMessageInternal(
+        conversationId: Uuid, content: List<UIMessagePart>, answer: Boolean,
+        persistenceMode: ChatPersistenceMode, suppressCompletionNotification: Boolean, onlyIfIdle: Boolean,
+    ): Boolean {
         // 标记为临时对话
         val currentMode = getConversationPersistenceMode(conversationId)
         val effectiveMode = if (persistenceMode == ChatPersistenceMode.NORMAL) {
@@ -1431,7 +1451,7 @@ class ChatService(
 
         // 取消现有的生成任务
 
-        launchGeneration(conversationId) {
+        return launchGeneration(conversationId, onlyIfIdle) {
             try {
                 var effectiveContent = content
                 val currentConversation = getConversationFlow(conversationId).value

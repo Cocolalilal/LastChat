@@ -15,14 +15,6 @@ data class LocalTtsEngine(
     val label: String,
 )
 
-data class LocalTtsVoice(
-    val name: String,
-    val localeTag: String,
-    val quality: Int,
-    val latency: Int,
-    val requiresNetwork: Boolean,
-)
-
 suspend fun discoverLocalTtsEngines(context: Context): List<LocalTtsEngine> = withContext(Dispatchers.IO) {
     val packageManager = context.packageManager
     val intent = Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE)
@@ -78,6 +70,7 @@ suspend fun discoverLocalTtsVoices(
                             quality = voice.quality,
                             latency = voice.latency,
                             requiresNetwork = voice.isNetworkConnectionRequired,
+                            installed = TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in voice.features.orEmpty(),
                         )
                     }
                     .distinctBy { it.name }

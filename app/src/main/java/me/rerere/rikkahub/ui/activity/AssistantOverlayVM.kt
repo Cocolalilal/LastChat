@@ -78,6 +78,9 @@ class AssistantOverlayVM(
         chatService.sendMessage(conversationId = id, content = parts)
     }
 
+    internal fun trySendPhoneFollowUp(id: Uuid, text: String): Boolean =
+        _conversationId.value == id && chatService.trySendPhoneFollowUp(id, text)
+
     fun stopGeneration() {
         val id = _conversationId.value ?: return
         chatService.stopGeneration(id)

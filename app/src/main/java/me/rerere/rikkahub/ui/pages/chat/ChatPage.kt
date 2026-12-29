@@ -2,6 +2,7 @@ package me.rerere.rikkahub.ui.pages.chat
 
 import me.rerere.rikkahub.ui.context.LocalChatAnimationsEnabled
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
@@ -124,6 +125,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.HistoryToggleOff
@@ -151,6 +153,9 @@ import me.rerere.ai.context.smartInputBudget
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.baseCapacityTokens
+import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.ContextLimitSource
 import me.rerere.ai.provider.contextCapacityTokens
 import me.rerere.ai.ui.MessageNode
 import me.rerere.ai.ui.UIMessage
@@ -580,39 +585,6 @@ internal fun latestAssistantSpeechTarget(conversation: Conversation): AssistantS
     )
 }
 
-internal fun speakablePrefixLength(text: String, final: Boolean): Int {
-    val trimmedEnd = text.indexOfLast { !it.isWhitespace() }
-    if (trimmedEnd < 0) return 0
-
-    val paragraphBreak = text.indexOf("\n\n")
-    if (paragraphBreak >= 0) return paragraphBreak + 2
-
-    for (i in text.indices) {
-        val c = text[i]
-        if (c == '。' || c == '！' || c == '？' || c == '…') {
-            return i + 1
-        }
-        if (c == '!' || c == '?') {
-            return i + 1
-        }
-        if (c == '.') {
-            val prevIsDigit = i > 0 && text[i - 1].isDigit()
-            val nextIsDigit = i + 1 < text.length && text[i + 1].isDigit()
-            if (!prevIsDigit || !nextIsDigit) {
-                val nextIsBoundary = i + 1 == text.length || text[i + 1].isWhitespace() || text[i + 1] == '\n' || text[i + 1] == '"' || text[i + 1] == '\''
-                if (nextIsBoundary) {
-                    return i + 1
-                }
-            }
-        }
-    }
-
-    val lineBreak = text.indexOf('\n')
-    if (lineBreak >= 0) return lineBreak + 1
-
-    return if (final) trimmedEnd + 1 else 0
-}
-
 internal class ChatTtsAutoplayState {
     private var completedIdentity: AssistantSpeechIdentity? = null
     private var streamingIdentity: AssistantSpeechIdentity? = null
@@ -701,15 +673,17 @@ internal class ChatTtsAutoplayState {
 }
 
 @Composable
-private fun ChatTtsAutoplayEffect(
+internal fun ChatTtsAutoplayEffect(
     settings: Settings,
     assistant: Assistant,
     conversation: Conversation,
     loadingJob: Job?,
+    liveProvider: me.rerere.tts.provider.TTSProviderSetting.SystemTTS? = null,
+    inLiveVoice: Boolean = false,
 ) {
     val tts = LocalTTSState.current
-    val mode = settings.getEffectiveTtsAutoplayMode(assistant)
-    val provider = remember(
+    val mode = if (inLiveVoice) TtsAutoplayMode.WHILE_GENERATING else settings.getEffectiveTtsAutoplayMode(assistant)
+    val provider = if (inLiveVoice) liveProvider else remember(
         settings.ttsProviders,
         settings.selectedTTSVoiceId,
         settings.selectedTTSProviderId,
@@ -803,12 +777,30 @@ fun ChatPage(
         conversationPersistenceMode == ChatPersistenceMode.PERSIST_ON_REPLY -> ChatPersistenceMode.PERSIST_ON_REPLY
         else -> ChatPersistenceMode.NORMAL
     }
-    ChatTtsAutoplayEffect(
-        settings = setting,
-        assistant = conversationAssistant,
-        conversation = conversation,
-        loadingJob = loadingJob,
-    )
+    var liveVoiceOpen by remember(id) { mutableStateOf(false) }
+    var mutedRegularJob by remember(id) { mutableStateOf<Job?>(null) }
+    if (liveVoiceOpen) {
+        LiveVoiceDialog(
+            settings = setting,
+            assistant = conversationAssistant,
+            conversation = conversation,
+            loadingJob = loadingJob,
+            onSend = { transcript ->
+                if (currentChatModel != null && loadingJob == null && conversationInitialized) {
+                    vm.handleMessageSend(listOf(UIMessagePart.Text(transcript)), persistenceMode = activePersistenceMode)
+                    true
+                } else false
+            },
+            onManageModels = { navController.navigate(Screen.SettingLocalLlm) },
+            onDismiss = {
+                mutedRegularJob = loadingJob
+                liveVoiceOpen = false
+            },
+        )
+    } else if (loadingJob == null || loadingJob !== mutedRegularJob) {
+        ChatTtsAutoplayEffect(setting, conversationAssistant, conversation, loadingJob)
+    }
+
 
     LaunchedEffect(conversation.id) {
         manualTemporaryChat = false
@@ -1203,6 +1195,7 @@ fun ChatPage(
                                     conversationPersistenceMode = conversationPersistenceMode,
                                     manualTemporaryChat = manualTemporaryChat,
                                     onManualTemporaryChatChange = { manualTemporaryChat = it },
+                                    onOpenLiveVoice = { liveVoiceOpen = true },
                                     bigScreen = true,
                                     contentMaxWidth = chatContentMaxWidth,
                                     inputMaxWidth = inputMaxWidth,
@@ -1269,6 +1262,7 @@ fun ChatPage(
                     conversationPersistenceMode = conversationPersistenceMode,
                     manualTemporaryChat = manualTemporaryChat,
                     onManualTemporaryChatChange = { manualTemporaryChat = it },
+                    onOpenLiveVoice = { liveVoiceOpen = true },
                     bigScreen = false,
                     contentMaxWidth = Dp.Unspecified,
                     inputMaxWidth = Dp.Unspecified,
@@ -1304,6 +1298,7 @@ private fun ChatPageContent(
     conversationPersistenceMode: ChatPersistenceMode,
     manualTemporaryChat: Boolean,
     onManualTemporaryChatChange: (Boolean) -> Unit,
+    onOpenLiveVoice: () -> Unit,
     contentMaxWidth: Dp = Dp.Unspecified,
     inputMaxWidth: Dp = Dp.Unspecified,
     initialSearchQuery: String? = null,
@@ -1314,6 +1309,7 @@ private fun ChatPageContent(
     val toaster = LocalToaster.current
     val context = LocalContext.current
     val modelRequiredMessage = context.getString(R.string.chat_model_required)
+    val composerRecording by me.rerere.rikkahub.ui.context.LocalSTTState.current.state.collectAsStateWithLifecycle()
     var previewMode by rememberSaveable { mutableStateOf(false) }
     val activePersistenceMode = when {
         manualTemporaryChat || conversationPersistenceMode == ChatPersistenceMode.TEMPORARY -> ChatPersistenceMode.TEMPORARY
@@ -1323,6 +1319,7 @@ private fun ChatPageContent(
     val isTemporaryChat = activePersistenceMode == ChatPersistenceMode.TEMPORARY
 
     // State for user message regeneration confirmation dialog
+    var showTaskScheduler by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var showUserRegenerateConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var pendingUserRegenerateMessage by rememberSaveable { mutableStateOf<me.rerere.ai.ui.UIMessage?>(null) }
     var showToolbarOverflowMenu by remember { mutableStateOf(false) }
@@ -2193,11 +2190,27 @@ private fun ChatPageContent(
                 }
             }
 
+            if (showTaskScheduler && activePersistenceMode == ChatPersistenceMode.NORMAL) {
+                ScheduledTasksSheet(
+                    conversationId = conversation.id.toString(),
+                    modelId = currentChatModel?.id?.toString(), modelName = currentChatModel?.let { it.displayName.ifBlank { it.modelId } },
+                    needsNetwork = currentChatModel?.findProvider(setting.providers) !is me.rerere.ai.provider.ProviderSetting.LiteRtLocal,
+                    canPrepare = inputState.isEmpty() && !inputState.isEditing(),
+                    onPrepare = { task ->
+                        // Prepare a draft only; the user decides when to send and grant screen access.
+                        inputState.setMessageTextAndFocus(task, scope)
+                        showTaskScheduler = false
+                    },
+                    onDismiss = { showTaskScheduler = false },
+                )
+            }
+
             contextMeterUsage?.let { usage ->
                 ContextUsageMenu(
                     visible = showContextUsagePopup,
                     usage = usage,
                     model = currentChatModel,
+                    isNvidia = currentChatModel?.findProvider(setting.providers)?.isNvidiaNim() == true,
                     placement = toolbarPlacement,
                     onUpdateModelLimit = { limit ->
                         currentChatModel?.let { vm.updateModelContextLimit(it.id, limit) }
@@ -2247,11 +2260,21 @@ private fun ChatPageContent(
                     hasConversationContent = conversation.messageNodes.isNotEmpty(),
                     chatListState = chatListState,
                     onDismissRequest = { showToolbarOverflowMenu = false },
+                    onScheduleClick = if (activePersistenceMode == ChatPersistenceMode.NORMAL &&
+                        conversation.messageNodes.isNotEmpty()) ({
+                        showToolbarOverflowMenu = false
+                        showTaskScheduler = true
+                    }) else null,
                     onSearchClick = {
                         showToolbarOverflowMenu = false
                         previewMode = !previewMode
                     },
                     onShareClick = { startChatShareSelection() },
+                    canStartVoice = currentChatModel != null && loadingJob == null && conversationInitialized && !composerRecording.isRecording,
+                    onVoiceClick = {
+                        showToolbarOverflowMenu = false
+                        onOpenLiveVoice()
+                    },
                 )
             }
             }
@@ -2528,8 +2551,11 @@ private fun ChatToolbarOverflowMenu(
     hasConversationContent: Boolean,
     chatListState: LazyListState,
     onDismissRequest: () -> Unit,
+    onScheduleClick: (() -> Unit)?,
     onSearchClick: () -> Unit,
     onShareClick: () -> Unit,
+    canStartVoice: Boolean,
+    onVoiceClick: () -> Unit,
 ) {
     BackHandler(onBack = onDismissRequest)
 
@@ -2617,6 +2643,12 @@ private fun ChatToolbarOverflowMenu(
                     verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp)
                 ) {
                     ChatToolbarOverflowMenuItem(
+                        label = stringResource(R.string.task_scheduler_title),
+                        icon = Icons.Rounded.Schedule,
+                        enabled = onScheduleClick != null,
+                        onClick = { onScheduleClick?.invoke() },
+                    )
+                    ChatToolbarOverflowMenuItem(
                         label = stringResource(R.string.search_ability_search),
                         icon = if (previewMode) Icons.Rounded.Close else Icons.Rounded.Search,
                         onClick = onSearchClick
@@ -2626,6 +2658,12 @@ private fun ChatToolbarOverflowMenu(
                         icon = Icons.Rounded.Share,
                         enabled = hasConversationContent,
                         onClick = onShareClick
+                    )
+                    ChatToolbarOverflowMenuItem(
+                        label = stringResource(R.string.live_voice_title),
+                        icon = Icons.Rounded.Mic,
+                        enabled = canStartVoice,
+                        onClick = onVoiceClick,
                     )
                 }
             }
@@ -3662,6 +3700,7 @@ internal fun ContextUsageMenu(
     onUpdateModelLimit: (Int?) -> Unit,
     onDismissRequest: () -> Unit,
     haptics: me.rerere.rikkahub.ui.hooks.PremiumHaptics = rememberPremiumHaptics(),
+    isNvidia: Boolean = false,
 ) {
     val reduceMotion = LocalMotionPolicy.current.reduceMotion
     val visibility = remember {
@@ -3678,7 +3717,7 @@ internal fun ContextUsageMenu(
             label = "chat_context_usage_popup_scale",
         ) { state -> if (reduceMotion || state == EnterExitState.Visible) 1f else 0.96f }
         ContextUsageOverlay(
-            usage = usage, placement = placement, popupScale = popupScale, model = model,
+            usage = usage, placement = placement, popupScale = popupScale, model = model, isNvidia = isNvidia,
             onUpdateModelLimit = onUpdateModelLimit, onDismissRequest = onDismissRequest,
             haptics = haptics,
         )
@@ -3690,6 +3729,7 @@ private fun ContextUsageOverlay(
     usage: ContextUsageBreakdown,
     placement: ChatToolbarPlacement,
     popupScale: Float,
+    isNvidia: Boolean,
     model: Model? = null,
     onUpdateModelLimit: ((Int?) -> Unit)? = null,
     onDismissRequest: () -> Unit,
@@ -3750,6 +3790,17 @@ private fun ContextUsageOverlay(
                     .verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (isNvidia) {
+                    Text(stringResource(R.string.nvidia_app_token_quota), style = MaterialTheme.typography.titleSmall)
+                    val window = model?.baseCapacityTokens
+                    val providerNote = when {
+                        model?.isNvidiaAuto() == true -> stringResource(R.string.nvidia_dynamic_context)
+                        window != null && model?.contextLimitSource == ContextLimitSource.PROVIDER ->
+                            stringResource(R.string.nvidia_reported_context, window)
+                        else -> stringResource(R.string.nvidia_unreported_context)
+                    }
+                    Text(providerNote, style = MaterialTheme.typography.bodySmall)
+                }
                 ContextUsagePopupContent(usage, model, onUpdateModelLimit, haptics)
 
             }
