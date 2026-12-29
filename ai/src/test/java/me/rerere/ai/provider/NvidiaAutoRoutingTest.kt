@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.Tool
+import kotlinx.serialization.json.JsonNull
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
@@ -58,6 +60,16 @@ class NvidiaAutoRoutingTest {
             it.modelId
         }
         assertEquals(text.modelId, winner)
+    }
+
+    @Test
+    fun phoneAgentPrefersVisionAndRequiresTools() {
+        val textTools = text.copy(abilities = listOf(ModelAbility.TOOL))
+        val visionTools = vision.copy(abilities = listOf(ModelAbility.TOOL))
+        val phoneProvider = provider.copy(models = listOf(textTools, visionTools, omni.copy(abilities = emptyList())))
+        val tool = Tool(name = "phone_use", description = "Phone control", execute = { JsonNull })
+        val candidates = nvidiaCandidates(phoneProvider, listOf(UIMessage.user("Open settings")), params.copy(tools = listOf(tool)))
+        assertEquals(listOf(visionTools, textTools), candidates)
     }
 
     @Test

@@ -126,6 +126,14 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y qemu-user
           curl --fail --location --retry 3 https://dl-cdn.alpinelinux.org/alpine/v3.19/releases/armv7/alpine-minirootfs-3.19.9-armv7.tar.gz -o "$RUNNER_TEMP/alpine-armv7.tar.gz"
+      - name: Regenerate bundled widget loading avatar
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testStableDebugUnitTest --tests '*WidgetAvatarPreviewTest.renderHandpickedWidgetOptions' \
+            -Dlastchat.renderDir="$RUNNER_TEMP/widget-preview" --no-parallel --max-workers=2 \
+            -Pkotlin.compiler.execution.strategy=in-process '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8'
+          test -s "$RUNNER_TEMP/widget-preview/widget_generical_calm.png"
+          cp "$RUNNER_TEMP/widget-preview/widget_generical_calm.png" app/src/main/res/drawable-nodpi/widget_generical_still.png
       - name: Run feature and persistence regression tests
         env:
           LASTCHAT_ARMHF_ARCHIVE: ${{ runner.temp }}/alpine-armv7.tar.gz
@@ -139,7 +147,7 @@ jobs:
             :app:testStableDebugUnitTest \
             --tests '*GenerationHandlerSkillToolTest' --tests '*AdditionalContextTest' \
             --tests '*SettingsStoreDurabilityTest' --tests '*SettingsMergeTest' --tests '*AddonAssignmentTest' \
-            --tests '*SkillExportImportTest' --tests '*PhoneUseContinuationTest' \
+            --tests '*SkillExportImportTest' --tests '*PhoneUseContinuationTest' --tests '*PhoneUseToolTest' \
             --tests '*AvatarSerializationTest' --tests '*StartupDependenciesTest' \
             --tests '*AddonComposerUiTest' --tests '*QuestionnaireMotionTest' \
             --tests '*PromptPlaceholdersTest' --tests '*PromptHistoryBoundaryTest' \

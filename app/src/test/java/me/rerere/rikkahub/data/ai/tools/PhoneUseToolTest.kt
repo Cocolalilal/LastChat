@@ -289,6 +289,35 @@ class PhoneUseToolTest {
         assertTrue(error!!.message!!.contains("Use observe"))
     }
 
+    @Test fun `empty accessibility tree uses visual fallback`() = runTest {
+        manager.attach(controller)
+        controller.emptyScreen = true
+        val output = tool.execute(buildJsonObject { put("action", "observe") }).jsonObject
+        assertTrue(output.containsKey(me.rerere.rikkahub.data.ai.TOOL_RESULT_INJECT_USER_IMAGE_PARTS_KEY))
+    }
+
+    @Test fun `changed screen rejects old element index until observed again`() = runTest {
+        manager.attach(controller)
+        call { put("action", "observe") }
+        controller.visible = listOf("com.other")
+        repeat(2) {
+            val error = runCatching { call { put("action", "tap"); put("element", 0) } }.exceptionOrNull()
+            assertTrue(error!!.message!!.contains("Screen changed"))
+        }
+        assertTrue(controller.gestures.isEmpty())
+        call { put("action", "observe") }
+        call { put("action", "tap"); put("element", 0) }
+        assertEquals(1, controller.gestures.size)
+    }
+
+    @Test fun `password screen cannot send visual snapshot`() = runTest {
+        manager.attach(controller)
+        controller.passwordScreen = true
+        val output = tool.execute(buildJsonObject { put("action", "observe"); put("visual", true) }).jsonObject
+        assertFalse(output.containsKey(me.rerere.rikkahub.data.ai.TOOL_RESULT_INJECT_USER_IMAGE_PARTS_KEY))
+        assertTrue(runCatching { call { put("action", "screenshot") } }.isFailure)
+    }
+
     private class FakeController(private val manager: PhoneUseManager) : PhoneController {
         val gestures = mutableListOf<List<Float>>()
         val actingDuringGesture = mutableListOf<Boolean>()
@@ -296,6 +325,8 @@ class PhoneUseToolTest {
         var capturingDuringScreenshot = false
         override var supportsWindowScreenshots = false
         var screenshotFailure = false
+        var emptyScreen = false
+        var passwordScreen = false
         val keys = mutableListOf<PhoneKey>()
         val texts = mutableListOf<Pair<Int?, String>>()
         val opened = mutableListOf<String>()
@@ -313,9 +344,9 @@ class PhoneUseToolTest {
             width = 1080,
             height = 2400,
             keyboardVisible = false,
-            elements = listOf(
+            elements = if (emptyScreen) emptyList() else listOf(
                 element(0, "Button", "Send", 440, 1100, 640, 1300, clickable = true),
-                element(1, "EditText", "Message", 0, 2100, 540, 2220, editable = true, focused = true),
+                element(1, "EditText", if (passwordScreen) "Password field" else "Message", 0, 2100, 540, 2220, editable = true, focused = true),
                 element(2, "ImageView", "", 900, 100, 1000, 200, clickable = true, resourceId = "btn_more"),
             ),
             truncated = false,

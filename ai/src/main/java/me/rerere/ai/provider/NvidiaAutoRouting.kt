@@ -90,7 +90,8 @@ fun nvidiaCandidates(
     val wantsImage = Modality.IMAGE in params.model.outputModalities
     val prompt = messages.lastOrNull { it.role == me.rerere.ai.core.MessageRole.USER }
         ?.parts?.filterIsInstance<UIMessagePart.Text>()?.joinToString(" ") { it.text }.orEmpty().lowercase()
-    val requiresTools = parts.any { it is UIMessagePart.ToolCall || it is UIMessagePart.ToolResult } ||
+    val phoneAgent = params.tools.any { it.name == "phone_use" }
+    val requiresTools = phoneAgent || parts.any { it is UIMessagePart.ToolCall || it is UIMessagePart.ToolResult } ||
         (params.tools.isNotEmpty() && listOf("search", "google", "latest", "today", "current", "news", "weather",
             "aaj", "sarch", "खोज", "आज", "समाचार").any { it in prompt })
     val coding = listOf("code", "programming", "kotlin", "python", "javascript", "debug").any { it in prompt }
@@ -103,6 +104,7 @@ fun nvidiaCandidates(
             else -> -100
         })
         if ("nemotron" in id) add(35)
+        if (phoneAgent && (Modality.IMAGE in model.inputModalities || model.supportsNvidiaVideo())) add(50)
         if ("super" in id || "ultra" in id) add(12)
         if (coding && "coder" in id) add(45)
         if (ModelAbility.REASONING in model.abilities) add(8)

@@ -31,7 +31,7 @@ fun PhoneUseSetting(assistant: Assistant, onUpdate: (Assistant) -> Unit) {
     }
     SettingGroupItem(
         title = "Phone use",
-        subtitle = if (PhoneUseManager.isSupported) "Read the screen and operate apps" else "Requires Android 11 or later",
+        subtitle = if (PhoneUseManager.isSupported) "Smart screen understanding and app control" else "Requires Android 11 or later",
         trailing = {
             HapticSwitch(checked = enabled, enabled = PhoneUseManager.isSupported, onCheckedChange = { checked ->
                 if (checked) showDisclosure = true
@@ -51,8 +51,8 @@ fun PhoneUseSetting(assistant: Assistant, onUpdate: (Assistant) -> Unit) {
         onDismissRequest = { showDisclosure = false },
         title = { Text("Enable phone use?") },
         text = { Column {
-            Text("This character can read your screen, tap, scroll, type, and open apps. Screen contents and requested screenshots are sent to your selected model.")
-            Text("Use the on-screen controls to pause or stop. Android accessibility access is required.")
+            Text("This character can read your screen, tap, scroll, type, and open apps. Screen contents and screenshots (including automatic visual fallback) are sent to your selected model.")
+            Text("Use the on-screen controls to pause or stop. Banking and password screens require manual control. Android accessibility access is required.")
         } },
         confirmButton = { TextButton(onClick = {
             showDisclosure = false
