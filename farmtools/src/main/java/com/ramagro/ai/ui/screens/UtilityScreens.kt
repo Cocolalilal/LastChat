@@ -1,5 +1,13 @@
 package com.ramagro.ai.ui.screens
 
+import com.ramagro.ai.util.IntentHelper
+
+import androidx.compose.ui.platform.LocalContext
+
+import androidx.compose.runtime.saveable.rememberSaveable
+
+import androidx.compose.material.icons.rounded.*
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,11 +21,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ramagro.ai.data.seed.NaturalFarmingData
 import com.ramagro.ai.ui.MainViewModel
 import com.ramagro.ai.ui.components.*
 import com.ramagro.ai.ui.theme.AgroTheme
@@ -98,78 +104,48 @@ fun GlobalSearchScreen(
 ) {
     val c = AgroTheme.colors
     val en = lang == "en"
-    var q by remember { mutableStateOf("") }
+    var q by rememberSaveable { mutableStateOf("") }
+    val context = LocalContext.current
+    val hits = remember(q) { FarmToolCatalog.search(q) }
+    val cleaned = q.trim().lowercase()
+    val showMarket = cleaned.isBlank() || listOf("mandi", "market", "enam", "e-nam", "मंडी", "बाज़ार", "बाजार").any { cleaned.contains(it) || it.contains(cleaned) }
+    val showRajasthan = cleaned.isBlank() || listOf("dealer", "pacs", "rajasthan", "raj kisan", "केंद्र", "राज किसान", "राजस्थान", "डीलर").any { cleaned.contains(it) || it.contains(cleaned) }
 
-    data class SearchHit(val title: String, val subtitle: String, val route: String, val icon: ImageVector)
-
-    val hits = remember(q) {
-        if (q.isBlank()) emptyList() else buildList {
-            vm.mandiItems.filter { it.commodity.contains(q, true) || it.market.contains(q, true) }.forEach {
-                add(SearchHit("${it.commodity} — ₹${it.price}", it.market, "bazaar", Icons.Default.TrendingUp))
-            }
-            vm.products.filter { it.name.contains(q, true) || it.brand.contains(q, true) }.forEach {
-                add(SearchHit(it.name, "${it.brand} · ₹${it.price}", "bazaar", Icons.Default.Storefront))
-            }
-            vm.schemes.filter { it.name.contains(q, true) || it.desc.contains(q, true) }.forEach {
-                add(SearchHit(it.name, it.benefit, "schemes", Icons.Default.AccountBalance))
-            }
-            vm.articles.filter { it.title.contains(q, true) || it.summary.contains(q, true) }.forEach {
-                add(SearchHit(it.title, it.tag, "articles", Icons.Default.MenuBook))
-            }
-            NaturalFarmingData.PRODUCTS.filter { it.name.contains(q, true) || it.nameEn.contains(q, true) }.forEach {
-                add(SearchHit(it.name, it.purpose, "natural", Icons.Default.Eco))
-            }
+    Column(Modifier.fillMaxSize().background(c.bg)) {
+        Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+            AppHeader(if (en) "Search farm tools" else "खेती के औज़ार खोजें", onBack = onBack)
         }
-    }
-
-    Column(modifier = Modifier.fillMaxSize().background(c.bg)) {
-        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-            AppHeader(title = if (en) "Global Search" else "खोजें", onBack = onBack)
+        Box(Modifier.padding(horizontal = 16.dp)) {
+            SearchBar(q, { q = it.take(100) }, if (en) "Search local tools…" else "स्थानीय औज़ार खोजें…")
         }
-        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-            SearchBar(
-                value = q,
-                onValueChange = { q = it },
-                placeholder = if (en) "Search crops, schemes, recipes, mandi..." else "फ़सल, योजना, जैविक नुस्खे, मंडी..."
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        LazyColumn(Modifier.fillMaxSize().testTag("farm_search_results"),
+            contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (q.isBlank()) {
                 item {
-                    EmptyState(
-                        title = if (en) "Search Farm Tools" else "खेती के औज़ार खोजें",
-                        desc = if (en) "Mandi rates, natural recipes, government schemes, articles." else "मंडी भाव, जैविक नुस्खे, योजनाएँ और लेख।",
-                        icon = Icons.Default.Search
-                    )
+                    FarmSectionHeading(if (en) "Useful tools" else "ज़रूरी औज़ार")
+                    Text(if (en) "Search runs locally. No prices or dealer listings are invented." else "खोज फ़ोन पर होती है। नकली मंडी भाव या विक्रेता सूची नहीं दिखाई जाती।",
+                        color = c.text2, style = MaterialTheme.typography.bodySmall)
                 }
-            } else if (hits.isEmpty()) {
-                item {
-                    EmptyState(
-                        title = if (en) "No matching results" else "कोई परिणाम नहीं मिला",
-                        icon = Icons.Default.SearchOff
-                    )
-                }
-            } else {
-                items(hits) { hit ->
-                    RaCard(onClick = { onNavigate(hit.route) }) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(
-                                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(c.greenTint),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(hit.icon, contentDescription = null, tint = c.primary, modifier = Modifier.size(18.dp))
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(hit.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
-                                Text(hit.subtitle, fontSize = 12.sp, color = c.text2)
-                            }
-                        }
-                    }
-                }
+            }
+            val shown = if (q.isBlank()) FarmToolCatalog.items.filter { it.route in setOf("farms", "weather", "scanner", "calculator", "reports") } else hits
+            if (shown.isEmpty() && !showMarket && !showRajasthan) item {
+                EmptyState(if (en) "No matching tools" else "कोई औज़ार नहीं मिला", icon = Icons.Rounded.SearchOff)
+            }
+            items(shown, key = { it.route }) { tool ->
+                FarmActionRow(tool.title(en), tool.detail(en), farmToolIcon(tool.route), { onNavigate(tool.route) },
+                    Modifier.testTag("farm_search_${tool.route}"))
+            }
+            if (showMarket) item {
+                FarmActionRow(if (en) "Official e-NAM market portal" else "आधिकारिक e-NAM मंडी पोर्टल",
+                    if (en) "Open in browser to check current information" else "वर्तमान जानकारी ब्राउज़र में देखें",
+                    Icons.Rounded.Storefront, { IntentHelper.openUrl(context, "https://enam.gov.in") },
+                    Modifier.testTag("farm_search_market_portal"), external = true)
+            }
+            if (showRajasthan) item {
+                FarmActionRow(if (en) "Raj Kisan official portal" else "आधिकारिक राज किसान पोर्टल",
+                    if (en) "Check Rajasthan agriculture services in browser" else "राजस्थान कृषि सेवाएँ ब्राउज़र में जाँचें",
+                    Icons.Rounded.AccountBalance, { IntentHelper.openUrl(context, "https://rajkisan.rajasthan.gov.in") },
+                    Modifier.testTag("farm_search_rajkisan_portal"), external = true)
             }
         }
     }
@@ -179,57 +155,46 @@ fun GlobalSearchScreen(
 fun AllServicesScreen(
     lang: String,
     onBack: () -> Unit,
-    onNavigate: (String) -> Unit
+    onNavigate: (String) -> Unit,
+    onAskAi: (() -> Unit)? = null,
 ) {
     val c = AgroTheme.colors
     val en = lang == "en"
-    val services = listOf(
-        Triple("scanner", if (en) "Crop Scanner" else "फ़सल स्कैनर", Icons.Default.QrCodeScanner),
-        Triple("radar", if (en) "Pest Radar" else "आसपास के कीट/रोग", Icons.Default.Radar),
-        Triple("calculator", if (en) "Fertilizer Calc" else "खाद कैलकुलेटर", Icons.Default.Calculate),
-        Triple("graincalc", if (en) "Seeds & Soil" else "बीज व मिट्टी", Icons.Default.Spa),
-        Triple("token", if (en) "QR Token" else "खाद QR टोकन", Icons.Default.QrCode2),
-        Triple("farms", if (en) "My Farms" else "मेरे खेत व डायरी", Icons.Default.Agriculture),
-        Triple("map", if (en) "Offline Field Map" else "ऑफ़लाइन खेत नक्शा", Icons.Default.Map),
-        Triple("weather", if (en) "Weather" else "मौसम पूर्वानुमान", Icons.Default.WbSunny),
-        Triple("natural", if (en) "Natural Hub" else "प्राकृतिक खेती (18)", Icons.Default.Eco),
-        Triple("bazaar", if (en) "Mandi & Bazaar" else "मंडी व बाज़ार", Icons.Default.Storefront),
-        Triple("dealers", if (en) "Dealers / PACS" else "खाद-बीज केंद्र", Icons.Default.LocationOn),
-        Triple("community", if (en) "Community" else "किसान चर्चा", Icons.Default.Forum),
-        Triple("agrigpt", "AgriGPT Guide", Icons.Default.SupportAgent),
-        Triple("schemes", if (en) "Govt. Schemes" else "सरकारी योजनाएँ", Icons.Default.AccountBalance),
-        Triple("articles", if (en) "Bundled guides" else "ऑफ़लाइन कृषि लेख", Icons.Default.MenuBook),
-        Triple("reports", if (en) "Scan Reports" else "जाँच रिपोर्ट्स", Icons.Default.Description),
-        Triple("notifications", if (en) "Alerts" else "सूचनाएँ", Icons.Default.Notifications),
-        Triple("profile", if (en) "Profile" else "प्रोफ़ाइल", Icons.Default.Person),
-        Triple("search", if (en) "Search tools" else "औज़ार खोजें", Icons.Default.Search)
-    )
-
-    Column(modifier = Modifier.fillMaxSize().background(c.bg)) {
-        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-            AppHeader(title = if (en) "All Services" else "सभी कृषि सेवाएँ", onBack = onBack)
+    val context = LocalContext.current
+    Column(Modifier.fillMaxSize().background(c.bg)) {
+        Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+            AppHeader(if (en) "Farm tools" else "खेती के औज़ार", onBack = onBack)
         }
-        LazyColumn(
-            modifier = Modifier.testTag("farm_tools_directory"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Actual LastChat drawer quick-action geometry: gray 16dp rows, 24dp
-            // icons, 16dp gaps; all existing destinations remain in the scroll list.
-            items(services, key = { it.first }) { (route, label, icon) ->
-                Surface(
-                    onClick = { onNavigate(route) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).testTag("farm_open_$route"),
-                    color = c.surface2,
-                    contentColor = c.text,
-                    shape = RoundedCornerShape(24.dp)
-                ) {
-                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Icon(icon, null, tint = c.text2, modifier = Modifier.size(24.dp))
-                        Text(label, style = MaterialTheme.typography.titleMedium, color = c.text, modifier = Modifier.weight(1f))
-                        Icon(Icons.Default.ChevronRight, null, tint = c.text2, modifier = Modifier.size(24.dp))
-                    }
+        LazyColumn(Modifier.fillMaxSize().testTag("farm_tools_directory"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item("search") {
+                FarmActionRow(if (en) "Find a tool" else "औज़ार खोजें",
+                    if (en) "Search local tools in English or Hindi" else "हिन्दी या अंग्रेज़ी में खोजें",
+                    Icons.Rounded.Search, { onNavigate("search") }, Modifier.testTag("farm_open_search"))
+            }
+            if (onAskAi != null) item("ask_ai") {
+                FarmActionRow(if (en) "Ask in LastChat" else "LastChat में पूछें",
+                    if (en) "Review selected local context and prepare a draft" else "चुनी जानकारी जाँचकर चैट का मसौदा बनाएँ",
+                    Icons.Rounded.Chat, onAskAi, Modifier.testTag("farm_ask_ai"))
+            }
+            FarmToolGroup.entries.forEach { group ->
+                item("header_${group.name}") { FarmSectionHeading(group.label(en)) }
+                items(FarmToolCatalog.items.filter { it.group == group }, key = { it.route }) { tool ->
+                    FarmActionRow(tool.title(en), tool.detail(en), farmToolIcon(tool.route), { onNavigate(tool.route) },
+                        Modifier.testTag("farm_open_${tool.route}"))
+                }
+                if (group == FarmToolGroup.GUIDES) item("official_market") {
+                    FarmActionRow(if (en) "Official market portal" else "आधिकारिक मंडी पोर्टल",
+                        if (en) "e-NAM · opens only when tapped" else "e-NAM · टैप पर खुलेगा",
+                        Icons.Rounded.Storefront, { IntentHelper.openUrl(context, "https://enam.gov.in") },
+                        Modifier.testTag("farm_market_portal"), external = true)
+                }
+                if (group == FarmToolGroup.GUIDES) item("official_rajkisan") {
+                    FarmActionRow(if (en) "Raj Kisan official portal" else "आधिकारिक राज किसान पोर्टल",
+                        if (en) "Rajasthan agriculture services · browser" else "राजस्थान कृषि सेवाएँ · ब्राउज़र",
+                        Icons.Rounded.AccountBalance, { IntentHelper.openUrl(context, "https://rajkisan.rajasthan.gov.in") },
+                        Modifier.testTag("farm_rajkisan_portal"), external = true)
                 }
             }
         }

@@ -65,7 +65,7 @@ fun ScannerScreen(
     initialImagePath: String = "",
     nimKeySet: Boolean,
     onClose: () -> Unit,
-    onAnalyze: (mode: String, crop: String, part: String, imagePath: String) -> Unit,
+    onAnalyze: suspend (mode: String, crop: String, part: String, imagePath: String) -> Unit,
     onShowToast: (String) -> Unit,
     onOpenReports: (() -> Unit)? = null
 ) {
@@ -345,8 +345,8 @@ fun ScannerScreen(
                         color = c.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 }
                 if (transferFailed) {
-                    Text(t("फ़ोटो सेव नहीं हो सकी। फिर कोशिश करें या बिना फ़ोटो गाइड खोलें।",
-                        "Could not keep this photo. Retry, or open the guide without it."),
+                    Text(t("अवलोकन सेव नहीं हुआ। फिर कोशिश करें या फ़ोटो हटाएँ।",
+                        "Could not save this observation. Retry, or remove the photo."),
                         color = c.error, style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { photo = "" }) { Text(t("फ़ोटो हटाएँ", "Continue without photo")) }
                 }

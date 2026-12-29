@@ -31,6 +31,7 @@ class UserPrefsStore(private val context: Context) {
         val SAVED_SCHEMES = stringSetPreferencesKey("saved_schemes")
         val POST_LIKES = stringSetPreferencesKey("post_likes")
         val SAVED_LOCATIONS_JSON = stringPreferencesKey("saved_locations_json")
+        val SELECTED_FORECAST_TOWN = stringPreferencesKey("selected_forecast_public_town_v2")
         val LOCAL_POSTS = stringPreferencesKey("local_discussions_v1")
     }
 
@@ -50,6 +51,7 @@ class UserPrefsStore(private val context: Context) {
             savedSchemes = p[Keys.SAVED_SCHEMES] ?: emptySet(),
             postLikes = p[Keys.POST_LIKES] ?: emptySet(),
             savedLocationsJson = p[Keys.SAVED_LOCATIONS_JSON] ?: "",
+            selectedForecastTownId = p[Keys.SELECTED_FORECAST_TOWN] ?: "",
         )
     }
 
@@ -82,6 +84,10 @@ class UserPrefsStore(private val context: Context) {
             it[Keys.BIGHA_TYPE] = type
             it[Keys.CUSTOM_BIGHA_SQM] = customSqm.takeIf { it.isFinite() }?.coerceIn(500.0, 10000.0) ?: 2529.285
         }
+    }
+
+    suspend fun setSelectedForecastTown(publicId: String) {
+        context.dataStore.edit { it[Keys.SELECTED_FORECAST_TOWN] = publicId }
     }
 
     suspend fun setSavedLocationsJson(jsonStr: String) {

@@ -269,6 +269,8 @@ object GeoMath {
             heatRisk -> "caution" to (if (en) "High heat (${tempC}°C)" else "तेज़ गर्मी (${tempC}°C)")
             (windKmh ?: 0) in 11..14 || (rainProb ?: 0) in 30..49 ->
                 "caution" to (if (en) "Moderate wind/rain" else "मध्यम हवा/बारिश")
+            windKmh == null || gustKmh == null || rainProb == null || rainMm == null ->
+                "unknown" to (if (en) "Insufficient wind or rain data" else "हवा या बारिश का डेटा अपूर्ण")
             else -> "suitable" to (if (en) "Weather favourable*" else "मौसम अनुकूल*")
         }
     }
@@ -352,7 +354,7 @@ object GeoMath {
 
     /** Category C: Weather-based estimated pest/disease risk (strictly NOT a confirmed outbreak report!). */
     fun computeWeatherPestRisks(weather: WeatherData, locationLabel: String, todayIst: String): List<PestRadarReport> {
-        if (weather.status != WeatherLoadStatus.READY || weather.temp == null || weather.humidity == null) return emptyList()
+        if (weather.status != WeatherLoadStatus.READY || weather.isStale || weather.temp == null || weather.humidity == null) return emptyList()
         val temp = weather.temp
         val hum = weather.humidity
         val list = mutableListOf<PestRadarReport>()
@@ -557,7 +559,13 @@ object IntentHelper {
         "https://bhuvanpanchayat.nrsc.gov.in",
         "https://dataspace.copernicus.eu",
         "https://enam.gov.in",
+        "https://enam.gov.in/dashboard/agmarknet",
         "https://icar.gov.in",
+        "https://icar.gov.in/en/icar-kvk-ccari-organises-two-day-natural-farming-training-cum-demonstration",
+        "https://www.icar.gov.in/en/skill-development-programme-natural-farming-kvk-crida-farm",
+        "https://icar.gov.in/en/icar-dfr-organizes-khet-bachao-abhiyan-nimdari-village-pune",
+        "https://www.geonames.org/export",
+        "https://creativecommons.org/licenses/by/4.0",
         "https://maps.isric.org/soilgrids.html",
         "https://mausam.imd.gov.in/responsive/agromet_adv_ser_block_current_en.php",
         "https://mausamgram.imd.gov.in",

@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -28,6 +30,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ramagro.ai.FarmForecastCatalog
+import com.ramagro.ai.R
 import com.ramagro.ai.data.model.*
 import com.ramagro.ai.data.seed.AgriData
 import com.ramagro.ai.ui.MainViewModel
@@ -47,7 +51,9 @@ fun WeatherScreen(
     dailyAlert: Boolean,
     speakingId: String?,
     onBack: () -> Unit,
-    onSearchLocation: (String) -> Unit,
+    onSearchLocation: (String) -> Boolean,
+    onRequestGps: () -> Unit,
+    gpsBusy: Boolean = false,
     onToggleAlert: () -> Unit,
     onToggleSpeak: (String, String) -> Unit
 ) {
@@ -56,9 +62,15 @@ fun WeatherScreen(
     fun t(hi: String, en: String) = if (lang == "en") en else hi
 
     val savedLocations by vm.savedLocations.collectAsState()
+    val selectedTown by vm.selectedTownIndex.collectAsState()
+    val internet by vm.isOnline.collectAsState()
 
     var placeQuery by remember { mutableStateOf("") }
     var showRegionSheet by remember { mutableStateOf(false) }
+    var showAttribution by remember { mutableStateOf(false) }
+    var sheetQuery by remember { mutableStateOf("") }
+    val townResults = remember(sheetQuery) { if (sheetQuery.trim().length >= 2) FarmForecastCatalog.matches(sheetQuery, 80)
+        else FarmForecastCatalog.places.sortedByDescending { it.population }.take(80) }
     var hourlyRangeIdx by remember { mutableIntStateOf(0) } // 0 = 24h, 1 = 48h
 
     val summary = remember(locationName, weather, lang) {
@@ -67,7 +79,7 @@ fun WeatherScreen(
     val hourlySlice = if (hourlyRangeIdx == 0) weather.hourly.take(24) else weather.hourly.take(48)
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(c.bg),
+        modifier = Modifier.fillMaxSize().background(c.bg).testTag("weather_page_list"),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -89,7 +101,15 @@ fun WeatherScreen(
         item {
             RaCard {
                 Text(t("मौसम और निजता", "Forecast & privacy"), fontWeight = FontWeight.Bold, color = c.text)
-                Text(t("ऑफ़लाइन स्थान चयन करें। आपकी अनुमति के बाद केवल चुने हुए नगर का मौसम Open-Meteo से लिया जाता है। खेत का सटीक स्थान या नक्शा नहीं भेजा जाता।", "Choose a town locally. Only after your explicit consent is that town's forecast requested from Open-Meteo. Exact field boundaries and private records stay on this device."), fontSize = 12.sp, color = c.text2)
+                Text(t("GPS से अनुमानित नगर फ़ोन पर चुनें या सूची में खोजें। आपकी अनुमति के बाद केवल सार्वजनिक नगर का मौसम Open-Meteo से लिया जाता है। निजी खेत या स्थान नहीं भेजे जाते।", "Use approximate GPS locally or choose a public town. Only after approval does Open-Meteo receive that town centre. Your exact location, field boundaries and records stay on this phone."), fontSize = 12.sp, color = c.text2)
+                Spacer(Modifier.height(8.dp))
+                StatusBadge(if (internet) t("इंटरनेट उपलब्ध", "Internet connected") else t("इंटरनेट की पुष्टि नहीं", "Internet not confirmed"), if (internet) BadgeTone.SUCCESS else BadgeTone.WARNING)
+                Text(t("मुफ़्त निजी उपयोग · API key नहीं · Open-Meteo मॉडल", "Keyless personal-use API · Open-Meteo model data"), fontSize = 11.sp, color = c.textMuted)
+                TextButton(onClick = { showAttribution = true }) { Text(t("डेटा स्रोत व लाइसेंस", "Data sources & license") + " · GeoNames CC BY 4.0", fontSize = 11.sp) }
+                Spacer(Modifier.height(8.dp))
+                PrimaryButton(text = if (gpsBusy) t("स्थान खोज रहे हैं…", "Finding nearby town…") else t("मेरा अनुमानित GPS स्थान", "Use my approximate GPS"),
+                    icon = Icons.Default.MyLocation, enabled = !gpsBusy, onClick = onRequestGps, modifier = Modifier.testTag("weather_use_gps"))
+
             }
         }
 
@@ -101,11 +121,14 @@ fun WeatherScreen(
                         value = placeQuery,
                         onValueChange = { placeQuery = it },
                         placeholder = t("ऑफ़लाइन नगर खोजें...", "Search offline towns..."),
-                        onSubmit = { if (placeQuery.isNotBlank()) onSearchLocation(placeQuery) },
+                        onSubmit = { if (placeQuery.isNotBlank()) {
+                            if (onSearchLocation(placeQuery)) vm.refreshWeather(true, false)
+                            else { sheetQuery = placeQuery; showRegionSheet = true }
+                        } },
                         modifier = Modifier.weight(1f)
                     )
                     Surface(
-                        onClick = { showRegionSheet = true },
+                        onClick = { sheetQuery = placeQuery; showRegionSheet = true },
                         shape = RoundedCornerShape(12.dp),
                         color = c.greenTint,
                         modifier = Modifier.height(48.dp).testTag("weather_region_picker")
@@ -145,15 +168,15 @@ fun WeatherScreen(
                 }
             }
             WeatherLoadStatus.ERROR, WeatherLoadStatus.EMPTY -> item {
-                val needsDistrict = locationName.isBlank() || isExampleFarmPlace(locationName)
+                val needsDistrict = selectedTown == null
                 EmptyState(
-                    title = t("मौसम डेटा उपलब्ध नहीं है", "Weather Unavailable"),
+                    title = if (weather.status == WeatherLoadStatus.EMPTY) t("नगर का मौसम देखें", "Get town forecast") else t("मौसम डेटा उपलब्ध नहीं है", "Weather unavailable"),
                     desc = if (needsDistrict) t("सूची से ज़िला चुनें। पूर्वानुमान के लिए अलग अनुमति होगी।",
                         "Choose an offline district, then approve an optional forecast.") else weather.errorMessage.ifBlank {
-                        t("इंटरनेट या प्रदाता से संपर्क नहीं हुआ। कोई नकली मौसम संख्या नहीं दिखाई गई।", "Choose a town and enable the optional forecast, or retry an authorized forecast. No fabricated values displayed.")
+                        t("चुने हुए नगर के ताज़ा पूर्वानुमान के लिए अनुमति दें।", "Approve the optional forecast for the selected town.")
                     },
                     icon = Icons.Default.CloudOff,
-                    actionLabel = if (needsDistrict) t("ज़िला चुनें", "Choose district") else t("पुनः प्रयास करें", "Retry"),
+                    actionLabel = if (needsDistrict) t("नगर चुनें", "Choose town") else if (weather.status == WeatherLoadStatus.EMPTY) t("पूर्वानुमान लें", "Get forecast") else t("पुनः प्रयास करें", "Retry"),
                     onAction = { if (needsDistrict) showRegionSheet = true else vm.refreshWeather(showFeedback = true, force = true) }
                 )
             }
@@ -189,16 +212,19 @@ fun WeatherScreen(
                                 WeatherGlyph(weather.condition, size = 48.dp)
                                 StatusBadge(
                                     when {
-                                        weather.isStale -> t("पुराना कैश (Stale)", "Stale Cache")
-                                        else -> t("ताज़ा (Live)", "Live Forecast")
+                                        weather.isStale -> t("पुराना कैश (Stale)", "Stale cache")
+                                        !weather.live -> t("सहेजा पूर्वानुमान", "Cached forecast")
+                                        else -> t("ताज़ा मॉडल", "Updated model")
                                     },
                                     when {
-                                        weather.isStale -> BadgeTone.WARNING
+                                        weather.isStale || !weather.live -> BadgeTone.WARNING
                                         else -> BadgeTone.SUCCESS
                                     }
                                 )
                             }
                         }
+                        if (weather.modelTimeIso.isNotBlank()) Text(t("मॉडल समय", "Model time") + ": " + weather.modelTimeIso.replace('T', ' '), fontSize = 11.sp, color = c.textMuted)
+                        if (weather.errorMessage.isNotBlank()) Text(weather.errorMessage, fontSize = 11.sp, color = c.warning)
                         Spacer(Modifier.height(12.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             WxCell(t("नमी", "Humidity"), weather.humidity?.let { "$it%" } ?: "—")
@@ -441,6 +467,17 @@ fun WeatherScreen(
         item { Spacer(Modifier.height(10.dp)) }
     }
 
+    if (showAttribution) {
+        val attribution = remember(ctx) { ctx.resources.openRawResource(R.raw.farm_public_data_attribution).bufferedReader().use { it.readText() } }
+        AlertDialog(onDismissRequest = { showAttribution = false }, title = { Text(t("डेटा स्रोत व लाइसेंस", "Data sources & license")) }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(attribution, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { IntentHelper.openUrl(ctx, "https://www.geonames.org/export/") }) { Text("GeoNames") }
+                TextButton(onClick = { IntentHelper.openUrl(ctx, "https://creativecommons.org/licenses/by/4.0/") }) { Text("CC BY 4.0") }
+            }
+        }, confirmButton = { TextButton(onClick = { showAttribution = false }) { Text(t("बंद करें", "Close")) } })
+    }
+
     if (showRegionSheet) {
         ModalBottomSheet(onDismissRequest = { showRegionSheet = false }, containerColor = c.surface) {
             LazyColumn(
@@ -449,24 +486,27 @@ fun WeatherScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 item {
-                    Text(t("राज्य / ज़िला / गाँव चुनें", "Select State / District / Village"), style = MaterialTheme.typography.titleMedium, color = c.text)
-                    Text(t("GPS बंद होने पर मैनुअल स्थान चुनें", "Manual selection when GPS is unavailable"), fontSize = 12.sp, color = c.textMuted)
+                    Text(t("सार्वजनिक नगर चुनें", "Choose a public town"), style = MaterialTheme.typography.titleMedium, color = c.text)
+                    Text(t("GeoNames CC BY 4.0 · 6,486 नगर · ऑफ़लाइन सूची", "GeoNames CC BY 4.0 · 6,486 public towns · offline directory"), fontSize = 12.sp, color = c.textMuted)
+                    OutlinedTextField(value = sheetQuery, onValueChange = { sheetQuery = it.take(160) }, label = { Text(t("राज्य / ज़िला / नगर खोजें", "Search state / district / town")) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("weather_town_query"))
                     Spacer(Modifier.height(8.dp))
                 }
-                items(AgriData.REGION_PRESETS) { preset ->
+                items(townResults, key = { it.publicId }) { preset ->
                     RaCard(onClick = {
                         vm.selectRegionPreset(preset)
                         showRegionSheet = false
-                    }, padding = 12.dp) {
+                        vm.refreshWeather(showFeedback = true, force = false)
+                    }, padding = 12.dp, modifier = Modifier.testTag("farm_public_town_${preset.publicId}")) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column {
-                                Text("${preset.village}, ${preset.district}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
-                                Text(preset.state, fontSize = 12.sp, color = c.text2)
+                                Text(if (lang == "en") preset.nameEn else preset.village, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
+                                Text(if (lang == "en") "${preset.districtEn}, ${preset.stateEn}" else "${preset.district}, ${preset.state}", fontSize = 12.sp, color = c.text2)
                             }
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = c.textMuted)
                         }
                     }
                 }
+                if (townResults.isEmpty()) item { Text(t("कोई मिलान नहीं। नाम बदलकर खोजें।", "No matching town. Try another name."), color = c.textMuted) }
             }
         }
     }

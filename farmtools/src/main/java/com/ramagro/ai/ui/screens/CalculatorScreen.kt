@@ -47,9 +47,9 @@ fun CalculatorScreen(
 
     var selectedCrop by remember { mutableStateOf(AgriData.CROPS_NPK.first()) }
     var cropMenuOpen by remember { mutableStateOf(false) }
-    var nVal by remember { mutableStateOf(selectedCrop.n.toInt().toString()) }
-    var pVal by remember { mutableStateOf(selectedCrop.p.toInt().toString()) }
-    var kVal by remember { mutableStateOf(selectedCrop.k.toInt().toString()) }
+    var nVal by remember { mutableStateOf("") }
+    var pVal by remember { mutableStateOf("") }
+    var kVal by remember { mutableStateOf("") }
 
     val prefs by vm.prefs.collectAsState()
     val sqmPerBigha = GeoMath.sqmPerBigha(prefs.bighaType, prefs.customBighaSqm)
@@ -60,15 +60,17 @@ fun CalculatorScreen(
     var area by remember { mutableStateOf(initialArea.takeIf { it.isFinite() && it > 0.0 } ?: 1.0) }
     var result by remember { mutableStateOf<FertilizerResult?>(null) }
 
-    fun calculate(): FertilizerResult {
-        val n = (nVal.toDoubleOrNull() ?: selectedCrop.n).coerceAtLeast(0.0)
-        val p = (pVal.toDoubleOrNull() ?: selectedCrop.p).coerceAtLeast(0.0)
-        val k = (kVal.toDoubleOrNull() ?: selectedCrop.k).coerceAtLeast(0.0)
-        val acres = area * unit.toAcreFactor
+    fun calculate(): FertilizerResult? {
+        fun rate(input: String) = input.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..1000.0 }
+        val n = rate(nVal) ?: return null
+        val p = rate(pVal) ?: return null
+        val k = rate(kVal) ?: return null
+        val acres = (area * unit.toAcreFactor).takeIf { it.isFinite() && it > 0.0 && it <= 100_000.0 } ?: return null
         val reqN = n * acres / 2.471
         val reqP = p * acres / 2.471
         val reqK = k * acres / 2.471
         val dap = max(0.0, reqP / 0.46)
+        if (reqN + 1e-6 < dap * 0.18) return null // this DAP mix would exceed the entered N target
         val urea = max(0.0, (reqN - dap * 0.18) / 0.46)
         val mop = max(0.0, reqK / 0.6)
         return FertilizerResult(
@@ -108,11 +110,12 @@ fun CalculatorScreen(
             item {
                 RaCard {
                     Text(
-                        text = if (en) "Select Crop & NPK Target (kg/ha)" else "फ़सल चुनें व NPK मात्रा (kg/ha)",
+                        text = if (en) "Enter soil-test/KVK N–P₂O₅–K₂O targets (kg/ha)" else "मृदा जाँच / KVK से तय N–P₂O₅–K₂O (kg/ha)",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = c.text
                     )
+                    Text(if (en) "Use soil-test targets. Conversion assumes Urea 46% N, DAP 18% N / 46% P₂O₅, MOP 60% K₂O. Verify the actual fertilizer label." else "मृदा जाँच से तय मात्राएँ भरें। गणना: यूरिया 46% N, DAP 18% N / 46% P₂O₅, MOP 60% K₂O। वास्तविक पैकेट लेबल जाँचें।", fontSize = 11.5.sp, color = c.textMuted)
                     Spacer(Modifier.height(10.dp))
                     Box(modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
@@ -130,12 +133,12 @@ fun CalculatorScreen(
                         DropdownMenu(expanded = cropMenuOpen, onDismissRequest = { cropMenuOpen = false }) {
                             AgriData.CROPS_NPK.forEach { crop ->
                                 DropdownMenuItem(
-                                    text = { Text("${crop.name} (${crop.nameEn}) — ${crop.n.toInt()}:${crop.p.toInt()}:${crop.k.toInt()}") },
+                                    text = { Text("${crop.name} (${crop.nameEn})") },
                                     onClick = {
                                         selectedCrop = crop
-                                        nVal = crop.n.toInt().toString()
-                                        pVal = crop.p.toInt().toString()
-                                        kVal = crop.k.toInt().toString()
+                                        nVal = ""
+                                        pVal = ""
+                                        kVal = ""
                                         cropMenuOpen = false
                                     }
                                 )
@@ -156,7 +159,7 @@ fun CalculatorScreen(
                         OutlinedTextField(
                             value = pVal,
                             onValueChange = { pVal = it },
-                            label = { Text("P") },
+                            label = { Text("P₂O₅") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -164,7 +167,7 @@ fun CalculatorScreen(
                         OutlinedTextField(
                             value = kVal,
                             onValueChange = { kVal = it },
-                            label = { Text("K") },
+                            label = { Text("K₂O") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -221,6 +224,7 @@ fun CalculatorScreen(
                 }
             }
 
+            if (result == null) item { RaCard { Text(if (en) "Enter all verified nutrient targets. This is a conversion, not a prescription; DAP may exceed your nitrogen target. Ask KVK before applying fertilizer." else "मृदा जाँच से तय तीनों मात्राएँ भरें। यह गणना है, खाद की सलाह नहीं। DAP से N लक्ष्य पार हो सकता है; लगाने से पहले KVK से पुष्टि करें।", color = c.text2, fontSize = 12.sp) } }
             result?.let { res ->
                 item {
                     RaCard(containerColor = c.greenTint, borderColor = c.primary.copy(alpha = 0.25f)) {
@@ -230,7 +234,7 @@ fun CalculatorScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (en) "Recommended Dose" else "अनुमानित खाद मात्रा",
+                                text = if (en) "Calculated fertilizer quantities" else "भरी मात्रा से खाद का हिसाब",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = c.text
                             )

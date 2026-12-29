@@ -5,14 +5,14 @@ import com.ramagro.ai.data.model.*
 
 object AgriData {
     val CROPS_NPK = listOf(
-        CropNpk("wheat", "गेहूँ", "Wheat", 120.0, 60.0, 40.0),
-        CropNpk("paddy", "धान", "Paddy (Rice)", 75.0, 25.0, 34.5),
-        CropNpk("mustard", "सरसों", "Mustard", 80.0, 40.0, 20.0),
-        CropNpk("tomato", "टमाटर", "Tomato", 100.0, 60.0, 60.0),
-        CropNpk("onion", "प्याज़", "Onion", 100.0, 50.0, 50.0),
-        CropNpk("bajra", "बाजरा", "Bajra", 60.0, 30.0, 20.0),
-        CropNpk("cotton", "कपास", "Cotton", 90.0, 45.0, 45.0),
-        CropNpk("chana", "चना", "Gram (Chana)", 20.0, 40.0, 20.0)
+        CropNpk("wheat", "गेहूँ", "Wheat"),
+        CropNpk("paddy", "धान", "Paddy (Rice)"),
+        CropNpk("mustard", "सरसों", "Mustard"),
+        CropNpk("tomato", "टमाटर", "Tomato"),
+        CropNpk("onion", "प्याज़", "Onion"),
+        CropNpk("bajra", "बाजरा", "Bajra"),
+        CropNpk("cotton", "कपास", "Cotton"),
+        CropNpk("chana", "चना", "Gram (Chana)")
     )
 
     val AREA_UNITS = listOf(
@@ -29,33 +29,10 @@ object AgriData {
         BighaPreset("custom", "कस्टम बीघा (m²)", 2529.285)
     )
 
-    val SEED_SPECS = mapOf(
-        "गेहूँ" to SeedSpec(40.0, 25.0, 90, "पंक्ति 20–22 cm"),
-        "सरसों" to SeedSpec(1.5, 220.0, 88, "पंक्ति 30 cm"),
-        "बाजरा" to SeedSpec(2.0, 120.0, 85, "पंक्ति 45 cm"),
-        "चना" to SeedSpec(30.0, 4.5, 88, "पंक्ति 30 cm"),
-        "टमाटर" to SeedSpec(0.12, 320.0, 85, "60×45 cm"),
-        "धान" to SeedSpec(10.0, 40.0, 90, "20×15 cm")
-    )
-
     val SCAN_CROPS = listOf("गेहूँ", "सरसों", "टमाटर", "प्याज़", "धान", "बाजरा", "कपास", "चना", "अन्य / पक्का नहीं")
 
-    // Manual State / District / Village presets when GPS is denied or unavailable
-    val REGION_PRESETS = listOf(
-        RegionPreset("राजस्थान", "जयपुर", "सांगानेर", 26.8226, 75.7924),
-        RegionPreset("राजस्थान", "जयपुर", "चोमू", 27.1672, 75.7241),
-        RegionPreset("राजस्थान", "सीकर", "सीकर मुख्यालय", 27.6094, 75.1399),
-        RegionPreset("राजस्थान", "सीकर", "फ़तेहपुर", 27.9946, 74.9562),
-        RegionPreset("राजस्थान", "अलवर", "अलवर मुख्यालय", 27.5530, 76.6346),
-        RegionPreset("राजस्थान", "कोटा", "कोटा मुख्यालय", 25.2138, 75.8648),
-        RegionPreset("राजस्थान", "जोधपुर", "जोधपुर मुख्यालय", 26.2389, 73.0243),
-        RegionPreset("राजस्थान", "बीकानेर", "बीकानेर मुख्यालय", 28.0229, 73.3119),
-        RegionPreset("राजस्थान", "श्रीगंगानगर", "सूरतगढ़", 29.3228, 73.8989),
-        RegionPreset("राजस्थान", "नागौर", "मेड़ता सिटी", 26.6476, 74.0341),
-        RegionPreset("हरियाणा", "हिसार", "हिसार मुख्यालय", 29.1492, 75.7217),
-        RegionPreset("मध्य प्रदेश", "इंदौर", "इंदौर मुख्यालय", 22.7196, 75.8577),
-        RegionPreset("उत्तर प्रदेश", "आगरा", "आगरा मुख्यालय", 27.1767, 78.0081)
-    )
+    // Actual public settlements from a bundled CC-BY GeoNames India extract, not fabricated demo towns.
+    val REGION_PRESETS: List<RegionPreset> get() = FarmPublicTownData.towns
 
     // Official government surveillance portals — disabled-by-default API adapters (no scraping or invented endpoints)
     val GOV_ADAPTERS = listOf(
@@ -126,32 +103,11 @@ object AgriData {
     )
 
 
-    val OFFLINE_MANDI = listOf(
-        MandiItem("m1", "खीरा मध्यम", "सीकर", "23 दिसंबर", 1450, 0.0, "Q"),
-        MandiItem("m2", "टमाटर देसी", "सीकर", "23 दिसंबर", 800, 0.0, "Q"),
-        MandiItem("m3", "गेहूँ मध्यम", "सीकर", "22 दिसंबर", 2680, 0.76, "Q"),
-        MandiItem("m4", "सरसों (पीली)", "जयपुर", "23 दिसंबर", 5620, 1.42, "Q"),
-        MandiItem("m5", "प्याज़ लाल", "सीकर", "23 दिसंबर", 1850, -1.15, "Q"),
-        MandiItem("m6", "बाजरा देसी", "जयपुर", "23 दिसंबर", 2420, 0.45, "Q"),
-        MandiItem("m7", "चना देसी", "चोमू", "22 दिसंबर", 6150, 0.92, "Q"),
-        MandiItem("m8", "लहसुन", "कोटा", "23 दिसंबर", 11200, 2.1, "Q")
-    )
-
-    val OFFLINE_PRODUCTS = listOf(
-        AgriProduct("p1", "insecticide", "कीटनाशक", "Clorentis (Chlorantraniliprole 18.5% SC)", "KRISHIGIRI", 460, 271, 41, 11, "6 ml / 15L"),
-        AgriProduct("p2", "insecticide", "कीटनाशक", "Dinopym Insecticide (Dinotefuran 15%)", "KRISHIGIRI", 1420, 535, 62, 8, "8 g / 15L"),
-        AgriProduct("p3", "organic", "जैविक", "NCS Alpha Botanical Extract", "Noble Crop Science", 680, 429, 37, 5, "30 ml / 15L"),
-        AgriProduct("p4", "fertilizer", "उर्वरक/खाद", "IFFCO Nano Urea Liquid (500 ml)", "IFFCO", 240, 225, 6, 3, "50 ml / 15L"),
-        AgriProduct("p5", "fertilizer", "उर्वरक/खाद", "NPK 19:19:19 पानी में घुलनशील (1 kg)", "Coromandel", 260, 195, 25, 4, "75 g / 15L"),
-        AgriProduct("p6", "seeds", "बीज", "उन्नत गेहूँ बीज HD-2967 (40 kg)", "NSC प्रमाणित", 1650, 1420, 14, 2, "40 kg / एकड़"),
-        AgriProduct("p7", "organic", "जैविक", "नीम तेल 10000 PPM + ट्राइकोडर्मा", "Ram Agro जैविक", 550, 360, 35, 6, "45 ml / 15L")
-    )
-
-    val OFFLINE_DEALERS = listOf(
-        DealerInfo("d1", "किसान सेवा केंद्र (PACS) सीकर", "असत्यापित संदर्भ", "", "", "सीकर", 27.6094, 75.1399, emptyList()),
-        DealerInfo("d2", "राम एग्रो बीज व खाद भंडार (संदर्भ)", "असत्यापित संदर्भ", "", "", "जयपुर", 26.8226, 75.7924, emptyList()),
-        DealerInfo("d3", "IFFCO किसान बाज़ार केंद्र (संदर्भ)", "असत्यापित संदर्भ", "", "", "चोमू", 27.1672, 75.7241, emptyList())
-    )
+    // The previous bundled example prices, seller stock and centre names were not verified.
+    // No in-app market or dealer data is invented. Official e-NAM links are explicit user actions.
+    val OFFLINE_MANDI = emptyList<MandiItem>()
+    val OFFLINE_PRODUCTS = emptyList<AgriProduct>()
+    val OFFLINE_DEALERS = emptyList<DealerInfo>()
 
     val OFFLINE_SCHEMES = listOf(
         GovtScheme("s1", "PM-KISAN सम्मान निधि", "पात्रता व लाभ पोर्टल पर जाँचें", "किसान आय सहायता योजना; वर्तमान पात्रता आधिकारिक पोर्टल पर देखें।", "संदर्भ", "https://pmkisan.gov.in"),

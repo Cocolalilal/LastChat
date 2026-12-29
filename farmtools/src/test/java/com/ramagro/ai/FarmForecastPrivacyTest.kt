@@ -7,7 +7,7 @@ import org.junit.Test
 class FarmForecastPrivacyTest {
     @Test fun directoryOnlyReturnsPredefinedTowns() {
         assertNull(FarmForecastCatalog.at(-1))
-        assertNull(FarmForecastCatalog.at(999))
+        assertNull(FarmForecastCatalog.at(FarmForecastCatalog.places.size))
         val id = FarmForecastCatalog.search("sikar")!!
         assertEquals("सीकर", FarmForecastCatalog.at(id)?.district)
         assertNull(FarmForecastCatalog.search("My private address not in the catalogue"))

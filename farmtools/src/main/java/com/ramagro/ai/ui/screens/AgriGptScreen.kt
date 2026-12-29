@@ -45,7 +45,8 @@ fun AgriGptScreen(
     vm: MainViewModel,
     lang: String,
     initialQuestion: String,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onAskAi: (() -> Unit)? = null
 ) {
     val c = AgroTheme.colors
     val en = lang == "en"
@@ -97,6 +98,9 @@ fun AgriGptScreen(
             }
             FarmChromeButton(Icons.Default.DeleteSweep, if (en) "New chat" else "नई चैट", { vm.clearChats() })
         }
+
+        if (onAskAi != null) PrimaryButton(text = if (en) "Ask in LastChat AI" else "LastChat AI से पूछें", icon = Icons.Default.Chat,
+            onClick = onAskAi, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("agri_ask_ai"))
 
         // Fixed public information pages only. No words from this field notebook enter a URL.
         Row(

@@ -8,6 +8,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.semantics.heading
@@ -21,6 +22,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -40,13 +45,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ramagro.ai.ui.theme.AgroTheme
-import java.util.Locale
 
 // Finite, interaction-triggered only. Compose observes system animator duration scale,
 // so these transitions settle immediately with Remove animations enabled.
@@ -144,7 +151,7 @@ fun SectionHeader(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onAction)
+                    .clickable(role = Role.Button, onClick = onAction)
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -222,8 +229,7 @@ fun PrimaryButton(
             Text(
                 text = text,
                 style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyLarge,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                textAlign = TextAlign.Center
             )
         }
     }
@@ -257,7 +263,7 @@ fun StatusBadge(
             color = fg,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -275,9 +281,15 @@ fun RaCard(
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     if (onClick != null) {
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        val scale by animateFloatAsState(if (pressed) .99f else 1f, tween(100), label = "farmCardPress")
         Surface(
             onClick = onClick,
-            modifier = modifier.fillMaxWidth(),
+            interactionSource = interaction,
+            modifier = modifier.fillMaxWidth().minimumInteractiveComponentSize().graphicsLayer {
+                scaleX = scale; scaleY = scale
+            },
             shape = shape,
             color = containerColor,
             contentColor = AgroTheme.colors.text,
@@ -329,26 +341,21 @@ fun SearchBar(
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.text),
                 cursorBrush = SolidColor(c.primary),
-                modifier = Modifier.fillMaxWidth()
+                keyboardOptions = KeyboardOptions(imeAction = if (onSubmit == null) ImeAction.Done else ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { if (value.isNotBlank()) onSubmit?.invoke() }),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = placeholder }
             )
         }
         if (value.isNotEmpty()) {
             IconButton(onClick = { onValueChange("") }) {
-                Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = c.textMuted, modifier = Modifier.size(17.dp))
+                Icon(Icons.Rounded.Close, contentDescription = "Clear / हटाएँ", tint = c.textMuted, modifier = Modifier.size(17.dp))
             }
         }
-        if (onSubmit != null) {
-            Text(
-                text = "Go",
-                color = c.primary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onSubmit)
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            )
+        if (onSubmit != null && value.isNotBlank()) {
+            IconButton(onClick = onSubmit, modifier = Modifier.testTag("farm_search_submit")) {
+                Icon(Icons.Rounded.ArrowForward, contentDescription = "Search / खोजें", tint = c.primary,
+                    modifier = Modifier.size(22.dp))
+            }
         }
     }
 }
@@ -395,40 +402,43 @@ fun SegmentedToggle(
     modifier: Modifier = Modifier
 ) {
     val c = AgroTheme.colors
-    Row(
+    if (options.isEmpty()) return
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(28.dp))
+            .clip(RoundedCornerShape(24.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(1.dp, c.border, RoundedCornerShape(28.dp))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+            .border(1.dp, c.border, RoundedCornerShape(24.dp))
+            .padding(4.dp)
     ) {
-        options.forEachIndexed { idx, label ->
-            val active = idx == selectedIndex
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .minimumInteractiveComponentSize()
-                    .semantics { this.selected = active }
-                    .clip(RoundedCornerShape(50))
-                    .background(selectionColor(if (active) c.primary else Color.Transparent))
-                    .clickable { onSelect(idx) }
-                    .padding(vertical = 8.dp, horizontal = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (active) (c.btnDarkFg) else c.text2,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+        val fontScale = LocalDensity.current.fontScale
+        val columns = farmSegmentColumns(options.size, maxWidth.value, fontScale)
+        Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            options.indices.toList().chunked(columns).forEach { group ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    group.forEach { idx ->
+                        val active = idx == selectedIndex
+                        Box(
+                            modifier = Modifier.weight(1f).minimumInteractiveComponentSize().heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(selectionColor(if (active) c.primary else Color.Transparent))
+                                .selectable(active, role = Role.Tab, onClick = { onSelect(idx) })
+                                .padding(vertical = 8.dp, horizontal = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(options[idx], style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) c.btnDarkFg else c.text2,
+                                textAlign = TextAlign.Center)
+                        }
+                    }
+                    repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
+                }
             }
         }
     }
 }
+
 
 @Composable
 fun FilterChipPill(
@@ -446,7 +456,7 @@ fun FilterChipPill(
         color = selectionColor(if (selected) c.primary else c.surface2),
         contentColor = if (selected) (c.btnDarkFg) else c.text2,
         border = BorderStroke(1.dp, if (selected) c.primary else MaterialTheme.colorScheme.outline),
-        modifier = modifier.minimumInteractiveComponentSize().semantics { this.selected = selected }
+        modifier = modifier.minimumInteractiveComponentSize().semantics { this.selected = selected; role = Role.Button }
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -485,9 +495,9 @@ fun EmptyState(
             ) {
                 Icon(icon, contentDescription = null, tint = c.primary, modifier = Modifier.size(24.dp))
             }
-            Text(title, style = MaterialTheme.typography.titleMedium, color = c.text)
+            Text(title, style = MaterialTheme.typography.titleMedium, color = c.text, textAlign = TextAlign.Center)
             if (desc.isNotBlank()) {
-                Text(desc, style = MaterialTheme.typography.bodyMedium, color = c.text2)
+                Text(desc, style = MaterialTheme.typography.bodyMedium, color = c.text2, textAlign = TextAlign.Center)
             }
             if (actionLabel != null && onAction != null) {
                 Spacer(Modifier.height(4.dp))
@@ -547,7 +557,7 @@ fun OfflineBanner(lang: String) {
         Icon(Icons.Rounded.WifiOff, contentDescription = null, tint = c.warning, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(6.dp))
         Text(
-            text = if (lang == "en") "Offline · live services unavailable" else "ऑफ़लाइन · लाइव सेवाएँ उपलब्ध नहीं",
+            text = if (lang == "en") "Offline · saved records and local tools available" else "ऑफ़लाइन · सहेजे रिकॉर्ड और स्थानीय औज़ार उपलब्ध",
             color = c.warning,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold
@@ -555,32 +565,6 @@ fun OfflineBanner(lang: String) {
     }
 }
 
-// Display only: a missing condition must never be drawn as guaranteed sunshine.
-internal enum class FarmWeatherIcon { SUN, CLOUD, RAIN, STORM, FOG, UNKNOWN }
-
-internal fun classifyWeatherGlyph(condition: String): FarmWeatherIcon {
-    val value = condition.trim().lowercase(Locale.ROOT)
-    return when {
-        value.contains("आँधी") || value.contains("तूफ़ान") || value.contains("thunder") || value.contains("storm") -> FarmWeatherIcon.STORM
-        value.contains("बारिश") || value.contains("बूंदाबांदी") || value.contains("बौछार") ||
-            value.contains("rain") || value.contains("drizzle") || value.contains("shower") -> FarmWeatherIcon.RAIN
-        value.contains("कोहरा") || value.contains("धुंध") || value.contains("fog") -> FarmWeatherIcon.FOG
-        value.contains("बादल") || value.contains("cloud") || value.contains("partly") || value.contains("overcast") -> FarmWeatherIcon.CLOUD
-        value.contains("साफ़") || value.contains("साफ") || value.contains("धूप") ||
-            value.contains("clear") || value.contains("sunny") -> FarmWeatherIcon.SUN
-        else -> FarmWeatherIcon.UNKNOWN
-    }
-}
-
-// The initial fallback is a labelled example only; actual selected names stay intact.
-internal fun isExampleFarmPlace(name: String): Boolean =
-    name == "जयपुर · उदाहरण / Jaipur · example"
-
-internal fun displayFarmPlaceName(name: String, lang: String): String = when {
-    isExampleFarmPlace(name) -> if (lang == "en") "Jaipur · example" else "जयपुर · उदाहरण"
-    name.isBlank() -> if (lang == "en") "Choose district" else "ज़िला चुनें"
-    else -> name
-}
 
 @Composable
 fun WeatherGlyph(condition: String, size: Dp = 36.dp) {
@@ -625,7 +609,7 @@ fun BottomNavigationBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceAround
             ) {
-                val isBazaar = currentRoute == "bazaar" || currentRoute == "dealers"
+                val isTools = currentRoute !in setOf("home", "reports", "report", "scanner", "profile")
                 NavItem(
                     label = if (lang == "en") "Home" else "होम",
                     icon = if (currentRoute == "home") Icons.Filled.Home else Icons.Outlined.Home,
@@ -669,11 +653,11 @@ fun BottomNavigationBar(
                         color = c.text, maxLines = 1)
                 }
                 NavItem(
-                    label = if (lang == "en") "Bazaar" else "बाज़ार",
-                    icon = if (isBazaar) Icons.Filled.Storefront else Icons.Outlined.Storefront,
-                    selected = isBazaar,
-                    onClick = { onNavigate("bazaar") },
-                    modifier = Modifier.weight(1f).testTag("nav_bazaar")
+                    label = if (lang == "en") "Tools" else "औज़ार",
+                    icon = if (isTools) Icons.Rounded.Apps else Icons.Rounded.GridView,
+                    selected = isTools,
+                    onClick = { onNavigate("services") },
+                    modifier = Modifier.weight(1f).testTag("nav_tools")
                 )
                 NavItem(
                     label = if (lang == "en") "Profile" else "प्रोफाइल",
@@ -701,7 +685,7 @@ private fun NavItem(
             .heightIn(min = 64.dp)
             .semantics { this.selected = selected }
             .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -714,7 +698,7 @@ private fun NavItem(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = null,
                 tint = if (selected) c.btnDarkFg else c.text2,
                 modifier = Modifier.size(24.dp)
             )

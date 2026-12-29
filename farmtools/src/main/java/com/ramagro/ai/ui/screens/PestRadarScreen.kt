@@ -60,6 +60,7 @@ fun PestRadarScreen(
     fun t(hi: String, enText: String) = if (en) enText else hi
 
     val coords by vm.coords.collectAsState()
+    val selectedTown by vm.selectedTownIndex.collectAsState()
     val locationName by vm.locationName.collectAsState()
     val allReports by vm.radarReports.collectAsState()
 
@@ -96,7 +97,7 @@ fun PestRadarScreen(
     val todayMillis = remember { System.currentTimeMillis() }
     val sdf = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
 
-    val filtered = remember(allReports, distKmFilter, daysFilter, cropFilter, categoryFilter, severityFilter, query, coords) {
+    val filtered = remember(allReports, distKmFilter, daysFilter, cropFilter, categoryFilter, severityFilter, query, coords, selectedTown) {
         allReports.filter { r ->
             val catOk = categoryFilter == null || r.category == categoryFilter
             val sevOk = severityFilter == "all" || r.severity == severityFilter
@@ -111,7 +112,7 @@ fun PestRadarScreen(
                 ((todayMillis - parsed) / (24 * 60 * 60 * 1000L)) <= daysFilter
             }.getOrDefault(true)
             // Apply distance filter ONLY when valid coordinates exist!
-            val distOk = if (r.approxLat != null && r.approxLng != null && !r.isDistrictLevelOnly) {
+            val distOk = if (selectedTown != null && r.approxLat != null && r.approxLng != null && !r.isDistrictLevelOnly) {
                 val km = GeoMath.distanceKm(coords.lat, coords.lng, r.approxLat, r.approxLng)
                 km == null || km <= distKmFilter
             } else true
@@ -191,7 +192,7 @@ fun PestRadarScreen(
                 item {
                     RaCard {
                         Text(t("कीट / रोग अवलोकन दर्ज करें (स्थानीय)", "Submit Observation (Local Only)"), style = MaterialTheme.typography.titleMedium, color = c.text)
-                        Text(t("रिपोर्ट इसी फ़ोन पर रहती है, विशेषज्ञ या दूसरे किसानों को नहीं भेजी जाती। अनुमानित स्थान वैकल्पिक है।", "Reports are stored on this device only and will not be sent for expert review. Approximate GPS is optional."), fontSize = 11.sp, color = c.textMuted)
+                        Text(t("रिपोर्ट इसी फ़ोन पर रहती है, विशेषज्ञ या दूसरे किसानों को नहीं भेजी जाती। चुने हुए सार्वजनिक नगर का उपयोग वैकल्पिक है।", "Reports are stored on this device only and will not be sent for expert review. Using the selected public town centre is optional."), fontSize = 11.sp, color = c.textMuted)
                         Spacer(Modifier.height(8.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(crops.drop(1)) { cr -> FilterChipPill(cr, subCrop == cr, { subCrop = cr }) }
@@ -272,7 +273,10 @@ fun PestRadarScreen(
                 }
             }
 
-            if (viewMode == 1) {
+            if (viewMode == 1 && selectedTown == null) {
+                item { EmptyState(title = t("नगर चुनें", "Choose a town"), desc = t("स्थानीय रडार की क्षेत्रीय दूरी के लिए सार्वजनिक नगर चुनें।", "Select a public town for regional distance estimates."), icon = Icons.Default.LocationOn, actionLabel = t("नक्शा खोलें", "Open map"), onAction = onOpenMap) }
+            }
+            if (viewMode == 1 && selectedTown != null) {
                 item {
                     RadarRingPreview(
                         centerLat = coords.lat,
@@ -297,7 +301,7 @@ fun PestRadarScreen(
                 }
             } else {
                 items(filtered, key = { it.id }) { rep ->
-                    val distKm = if (rep.approxLat != null && rep.approxLng != null && !rep.isDistrictLevelOnly) {
+                    val distKm = if (selectedTown != null && rep.approxLat != null && rep.approxLng != null && !rep.isDistrictLevelOnly) {
                         GeoMath.distanceKm(coords.lat, coords.lng, rep.approxLat, rep.approxLng)
                     } else null
                     val (catLabel, catTone) = when (rep.category) {

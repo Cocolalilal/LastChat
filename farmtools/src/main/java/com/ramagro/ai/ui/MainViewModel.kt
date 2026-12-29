@@ -19,6 +19,7 @@ import com.ramagro.ai.util.AlertNotifier
 import com.ramagro.ai.util.GeoMath
 import com.ramagro.ai.util.TtsHelper
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
@@ -64,19 +65,22 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     val chats: StateFlow<List<ChatEntity>> = repo.chatsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _coords = MutableStateFlow(GeoPoint(26.9124, 75.7873))
+    private val _coords = MutableStateFlow(GeoPoint(0.0, 0.0)) // neutral sketch origin only; never a selected place
+    private val _selectedTownIndex = MutableStateFlow<Int?>(null)
+    val selectedTownIndex: StateFlow<Int?> = _selectedTownIndex.asStateFlow()
     val coords: StateFlow<GeoPoint> = _coords.asStateFlow()
 
     private val _gpsAccuracyM = MutableStateFlow<Float?>(null)
     val gpsAccuracyM: StateFlow<Float?> = _gpsAccuracyM.asStateFlow()
 
-    private val _locationName = MutableStateFlow("जयपुर · उदाहरण / Jaipur · example")
+    private val _locationName = MutableStateFlow("")
     val locationName: StateFlow<String> = _locationName.asStateFlow()
 
-    private var hasPlace = false
+    private val hasPlace: Boolean get() = _selectedTownIndex.value != null
+    private var consentForce = false
+    private var weatherBeforeRequest: WeatherData? = null
     private var pendingWeather: kotlinx.coroutines.Job? = null
-    private var pendingSearch: kotlinx.coroutines.Job? = null
-    private val _weather = MutableStateFlow(WeatherData(status = WeatherLoadStatus.ERROR, errorMessage = "ज़िला चुनें / Choose a district"))
+    private val _weather = MutableStateFlow(WeatherData(status = WeatherLoadStatus.EMPTY))
     val weather: StateFlow<WeatherData> = _weather.asStateFlow()
 
     private val _isOnline = MutableStateFlow(checkOnline(application))
@@ -91,14 +95,26 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
 
     private val _forecastConsent = MutableStateFlow<Int?>(null)
     val forecastConsent: StateFlow<Int?> = _forecastConsent.asStateFlow()
-    fun dismissForecast() { _forecastConsent.value = null }
+    fun dismissForecast() { _forecastConsent.value = null; consentForce = false }
+    fun markForecastAge() {
+        val data = _weather.value
+        if (data.status == WeatherLoadStatus.READY && data.cacheExpiresAtMillis > 0 && System.currentTimeMillis() >= data.cacheExpiresAtMillis) {
+            _weather.value = com.ramagro.ai.data.remote.FarmWeatherResponseParser.stale(data, prefs.value.lang)
+        }
+    }
     fun stopForecastScreen() {
         dismissForecast()
         pendingWeather?.cancel()
+        pendingWeather = null
+        if (_weather.value.status == WeatherLoadStatus.LOADING) {
+            _weather.value = weatherBeforeRequest ?: WeatherData(status = WeatherLoadStatus.EMPTY)
+        }
+        weatherBeforeRequest = null
+        markForecastAge()
     }
     private fun invalidatePlace() {
         stopForecastScreen()
-        _weather.value = WeatherData()
+        _weather.value = WeatherData(status = WeatherLoadStatus.EMPTY)
     }
 
     val savedLocations: StateFlow<List<SavedLocation>> = prefs.map { p ->
@@ -109,8 +125,6 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val posts = repo.prefs.postsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    private val _cart = MutableStateFlow<Map<String, Int>>(emptyMap())
-    val cart: StateFlow<Map<String, Int>> = _cart.asStateFlow()
 
     private val _activeReport = MutableStateFlow<ScanReport?>(null)
     val activeReport = combine(_activeReport, reports, saved.getStateFlow<String?>("selectedReport", null)) { recent, items, id ->
@@ -126,9 +140,6 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     private val _speakingId = MutableStateFlow<String?>(null)
     val speakingId: StateFlow<String?> = _speakingId.asStateFlow()
 
-    val mandiItems: List<MandiItem> = AgriData.OFFLINE_MANDI
-    val products: List<AgriProduct> = AgriData.OFFLINE_PRODUCTS
-    val dealers: List<DealerInfo> = AgriData.OFFLINE_DEALERS
     val schemes: List<GovtScheme> = AgriData.OFFLINE_SCHEMES
     val articles: List<AgriArticle> = AgriData.OFFLINE_ARTICLES
 
@@ -138,7 +149,6 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     var mapStartMeasure: Boolean = false
     var calcInitialArea: Double = 1.0
     var tokenPrefill: TokenPrefill? = null
-    var bazaarInitialTab: Int = 0
     var initialGptQuestion: String = ""
     var initialArticleId: String? = null
     var radarPrefillCrop: String = ""
@@ -148,25 +158,30 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
 
     private val cm = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { _isOnline.value = true }
+        override fun onAvailable(network: Network) { _isOnline.value = checkOnline(application) }
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            _isOnline.value = checkOnline(application)
+        }
         override fun onLost(network: Network) { _isOnline.value = checkOnline(application) }
     }
 
     init {
-        viewModelScope.launch { repo.ensureSeeded() }
-        runCatching {
-            val req = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            cm?.registerNetworkCallback(req, networkCallback)
+        viewModelScope.launch {
+            repo.ensureSeeded()
+            val stored = repo.prefs.prefsFlow.first()
+            if (_selectedTownIndex.value == null) FarmForecastCatalog.indexOfPublicId(stored.selectedForecastTownId)?.let {
+                selectPublicTown(it, persist = false, language = stored.lang)
+            }
         }
+        runCatching { cm?.registerDefaultNetworkCallback(networkCallback) }
     }
 
     private fun checkOnline(ctx: Context): Boolean {
-        val mgr = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val mgr = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val net = mgr.activeNetwork ?: return false
         val caps = mgr.getNetworkCapabilities(net) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
     fun showToast(msg: String) {
@@ -180,6 +195,7 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     fun setLang(lang: String) {
         viewModelScope.launch {
             repo.prefs.setLang(lang)
+            _selectedTownIndex.value?.let { FarmForecastCatalog.at(it) }?.let { _locationName.value = FarmForecastCatalog.label(it, lang) }
         }
     }
 
@@ -229,11 +245,9 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     }
 
     fun selectSavedLocation(loc: SavedLocation) {
-        hasPlace = true
-        _locationName.value = loc.name
-        _coords.value = GeoPoint(loc.lat, loc.lng)
-        _gpsAccuracyM.value = null
-        invalidatePlace()
+        val index = FarmForecastCatalog.nearest(GeoPoint(loc.lat, loc.lng))
+        if (index != null) selectPublicTown(index)
+        else showToast(if (prefs.value.lang == "en") "Saved area is outside the public directory. Choose a town." else "सहेजा क्षेत्र सूची में नहीं है। नगर चुनें।")
     }
 
     fun removeSavedLocation(id: String) {
@@ -244,11 +258,17 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     }
 
     fun selectRegionPreset(preset: RegionPreset) {
-        hasPlace = true
-        _locationName.value = "${preset.village}, ${preset.district}"
-        _coords.value = GeoPoint(preset.lat, preset.lng)
+        FarmForecastCatalog.indexOf(preset)?.let { selectPublicTown(it) }
+    }
+
+    private fun selectPublicTown(index: Int, persist: Boolean = true, language: String = prefs.value.lang) {
+        val preset = FarmForecastCatalog.at(index) ?: return
+        if (_selectedTownIndex.value != index) invalidatePlace()
+        _selectedTownIndex.value = index
+        _locationName.value = FarmForecastCatalog.label(preset, language)
+        _coords.value = GeoPoint(preset.lat, preset.lng) // public town centre only
         _gpsAccuracyM.value = null
-        invalidatePlace()
+        if (persist) viewModelScope.launch { repo.prefs.setSelectedForecastTown(preset.publicId) }
     }
 
     fun toggleFavorite(key: String) = viewModelScope.launch { repo.prefs.toggleFavorite(key) }
@@ -260,71 +280,80 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     fun togglePostLike(id: String) = viewModelScope.launch { repo.prefs.togglePostLike(id) }
 
     fun refreshWeather(showFeedback: Boolean, force: Boolean = true) {
-        if (!hasPlace) {
-            if (showFeedback) showToast(if (prefs.value.lang == "en") "Choose a district in Weather first" else "पहले मौसम में अपना ज़िला चुनें")
-            return
-        }
-        val city = FarmForecastCatalog.nearest(_coords.value)
+        val city = _selectedTownIndex.value
         if (city == null) {
-            showToast(if (prefs.value.lang == "en") "Choose a listed district; this area is outside the offline directory." else "ऑफ़लाइन सूची से ज़िला चुनें।")
+            if (showFeedback) showToast(if (prefs.value.lang == "en") "Choose a town or use approximate GPS first" else "पहले नगर चुनें या अनुमानित GPS लें")
             return
         }
+        // Consent is single-use and tied to the exact selected public town.
+        stopForecastScreen()
+        consentForce = force
         _forecastConsent.value = city
     }
 
     /** Only the affirmative button in the visible consent dialog calls this. */
     fun confirmCityForecast(city: Int) {
-        if (city != _forecastConsent.value || !hasPlace) return
+        if (city != _forecastConsent.value || city != _selectedTownIndex.value) return
+        val force = consentForce
         dismissForecast()
         pendingWeather?.cancel()
+        val previous = _weather.value.takeIf { it.status == WeatherLoadStatus.READY }
+        weatherBeforeRequest = previous
+        _weather.value = WeatherData(status = WeatherLoadStatus.LOADING)
         pendingWeather = viewModelScope.launch {
-            val pt = _coords.value
             val lang = prefs.value.lang
-            if (_weather.value.status != WeatherLoadStatus.READY) {
-                _weather.value = WeatherData(status = WeatherLoadStatus.LOADING)
-            }
-            val result = repo.api.fetchCityForecast(city, lang, forceRefresh = false)
-            if (pt != _coords.value) return@launch
-            _weather.value = result
-            run {
-                when {
-                    result.status == WeatherLoadStatus.ERROR -> showToast(result.errorMessage)
-                    result.isStale -> showToast(if (lang == "en") "Offline — showing stale cached forecast" else "ऑफ़लाइन — पुराना कैश मौसम दिख रहा है")
-                    else -> showToast(if (lang == "en") "Weather updated (${result.source})" else "मौसम अपडेट हो गया (${result.source})")
-                }
-            }
-            // Emit deduped local notification for severe model weather warnings if user opted in
-            if (prefs.value.weatherAlert && result.status == WeatherLoadStatus.READY && !result.isStale) {
-                val today = GeoMath.todayIstDate()
-                result.warnings.filter { it.severity == "high" }.forEach { w ->
-                    val key = "wx_${w.id}_$today"
-                    if (repo.insertDedupedNotification("weather", w.title, w.detail, key)) {
-                        AlertNotifier.showLocalAlert(getApplication(), key.hashCode(), w.title, w.detail)
+            try {
+                val result = repo.api.fetchCityForecast(city, lang, forceRefresh = force, networkValidated = checkOnline(getApplication()))
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (city != _selectedTownIndex.value) return@launch
+                _weather.value = result
+                weatherBeforeRequest = null
+                showToast(when {
+                    result.status == WeatherLoadStatus.ERROR -> result.errorMessage
+                    result.isStale -> if (lang == "en") "Showing dated cached forecast" else "सहेजा पुराना पूर्वानुमान दिख रहा है"
+                    !result.live -> if (lang == "en") "Showing recent cached forecast" else "हाल का सहेजा पूर्वानुमान"
+                    else -> if (lang == "en") "Open-Meteo forecast updated" else "Open-Meteo पूर्वानुमान अपडेट हुआ"
+                })
+                if (prefs.value.weatherAlert && result.status == WeatherLoadStatus.READY && result.live && !result.isStale) {
+                    val today = GeoMath.todayIstDate()
+                    result.warnings.filter { it.severity == "high" }.forEach { w ->
+                        val key = "wx_${city}_${w.id}_$today"
+                        if (repo.insertDedupedNotification("weather", w.title, w.detail, key)) {
+                            AlertNotifier.showLocalAlert(getApplication(), key.hashCode(), w.title, w.detail)
+                        }
                     }
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+              catch (_: Exception) {
+                if (city == _selectedTownIndex.value) _weather.value = previous?.let { com.ramagro.ai.data.remote.FarmWeatherResponseParser.stale(it, lang) }
+                    ?: WeatherData(status = WeatherLoadStatus.ERROR, errorMessage = if (lang == "en") "Forecast unavailable. Retry or choose another town." else "पूर्वानुमान उपलब्ध नहीं। दोबारा कोशिश करें या नगर चुनें।")
+                weatherBeforeRequest = null
             }
         }
     }
 
-    fun updateCoords(lat: Double, lng: Double, accuracyM: Float? = null, notify: Boolean = true) {
-        if (!GeoMath.isValidCoordinate(lat, lng)) {
-            showToast(if (prefs.value.lang == "en") "Invalid GPS coordinates ignored" else "अमान्य GPS निर्देशांक अनदेखा किए गए")
-            return
+    /** Approximate GPS stays local; it only proposes a public town, never a request with device coordinates. */
+    fun updateCoords(lat: Double, lng: Double, accuracyM: Float? = null, notify: Boolean = true): Boolean {
+        if (!GeoMath.isValidCoordinate(lat, lng) || (lat == 0.0 && lng == 0.0)) {
+            if (notify) showToast(if (prefs.value.lang == "en") "No valid location fix. Choose a town manually." else "सही GPS नहीं मिला। नगर चुनें।")
+            return false
         }
-        // Keep raw GPS on the device; only a coarse public area is used for external requests.
         val (coarseLat, coarseLng) = GeoMath.fuzzCoordinateForPrivacy(lat, lng)
-        hasPlace = true
-        _coords.value = GeoPoint(coarseLat, coarseLng)
-        _gpsAccuracyM.value = null // map point is an area, not a survey measurement
-        _locationName.value = if (prefs.value.lang == "en") "Approximate device area" else "फ़ोन का अनुमानित क्षेत्र"
-        invalidatePlace()
-        if (notify) showToast(if (prefs.value.lang == "en") "Approximate area saved locally. Choose a forecast to go online." else "अनुमानित इलाका फ़ोन पर रखा है। ऑनलाइन मौसम के लिए पूर्वानुमान चुनें।")
+        val index = FarmForecastCatalog.nearest(GeoPoint(coarseLat, coarseLng))
+        if (index == null) {
+            if (notify) showToast(if (prefs.value.lang == "en") "No listed town within 75 km. Choose a town manually." else "75 किमी में सूचीबद्ध नगर नहीं मिला। नगर चुनें।")
+            return false
+        }
+        selectPublicTown(index)
+        if (notify) showToast(if (prefs.value.lang == "en") "Nearby public town selected. Approve an optional forecast." else "पास का सार्वजनिक नगर चुना। पूर्वानुमान के लिए अनुमति दें।")
+        return true
     }
 
-    fun searchLocation(query: String) {
-        val known = FarmForecastCatalog.search(query)?.let { FarmForecastCatalog.at(it) }
-        if (known != null) selectRegionPreset(known)
-        else showToast(if (prefs.value.lang == "en") "No match in the offline directory. Choose a listed district." else "ऑफ़लाइन सूची में जगह नहीं मिली। उपलब्ध ज़िला चुनें।")
+    fun searchLocation(query: String): Boolean {
+        val index = FarmForecastCatalog.search(query)
+        if (index != null) { selectPublicTown(index); return true }
+        showToast(if (prefs.value.lang == "en") "Choose a matching town from the offline directory." else "ऑफ़लाइन सूची से सही नगर चुनें।")
+        return false
     }
 
     fun submitFarmerPestReport(
@@ -408,29 +437,13 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
         _speakingId.value = null
     }
 
-    // Cart
-    fun addToCart(product: AgriProduct) {
-        val current = _cart.value.toMutableMap()
-        current[product.id] = (current[product.id] ?: 0) + 1
-        _cart.value = current
-        showToast(if (prefs.value.lang == "en") "Added ${product.brand}" else "${product.brand} सूची में जुड़ा")
-    }
-
-    fun decCart(id: String) {
-        val current = _cart.value.toMutableMap()
-        val next = (current[id] ?: 0) - 1
-        if (next <= 0) current.remove(id) else current[id] = next
-        _cart.value = current
-    }
-
-    // Reports & Scanner
     fun openReport(report: ScanReport) { _activeReport.value = report; saved["selectedReport"] = report.id }
 
-    fun analyzeAndSaveScan(mode: String, crop: String, part: String, imagePath: String): ScanReport {
+    suspend fun analyzeAndSaveScan(mode: String, crop: String, part: String, imagePath: String): ScanReport {
         val cleanCrop = if (crop == "अन्य / पक्का नहीं") "" else crop
         val report = repo.analyzePlantOffline(mode, cleanCrop, part, imagePath, _locationName.value)
+        repo.saveReport(report)
         openReport(report)
-        viewModelScope.launch { repo.saveReport(report) }
         return report
     }
 
@@ -541,21 +554,23 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     }
 
     // Token
-    fun createLocalToken(
-        crop: String, landArea: Double, unit: String, fertilizerName: String, bags: Int, dealer: DealerInfo
-    ): TokenEntity {
+    suspend fun createLocalToken(
+        crop: String, landArea: Double, unit: String, fertilizerName: String, bags: Int, dealerName: String, dealerAddress: String
+    ): TokenEntity? {
+        if (crop.isBlank() || fertilizerName.isBlank() || !landArea.isFinite() || landArea <= 0 || landArea > 100_000 || bags !in 1..100_000) return null
         val entry = TokenEntity(
-            tokenCode = "LOCAL-${(100000..999999).random()}",
+            tokenCode = "LOCAL-${java.util.UUID.randomUUID().toString().take(8).uppercase(java.util.Locale.ROOT)}",
             farmerName = prefs.value.farmerName.ifBlank { if (prefs.value.lang == "en") "Farmer" else "किसान" },
-            crop = crop, landArea = landArea, unit = unit, fertilizerName = fertilizerName,
-            bags = max(1, bags), dealerName = dealer.name, dealerAddress = dealer.address,
-            status = "स्थानीय टोकन", createdAt = repo.nowIso()
+            crop = crop.trim().take(80), landArea = landArea, unit = unit, fertilizerName = fertilizerName.trim().take(100),
+            bags = bags, dealerName = dealerName.trim().take(120), dealerAddress = dealerAddress.trim().take(160),
+            status = "स्थानीय पर्ची (बुकिंग नहीं)", createdAt = repo.nowIso()
         )
-        viewModelScope.launch {
-            repo.saveToken(entry)
-            showToast(if (prefs.value.lang == "en") "Local QR token generated" else "स्थानीय QR टोकन तैयार हुआ")
-        }
-        return entry
+        return try {
+            val id = repo.saveToken(entry)
+            showToast(if (prefs.value.lang == "en") "Local QR slip saved" else "स्थानीय QR पर्ची सहेजी गई")
+            entry.copy(id = id)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (_: Exception) { showToast(if (prefs.value.lang == "en") "Could not save slip. Retry." else "पर्ची सेव नहीं हुई। दोबारा प्रयास करें।"); null }
     }
 
     // Community

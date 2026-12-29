@@ -36,7 +36,9 @@ class FarmReferenceTrustTest {
     }
 
     @Test fun dealerReferenceNumbersAndStockAreNotFabricated() {
-        assertTrue(AgriData.OFFLINE_DEALERS.all { it.phone.isEmpty() && it.distance.isEmpty() && it.stock.isEmpty() })
+        assertTrue(AgriData.OFFLINE_DEALERS.isEmpty())
+        assertTrue(AgriData.OFFLINE_MANDI.isEmpty())
+        assertTrue(AgriData.OFFLINE_PRODUCTS.isEmpty())
     }
 
     @Test fun faqOnlyUsesBundledNonPrescriptiveSource() {

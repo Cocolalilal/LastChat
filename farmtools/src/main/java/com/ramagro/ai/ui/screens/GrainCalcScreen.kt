@@ -45,35 +45,29 @@ fun GrainCalcScreen(
 
     var tab by remember { mutableIntStateOf(0) } // 0 = Seeds, 1 = Soil & Water, 2 = Area Converter
     var seedCrop by remember { mutableStateOf("गेहूँ") }
-    var seedBigha by remember { mutableStateOf("2") }
-    var waterCrop by remember { mutableStateOf("गेहूँ") }
-    var waterBigha by remember { mutableStateOf("2") }
+    var seedBigha by remember { mutableStateOf("") }
+    var seedRate by remember { mutableStateOf("") }
+    var seedsPerGram by remember { mutableStateOf("") }
+    var germination by remember { mutableStateOf("") }
+    var waterBigha by remember { mutableStateOf("") }
     var depthMm by rememberSaveable { mutableStateOf("") }
     var soilPh by rememberSaveable { mutableStateOf("") }
     var soilTestNote by rememberSaveable { mutableStateOf("") }
     var bighaInput by remember { mutableStateOf("1") }
 
-    val seedSpec = AgriData.SEED_SPECS[seedCrop] ?: AgriData.SEED_SPECS["गेहूँ"]!!
     val bighaNum = seedBigha.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 && it <= 210000 } ?: 0.0
     val acres = bighaNum * bighaSqm / 4046.8564
-    val seedKg = ((seedSpec.seedRatePerAcreKg * acres) * 10.0).roundToInt() / 10.0
-    val totalSeeds = (seedKg * 1000.0 * seedSpec.seedsPerGram).roundToInt()
-    val expectedPlants = (totalSeeds * (seedSpec.germPct / 100.0)).roundToInt()
+    val rate = seedRate.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 && it <= 1000 }
+    val perGram = seedsPerGram.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 && it <= 10000 }
+    val germ = germination.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..100.0 }
+    val seedKg = rate?.takeIf { acres > 0 }?.let { it * acres }
+    val seedCount = seedKg?.let { kg -> perGram?.let { kg * 1000.0 * it } }?.takeIf { it.isFinite() && it in 0.0..Int.MAX_VALUE.toDouble() }
+    val totalSeeds = seedCount?.roundToInt()
+    val expectedPlants = seedCount?.let { count -> germ?.let { (count * it / 100.0).roundToInt() } }
 
     val waterArea = waterBigha.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 && it <= 210000 } ?: 0.0
-    val waterWeatherReady = weather.status == com.ramagro.ai.data.model.WeatherLoadStatus.READY && !weather.isStale && weather.temp != null && weather.rainMm != null
-    val waterBudget = remember(waterCrop, waterArea, weather, bighaSqm) {
-        weather.temp?.let { t ->
-            GeoMath.estimateWaterBudget(
-                crop = waterCrop,
-                areaBigha = waterArea,
-                temp = t,
-                rainMm = weather.rainMm ?: 0.0,
-                soilMoisture = null,
-                et0Override = weather.et0Mm, bighaSqm = bighaSqm
-            )
-        }
-    }
+    val currentDay = weather.forecast.firstOrNull { it.dateIso == weather.modelTimeIso.take(10) }
+    val waterWeatherReady = weather.status == com.ramagro.ai.data.model.WeatherLoadStatus.READY && !weather.isStale && currentDay != null
 
     val convBigha = bighaInput.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 && it <= 210000 } ?: 0.0
 
@@ -116,7 +110,8 @@ fun GrainCalcScreen(
                                 color = c.text
                             )
                             Spacer(Modifier.height(10.dp))
-                            WrapChipRow(AgriData.SEED_SPECS.keys.toList(), seedCrop) { seedCrop = it }
+                            WrapChipRow(AgriData.SCAN_CROPS.dropLast(1), seedCrop) { seedCrop = it }
+                            Text(if (en) "Enter your actual seed label or KVK-recommended rate and measured germination. No preset rates." else "बीज पैकेट/KVK से तय दर और अंकुरण भरें। कोई अनुमानित दर नहीं।", fontSize = 12.sp, color = c.textMuted)
                             Spacer(Modifier.height(10.dp))
                             OutlinedTextField(
                                 value = seedBigha,
@@ -126,20 +121,22 @@ fun GrainCalcScreen(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("seed_bigha_input")
                             )
+                            OutlinedTextField(seedRate, { seedRate = it }, label = { Text(if (en) "Seed rate (kg/acre)" else "बीज दर (kg/एकड़)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(seedsPerGram, { seedsPerGram = it }, label = { Text(if (en) "Measured seeds per gram" else "प्रति ग्राम दाने") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(germination, { germination = it }, label = { Text(if (en) "Test germination (%)" else "परीक्षित अंकुरण (%)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
                         }
                     }
                     item {
                         RaCard(containerColor = c.greenTint, borderColor = c.primary.copy(alpha = 0.2f)) {
-                            MetricRow(if (en) "Required Seed" else "आवश्यक बीज मात्रा", "$seedKg kg")
-                            MetricRow(if (en) "Est. Total Seeds" else "कुल अनुमानित दाने", GeoMath.formatInr(totalSeeds))
-                            MetricRow(if (en) "Expected Plants (${seedSpec.germPct}% germ)" else "अनुमानित पौधे (${seedSpec.germPct}% अंकुरण)", GeoMath.formatInr(expectedPlants))
-                            MetricRow(if (en) "Row Spacing" else "दूरी अनुशंसा", seedSpec.spacingNote)
+                            MetricRow(if (en) "Calculated seed" else "गणना की बीज मात्रा", seedKg?.let { "${"%.2f".format(Locale.US, it)} kg" } ?: "—")
+                            MetricRow(if (en) "Est. Total Seeds" else "कुल अनुमानित दाने", totalSeeds?.let(GeoMath::formatInr) ?: "—")
+                            MetricRow(if (en) "Expected plants (entered germination)" else "भरे अंकुरण से अनुमानित पौधे", expectedPlants?.let(GeoMath::formatInr) ?: "—")
                             Spacer(Modifier.height(10.dp))
                             PrimaryButton(
                                 text = if (en) "Save Seed Log Offline" else "बीज हिसाब सेव करें",
                                 icon = Icons.Default.Save,
                                 compact = true,
-                                enabled = bighaNum > 0, onClick = { vm.saveGrainLog(seedCrop, bighaNum, seedKg, totalSeeds) }
+                                enabled = seedKg != null && totalSeeds != null && expectedPlants != null, onClick = { if (seedKg != null && totalSeeds != null && expectedPlants != null) vm.saveGrainLog(seedCrop, bighaNum, seedKg, totalSeeds) }
                             )
                         }
                     }
@@ -148,12 +145,11 @@ fun GrainCalcScreen(
                     item {
                         RaCard {
                             Text(
-                                text = if (en) "Weather-based Water Estimate" else "मौसम आधारित जल अनुमान",
+                                text = if (en) "Public town weather reference" else "सार्वजनिक नगर का मौसम संदर्भ",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = c.text
                             )
                             Spacer(Modifier.height(8.dp))
-                            WrapChipRow(listOf("गेहूँ", "सरसों", "धान", "टमाटर", "प्याज़", "बाजरा", "चना", "कपास"), waterCrop) { waterCrop = it }
                             Spacer(Modifier.height(8.dp))
                             OutlinedTextField(
                                 value = waterBigha,
@@ -164,40 +160,12 @@ fun GrainCalcScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(Modifier.height(10.dp))
-                            if (waterBudget != null && waterWeatherReady && waterArea > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (waterBudget.irrigateNow) c.warningBg else c.successBg)
-                                        .padding(12.dp)
-                                ) {
-                                    Text(
-                                        text = if (en) "Model estimate only. Check field soil moisture and local guidance before irrigating." else "केवल सामान्य मॉडल अनुमान। सिंचाई से पहले खेत की नमी और स्थानीय सलाह जाँचें।",
-                                        fontSize = 13.sp,
-                                        color = if (waterBudget.irrigateNow) c.warning else c.success,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                MetricRow("Kc / ET0", "${waterBudget.kc} / ${waterBudget.et0} mm")
-                                MetricRow(if (en) "Daily Water Need" else "दैनिक पानी आवश्यकता", "${GeoMath.formatInr(waterBudget.litersPerDay)} L")
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(c.surface2)
-                                        .padding(12.dp)
-                                ) {
-                                    Text(
-                                        text = if (en) "A recent, consented town forecast is needed for this estimate. The offline calculator below works without internet."
-                                        else "इसके लिए अनुमति प्राप्त ताज़ा नगर पूर्वानुमान चाहिए। नीचे का ऑफ़लाइन कैलकुलेटर बिना इंटरनेट चलता है।",
-                                        fontSize = 12.5.sp,
-                                        color = c.text2
-                                    )
-                                }
-                            }
+                            if (waterWeatherReady && currentDay != null) {
+                                Text(if (en) "Actual town model data, not a farm measurement or irrigation prescription." else "नगर का वास्तविक मॉडल पूर्वानुमान, खेत का माप या सिंचाई की सलाह नहीं।", fontSize = 12.sp, color = c.text2)
+                                MetricRow(if (en) "Daily reference ET₀" else "दैनिक संदर्भ ET₀", currentDay.et0Mm?.let { "$it mm" } ?: "—")
+                                MetricRow(if (en) "Daily model rain" else "दैनिक मॉडल बारिश", currentDay.rainMm?.let { "$it mm" } ?: "—")
+                            } else Text(if (en) "No recent consented town forecast. The manual volume calculator below works offline." else "ताज़ा नगर पूर्वानुमान नहीं। नीचे का मैनुअल कैलकुलेटर ऑफ़लाइन काम करता है।", fontSize = 12.sp, color = c.text2)
+
                         }
                     }
                     item {

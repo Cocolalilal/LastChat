@@ -89,6 +89,7 @@ data class WeatherData(
     val attribution: String = "",
     val fallbackUsed: Boolean = false,
     val updatedAt: String = "",
+    val modelTimeIso: String = "",
     val updatedAtIst: String = "",
     val cacheExpiresAtMillis: Long = 0L,
     val validUntilIst: String = "",
@@ -108,10 +109,7 @@ data class SavedLocation(
 data class CropNpk(
     val id: String,
     val name: String,
-    val nameEn: String,
-    val n: Double,
-    val p: Double,
-    val k: Double
+    val nameEn: String
 )
 
 data class AreaUnit(
@@ -131,7 +129,12 @@ data class RegionPreset(
     val district: String,
     val village: String,
     val lat: Double,
-    val lng: Double
+    val lng: Double,
+    val publicId: String = "",
+    val nameEn: String = village,
+    val districtEn: String = district,
+    val stateEn: String = state,
+    val population: Long = 0L
 )
 
 enum class PestReportCategory {
@@ -359,7 +362,7 @@ data class UserPrefs(
     val savedSchemes: Set<String> = emptySet(),
     val postLikes: Set<String> = emptySet(),
     val savedLocationsJson: String = "",
-
+    val selectedForecastTownId: String = "",
 )
 
 data class GovAdapterStatus(

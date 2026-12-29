@@ -31,6 +31,9 @@ import com.ramagro.ai.ui.components.*
 import com.ramagro.ai.ui.theme.AgroTheme
 import com.ramagro.ai.util.IntentHelper
 import com.ramagro.ai.util.QrCodeUtil
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 @Composable
 fun TokenScreen(
@@ -45,12 +48,15 @@ fun TokenScreen(
     val tokens by vm.tokens.collectAsState()
 
     var step by remember { mutableIntStateOf(1) } // 1..4 wizard, 5 = QR result
-    var crop by remember { mutableStateOf(prefill?.crop ?: "गेहूँ") }
-    var areaText by remember { mutableStateOf((prefill?.area ?: 2.0).toString()) }
+    var crop by remember { mutableStateOf(prefill?.crop.orEmpty()) }
+    var areaText by remember { mutableStateOf(prefill?.area?.toString().orEmpty()) }
     var unit by remember { mutableStateOf(prefill?.unit ?: "बीघा (राज.)") }
-    var fertilizer by remember { mutableStateOf("यूरिया (45 kg बोरी)") }
-    var bagsText by remember { mutableStateOf((prefill?.bags ?: 2).toString()) }
-    var dealer by remember { mutableStateOf(vm.dealers.first()) }
+    var fertilizer by remember { mutableStateOf("") }
+    var bagsText by remember { mutableStateOf(prefill?.bags?.toString().orEmpty()) }
+    var dealerName by remember { mutableStateOf("") }
+    var dealerAddress by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var activeToken by remember { mutableStateOf<TokenEntity?>(null) }
 
     val fertilizers = listOf("यूरिया (45 kg बोरी)", "DAP (50 kg बोरी)", "NPK 12:32:16", "नैनो यूरिया (500 ml)")
@@ -62,7 +68,7 @@ fun TokenScreen(
     ) {
         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
             AppHeader(
-                title = if (en) "Fertilizer QR Token" else "स्थानीय खाद QR टोकन",
+                title = if (en) "Local fertilizer slip" else "स्थानीय खाद QR पर्ची",
                 onBack = onBack
             )
         }
@@ -137,7 +143,7 @@ fun TokenScreen(
                         PrimaryButton(
                             text = if (en) "Next" else "आगे बढ़ें",
                             onClick = { step = 2 },
-                            enabled = areaText.toDoubleOrNull()?.let { it.isFinite() && it > 0 && it <= 100000.0 } == true,
+                            enabled = crop.isNotBlank() && areaText.toDoubleOrNull()?.let { it.isFinite() && it > 0 && it <= 100000.0 } == true,
                             modifier = Modifier.testTag("token_next_1")
                         )
                     }
@@ -175,34 +181,18 @@ fun TokenScreen(
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PrimaryButton(text = if (en) "Back" else "पीछे", variant = ButtonVariant.OUTLINE, onClick = { step = 1 }, modifier = Modifier.weight(1f))
-                            PrimaryButton(text = if (en) "Next" else "आगे", onClick = { step = 3 }, enabled = bagsText.toIntOrNull()?.let { it in 1..100000 } == true, modifier = Modifier.weight(1f))
+                            PrimaryButton(text = if (en) "Next" else "आगे", onClick = { step = 3 }, enabled = fertilizer.isNotBlank() && bagsText.toIntOrNull()?.let { it in 1..100000 } == true, modifier = Modifier.weight(1f))
                         }
                     }
                 }
                 3 -> item {
                     RaCard {
-                        Text(if (en) "Step 3: Choose Reference Centre" else "चरण 3: संदर्भ केंद्र चुनें", style = MaterialTheme.typography.titleMedium, color = c.text)
+                        Text(if (en) "Step 3: Supplier (optional)" else "चरण 3: केंद्र / दुकान (वैकल्पिक)", style = MaterialTheme.typography.titleMedium, color = c.text)
+                        Text(if (en) "Enter a real shop or cooperative you know. No appointment, availability or government booking is created." else "अपनी ज्ञात दुकान या सहकारी केंद्र लिखें। कोई अपॉइंटमेंट, स्टॉक पुष्टि या सरकारी बुकिंग नहीं होती।", fontSize = 12.sp, color = c.text2)
                         Spacer(Modifier.height(10.dp))
-                        vm.dealers.forEach { d ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .border(1.dp, if (dealer.id == d.id) c.primary else c.border, RoundedCornerShape(10.dp))
-                                    .background(if (dealer.id == d.id) c.greenTint else c.surface2)
-                                    .clickable { dealer = d }
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(d.name, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = c.text)
-                                    Text("${if (en) "Unverified reference" else "असत्यापित संदर्भ"} · ${d.address}", fontSize = 11.5.sp, color = c.text2)
-                                }
-                                if (dealer.id == d.id) Icon(Icons.Default.CheckCircle, contentDescription = null, tint = c.primary, modifier = Modifier.size(18.dp))
-                            }
-                        }
+                        OutlinedTextField(value = dealerName, onValueChange = { dealerName = it.take(120) }, label = { Text(if (en) "Shop / centre name" else "दुकान / केंद्र का नाम") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(value = dealerAddress, onValueChange = { dealerAddress = it.take(160) }, label = { Text(if (en) "Public shop address (optional)" else "दुकान का सार्वजनिक पता (वैकल्पिक)") }, modifier = Modifier.fillMaxWidth())
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PrimaryButton(text = if (en) "Back" else "पीछे", variant = ButtonVariant.OUTLINE, onClick = { step = 2 }, modifier = Modifier.weight(1f))
@@ -217,23 +207,25 @@ fun TokenScreen(
                         SummaryRow(if (en) "Crop" else "फ़सल", crop)
                         SummaryRow(if (en) "Area" else "क्षेत्रफल", "$areaText $unit")
                         SummaryRow(if (en) "Fertilizer" else "खाद", "$fertilizer × $bagsText")
-                        SummaryRow(if (en) "Dealer" else "केंद्र", dealer.name)
+                        SummaryRow(if (en) "Dealer" else "केंद्र", dealerName.ifBlank { if (en) "Not selected" else "नहीं चुना" })
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PrimaryButton(text = if (en) "Back" else "पीछे", variant = ButtonVariant.OUTLINE, onClick = { step = 3 }, enabled = bagsText.toIntOrNull()?.let { it in 1..100000 } == true, modifier = Modifier.weight(1f))
                             PrimaryButton(
-                                text = if (en) "Generate QR" else "QR बनाएँ",
+                                text = if (saving) (if (en) "Saving…" else "सेव हो रही…") else if (en) "Generate QR" else "QR बनाएँ",
                                 icon = Icons.Default.QrCode,
+                                enabled = !saving,
                                 onClick = {
-                                    activeToken = vm.createLocalToken(
-                                        crop = crop,
-                                        landArea = areaText.toDouble(),
-                                        unit = unit,
-                                        fertilizerName = fertilizer,
-                                        bags = bagsText.toInt(),
-                                        dealer = dealer
-                                    )
-                                    step = 5
+                                    if (!saving) {
+                                        saving = true
+                                        scope.launch {
+                                            try {
+                                                activeToken = vm.createLocalToken(crop, areaText.toDoubleOrNull() ?: 0.0, unit, fertilizer,
+                                                    bagsText.toIntOrNull() ?: 0, dealerName, dealerAddress)
+                                                if (activeToken != null) step = 5
+                                            } finally { saving = false }
+                                        }
+                                    }
                                 },
                                 modifier = Modifier.weight(1f).testTag("create_qr_token_button")
                             )
@@ -242,7 +234,9 @@ fun TokenScreen(
                 }
                 5 -> item {
                     activeToken?.let { tok ->
-                        val payload = "LASTCHAT_LOCAL_SLIP|${tok.tokenCode}|${tok.crop}|${tok.fertilizerName}|${tok.bags}bags|${tok.dealerName}"
+                        val payload = buildJsonObject {
+                            put("type", "LASTCHAT_LOCAL_SLIP_NO_BOOKING"); put("code", tok.tokenCode); put("crop", tok.crop); put("fertilizer", tok.fertilizerName); put("bags", tok.bags); put("supplier", tok.dealerName)
+                        }.toString()
                         val qrBmp = remember(payload) { QrCodeUtil.generateQrBitmap(payload, 512) }
                         RaCard {
                             Column(
@@ -264,7 +258,7 @@ fun TokenScreen(
                                 Spacer(Modifier.height(4.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     PrimaryButton(
-                                        text = "WhatsApp",
+                                        text = if (en) "Share" else "साझा करें",
                                         icon = Icons.Default.Share,
                                         compact = true,
                                         onClick = {
@@ -279,7 +273,7 @@ fun TokenScreen(
                                         text = if (en) "New Token" else "नया टोकन",
                                         variant = ButtonVariant.SOFT,
                                         compact = true,
-                                        onClick = { step = 1 },
+                                        onClick = { crop = ""; areaText = ""; fertilizer = ""; bagsText = ""; dealerName = ""; dealerAddress = ""; activeToken = null; step = 1 },
                                         modifier = Modifier.weight(1f)
                                     )
                                 }

@@ -25,7 +25,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -90,8 +89,10 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
     val speakingId by vm.speakingId.collectAsStateWithLifecycle()
     val activeReport by vm.activeReport.collectAsStateWithLifecycle()
     val isOnline by vm.isOnline.collectAsStateWithLifecycle()
-    val cart by vm.cart.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
+    val hostAskAvailable = remember(context) { hasFarmAskHost(context) }
+    var showFarmAsk by remember { mutableStateOf(false) }
+    val askCallback: (() -> Unit)? = if (hostAskAvailable) ({ showFarmAsk = true }) else null
 
     val backStack = rememberSaveable(saver = listSaver<SnapshotStateList<String>, String>(
         save = { it.toList().takeLast(64) },
@@ -123,26 +124,44 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
     val latestLocationPage by rememberUpdatedState(locationPage)
     var locationJob by remember { mutableStateOf<Job?>(null) }
     var permissionPage by remember { mutableStateOf<String?>(null) }
+    var gpsBusy by remember { mutableStateOf(false) }
     DisposableEffect(lifecycle, locationPage) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) { locationJob?.cancel(); vm.stopForecastScreen() }
+            if (event == Lifecycle.Event.ON_START) vm.markForecastAge()
+            if (event == Lifecycle.Event.ON_STOP) { locationJob?.cancel(); gpsBusy = false; vm.stopForecastScreen() }
         }
         lifecycle.addObserver(observer)
+        vm.markForecastAge()
         onDispose {
             locationJob?.cancel()
+            gpsBusy = false
             vm.stopForecastScreen()
             permissionPage = null
             lifecycle.removeObserver(observer)
         }
     }
     fun fetchGpsLocation(page: String) {
-        if (page != latestLocationPage || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        if (page != latestLocationPage || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || gpsBusy) return
         locationJob?.cancel()
+        gpsBusy = true
         locationJob = scope.launch {
-            val fix = FarmForegroundLocation.current(context)
-            if (page != latestLocationPage || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@launch
-            if (fix == null) vm.showToast(if (en) "Location unavailable. Choose a district instead." else "स्थान उपलब्ध नहीं है। ज़िला चुनें।")
-            else vm.updateCoords(fix.latitude, fix.longitude, if (fix.hasAccuracy()) fix.accuracy else null)
+            try {
+                val result = FarmForegroundLocation.fix(context)
+                if (page != latestLocationPage || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@launch
+                when (result) {
+                    is FarmForegroundLocation.Result.Fix -> {
+                        val fix = result.location
+                        if (vm.updateCoords(fix.latitude, fix.longitude, fix.accuracy) && page == "weather")
+                            vm.refreshWeather(showFeedback = false, force = false)
+                    }
+                    is FarmForegroundLocation.Result.Unavailable -> vm.showToast(when (result.reason) {
+                        FarmLocationPolicy.Failure.PERMISSION -> if (en) "Location permission denied. Choose a town manually." else "लोकेशन अनुमति नहीं मिली। नगर चुनें।"
+                        FarmLocationPolicy.Failure.DISABLED -> if (en) "Android location is off. Enable it in Settings or choose a town." else "Android लोकेशन बंद है। सेटिंग में चालू करें या नगर चुनें।"
+                        FarmLocationPolicy.Failure.NO_PROVIDER -> if (en) "No location provider. Choose a town manually." else "लोकेशन प्रदाता नहीं मिला। नगर चुनें।"
+                        FarmLocationPolicy.Failure.NO_FIX -> if (en) "No recent location fix. Retry outdoors or choose a town." else "हाल का GPS नहीं मिला। खुले में प्रयास करें या नगर चुनें।"
+                    })
+                }
+            } finally { gpsBusy = false }
         }
     }
     val gpsPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
@@ -153,7 +172,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
         }
     }
     fun requestGps() {
-        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || gpsBusy || permissionPage != null) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
             fetchGpsLocation(locationPage)
         } else if (permissionPage == null) {
@@ -196,13 +215,28 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
     consent?.let { index ->
         FarmForecastCatalog.at(index)?.let { place ->
             AlertDialog(onDismissRequest = vm::dismissForecast,
-                title = { Text(if (en) "Get a forecast for ${place.village}?" else "${place.village} का पूर्वानुमान लें?") },
-                text = { Text(if (en) "Open-Meteo will receive this listed town’s public reference coordinates only. Your device location, farm boundaries and photos stay on this phone. No other weather service is contacted." else "Open-Meteo को केवल इस सूचीबद्ध जगह के सार्वजनिक निर्देशांक मिलेंगे। आपके फ़ोन की लोकेशन, खेत की सीमा और फ़ोटो फ़ोन पर ही रहेंगे। दूसरी मौसम सेवा को नहीं भेजा जाएगा।") },
+                title = { Text(if (en) "Get a forecast for ${FarmForecastCatalog.label(place, lang)}?" else "${FarmForecastCatalog.label(place, lang)} का पूर्वानुमान लें?") },
+                text = { Text(if (en) "Open-Meteo receives only the listed public town centre and forecast variables. Your device location, farm boundaries, photos, keys and records stay on your phone. The keyless free service is for personal non-commercial use; results are regional model estimates." else "Open-Meteo को सिर्फ़ इस सार्वजनिक नगर के निर्देशांक और मौसम के प्रकार मिलेंगे। फ़ोन की लोकेशन, खेत की सीमा, फ़ोटो, key और रिकॉर्ड फ़ोन पर रहेंगे। मुफ़्त निजी उपयोग; क्षेत्रीय मॉडल अनुमान।") },
                 confirmButton = { TextButton(onClick = {
                     if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) vm.confirmCityForecast(index) else vm.dismissForecast()
-                }) { Text(if (en) "Get town forecast" else "कस्बे का मौसम लें") } },
-                dismissButton = { TextButton(onClick = vm::dismissForecast) { Text(if (en) "Keep offline" else "ऑफ़लाइन रखें") } })
+                }, modifier = Modifier.testTag("farm_forecast_confirm")) { Text(if (en) "Get town forecast" else "कस्बे का मौसम लें") } },
+                dismissButton = { TextButton(onClick = vm::dismissForecast, modifier = Modifier.testTag("farm_forecast_dismiss")) { Text(if (en) "Keep offline" else "ऑफ़लाइन रखें") } })
         }
+    }
+
+    if (showFarmAsk && hostAskAvailable) {
+        FarmAskAiReview(lang,
+            weather = FarmAskDraft.weatherSummary(weather, locationName),
+            observation = FarmAskDraft.observationSummary(activeReport ?: reports.firstOrNull()),
+            farms = FarmAskDraft.farmsSummary(farms),
+            onDismiss = { showFarmAsk = false },
+            onOpenDraft = { exact ->
+                if (FarmAskDraftContract.validDraft(exact) && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    runCatching { context.startActivity(farmAskHostIntent(context).putExtra(FarmAskDraftContract.EXTRA_TEXT, exact)) }
+                        .onSuccess { showFarmAsk = false; onExit() }
+                        .onFailure { vm.showToast(if (en) "LastChat draft could not open. Retry." else "LastChat ड्राफ्ट नहीं खुला। दोबारा प्रयास करें।") }
+                }
+            })
     }
 
     val showBottomBar = currentRoute != "scanner"
@@ -251,7 +285,6 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
                             weather = weather,
                             savedFarms = farms,
                             radarReports = radarReports,
-                            mandiItems = vm.mandiItems,
                             articles = vm.articles,
                             unreadCount = unreadCount,
                             nimKeySet = false,
@@ -273,10 +306,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
                                 vm.mapStartMeasure = true
                                 navigate("map")
                             },
-                            onOpenMandi = {
-                                vm.bazaarInitialTab = 0
-                                navigate("bazaar")
-                            },
+                            onOpenMandi = { IntentHelper.openUrl(context, "https://enam.gov.in/dashboard/agmarknet") },
                             onOpenGpt = { q ->
                                 vm.initialGptQuestion = q
                                 navigate("agrigpt")
@@ -296,6 +326,8 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
                             speakingId = speakingId,
                             onBack = { goBack() },
                             onSearchLocation = { vm.searchLocation(it) },
+                            onRequestGps = { requestGps() },
+                            gpsBusy = gpsBusy,
                             onToggleAlert = { vm.toggleWeatherAlert() },
                             onToggleSpeak = { id, text -> vm.toggleSpeak(id, text) }
                         )
@@ -421,13 +453,6 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
                             onBack = { goBack() }
                         )
 
-                        "bazaar" -> MarketStoreScreen(
-                            vm = vm,
-                            lang = lang,
-                            initialTab = vm.bazaarInitialTab,
-                            onBack = { goBack() }
-                        )
-
                         "natural" -> NaturalFarmingScreen(
                             vm = vm,
                             lang = lang,
@@ -444,10 +469,10 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
                             vm = vm,
                             lang = lang,
                             initialQuestion = vm.initialGptQuestion,
-                            onBack = { goBack() }
+                            onBack = { goBack() },
+                            onAskAi = askCallback
                         )
 
-                        "dealers" -> DealersScreen(vm = vm, lang = lang, onBack = { goBack() })
                         "schemes" -> SchemesScreen(vm = vm, lang = lang, onBack = { goBack() })
                         "articles" -> ArticlesScreen(
                             vm = vm,
@@ -455,7 +480,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
                             initialArticleId = vm.initialArticleId,
                             onBack = { goBack() }
                         )
-                        "profile" -> ProfileScreen(vm = vm, lang = lang, onNavigate = { navigate(it) })
+                        "profile" -> ProfileScreen(vm = vm, lang = lang, onNavigate = { navigate(it) }, onBack = { goBack() }, onAskAi = askCallback)
                         "notifications" -> NotificationsScreen(vm = vm, lang = lang, onBack = { goBack() })
                         "search" -> GlobalSearchScreen(
                             vm = vm,
@@ -466,54 +491,8 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
                         "services" -> AllServicesScreen(
                             lang = lang,
                             onBack = { goBack() },
-                            onNavigate = { navigate(it) }
-                        )
-                    }
-                }
-            }
-
-            // Floating Bazaar cart inquiry bar
-            val totalItems = cart.values.sum()
-            val totalPrice = cart.entries.sumOf { (id, qty) ->
-                (vm.products.firstOrNull { it.id == id }?.price ?: 0) * qty
-            }
-            if (currentRoute == "bazaar" && totalItems > 0) {
-                Surface(
-                    onClick = {
-                        val lines = cart.entries.mapNotNull { (id, qty) ->
-                            vm.products.firstOrNull { it.id == id }?.let { "• ${it.name} × $qty (₹${it.price * qty})" }
-                        }
-                        IntentHelper.shareWhatsApp(
-                            context,
-                            "Ram Agro AI — उत्पाद पूछताछ सूची\n${lines.joinToString("\n")}\nकुल अनुमानित राशि: ₹${GeoMath.formatInr(totalPrice)}"
-                        )
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = c.primary,
-                    contentColor = Color.White,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.ShoppingCart, contentDescription = null, modifier = Modifier.size(19.dp))
-                            Text(
-                                text = "$totalItems ${if (en) "items" else "उत्पाद"} · ₹${GeoMath.formatInr(totalPrice)}",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                        }
-                        Text(
-                            text = if (en) "Share inquiry →" else "पूछताछ साझा करें →",
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
+                            onNavigate = { navigate(it) },
+                            onAskAi = askCallback
                         )
                     }
                 }
@@ -526,7 +505,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
                 exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = if (currentRoute == "bazaar" && totalItems > 0) 76.dp else 18.dp, start = 20.dp, end = 20.dp)
+                    .padding(bottom = 18.dp, start = 20.dp, end = 20.dp)
             ) {
                 Box(
                     modifier = Modifier

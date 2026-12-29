@@ -119,7 +119,7 @@ class FarmToolsNavigationTest {
         } finally { bitmap.recycle() }
     }
 
-    @Test fun onboardingAndAllTwentyTwoPagesOpenAndNavigateBack() {
+    @Test fun onboardingAndAllTwentyPagesOpenAndNavigateBack() {
         val skip = hasTestTag("onboarding_skip_button")
         val home = hasTestTag("farm_route_home")
         ui.waitUntil(20_000) {
@@ -137,8 +137,8 @@ class FarmToolsNavigationTest {
         ui.onNodeWithTag("farm_all_tools").performClick()
         ui.onNodeWithTag("farm_route_services").assertExists()
         screenshot("services", homeBeforeServices)
-        val destinations = listOf("farms", "weather", "radar", "calculator", "graincalc", "token", "bazaar",
-            "natural", "community", "agrigpt", "dealers", "schemes", "articles", "notifications",
+        val destinations = listOf("farms", "weather", "radar", "calculator", "graincalc", "token",
+            "natural", "community", "agrigpt", "schemes", "articles", "notifications",
             "reports", "profile", "search", "map", "scanner")
         for (target in destinations) {
             val entry = hasTestTag("farm_open_$target")
@@ -147,6 +147,20 @@ class FarmToolsNavigationTest {
             ui.onNode(entry).performClick()
             ui.onNodeWithTag("farm_route_$target").assertExists()
             screenshot(target, directoryBeforeRoute)
+            if (target == "weather") {
+                // Exercise real public-town selection and its separate consent. Never send a live request in CI.
+                ui.onNodeWithTag("weather_page_list").performScrollToNode(hasTestTag("weather_use_gps"))
+                ui.onNodeWithTag("weather_use_gps").assertIsEnabled()
+                ui.onNodeWithTag("weather_page_list").performScrollToNode(hasTestTag("weather_region_picker"))
+                ui.onNodeWithTag("weather_region_picker").performClick()
+                ui.onNodeWithTag("weather_town_query").performTextInput("Sikar")
+                ui.waitUntil(10_000) { ui.onAllNodesWithTag("farm_public_town_1256320").fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithTag("farm_public_town_1256320").performScrollTo().performClick()
+                ui.waitUntil(10_000) { ui.onAllNodesWithTag("farm_forecast_dismiss").fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithTag("farm_forecast_confirm").assertIsEnabled()
+                ui.onNodeWithTag("farm_forecast_dismiss").performClick()
+                ui.onNodeWithTag("farm_forecast_confirm").assertDoesNotExist()
+            }
             if (target == "scanner") {
                 ui.onNodeWithTag("scanner_no_photo").performScrollTo().performClick()
                 ui.onNodeWithTag("scanner_confirm_symptoms").performScrollTo().performClick()

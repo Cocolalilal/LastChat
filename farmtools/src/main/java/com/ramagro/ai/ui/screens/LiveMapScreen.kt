@@ -9,6 +9,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ramagro.ai.FarmForegroundLocation
+import com.ramagro.ai.FarmForecastCatalog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import androidx.compose.foundation.Canvas
@@ -94,6 +95,7 @@ fun LiveMapScreen(
     val clipboard = LocalClipboardManager.current
 
     val coords by vm.coords.collectAsState()
+    val selectedTown by vm.selectedTownIndex.collectAsState()
     val accuracyM by vm.gpsAccuracyM.collectAsState()
     val locationName by vm.locationName.collectAsState()
     val prefs by vm.prefs.collectAsState()
@@ -113,10 +115,9 @@ fun LiveMapScreen(
     var measureMode by remember { mutableStateOf(startMeasure) }
     var walkRecordMode by remember { mutableStateOf(false) }
     var showPestMarkers by remember { mutableStateOf(true) }
-    var showDealers by remember { mutableStateOf(false) }
-    var showCropHealthNote by remember { mutableStateOf(false) }
 
     var polygonPoints by remember { mutableStateOf<List<GeoPoint>>(emptyList()) }
+    var localAnchor by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var customBighaText by remember(prefs.customBighaSqm) { mutableStateOf(prefs.customBighaSqm.toInt().toString()) }
 
@@ -140,7 +141,7 @@ fun LiveMapScreen(
     val precisionPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grant ->
         if (grant[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
             if (pendingFix == "walk") walkRecordMode = true else if (pendingFix == "corner") singleFix = true
-        } else vm.showToast(if (en) "Precise GPS is optional. Tap corners on the map instead." else "सटीक GPS वैकल्पिक है। नक्शे पर कोने चुन सकते हैं।")
+        } else vm.showToast(if (en) "Precise GPS not granted. Import your own GeoJSON or use a manual area calculator." else "सटीक GPS अनुमति नहीं मिली। अपना GeoJSON आयात करें या मैनुअल गणना लें।")
         pendingFix = null
     }
     fun requestLocalMeasurement(action: String) {
@@ -151,7 +152,12 @@ fun LiveMapScreen(
             precisionPermission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
         }
     }
-    LaunchedEffect(coords) { if (!measureMode) center = coords }
+    LaunchedEffect(coords) { if (!measureMode || !localAnchor) center = coords }
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) { walkRecordMode = false; singleFix = false } }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(measureMode, walkRecordMode, singleFix, lifecycle) {
         if (!measureMode || (!walkRecordMode && !singleFix)) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -160,8 +166,9 @@ fun LiveMapScreen(
                 if (fix != null && fix.hasAccuracy() && fix.accuracy <= 25f && GeoMath.isValidCoordinate(fix.latitude, fix.longitude)) {
                     val next = GeoPoint(fix.latitude, fix.longitude)
                     val last = polygonPoints.lastOrNull()
+                    if (last == null) { center = next; panOffset = Offset.Zero; zoom = max(zoom, 16); localAnchor = true }
                     if (last == null || GeoMath.distanceMeters(last, next) >= 3.0) polygonPoints = polygonPoints + next
-                } else if (singleFix) vm.showToast(if (en) "No accurate fix yet. Tap a map corner or retry outdoors." else "सटीक GPS नहीं मिला। नक्शे पर कोना चुनें या खुले में दोबारा कोशिश करें।")
+                } else if (singleFix) vm.showToast(if (en) "No accurate recent fix. Retry outdoors or import your boundary." else "सही GPS नहीं मिला। खुले में प्रयास या सीमा आयात करें।")
                 singleFix = false
                 if (walkRecordMode) delay(5_000L)
             } while (walkRecordMode && isActive)
@@ -181,7 +188,7 @@ fun LiveMapScreen(
                         center = coords
                         panOffset = Offset.Zero
                     }) {
-                        Icon(Icons.Default.MyLocation, contentDescription = "GPS", tint = c.primary)
+                        Icon(Icons.Default.MyLocation, contentDescription = if (en) "Select nearby public town" else "निकटतम सार्वजनिक नगर चुनें", tint = c.primary)
                     }
                 }
             )
@@ -195,7 +202,7 @@ fun LiveMapScreen(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 placeholder = if (en) "Search offline districts…" else "ऑफ़लाइन ज़िला खोजें…",
-                onSubmit = { vm.searchLocation(searchQuery) }
+                onSubmit = { if (!vm.searchLocation(searchQuery)) showRegionSheet = true }
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item {
@@ -253,9 +260,9 @@ fun LiveMapScreen(
                         }
                     }
                 }
-                .pointerInput(measureMode, zoom, center, panOffset, mapSize) {
+                .pointerInput(measureMode, localAnchor, zoom, center, panOffset, mapSize) {
                     detectTapGestures { tap ->
-                        if (measureMode) {
+                        if (measureMode && localAnchor) {
                             val cw = latLngToWorld(center.lat, center.lng, zoom)
                             val wx = cw.first - mapSize.width / 2.0 - panOffset.x + tap.x
                             val wy = cw.second - mapSize.height / 2.0 - panOffset.y + tap.y
@@ -296,20 +303,11 @@ fun LiveMapScreen(
                     }
                 }
 
-                if (showDealers) {
-                    AgriData.OFFLINE_DEALERS.forEach { d ->
-                        val p = toScreen(GeoPoint(d.lat, d.lng))
-                        drawCircle(Color(0xFF0369A1), radius = 10f, center = p)
-                        drawCircle(Color.White, radius = 4f, center = p)
-                    }
+                // A selected public town is a regional centre, never the user's exact GPS position.
+                if (selectedTown != null) {
+                    val publicCentre = toScreen(coords)
+                    drawCircle(Color(0xFF5F8FDA), radius = 12f, center = publicCentre, style = Stroke(width = 2f))
                 }
-
-                // Current GPS pin + accuracy halo
-                val myPos = toScreen(coords)
-                val haloR = accuracyM?.coerceIn(14f, 64f) ?: 22f
-                drawCircle(Color(0x3300875A), radius = haloR, center = myPos)
-                drawCircle(Color(0xFF00875A), radius = 8.5f, center = myPos)
-                drawCircle(Color.White, radius = 3.5f, center = myPos)
 
                 // Measurement polygon
                 if (polygonPoints.isNotEmpty()) {
@@ -340,7 +338,7 @@ fun LiveMapScreen(
                 ) {
                     Text(
                         text = buildString {
-                            append(if (measureMode) "${polygonPoints.size} pts" else locationName)
+                            append(if (measureMode) "${polygonPoints.size} pts" else locationName.ifBlank { if (en) "No town selected" else "नगर नहीं चुना" })
                             append(" · z$zoom")
                             accuracyM?.let { append(" · ±${it.roundToInt()}m") }
                         },
@@ -366,26 +364,13 @@ fun LiveMapScreen(
 
         // Bottom control card
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (showCropHealthNote) {
-                RaCard(containerColor = c.skyCard, padding = 10.dp) {
-                    Text(
-                        text = if (en) {
-                            "Sentinel-2 (10m) NDVI=(B08-B04)/(B08+B04) & NDWI=(B03-B08)/(B03+B08) require Copernicus Data Space credentials (quota-limited). Spectral indices are NOT definitive pest diagnoses or direct soil moisture."
-                        } else {
-                            "Sentinel-2 (10m) NDVI=(B08-B04)/(B08+B04) व NDWI=(B03-B08)/(B03+B08) हेतु Copernicus खाते की आवश्यकता है। यह सूचकांक कीट रोग की अंतिम पुष्टि नहीं हैं।"
-                        },
-                        fontSize = 11.sp, color = c.info
-                    )
-                }
-            }
-
             if (measureMode) {
                 RaCard(padding = 12.dp) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("${areaResult.bigha} ${if (en) "Bigha" else "बीघा"} · ${areaResult.acre} ${if (en) "Acre" else "एकड़"}", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.primary)
                             Text("${areaResult.hectare} ha · ${areaResult.sqm} m² · ${if (en) "Perimeter" else "परिमाप"}: ${areaResult.perimeterM} m", fontSize = 11.sp, color = c.textMuted)
-                            Text(if (walkRecordMode) (if (en) "GPS recording · visible screen only" else "GPS चालू · सिर्फ़ खुले पेज पर") else (if (en) "Tap corners or use optional local GPS. Approximate, not a survey." else "कोने टैप करें या स्थानीय GPS लें। माप अनुमानित है।"), color = c.textMuted, fontSize = 11.sp)
+                            Text(if (walkRecordMode) (if (en) "GPS recording · visible screen only" else "GPS चालू · सिर्फ़ खुले पेज पर") else (if (en) "Record local GPS corners or import your boundary. Approximate, not a survey." else "स्थानीय GPS कोने रिकॉर्ड करें या सीमा आयात करें। माप अनुमानित है।"), color = c.textMuted, fontSize = 11.sp)
                             if (polygonPoints.isNotEmpty() && (!validation.isValid || validation.hasDuplicates)) {
                                 Text(validation.message, fontSize = 11.sp, color = if (validation.isSelfIntersecting) c.error else c.warning, fontWeight = FontWeight.SemiBold)
                             }
@@ -496,8 +481,6 @@ fun LiveMapScreen(
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChipPill(if (en) "Pest Overlay" else "कीट/रोग मार्कर", showPestMarkers, { showPestMarkers = !showPestMarkers })
-                        FilterChipPill(if (en) "Example dealers" else "उदाहरण केंद्र", showDealers, { showDealers = !showDealers })
-                        FilterChipPill("NDVI/NDWI", showCropHealthNote, { showCropHealthNote = !showCropHealthNote })
                     }
                 }
                 item {
@@ -539,14 +522,14 @@ fun LiveMapScreen(
                 item { Text(if (en) "Manual District / Village" else "मैनुअल ज़िला / गाँव चुनें", style = MaterialTheme.typography.titleMedium, color = c.text) }
                 item { Text(if (en) "This map and its district search are offline. A town forecast requires a separate Open-Meteo confirmation. Field corners and search text stay on your phone." else "यह नक्शा और ज़िला खोज ऑफ़लाइन हैं। कस्बे के मौसम के लिए अलग से अनुमति ली जाएगी। खेत की सीमा और खोज का पाठ फ़ोन पर रहता है।", color = c.textMuted) }
 
-                items(AgriData.REGION_PRESETS) { preset ->
+                items(if (searchQuery.trim().length >= 2) FarmForecastCatalog.matches(searchQuery, 80) else FarmForecastCatalog.places.sortedByDescending { it.population }.take(80), key = { it.publicId }) { preset ->
                     RaCard(onClick = {
                         vm.selectRegionPreset(preset)
-                        center = GeoPoint(preset.lat, preset.lng)
+                        if (!localAnchor) center = GeoPoint(preset.lat, preset.lng)
                         panOffset = Offset.Zero
                         showRegionSheet = false
                     }, padding = 12.dp) {
-                        Text("${preset.village}, ${preset.district} (${preset.state})", fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = c.text)
+                        Text(FarmForecastCatalog.label(preset, lang), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = c.text)
                     }
                 }
             }
@@ -581,6 +564,7 @@ fun LiveMapScreen(
                         if (parsed.second.isNotBlank()) savePlotCrop = parsed.second
                         polygonPoints = parsed.third
                         center = parsed.third.first()
+                        localAnchor = true
                         measureMode = true
                         panOffset = Offset.Zero
                         vm.showToast(if (en) "GeoJSON boundary imported" else "GeoJSON सीमा आयात हुई")

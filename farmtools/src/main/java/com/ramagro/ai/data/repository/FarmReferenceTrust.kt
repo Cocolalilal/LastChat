@@ -32,7 +32,8 @@ internal object FarmReferenceTrust {
         }
         return ScanReport(
             id = id, crop = cropName, category = mode, diseaseName = title,
-            subtitle = "Photo saved; no image diagnosis / फ़ोटो सुरक्षित, निदान नहीं",
+            subtitle = if (imagePath.isBlank()) "Observation saved without photo; no diagnosis / बिना फ़ोटो अवलोकन, निदान नहीं"
+                else "Photo saved; no image diagnosis / फ़ोटो सुरक्षित, निदान नहीं",
             severity = "unknown", affectedPart = affectedPart,
             location = location, imagePath = imagePath, source = SOURCE,
             chemical = noPrescription, organic = noPrescription,

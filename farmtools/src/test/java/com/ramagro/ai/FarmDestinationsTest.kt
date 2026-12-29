@@ -5,7 +5,8 @@ import org.junit.Assert.*
 
 class FarmDestinationsTest {
     @Test fun nativeDirectoryIncludesAllRoutesNotJustMenuMocks() {
-        assertEquals(22, FarmDestinations.pages.size)
+        assertEquals(20, FarmDestinations.pages.size)
+        assertFalse(FarmDestinations.pages.any { it in setOf("bazaar", "dealers") })
         assertTrue(FarmDestinations.pages.containsAll(listOf("home","scanner","services","report","reports","profile")))
     }
     @Test fun restoreNeverOpensUnknownRoutesOrRemovesExitHome() {

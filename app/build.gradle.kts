@@ -89,8 +89,8 @@ android {
         applicationId = "lastchat.rikkafork.cocolal"
         minSdk = 28
         targetSdk = 36
-        versionCode = 47
-        versionName = "1.4.13"
+        versionCode = 48
+        versionName = "1.4.14"
 
         // Optional *public* client ID metadata URL approved by Canva for this app and callback.
         val canvaClientMetadataUrl = providers.gradleProperty("lastchat.canva.publicClientMetadataUrl").orNull.orEmpty()

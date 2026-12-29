@@ -44,7 +44,6 @@ import coil3.compose.AsyncImage
 import com.ramagro.ai.R
 import com.ramagro.ai.data.local.FarmEntity
 import com.ramagro.ai.data.model.AgriArticle
-import com.ramagro.ai.data.model.MandiItem
 import com.ramagro.ai.data.model.PestRadarReport
 import com.ramagro.ai.data.model.PestReportCategory
 import com.ramagro.ai.data.model.WeatherData
@@ -75,7 +74,6 @@ fun HomeScreen(
     weather: WeatherData,
     savedFarms: List<FarmEntity>,
     radarReports: List<PestRadarReport>,
-    mandiItems: List<MandiItem>,
     articles: List<AgriArticle>,
     unreadCount: Int,
     nimKeySet: Boolean,
@@ -162,7 +160,7 @@ fun HomeScreen(
                 ) {
                     FarmChromeButton(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
                         t("चैट पर वापस", "Back to chat"), onExit, Modifier.testTag("farm_back_to_chat"))
-                    Text(t("खेती के औज़ार", "Farm Tools"), style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
+                    Text(t("खेती", "Farm"), style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
                         color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -320,10 +318,11 @@ fun HomeScreen(
                             Text(
                                 when {
                                     weather.status == WeatherLoadStatus.LOADING -> t("मौसम लोड हो रहा है…", "Loading forecast…")
-                                    weather.status == WeatherLoadStatus.ERROR -> t("ऑफ़लाइन / अनुपलब्ध", "Offline / unavailable")
+                                    weather.status == WeatherLoadStatus.ERROR -> t("अनुपलब्ध", "Unavailable")
+                                    weather.status == WeatherLoadStatus.EMPTY -> t("नगर का मौसम लें", "Choose forecast")
                                     weather.isStale -> "${weather.source} · ${t("पुराना कैश", "Stale Cache")}"
-                                    weather.fallbackUsed -> "${weather.source} · ${t("बैकअप लाइव", "Fallback")}"
-                                    else -> "${weather.source} · ${t("ताज़ा", "Live")}"
+                                    !weather.live -> "${weather.source} · ${t("सहेजा पूर्वानुमान", "Cached")}"
+                                    else -> "${weather.source} · ${t("ताज़ा मॉडल", "Updated model")}"
                                 },
                                 fontSize = 10.5.sp,
                                 color = wxFg.copy(alpha = 0.72f),
@@ -785,24 +784,11 @@ fun HomeScreen(
             }
         }
 
-        // 7. Mandi Rates Preview
+        // Official market data remains a real, explicit portal action. No bundled rates or inventory.
         item {
-            RaCard {
-                SectionHeader(
-                    title = t("मंडी भाव · उदाहरण", "Mandi rates · reference"),
-                    actionLabel = t("सभी भाव", "View all"),
-                    onAction = onOpenMandi
-                )
-                Text(
-                    text = t("सहेजे गए संदर्भ भाव — e-NAM पर सत्यापित करें", "Cached reference rates — verify on e-NAM"),
-                    fontSize = 11.5.sp,
-                    color = c.textMuted
-                )
-                Spacer(Modifier.height(6.dp))
-                mandiItems.take(4).forEachIndexed { idx, m ->
-                    if (idx > 0) HorizontalDivider(color = c.divider, thickness = 1.dp)
-                    MandiPreviewRow(m, onOpenMandi)
-                }
+            RaCard(onClick = onOpenMandi) {
+                SectionHeader(title = t("आधिकारिक मंडी भाव", "Official mandi prices"), actionLabel = t("e-NAM खोलें", "Open e-NAM"), onAction = onOpenMandi)
+                Text(t("सरकारी Agmarknet डैशबोर्ड पर आज के उपलब्ध भाव देखें। इस ऐप में कोई अनुमानित या नकली भाव नहीं हैं।", "View available prices on the official Agmarknet dashboard. No invented local prices or inventory."), fontSize = 12.sp, color = c.textMuted)
             }
         }
 
@@ -964,42 +950,5 @@ private fun WeatherMetric(icon: ImageVector, label: String, value: String, fg: C
             Text(label, fontSize = 11.sp, color = fg.copy(alpha = 0.72f))
         }
         Text(value, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = fg)
-    }
-}
-
-@Composable
-private fun MandiPreviewRow(m: MandiItem, onClick: () -> Unit) {
-    val c = AgroTheme.colors
-    val (bg, fg) = when {
-        m.change > 0 -> c.successBg to c.priceUp
-        m.change < 0 -> c.errorBg to c.priceDown
-        else -> c.surface2 to c.priceFlat
-    }
-    val sign = if (m.change > 0) "+" else if (m.change < 0) "-" else ""
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(m.commodity, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.text)
-            Text("${m.market} · ${m.date}", fontSize = 11.5.sp, color = c.textMuted)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("₹${GeoMath.formatInr(m.price)}/${m.unit}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text)
-            Box(
-                modifier = Modifier
-                    .widthIn(min = 58.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(bg)
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("$sign${"%.2f".format(Locale.US, kotlin.math.abs(m.change))}%", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = fg)
-            }
-        }
     }
 }

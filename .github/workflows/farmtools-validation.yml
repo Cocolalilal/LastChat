@@ -81,8 +81,8 @@ jobs:
           adb shell am instrument -w -r -e farmEvidence true "$package/$runner" \
             | tee "$evidence/navigation-instrumentation.txt" || test_rc=$?
           # Collect partial frames on failures too, for real debugging evidence.
-          routes=(onboarding home services farms weather radar calculator graincalc token bazaar
-                  natural community agrigpt dealers schemes articles notifications reports profile
+          routes=(onboarding home services farms weather radar calculator graincalc token
+                  natural community agrigpt schemes articles notifications reports profile
                   search map scanner report)
           collect_rc=0
           for route in "${routes[@]}"; do
@@ -94,7 +94,7 @@ jobs:
           import hashlib, pathlib, struct, sys, zlib
           folder, *routes = sys.argv[1:]
           folder = pathlib.Path(folder)
-          assert len(routes) == len(set(routes)) == 23
+          assert len(routes) == len(set(routes)) == 21
           def validate_png(data):
               assert data[:8] == b'\x89PNG\r\n\x1a\n', 'missing PNG signature'
               pos, seen_idat = 8, False
@@ -127,9 +127,9 @@ jobs:
                   pending.unlink(missing_ok=True)
                   print(f'Invalid or missing screenshot {route}: {error}', file=sys.stderr)
           actual = {path.stem for path in folder.glob('*.png')}
-          assert not invalid and actual == set(routes), f'Need all 23 fresh PNG frames; got {len(actual)}: {invalid}'
-          assert len(hashes) == 23, 'Expected 23 unique PNG content hashes'
-          print('Verified all 23 genuine instrumented route PNGs with unique SHA-256 hashes.')
+          assert not invalid and actual == set(routes), f'Need all 21 fresh PNG frames; got {len(actual)}: {invalid}'
+          assert len(hashes) == 21, 'Expected 21 unique PNG content hashes'
+          print('Verified all 21 genuine instrumented route PNGs with unique SHA-256 hashes.')
           PYPNG
           # am instrument may exit with code 0 despite assertion failures, so
           # require its explicit successful JUnit result as well as all PNGs.
@@ -138,7 +138,7 @@ jobs:
              ! grep -Eq '^[[:space:]]*OK \(1 test\)[[:space:]]*$' "$result" || \
              ! grep -Eq '^INSTRUMENTATION_CODE: -1[[:space:]]*$' "$result" || \
              grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]' "$result"; then
-            echo '::error::Farm navigation tests or the 23 required screenshots failed.'
+            echo '::error::Farm navigation tests or the 21 required screenshots failed.'
             exit 1
           fi
           BASH
