@@ -128,6 +128,28 @@ class NvidiaHostedEndpointTest {
         assertTrue(http.requests.isEmpty())
     }
 
+    @Test fun hostedBalanceNeverRequestsAnotherOriginAndPreservesSameOriginConfiguration() = runBlocking {
+        val seen = mutableListOf<PlatformHttpRequest>()
+        val http = object : PlatformHttpClient {
+            override suspend fun execute(request: PlatformHttpRequest): PlatformHttpResponse {
+                seen += request
+                return PlatformHttpResponse(200, emptyMap(), """{"balance":"7"}""".encodeToByteArray())
+            }
+            override fun streamEvents(request: PlatformHttpRequest): Flow<PlatformServerEvent> = emptyFlow()
+        }
+        val api = OpenAIProvider(http, media)
+        val p = provider().copy(apiKey = "Authorization: Bearer fixture-only",
+            balanceOption = BalanceOption(enabled = true, apiPath = "https://other.example/credits",
+                resultPath = "balance"))
+        val err = runCatching { api.getBalance(p) }.exceptionOrNull()
+        assertTrue(err is IllegalArgumentException)
+        assertTrue(seen.isEmpty())
+        assertEquals("7.00", api.getBalance(p.copy(balanceOption = p.balanceOption.copy(apiPath = "/credits"))))
+        val sent = seen.single()
+        assertEquals("$base/credits", sent.url)
+        assertEquals("Bearer fixture-only", sent.headers["Authorization"])
+    }
+
     @Test fun autoDiscoversFreshModelAndNeverPostsVirtualIdOrStaleAuthorization() = runBlocking {
         val http = RecordingClient()
         val p = provider()

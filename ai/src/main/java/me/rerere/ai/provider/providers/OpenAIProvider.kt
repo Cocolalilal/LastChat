@@ -12,6 +12,9 @@ import kotlinx.coroutines.flow.emitAll
 import me.rerere.ai.provider.nvidiaResponseStream
 import me.rerere.ai.provider.nvidiaHealthFor
 import me.rerere.ai.provider.nvidiaHostedBaseUrl
+import me.rerere.ai.provider.nvidiaBalanceEndpoint
+import me.rerere.ai.provider.nvidiaLegacyKeys
+import me.rerere.ai.provider.normalizeNvidiaKey
 import me.rerere.ai.provider.openAiModelsUrl
 import me.rerere.ai.provider.openAiUsesResponsesForText
 import me.rerere.ai.provider.withCurrentNvidiaModels
@@ -305,22 +308,24 @@ class OpenAIProvider(
     }
 
     override suspend fun getBalance(providerSetting: ProviderSetting.OpenAI): String = withContext(me.rerere.ai.util.providerIoDispatcher) {
-        val keysToQuery = providerSetting.buildEffectiveApiKeyPool()
-            .map { it.value }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .ifEmpty {
-                providerSetting.apiKey.split(Regex("[\\s,]+")).filter { it.isNotBlank() }.distinct()
-            }
-            .ifEmpty {
-                listOf(selectKey(providerSetting).value)
-            }
-
-        val url = if (providerSetting.balanceOption.apiPath.startsWith("http")) {
+        val hostedBase = providerSetting.nvidiaHostedBaseUrl()
+        val url = if (hostedBase != null) {
+            nvidiaBalanceEndpoint(hostedBase, providerSetting.balanceOption.apiPath)
+        } else if (providerSetting.balanceOption.apiPath.startsWith("http")) {
             providerSetting.balanceOption.apiPath
         } else {
             "${providerSetting.baseUrl}${providerSetting.balanceOption.apiPath}"
         }
+        val keysToQuery = providerSetting.buildEffectiveApiKeyPool()
+            .map { it.value }
+            .filter { it.isNotBlank() }
+            .ifEmpty {
+                if (hostedBase != null) nvidiaLegacyKeys(providerSetting.apiKey)
+                else providerSetting.apiKey.split(Regex("[\\s,]+")).filter { it.isNotBlank() }
+            }
+            .ifEmpty { listOf(selectKey(providerSetting).value) }
+            .map { if (hostedBase != null) normalizeNvidiaKey(it) else it }
+            .distinct()
 
         if (keysToQuery.size <= 1) {
             val key = keysToQuery.first()
@@ -362,6 +367,9 @@ class OpenAIProvider(
             )
         )
         if (response.statusCode !in 200..299) {
+            if (providerSetting.nvidiaHostedBaseUrl() != null) {
+                throw KeyRequestException(response.statusCode, "NVIDIA balance request failed (HTTP ${response.statusCode}).")
+            }
             error("Failed to get balance: ${response.statusCode} ${response.body.decodeToString()}")
         }
         val bodyStr = response.body.decodeToString()
