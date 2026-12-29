@@ -25,6 +25,7 @@ data class StoryCharacter(
     val role: String = "",
     val description: String = "",
     val motive: String = "",
+    val avatarPath: String? = null,
 )
 
 @Serializable
@@ -37,6 +38,7 @@ data class StoryBeat(
     val status: BeatStatus = BeatStatus.Queued,
     val steerNote: String? = null,
     val content: String = "",
+    val reasoningContent: String? = null,
     val summary: String = "",
     val errorMessage: String? = null,
 )
@@ -58,7 +60,30 @@ data class StoryDirectorMessage(
     val id: String = kotlin.uuid.Uuid.random().toString(),
     val role: String, // "user" or "assistant"
     val content: String,
+    val reasoning: String? = null,
+    val attachmentPaths: List<String> = emptyList(),
+    val modelName: String? = null,
     val timestamp: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class StoryDirectorSettings(
+    /** Selected chat model override for the Director tab (null = assistant/global default). */
+    val modelId: Uuid? = null,
+    /** Thinking/reasoning token budget for Architect (Story Bible) generation. */
+    val architectThinkingBudget: Int? = null,
+    /** Thinking/reasoning token budget for Writer (prose) generation. */
+    val proseThinkingBudget: Int? = null,
+    /** Thinking/reasoning token budget for Director chat. */
+    val directorThinkingBudget: Int? = null,
+    /** Allow Director chat to render Generative UI blocks (off by default). */
+    val enableGenerativeUiTool: Boolean = false,
+    /** Allow Director chat to generate images (off by default). */
+    val enableImageGenTool: Boolean = false,
+    /** Read assistant memory in Director chat (ON by default). */
+    val enableMemory: Boolean = true,
+    /** Allow Director chat to create/save new memories (collapsible under Memory, OFF by default). */
+    val enableMemoryEdit: Boolean = false,
 )
 
 @Serializable
@@ -79,5 +104,6 @@ data class StoryProject(
     val bible: StoryBible? = null,
     val lastError: String? = null,
     val directorChat: List<StoryDirectorMessage> = emptyList(),
+    val directorSettings: StoryDirectorSettings = StoryDirectorSettings(),
     val assistantId: String? = null,
 )

@@ -835,18 +835,27 @@ class LocalTools(
 
                 val items = when (model.imageGenerationMethod ?: ImageGenerationMethod.DIFFUSION) {
                     ImageGenerationMethod.DIFFUSION -> {
-                        val result = providerManager.getProviderByType(provider).generateImage(
-                            providerSetting = provider,
-                            params = ImageGenerationParams(
-                                model = model,
-                                prompt = prompt,
-                                numOfImages = count,
-                                aspectRatio = aspectRatio,
-                                customHeaders = model.customHeaders,
-                                customBody = model.customBodies,
-                            )
+                        val targetProvider = providerManager.getProviderByType(provider)
+                        val singleParams = ImageGenerationParams(
+                            model = model,
+                            prompt = prompt,
+                            numOfImages = 1,
+                            aspectRatio = aspectRatio,
+                            customHeaders = model.customHeaders,
+                            customBody = model.customBodies,
                         )
-                        result.items
+                        kotlinx.coroutines.coroutineScope {
+                            (0 until count).map {
+                                async {
+                                    targetProvider.generateImage(
+                                        providerSetting = provider,
+                                        params = singleParams,
+                                    ).items
+                                }
+                            }.awaitAll().flatten()
+                        }.ifEmpty {
+                            error("No images generated")
+                        }
                     }
 
                     ImageGenerationMethod.MULTIMODAL -> {

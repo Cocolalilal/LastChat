@@ -26,9 +26,34 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Switch
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil3.compose.AsyncImage
+import java.io.File
+import me.rerere.ai.core.ReasoningLevel
+import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.repository.StoryCharacter
+import me.rerere.rikkahub.data.repository.StoryDirectorSettings
+import me.rerere.rikkahub.ui.components.ai.ReasoningPicker
+import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
+import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -146,33 +171,53 @@ fun StoryStudioPage(
 
     var selectedProjectId by remember(initialStoryId) { mutableStateOf(initialStoryId) }
     val currentProject = projects.firstOrNull { it.id == selectedProjectId }
+    val storyAssistant = remember(currentProject?.assistantId, activeAssistant, settings.assistants) {
+        currentProject?.assistantId?.let { settings.getAssistantById(it) } ?: activeAssistant
+    }
 
     var selectedTabIndex by remember { mutableIntStateOf(0) }
     var isGenerating by remember { mutableStateOf(false) }
     var isGeneratingBible by remember { mutableStateOf(false) }
     var activeProseChunk by remember { mutableStateOf("") }
+    var activeProseReasoning by remember { mutableStateOf("") }
     var steerText by remember { mutableStateOf("") }
     var isSteerDrawerOpen by remember { mutableStateOf(false) }
 
-    // Story Bible collapsible sections
+    // Story Bible collapsible sections & character avatar generation
     var charactersExpanded by remember { mutableStateOf(true) }
     var rulesExpanded by remember { mutableStateOf(true) }
     var beatsExpanded by remember { mutableStateOf(true) }
+    var isGeneratingAvatars by remember { mutableStateOf(false) }
+    var avatarProgressText by remember { mutableStateOf("") }
+    var previewCharacter by remember { mutableStateOf<StoryCharacter?>(null) }
 
     // Director chat state
     var directorInputText by remember { mutableStateOf("") }
+    var directorAttachments by remember { mutableStateOf<List<String>>(emptyList()) }
     var isDirectorStreaming by remember { mutableStateOf(false) }
     var activeDirectorChunk by remember { mutableStateOf("") }
+    var activeDirectorReasoning by remember { mutableStateOf("") }
     var bibleUpdatedBannerVisible by remember { mutableStateOf(false) }
+    var showDirectorSettingsSheet by remember { mutableStateOf(false) }
+    var showDirectorReasoningPicker by remember { mutableStateOf(false) }
+    var expandedReasoningIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    // New story bottom sheet state
+    val directorImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4),
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            directorAttachments = (directorAttachments + uris.map { it.toString() }).distinct().take(4)
+        }
+    }
+
+    // New story bottom sheet state (remembers last selected models instead of resetting)
     var showNewStorySheet by remember { mutableStateOf(false) }
     var newTitle by remember { mutableStateOf("") }
     var newPremise by remember { mutableStateOf("") }
     var newGenre by remember { mutableStateOf("") }
     var newTone by remember { mutableStateOf("") }
-    var newArchitectModelId by remember { mutableStateOf<Uuid?>(null) }
-    var newProseModelId by remember { mutableStateOf<Uuid?>(null) }
+    var newArchitectModelId by remember { mutableStateOf<Uuid?>(storyRepo.getLastArchitectModelId()) }
+    var newProseModelId by remember { mutableStateOf<Uuid?>(storyRepo.getLastProseModelId()) }
 
     var projectToDelete by remember { mutableStateOf<StoryProject?>(null) }
 
@@ -188,15 +233,18 @@ fun StoryStudioPage(
         if (isGenerating || isGeneratingBible) return
         isGenerating = true
         activeProseChunk = ""
+        activeProseReasoning = ""
         scope.launch {
             storyRepo.generateBeatProse(
                 projectId = project.id,
                 beatIndex = beatIndex,
                 steerNote = steerText.takeIf { it.isNotBlank() },
                 onChunk = { delta -> activeProseChunk += delta },
+                onReasoningChunk = { delta -> activeProseReasoning += delta },
             ).onSuccess {
                 toaster.show("Beat ${beatIndex + 1} finished & saved!", type = ToastType.Success)
                 activeProseChunk = ""
+                activeProseReasoning = ""
                 steerText = ""
                 isSteerDrawerOpen = false
             }.onFailure {
@@ -206,7 +254,7 @@ fun StoryStudioPage(
         }
     }
 
-    LaunchedEffect(currentProject?.directorChat?.size, activeDirectorChunk) {
+    LaunchedEffect(currentProject?.directorChat?.size, activeDirectorChunk, activeDirectorReasoning) {
         if (selectedTabIndex == 2 && currentProject != null && currentProject.directorChat.isNotEmpty()) {
             directorChatListState.animateScrollToItem(currentProject.directorChat.size)
         }
@@ -254,6 +302,8 @@ fun StoryStudioPage(
                                 newPremise = ""
                                 newGenre = ""
                                 newTone = ""
+                                newArchitectModelId = storyRepo.getLastArchitectModelId() ?: activeAssistant?.chatModelId ?: settings.chatModelId
+                                newProseModelId = storyRepo.getLastProseModelId() ?: activeAssistant?.chatModelId ?: settings.chatModelId
                                 showNewStorySheet = true
                             },
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -315,7 +365,6 @@ fun StoryStudioPage(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .consumeWindowInsets(contentPadding)
                 .padding(top = contentPadding.calculateTopPadding()),
         ) {
             if (currentProject == null) {
@@ -331,6 +380,8 @@ fun StoryStudioPage(
                         newPremise = ""
                         newGenre = ""
                         newTone = ""
+                        newArchitectModelId = storyRepo.getLastArchitectModelId() ?: activeAssistant?.chatModelId ?: settings.chatModelId
+                        newProseModelId = storyRepo.getLastProseModelId() ?: activeAssistant?.chatModelId ?: settings.chatModelId
                         showNewStorySheet = true
                     },
                     onOpenProject = { project ->
@@ -604,22 +655,47 @@ fun StoryStudioPage(
                                                                         )
                                                                     }
 
-                                                                    Text(
-                                                                        text = beat.content,
-                                                                        style = MaterialTheme.typography.bodyLarge,
-                                                                        lineHeight = 27.sp,
-                                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
+                                                                    if (!beat.reasoningContent.isNullOrBlank()) {
+                                                                        val rKey = "beat_${beat.index}"
+                                                                        StoryReasoningCard(
+                                                                            reasoning = beat.reasoningContent,
+                                                                            isStreaming = false,
+                                                                            expanded = rKey in expandedReasoningIds,
+                                                                            onToggle = {
+                                                                                haptics.perform(HapticPattern.Selection)
+                                                                                expandedReasoningIds = if (rKey in expandedReasoningIds) {
+                                                                                    expandedReasoningIds - rKey
+                                                                                } else expandedReasoningIds + rKey
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                    MarkdownBlock(
+                                                                        content = beat.content,
+                                                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                                                            lineHeight = 27.sp,
+                                                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
+                                                                        ),
                                                                     )
                                                                 }
                                                             }
                                                         }
 
+                                                        if (isGenerating && activeProseReasoning.isNotBlank()) {
+                                                            StoryReasoningCard(
+                                                                reasoning = activeProseReasoning,
+                                                                isStreaming = true,
+                                                                expanded = true,
+                                                                onToggle = {},
+                                                            )
+                                                        }
                                                         if (isGenerating && activeProseChunk.isNotBlank()) {
-                                                            Text(
-                                                                text = activeProseChunk,
-                                                                style = MaterialTheme.typography.bodyLarge,
-                                                                lineHeight = 27.sp,
-                                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.95f),
+                                                            MarkdownBlock(
+                                                                content = activeProseChunk,
+                                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                                    lineHeight = 27.sp,
+                                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.95f),
+                                                                ),
+                                                                streamingTextReveal = true,
                                                             )
                                                         }
                                                     }
@@ -828,7 +904,52 @@ fun StoryStudioPage(
                                             },
                                         ) {
                                             SelectionContainer {
-                                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.End,
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Button(
+                                                            onClick = {
+                                                                if (!isGeneratingAvatars) {
+                                                                    haptics.perform(HapticPattern.Pop)
+                                                                    isGeneratingAvatars = true
+                                                                    avatarProgressText = "0/${bible.characters.size}"
+                                                                    scope.launch {
+                                                                        storyRepo.generateCharacterAvatars(
+                                                                            projectId = currentProject.id,
+                                                                            onProgress = { done, total -> avatarProgressText = "$done/$total" },
+                                                                        ).onSuccess {
+                                                                            toaster.show("Character profiles generated!", type = ToastType.Success)
+                                                                        }.onFailure { err ->
+                                                                            toaster.show("Avatar error: ${err.message}", type = ToastType.Error)
+                                                                        }
+                                                                        isGeneratingAvatars = false
+                                                                        avatarProgressText = ""
+                                                                    }
+                                                                }
+                                                            },
+                                                            enabled = !isGeneratingAvatars && bible.characters.isNotEmpty(),
+                                                            shape = StudioShapes.Pill,
+                                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                            modifier = Modifier.height(36.dp),
+                                                        ) {
+                                                            if (isGeneratingAvatars) {
+                                                                LoadingIndicator(
+                                                                    modifier = Modifier.size(16.dp),
+                                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                                )
+                                                                Spacer(Modifier.width(6.dp))
+                                                                Text("Generating $avatarProgressText…", style = MaterialTheme.typography.labelMedium)
+                                                            } else {
+                                                                Icon(Icons.Rounded.Image, null, modifier = Modifier.size(15.dp))
+                                                                Spacer(Modifier.width(6.dp))
+                                                                Text("Generate Profiles", style = MaterialTheme.typography.labelMedium)
+                                                            }
+                                                        }
+                                                    }
+                                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                                     bible.characters.forEachIndexed { idx, char ->
                                                         Surface(
                                                             shape = studioGroupedItemShape(idx, bible.characters.size, outer = 20.dp, inner = 6.dp),
@@ -840,17 +961,32 @@ fun StoryStudioPage(
                                                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                                                 verticalAlignment = Alignment.Top,
                                                             ) {
-                                                                StudioShapeBadge(
-                                                                    polygon = if (idx % 2 == 0) MaterialShapes.Cookie6Sided else MaterialShapes.Clover4Leaf,
-                                                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                                    size = 38.dp,
-                                                                ) {
-                                                                    Text(
-                                                                        text = (char.name.firstOrNull() ?: '?').uppercase(),
-                                                                        style = MaterialTheme.typography.labelLarge,
-                                                                        fontWeight = FontWeight.Bold,
-                                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                if (!char.avatarPath.isNullOrBlank() && File(char.avatarPath).exists()) {
+                                                                    AsyncImage(
+                                                                        model = File(char.avatarPath),
+                                                                        contentDescription = "${char.name} portrait",
+                                                                        contentScale = ContentScale.Crop,
+                                                                        modifier = Modifier
+                                                                            .size(48.dp)
+                                                                            .clip(CircleShape)
+                                                                            .clickable {
+                                                                                haptics.perform(HapticPattern.Tick)
+                                                                                previewCharacter = char
+                                                                            },
                                                                     )
+                                                                } else {
+                                                                    StudioShapeBadge(
+                                                                        polygon = if (idx % 2 == 0) MaterialShapes.Cookie6Sided else MaterialShapes.Clover4Leaf,
+                                                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                                        size = 44.dp,
+                                                                    ) {
+                                                                        Text(
+                                                                            text = (char.name.firstOrNull() ?: '?').uppercase(),
+                                                                            style = MaterialTheme.typography.labelLarge,
+                                                                            fontWeight = FontWeight.Bold,
+                                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                        )
+                                                                    }
                                                                 }
                                                                 Column(
                                                                     modifier = Modifier.weight(1f),
@@ -884,6 +1020,7 @@ fun StoryStudioPage(
                                                                 }
                                                             }
                                                         }
+                                                    }
                                                     }
                                                 }
                                             }
@@ -971,14 +1108,23 @@ fun StoryStudioPage(
 
                         else -> {
                             // ========================================================
-                            // TAB 2: EXPRESSIVE DIRECTOR CHAT
+                            // TAB 2: EXPRESSIVE DIRECTOR CHAT (RELAY M3E)
                             // ========================================================
+                            val ds = currentProject.directorSettings
+                            val effectiveDirectorModelId = ds.modelId ?: storyAssistant?.chatModelId ?: settings.chatModelId
+                            val effectiveDirectorModel = remember(effectiveDirectorModelId, settings.providers) {
+                                settings.findModelById(effectiveDirectorModelId)
+                            }
+                            val directorReasoningTokens = ds.directorThinkingBudget ?: 0
+                            val directorReasoningLevel = ReasoningLevel.fromBudgetTokens(directorReasoningTokens)
+
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .navigationBarsPadding()
                                     .imePadding(),
                             ) {
+                                // Expressive Header with REAL Assistant Avatar, Dynamic Name & Corner Settings Button
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     shape = StudioShapes.CardMedium,
@@ -995,41 +1141,64 @@ fun StoryStudioPage(
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            modifier = Modifier.weight(1f),
                                         ) {
-                                            StudioShapeBadge(
-                                                polygon = if (isDirectorStreaming) MaterialShapes.Cookie9Sided else MaterialShapes.Cookie6Sided,
-                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                size = 36.dp,
-                                                spinning = isDirectorStreaming,
-                                                spinDurationMs = 7_000,
-                                            ) {
+                                            UIAvatar(
+                                                name = storyAssistant?.name ?: "Assistant",
+                                                value = storyAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(CircleShape),
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = (activeAssistant?.name?.firstOrNull() ?: 'A').uppercase(),
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                )
-                                            }
-                                            Column {
-                                                Text(
-                                                    text = activeAssistant?.name ?: "Assistant",
+                                                    text = storyAssistant?.name ?: "Assistant",
                                                     style = MaterialTheme.typography.titleSmall,
                                                     fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
+                                                val statusParts = buildList {
+                                                    add("Story Director")
+                                                    if (ds.enableMemory) add(if (ds.enableMemoryEdit) "Memory R/W" else "Memory")
+                                                    effectiveDirectorModel?.displayName?.let { add(it) }
+                                                }
                                                 Text(
-                                                    text = "Director & Co-writer • Live Memory Active",
+                                                    text = statusParts.joinToString(" • "),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
                                         }
 
-                                        if (isDirectorStreaming) {
-                                            LoadingIndicator(
-                                                modifier = Modifier.size(22.dp),
-                                                color = MaterialTheme.colorScheme.primary,
-                                            )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (isDirectorStreaming) {
+                                                LoadingIndicator(
+                                                    modifier = Modifier.size(22.dp),
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                            }
+                                            FilledTonalIconButton(
+                                                onClick = {
+                                                    haptics.perform(HapticPattern.Selection)
+                                                    showDirectorSettingsSheet = true
+                                                },
+                                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                                ),
+                                                modifier = Modifier.size(36.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Tune,
+                                                    contentDescription = "Director & Story Settings",
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1078,7 +1247,7 @@ fun StoryStudioPage(
                                         .fillMaxWidth(),
                                     state = directorChatListState,
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     if (currentProject.directorChat.isEmpty()) {
                                         item {
@@ -1088,16 +1257,28 @@ fun StoryStudioPage(
                                                 modifier = Modifier.fillMaxWidth(),
                                             ) {
                                                 Column(
-                                                    modifier = Modifier.padding(22.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                    modifier = Modifier.padding(24.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                                 ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                    ) {
+                                                        UIAvatar(
+                                                            name = storyAssistant?.name ?: "Assistant",
+                                                            value = storyAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
+                                                            modifier = Modifier
+                                                                .size(44.dp)
+                                                                .clip(CircleShape),
+                                                        )
+                                                        Text(
+                                                            text = "Talk to ${storyAssistant?.name ?: "your assistant"}",
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                        )
+                                                    }
                                                     Text(
-                                                        text = "Talk to ${activeAssistant?.name ?: "your assistant"}",
-                                                        style = MaterialTheme.typography.titleMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                    )
-                                                    Text(
-                                                        text = "Brainstorm characters, change world rules, suggest plot twists, or steer future beats. Requested Story Bible changes apply automatically!",
+                                                        text = "Brainstorm characters, change world rules, suggest plot twists, attach reference images, or steer future beats. Requested Story Bible changes apply automatically!",
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         lineHeight = 20.sp,
@@ -1111,7 +1292,18 @@ fun StoryStudioPage(
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+                                                verticalAlignment = Alignment.Top,
                                             ) {
+                                                if (!isUser) {
+                                                    UIAvatar(
+                                                        name = storyAssistant?.name ?: "Assistant",
+                                                        value = storyAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
+                                                        modifier = Modifier
+                                                            .padding(top = 4.dp, end = 8.dp)
+                                                            .size(30.dp)
+                                                            .clip(CircleShape),
+                                                    )
+                                                }
                                                 Surface(
                                                     shape = if (isUser) {
                                                         StudioSquircleShape(22.dp, 22.dp, 6.dp, 22.dp)
@@ -1121,21 +1313,30 @@ fun StoryStudioPage(
                                                     color = if (isUser) {
                                                         MaterialTheme.colorScheme.primaryContainer
                                                     } else {
-                                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                                        MaterialTheme.colorScheme.surfaceContainerLow
                                                     },
-                                                    modifier = Modifier.fillMaxWidth(0.86f),
+                                                    modifier = Modifier.fillMaxWidth(if (isUser) 0.84f else 0.88f),
                                                 ) {
-                                                    Column(modifier = Modifier.padding(14.dp)) {
+                                                    Column(
+                                                        modifier = Modifier.padding(14.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
                                                         Row(
                                                             modifier = Modifier.fillMaxWidth(),
                                                             horizontalArrangement = Arrangement.SpaceBetween,
                                                             verticalAlignment = Alignment.CenterVertically,
                                                         ) {
                                                             Text(
-                                                                text = if (isUser) "You" else activeAssistant?.name ?: "Director",
+                                                                text = if (isUser) "You" else buildString {
+                                                                    append(storyAssistant?.name ?: "Director")
+                                                                    if (!msg.modelName.isNullOrBlank()) append(" • ${msg.modelName}")
+                                                                },
                                                                 style = MaterialTheme.typography.labelSmall,
                                                                 fontWeight = FontWeight.Bold,
                                                                 color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f),
                                                             )
                                                             IconButton(
                                                                 onClick = {
@@ -1157,12 +1358,43 @@ fun StoryStudioPage(
                                                                 )
                                                             }
                                                         }
-                                                        Spacer(Modifier.height(4.dp))
+
+                                                        if (msg.attachmentPaths.isNotEmpty()) {
+                                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                                items(msg.attachmentPaths) { uriStr ->
+                                                                    AsyncImage(
+                                                                        model = Uri.parse(uriStr),
+                                                                        contentDescription = "Attachment",
+                                                                        contentScale = ContentScale.Crop,
+                                                                        modifier = Modifier
+                                                                            .size(72.dp)
+                                                                            .clip(StudioShapes.CardSmall),
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+
+                                                        if (!isUser && !msg.reasoning.isNullOrBlank()) {
+                                                            StoryReasoningCard(
+                                                                reasoning = msg.reasoning,
+                                                                isStreaming = false,
+                                                                expanded = msg.id in expandedReasoningIds,
+                                                                onToggle = {
+                                                                    haptics.perform(HapticPattern.Selection)
+                                                                    expandedReasoningIds = if (msg.id in expandedReasoningIds) {
+                                                                        expandedReasoningIds - msg.id
+                                                                    } else expandedReasoningIds + msg.id
+                                                                },
+                                                            )
+                                                        }
+
                                                         SelectionContainer {
-                                                            Text(
-                                                                text = msg.content,
-                                                                style = MaterialTheme.typography.bodyMedium,
-                                                                color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                                            MarkdownBlock(
+                                                                content = msg.content,
+                                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                                    color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                                                    lineHeight = 22.sp,
+                                                                ),
                                                             )
                                                         }
                                                     }
@@ -1171,29 +1403,54 @@ fun StoryStudioPage(
                                         }
                                     }
 
-                                    if (isDirectorStreaming && activeDirectorChunk.isNotBlank()) {
-                                        item {
+                                    if (isDirectorStreaming && (activeDirectorChunk.isNotBlank() || activeDirectorReasoning.isNotBlank())) {
+                                        item(key = "director_streaming") {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.Start,
+                                                verticalAlignment = Alignment.Top,
                                             ) {
+                                                UIAvatar(
+                                                    name = storyAssistant?.name ?: "Assistant",
+                                                    value = storyAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
+                                                    modifier = Modifier
+                                                        .padding(top = 4.dp, end = 8.dp)
+                                                        .size(30.dp)
+                                                        .clip(CircleShape),
+                                                )
                                                 Surface(
                                                     shape = StudioSquircleShape(22.dp, 22.dp, 22.dp, 6.dp),
-                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                    modifier = Modifier.fillMaxWidth(0.86f),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                    modifier = Modifier.fillMaxWidth(0.88f),
                                                 ) {
-                                                    Column(modifier = Modifier.padding(14.dp)) {
+                                                    Column(
+                                                        modifier = Modifier.padding(14.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
                                                         Text(
-                                                            text = activeAssistant?.name ?: "Director",
+                                                            text = storyAssistant?.name ?: "Director",
                                                             style = MaterialTheme.typography.labelSmall,
                                                             fontWeight = FontWeight.Bold,
                                                             color = MaterialTheme.colorScheme.primary,
                                                         )
-                                                        Spacer(Modifier.height(4.dp))
-                                                        Text(
-                                                            text = activeDirectorChunk,
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                        )
+                                                        if (activeDirectorReasoning.isNotBlank()) {
+                                                            StoryReasoningCard(
+                                                                reasoning = activeDirectorReasoning,
+                                                                isStreaming = true,
+                                                                expanded = true,
+                                                                onToggle = {},
+                                                            )
+                                                        }
+                                                        if (activeDirectorChunk.isNotBlank()) {
+                                                            MarkdownBlock(
+                                                                content = activeDirectorChunk,
+                                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                                    lineHeight = 22.sp,
+                                                                ),
+                                                                streamingTextReveal = true,
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1201,96 +1458,243 @@ fun StoryStudioPage(
                                     }
                                 }
 
-                                // Floating Director Pill Composer
+                                // Ported Expressive Floating Composer (Attach, Thinking, Model, Input, Send)
                                 Surface(
                                     shape = StudioShapes.Dock,
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    shadowElevation = 4.dp,
+                                    shadowElevation = 6.dp,
+                                    tonalElevation = 4.dp,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                 ) {
-                                    Row(
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        OutlinedTextField(
-                                            value = directorInputText,
-                                            onValueChange = { directorInputText = it },
-                                            placeholder = {
-                                                Text(
-                                                    text = "Talk to ${activeAssistant?.name ?: "assistant"} about the story…",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                )
-                                            },
-                                            shape = StudioShapes.Pill,
-                                            colors = OutlinedTextFieldDefaults.colors(
-                                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                unfocusedBorderColor = Color.Transparent,
-                                                focusedBorderColor = Color.Transparent,
-                                            ),
-                                            modifier = Modifier.weight(1f),
-                                            maxLines = 3,
-                                        )
-
-                                        IconButton(
-                                            onClick = {
-                                                val text = directorInputText.trim()
-                                                if (text.isNotBlank() && !isDirectorStreaming) {
-                                                    haptics.perform(HapticPattern.Pop)
-                                                    directorInputText = ""
-                                                    isDirectorStreaming = true
-                                                    activeDirectorChunk = ""
-                                                    bibleUpdatedBannerVisible = false
-                                                    scope.launch {
-                                                        storyRepo.sendDirectorMessage(
-                                                            projectId = currentProject.id,
-                                                            userMessage = text,
-                                                            onChunk = { delta -> activeDirectorChunk += delta },
-                                                        ).onSuccess { msg ->
-                                                            activeDirectorChunk = ""
-                                                            if (msg.content.contains("updated_bible", ignoreCase = true) ||
-                                                                msg.content.contains("\"beats\"")
-                                                            ) {
-                                                                bibleUpdatedBannerVisible = true
-                                                                toaster.show("Story Bible updated from Director Chat!", type = ToastType.Success)
-                                                            }
-                                                        }.onFailure { err ->
-                                                            toaster.show("Director Chat error: ${err.message}", type = ToastType.Error)
+                                        if (directorAttachments.isNotEmpty()) {
+                                            LazyRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 4.dp),
+                                            ) {
+                                                items(directorAttachments) { uriStr ->
+                                                    Box(modifier = Modifier.size(56.dp)) {
+                                                        AsyncImage(
+                                                            model = Uri.parse(uriStr),
+                                                            contentDescription = "Pending attachment",
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier
+                                                                .fillMaxSize()
+                                                                .clip(StudioShapes.CardSmall),
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .align(Alignment.TopEnd)
+                                                                .padding(2.dp)
+                                                                .size(18.dp)
+                                                                .clip(CircleShape)
+                                                                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f))
+                                                                .clickable {
+                                                                    directorAttachments = directorAttachments - uriStr
+                                                                },
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Rounded.Close,
+                                                                contentDescription = "Remove image",
+                                                                tint = Color.White,
+                                                                modifier = Modifier.size(12.dp),
+                                                            )
                                                         }
-                                                        isDirectorStreaming = false
                                                     }
                                                 }
-                                            },
-                                            enabled = directorInputText.isNotBlank() && !isDirectorStreaming,
-                                            modifier = Modifier
-                                                .size(46.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (directorInputText.isNotBlank() && !isDirectorStreaming) {
-                                                        MaterialTheme.colorScheme.primary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                                    },
-                                                ),
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                                contentDescription = "Send",
-                                                tint = if (directorInputText.isNotBlank() && !isDirectorStreaming) {
-                                                    MaterialTheme.colorScheme.onPrimary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                            OutlinedTextField(
+                                                value = directorInputText,
+                                                onValueChange = { directorInputText = it },
+                                                placeholder = {
+                                                    Text(
+                                                        text = "Talk to ${storyAssistant?.name ?: "assistant"} about the story…",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                    )
                                                 },
-                                                modifier = Modifier.size(20.dp),
+                                                shape = StudioShapes.Pill,
+                                                colors = OutlinedTextFieldDefaults.colors(
+                                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    unfocusedBorderColor = Color.Transparent,
+                                                    focusedBorderColor = Color.Transparent,
+                                                ),
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 4,
+                                            )
+
+                                            val canSend = (directorInputText.isNotBlank() || directorAttachments.isNotEmpty()) && !isDirectorStreaming
+                                            IconButton(
+                                                onClick = {
+                                                    val text = directorInputText.trim()
+                                                    val atts = directorAttachments
+                                                    if ((text.isNotBlank() || atts.isNotEmpty()) && !isDirectorStreaming) {
+                                                        haptics.perform(HapticPattern.Pop)
+                                                        directorInputText = ""
+                                                        directorAttachments = emptyList()
+                                                        isDirectorStreaming = true
+                                                        activeDirectorChunk = ""
+                                                        activeDirectorReasoning = ""
+                                                        bibleUpdatedBannerVisible = false
+                                                        scope.launch {
+                                                            storyRepo.sendDirectorMessage(
+                                                                projectId = currentProject.id,
+                                                                userMessage = text,
+                                                                attachmentUris = atts,
+                                                                onChunk = { delta -> activeDirectorChunk += delta },
+                                                                onReasoningChunk = { delta -> activeDirectorReasoning += delta },
+                                                            ).onSuccess { msg ->
+                                                                activeDirectorChunk = ""
+                                                                activeDirectorReasoning = ""
+                                                                if (msg.content.contains("updated_bible", ignoreCase = true) ||
+                                                                    msg.content.contains("\"beats\"")
+                                                                ) {
+                                                                    bibleUpdatedBannerVisible = true
+                                                                    toaster.show("Story Bible updated from Director Chat!", type = ToastType.Success)
+                                                                }
+                                                            }.onFailure { err ->
+                                                                toaster.show("Director Chat error: ${err.message}", type = ToastType.Error)
+                                                            }
+                                                            isDirectorStreaming = false
+                                                        }
+                                                    }
+                                                },
+                                                enabled = canSend,
+                                                modifier = Modifier
+                                                    .size(46.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (canSend) MaterialTheme.colorScheme.primary
+                                                        else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    ),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                                    contentDescription = "Send",
+                                                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+
+                                        // Bottom Composer Toolbar: + Attach, Thinking Effort, Quick Model Switcher
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            FilledTonalIconButton(
+                                                onClick = {
+                                                    haptics.perform(HapticPattern.Selection)
+                                                    directorImagePicker.launch(
+                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                                    )
+                                                },
+                                                modifier = Modifier.size(32.dp),
+                                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                                ),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Add,
+                                                    contentDescription = "Attach image",
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+
+                                            Surface(
+                                                onClick = {
+                                                    haptics.perform(HapticPattern.Selection)
+                                                    showDirectorReasoningPicker = true
+                                                },
+                                                shape = StudioShapes.Pill,
+                                                color = if (directorReasoningLevel.isEnabled) {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                                },
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Psychology,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(14.dp),
+                                                        tint = if (directorReasoningLevel.isEnabled) {
+                                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                    )
+                                                    Text(
+                                                        text = if (directorReasoningLevel.isEnabled) directorReasoningLevel.name.lowercase().replaceFirstChar { it.uppercase() } else "Think",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (directorReasoningLevel.isEnabled) {
+                                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                    )
+                                                }
+                                            }
+
+                                            Spacer(Modifier.weight(1f))
+
+                                            ModelSelector(
+                                                modelId = effectiveDirectorModelId,
+                                                type = ModelType.CHAT,
+                                                onSelect = { model ->
+                                                    scope.launch {
+                                                        storyRepo.updateDirectorSettings(
+                                                            currentProject.id,
+                                                            ds.copy(modelId = model.id),
+                                                        )
+                                                    }
+                                                },
+                                                providers = settings.providers,
                                             )
                                         }
                                     }
                                 }
+                            }
+
+                            if (showDirectorReasoningPicker) {
+                                ReasoningPicker(
+                                    model = effectiveDirectorModel,
+                                    reasoningTokens = directorReasoningTokens,
+                                    onDismissRequest = { showDirectorReasoningPicker = false },
+                                    onUpdateReasoningTokens = { tokens ->
+                                        scope.launch {
+                                            storyRepo.updateDirectorSettings(
+                                                currentProject.id,
+                                                ds.copy(directorThinkingBudget = tokens),
+                                            )
+                                        }
+                                        showDirectorReasoningPicker = false
+                                    },
+                                )
                             }
                         }
                     }
@@ -1482,6 +1886,268 @@ fun StoryStudioPage(
                 }
 
                 Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
+    // Character Avatar Full-Size Preview Dialog
+    previewCharacter?.let { char ->
+        if (!char.avatarPath.isNullOrBlank()) {
+            Dialog(
+                onDismissRequest = { previewCharacter = null },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.92f))
+                        .clickable { previewCharacter = null },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(24.dp),
+                    ) {
+                        AsyncImage(
+                            model = File(char.avatarPath),
+                            contentDescription = char.name,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(StudioShapes.CardLarge),
+                        )
+                        Text(
+                            text = char.name,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (char.role.isNotBlank()) {
+                            Text(
+                                text = char.role,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.78f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Director & Story Settings Modal Bottom Sheet
+    if (showDirectorSettingsSheet && currentProject != null) {
+        val ds = currentProject.directorSettings
+        val updateDs: (StoryDirectorSettings) -> Unit = { updated ->
+            scope.launch { storyRepo.updateDirectorSettings(currentProject.id, updated) }
+        }
+        ModalBottomSheet(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = StudioShapes.Sheet,
+            onDismissRequest = { showDirectorSettingsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            dragHandle = { BottomSheetDefaults.DragHandle() },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    text = "Director & Story Settings",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+
+                // Director Model
+                Surface(
+                    shape = StudioShapes.CardMedium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Director Model", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                        ModelSelector(
+                            modelId = ds.modelId ?: storyAssistant?.chatModelId ?: settings.chatModelId,
+                            type = ModelType.CHAT,
+                            onSelect = { updateDs(ds.copy(modelId = it.id)) },
+                            providers = settings.providers,
+                        )
+                    }
+                }
+
+                // Thinking Effort for Architect, Writer, and Director
+                Surface(
+                    shape = StudioShapes.CardMedium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("Thinking Effort", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        ThinkingEffortChipRow(
+                            label = "Architect (Story Bible)",
+                            currentBudget = ds.architectThinkingBudget,
+                            onSelect = { updateDs(ds.copy(architectThinkingBudget = it)) },
+                        )
+                        ThinkingEffortChipRow(
+                            label = "Writer (Manuscript Prose)",
+                            currentBudget = ds.proseThinkingBudget,
+                            onSelect = { updateDs(ds.copy(proseThinkingBudget = it)) },
+                        )
+                        ThinkingEffortChipRow(
+                            label = "Director (Chat)",
+                            currentBudget = ds.directorThinkingBudget,
+                            onSelect = { updateDs(ds.copy(directorThinkingBudget = it)) },
+                        )
+                    }
+                }
+
+                // Memory (ON by default) + collapsible Edit/Save memory (OFF by default)
+                Surface(
+                    shape = StudioShapes.CardMedium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val next = !ds.enableMemory
+                                    updateDs(ds.copy(enableMemory = next, enableMemoryEdit = if (next) ds.enableMemoryEdit else false))
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Memory, null, tint = MaterialTheme.colorScheme.primary)
+                                Column {
+                                    Text("Memory", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Read ${storyAssistant?.name ?: "assistant"}'s memories",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = ds.enableMemory,
+                                onCheckedChange = { next ->
+                                    updateDs(ds.copy(enableMemory = next, enableMemoryEdit = if (next) ds.enableMemoryEdit else false))
+                                },
+                            )
+                        }
+
+                        AnimatedVisibility(visible = ds.enableMemory) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { updateDs(ds.copy(enableMemoryEdit = !ds.enableMemoryEdit)) }
+                                    .padding(start = 42.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Edit / Save memory", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Allow creating & saving new memories",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = ds.enableMemoryEdit,
+                                    onCheckedChange = { updateDs(ds.copy(enableMemoryEdit = it)) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Tools (all OFF by default)
+                Surface(
+                    shape = StudioShapes.CardMedium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Tools (off by default)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { updateDs(ds.copy(enableGenerativeUiTool = !ds.enableGenerativeUiTool)) }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Dashboard, null, modifier = Modifier.size(20.dp))
+                                Column {
+                                    Text("Generative UI", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text("Structured cards & tables in chat", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Switch(
+                                checked = ds.enableGenerativeUiTool,
+                                onCheckedChange = { updateDs(ds.copy(enableGenerativeUiTool = it)) },
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { updateDs(ds.copy(enableImageGenTool = !ds.enableImageGenTool)) }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Image, null, modifier = Modifier.size(20.dp))
+                                Column {
+                                    Text("Image Generation", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text("Generate portraits & scenes in chat", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Switch(
+                                checked = ds.enableImageGenTool,
+                                onCheckedChange = { updateDs(ds.copy(enableImageGenTool = it)) },
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -2154,6 +2820,95 @@ private fun BeatTimelineRow(
                     imageVector = if (beat.status == BeatStatus.Done) Icons.Rounded.Refresh else Icons.Rounded.PlayArrow,
                     contentDescription = if (beat.status == BeatStatus.Done) "Rewrite beat" else "Write beat",
                     modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun StoryReasoningCard(
+    reasoning: String,
+    isStreaming: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    Surface(
+        shape = StudioShapes.CardSmall,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !isStreaming, onClick = onToggle)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Psychology,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = if (isStreaming) "Thinking…" else "Thought process",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!isStreaming) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            ExpandableContent(visible = expanded || isStreaming) {
+                Text(
+                    text = reasoning,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThinkingEffortChipRow(
+    label: String,
+    currentBudget: Int?,
+    onSelect: (Int?) -> Unit,
+) {
+    val options = listOf(
+        "Off" to 0,
+        "Auto" to -1,
+        "Low" to 1024,
+        "Med" to 4096,
+        "High" to 12288,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(options) { (name, budget) ->
+                val selected = (currentBudget ?: 0) == budget
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelect(budget) },
+                    label = { Text(name, style = MaterialTheme.typography.labelSmall) },
                 )
             }
         }

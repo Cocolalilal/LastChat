@@ -241,17 +241,22 @@ class ImgGenVM(
                     }
 
                     ImageGenerationMethod.DIFFUSION -> {
+                        val targetProvider = providerManager.getProviderByType(provider)
                         val params = ImageGenerationParams(
                             model = model,
                             prompt = batch.prompt,
-                            numOfImages = batch.count,
+                            numOfImages = 1,
                             aspectRatio = batch.aspectRatio,
                             customHeaders = model.customHeaders,
                             customBody = model.customBodies
                         )
-                        val result = providerManager.getProviderByType(provider)
-                            .generateImage(providerSetting, params)
-                        result.items
+                        coroutineScope {
+                            (0 until batch.count).map {
+                                async {
+                                    targetProvider.generateImage(providerSetting, params).items
+                                }
+                            }.awaitAll().flatten()
+                        }
                     }
                 }
 

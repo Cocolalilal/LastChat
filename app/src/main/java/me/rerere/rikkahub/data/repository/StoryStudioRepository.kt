@@ -10,10 +10,29 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.net.Uri
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import me.rerere.ai.core.InputSchema
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.ImageGenerationMethod
+import me.rerere.ai.provider.ImageGenerationParams
+import me.rerere.ai.provider.Modality
+import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.ImageAspectRatio
+import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.provider.ProviderManager
+import me.rerere.rikkahub.utils.createImageFileFromBase64
+import me.rerere.rikkahub.utils.getImagesDir
 import me.rerere.rikkahub.data.datastore.SecretKeyManager
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
@@ -37,6 +56,11 @@ private fun UIMessage.toStreamDeltaText(): String {
         .joinToString("") { it.text }
 }
 
+private fun UIMessage.toStreamReasoningDeltaText(): String {
+    return parts.filterIsInstance<UIMessagePart.Reasoning>()
+        .joinToString("") { it.reasoning }
+}
+
 class StoryStudioRepository(
     private val context: Context,
     private val workspaceDao: WorkspaceDAO,
@@ -47,12 +71,42 @@ class StoryStudioRepository(
 ) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val prefs by lazy {
+        context.getSharedPreferences("story_studio_prefs", Context.MODE_PRIVATE)
+    }
 
     private val _projectsFlow = MutableStateFlow<List<StoryProject>>(emptyList())
     val projectsFlow: StateFlow<List<StoryProject>> = _projectsFlow.asStateFlow()
 
     init {
         refresh()
+    }
+
+    fun getLastArchitectModelId(): Uuid? {
+        val raw = prefs.getString("last_architect_model_id", null) ?: return null
+        return runCatching { Uuid.parse(raw) }.getOrNull()
+    }
+
+    fun getLastProseModelId(): Uuid? {
+        val raw = prefs.getString("last_prose_model_id", null) ?: return null
+        return runCatching { Uuid.parse(raw) }.getOrNull()
+    }
+
+    fun saveLastStoryModels(architectModelId: Uuid?, proseModelId: Uuid?) {
+        prefs.edit().apply {
+            if (architectModelId != null) putString("last_architect_model_id", architectModelId.toString())
+            if (proseModelId != null) putString("last_prose_model_id", proseModelId.toString())
+        }.apply()
+    }
+
+    suspend fun updateDirectorSettings(projectId: String, settings: StoryDirectorSettings) {
+        val project = _projectsFlow.value.firstOrNull { it.id == projectId } ?: return
+        saveProject(
+            project.copy(
+                directorSettings = settings,
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
     }
 
     fun isProjectGenerating(projectId: String): Boolean {
@@ -127,6 +181,7 @@ class StoryStudioRepository(
             proseModelId = proseModelId,
             assistantId = assistantId?.trim()?.takeIf { it.isNotBlank() },
         )
+        saveLastStoryModels(architectModelId, proseModelId)
         saveProject(project)
         refresh()
         project
@@ -255,7 +310,8 @@ class StoryStudioRepository(
                     params = TextGenerationParams(
                         model = model,
                         temperature = 0.5f,
-                        maxTokens = 4000
+                        maxTokens = 4000,
+                        thinkingBudget = project.directorSettings.architectThinkingBudget,
                     )
                 )
 
@@ -342,7 +398,8 @@ class StoryStudioRepository(
         projectId: String,
         beatIndex: Int,
         steerNote: String? = null,
-        onChunk: (String) -> Unit = {}
+        onChunk: (String) -> Unit = {},
+        onReasoningChunk: (String) -> Unit = {},
     ): Result<StoryBeat> = withContext(Dispatchers.IO) {
         val project = _projectsFlow.value.firstOrNull { it.id == projectId }
             ?: return@withContext Result.failure(IllegalStateException("Story not found"))
@@ -421,16 +478,24 @@ class StoryStudioRepository(
                 }
 
                 val proseBuilder = StringBuilder()
+                val reasoningBuilder = StringBuilder()
                 handler.streamText(
                     providerSetting = provider,
                     messages = listOf(UIMessage.user(prompt)),
                     params = TextGenerationParams(
                         model = model,
                         temperature = 0.7f,
-                        maxTokens = 3500
+                        maxTokens = 3500,
+                        thinkingBudget = project.directorSettings.proseThinkingBudget,
                     )
                 ).collect { chunk ->
-                    val delta = chunk.choices.firstOrNull()?.delta?.toStreamDeltaText().orEmpty()
+                    val deltaMsg = chunk.choices.firstOrNull()?.delta
+                    val reasoningDelta = deltaMsg?.toStreamReasoningDeltaText().orEmpty()
+                    if (reasoningDelta.isNotEmpty()) {
+                        reasoningBuilder.append(reasoningDelta)
+                        onReasoningChunk(reasoningDelta)
+                    }
+                    val delta = deltaMsg?.toStreamDeltaText().orEmpty()
                     if (delta.isNotEmpty()) {
                         proseBuilder.append(delta)
                         onChunk(delta)
@@ -445,6 +510,7 @@ class StoryStudioRepository(
 
                 val updatedBeat = beat.copy(
                     content = fullText,
+                    reasoningContent = reasoningBuilder.toString().takeIf { it.isNotBlank() },
                     wordsWritten = wordCount,
                     status = BeatStatus.Done,
                     errorMessage = null,
@@ -488,20 +554,124 @@ class StoryStudioRepository(
         }
     }
 
+    suspend fun generateCharacterAvatars(
+        projectId: String,
+        onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> },
+    ): Result<StoryProject> = withContext(Dispatchers.IO) {
+        val project = _projectsFlow.value.firstOrNull { it.id == projectId }
+            ?: return@withContext Result.failure(IllegalStateException("Story $projectId not found"))
+        val bible = project.bible
+            ?: return@withContext Result.failure(IllegalStateException("Story Bible not generated yet"))
+        if (bible.characters.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("No characters in Story Bible"))
+        }
+
+        val settings = settingsStore.settingsFlow.value
+        val model = settings.findModelById(settings.imageGenerationModelId)
+            ?: return@withContext Result.failure(IllegalStateException("No image generation model selected in Settings"))
+        val rawProv = model.findProvider(settings.providers)
+            ?: return@withContext Result.failure(IllegalStateException("Provider not found for image model ${model.displayName}"))
+        val provider = secretKeyManager.populateProviderSecrets(rawProv)
+        val targetProvider = providerManager.getProviderByType(provider)
+        val method = model.imageGenerationMethod ?: ImageGenerationMethod.DIFFUSION
+
+        val avatarsDir = File(File(getStoriesDir(), projectId), "avatars").apply { mkdirs() }
+        val total = bible.characters.size
+        var completed = 0
+
+        runCatching {
+            val updatedCharacters = coroutineScope {
+                bible.characters.mapIndexed { idx, character ->
+                    async {
+                        val prompt = buildString {
+                            append("Character portrait avatar of ${character.name}")
+                            if (character.role.isNotBlank()) append(", ${character.role}")
+                            if (character.description.isNotBlank()) append(". ${character.description}")
+                            append(". Genre: ${project.genre}. Tone: ${project.tone}. ")
+                            append("Clean head-and-shoulders digital illustration, expressive lighting, centered composition, no text.")
+                        }
+                        val item: ImageGenerationItem? = runCatching {
+                            when (method) {
+                                ImageGenerationMethod.DIFFUSION -> {
+                                    targetProvider.generateImage(
+                                        providerSetting = provider,
+                                        params = ImageGenerationParams(
+                                            model = model,
+                                            prompt = prompt,
+                                            numOfImages = 1,
+                                            aspectRatio = ImageAspectRatio.SQUARE,
+                                            customHeaders = model.customHeaders,
+                                            customBody = model.customBodies,
+                                        ),
+                                    ).items.firstOrNull()
+                                }
+                                ImageGenerationMethod.MULTIMODAL -> {
+                                    val modelWithImage = model.copy(outputModalities = model.outputModalities + Modality.IMAGE)
+                                    val res = targetProvider.generateText(
+                                        providerSetting = provider,
+                                        messages = listOf(UIMessage.user(prompt)),
+                                        params = TextGenerationParams(
+                                            model = modelWithImage,
+                                            tools = emptyList(),
+                                            customHeaders = model.customHeaders,
+                                            customBody = model.customBodies,
+                                        ),
+                                    )
+                                    res.choices.flatMap { choice ->
+                                        choice.message?.parts.orEmpty()
+                                            .filterIsInstance<UIMessagePart.Image>()
+                                            .map { part -> ImageGenerationItem(data = part.url, mimeType = "image/png") }
+                                    }.firstOrNull()
+                                }
+                            }
+                        }.getOrNull()
+
+                        val savedPath = if (item != null) {
+                            val safeName = character.name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "char_$idx" }
+                            val file = File(avatarsDir, "${safeName}_${System.currentTimeMillis()}.png")
+                            runCatching {
+                                context.createImageFileFromBase64(item.data, file.absolutePath).absolutePath
+                            }.getOrNull()
+                        } else null
+
+                        completed++
+                        onProgress(completed, total)
+                        if (savedPath != null) character.copy(avatarPath = savedPath) else character
+                    }
+                }.awaitAll()
+            }
+
+            if (updatedCharacters.all { it.avatarPath == null }) {
+                throw IllegalStateException("Could not generate any character portraits")
+            }
+
+            val updatedProject = project.copy(
+                bible = bible.copy(characters = updatedCharacters),
+                updatedAt = System.currentTimeMillis(),
+            )
+            saveProject(updatedProject)
+            updatedProject
+        }
+    }
+
     suspend fun sendDirectorMessage(
         projectId: String,
         userMessage: String,
-        onChunk: (String) -> Unit = {}
+        attachmentUris: List<String> = emptyList(),
+        onChunk: (String) -> Unit = {},
+        onReasoningChunk: (String) -> Unit = {},
     ): Result<StoryDirectorMessage> = withContext(Dispatchers.IO) {
         val project = _projectsFlow.value.firstOrNull { it.id == projectId }
             ?: return@withContext Result.failure(IllegalStateException("Story $projectId not found"))
 
+        val ds = project.directorSettings
         val settings = settingsStore.settingsFlow.value
-        val assistant = settings.getAssistantById(settings.assistantId)
+        val assistant = project.assistantId?.let { settings.getAssistantById(it) }
+            ?: settings.getAssistantById(settings.assistantId)
             ?: settings.assistants.firstOrNull()
             ?: return@withContext Result.failure(IllegalStateException("No active assistant found"))
 
-        val modelId = assistant.chatModelId ?: settings.chatModelId
+        val modelId = ds.modelId ?: assistant.chatModelId ?: settings.chatModelId
         val model = settings.findModelById(modelId)
             ?: return@withContext Result.failure(IllegalStateException("No valid chat model found"))
         val rawProv = model.findProvider(settings.providers)
@@ -510,20 +680,146 @@ class StoryStudioRepository(
         val handler = providerManager.getProviderByType(provider)
 
         // Add user message to history
-        val userMsg = StoryDirectorMessage(role = "user", content = userMessage)
+        val userMsg = StoryDirectorMessage(
+            role = "user",
+            content = userMessage,
+            attachmentPaths = attachmentUris,
+        )
         val updatedHistory = project.directorChat + userMsg
         saveProject(project.copy(directorChat = updatedHistory))
 
-        val memories = runCatching {
-            memoryRepository.getCombinedMemoriesOfAssistant(assistant.id.toString())
-        }.getOrDefault(emptyList()).map { it.content }
+        // Read memory (enabled by default via ds.enableMemory)
+        val memories = if (ds.enableMemory) {
+            runCatching {
+                memoryRepository.getCombinedMemoriesOfAssistant(assistant.id.toString())
+            }.getOrDefault(emptyList()).map { it.content }
+        } else {
+            emptyList()
+        }
+
+        // Build optional Director tools (all OFF by default except read memory)
+        val directorTools = mutableListOf<Tool>()
+        if (ds.enableMemory && ds.enableMemoryEdit) {
+            directorTools += Tool(
+                name = "save_memory",
+                description = "Save a lasting memory about the user's story preferences, worldbuilding style, or creative notes for ${assistant.name}.",
+                parameters = {
+                    InputSchema.Obj(
+                        properties = buildJsonObject {
+                            put("content", buildJsonObject {
+                                put("type", "string")
+                                put("description", "Concise factual memory to remember")
+                            })
+                        },
+                        required = listOf("content"),
+                    )
+                },
+                execute = { args ->
+                    val content = args.jsonObject["content"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (content.isBlank()) error("content is required")
+                    memoryRepository.addMemory(assistant.id.toString(), content)
+                    buildJsonObject {
+                        put("saved", true)
+                        put("content", content)
+                    }
+                },
+            )
+        }
+        if (ds.enableImageGenTool) {
+            directorTools += Tool(
+                name = "generate_image",
+                description = "Generate an image (or up to 4 concurrent variations) using LastChat's selected image generation model.",
+                parameters = {
+                    InputSchema.Obj(
+                        properties = buildJsonObject {
+                            put("prompt", buildJsonObject {
+                                put("type", "string")
+                                put("description", "Detailed visual prompt to generate")
+                            })
+                            put("aspect_ratio", buildJsonObject {
+                                put("type", "string")
+                                put("description", "square, landscape, or portrait")
+                            })
+                            put("count", buildJsonObject {
+                                put("type", "integer")
+                                put("description", "Number of images to generate, 1 to 4")
+                            })
+                        },
+                        required = listOf("prompt"),
+                    )
+                },
+                execute = { args ->
+                    val paramsObj = args.jsonObject
+                    val imgPrompt = paramsObj["prompt"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (imgPrompt.isBlank()) error("prompt is required")
+                    val ratio = when (paramsObj["aspect_ratio"]?.jsonPrimitive?.contentOrNull?.lowercase()) {
+                        "landscape", "wide" -> ImageAspectRatio.LANDSCAPE
+                        "portrait", "tall" -> ImageAspectRatio.PORTRAIT
+                        else -> ImageAspectRatio.SQUARE
+                    }
+                    val count = paramsObj["count"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()?.coerceIn(1, 4) ?: 1
+                    val imgModel = settings.findModelById(settings.imageGenerationModelId)
+                        ?: error("No image generation model selected")
+                    val imgRawProv = imgModel.findProvider(settings.providers)
+                        ?: error("Image generation provider not found")
+                    val imgProvider = secretKeyManager.populateProviderSecrets(imgRawProv)
+                    val targetProvider = providerManager.getProviderByType(imgProvider)
+                    val items = when (imgModel.imageGenerationMethod ?: ImageGenerationMethod.DIFFUSION) {
+                        ImageGenerationMethod.DIFFUSION -> {
+                            val singleParams = ImageGenerationParams(
+                                model = imgModel,
+                                prompt = imgPrompt,
+                                numOfImages = 1,
+                                aspectRatio = ratio,
+                                customHeaders = imgModel.customHeaders,
+                                customBody = imgModel.customBodies,
+                            )
+                            coroutineScope {
+                                (0 until count).map {
+                                    async { targetProvider.generateImage(imgProvider, singleParams).items }
+                                }.awaitAll().flatten()
+                            }
+                        }
+                        ImageGenerationMethod.MULTIMODAL -> {
+                            val m = imgModel.copy(outputModalities = imgModel.outputModalities + Modality.IMAGE)
+                            val pText = when (ratio) {
+                                ImageAspectRatio.LANDSCAPE -> "$imgPrompt (16:9 landscape aspect ratio)"
+                                ImageAspectRatio.PORTRAIT -> "$imgPrompt (9:16 portrait aspect ratio)"
+                                ImageAspectRatio.SQUARE -> imgPrompt
+                            }
+                            val textParams = TextGenerationParams(model = m, tools = emptyList(), customHeaders = imgModel.customHeaders, customBody = imgModel.customBodies)
+                            coroutineScope {
+                                (0 until count).map {
+                                    async {
+                                        val res = targetProvider.generateText(imgProvider, listOf(UIMessage.user(pText)), textParams)
+                                        res.choices.flatMap { c ->
+                                            c.message?.parts.orEmpty().filterIsInstance<UIMessagePart.Image>().map { ImageGenerationItem(it.url, "image/png") }
+                                        }
+                                    }
+                                }.awaitAll().flatten()
+                            }
+                        }
+                    }
+                    val imagesDir = context.getImagesDir()
+                    val markdowns = items.take(count).mapIndexed { idx, item ->
+                        val file = File(imagesDir, "director_${System.currentTimeMillis()}_$idx.png")
+                        val saved = context.createImageFileFromBase64(item.data, file.absolutePath)
+                        "![Generated image](file://${saved.absolutePath})"
+                    }
+                    buildJsonObject {
+                        put("count", markdowns.size)
+                        put("markdown_images", markdowns.joinToString("\n"))
+                    }
+                },
+            )
+        }
 
         val systemPrompt = buildString {
             appendLine("You are ${assistant.name}, the user's creative partner, editor, and story director.")
             if (assistant.systemPrompt.isNotBlank()) {
                 appendLine(assistant.systemPrompt)
             }
-            if (memories.isNotEmpty()) {
+            if (ds.enableMemory && memories.isNotEmpty()) {
                 appendLine("\n### Your Memories & Shared Context with the User:")
                 memories.take(15).forEach { appendLine("- $it") }
             }
@@ -537,22 +833,41 @@ class StoryStudioRepository(
                 appendLine("Beats: " + project.bible.beats.joinToString { "Beat ${it.index + 1}: ${it.title}" })
             }
             appendLine("\n### Story Director Instructions:")
-            appendLine("Chat with the user in your authentic voice, personality, and humor. Help brainstorm, critique, suggest plot twists, or steer scenes.")
+            appendLine("Chat with the user in your authentic voice, personality, and humor. Format responses cleanly in Markdown.")
+            appendLine("Help brainstorm, critique, suggest plot twists, or steer scenes.")
             appendLine("If the user asks you to modify, add, or rewrite the Story Bible (premise, characters, world rules, beats, or style), fulfill the request in conversation, and ALSO include an updated Story Bible JSON block fenced as ```updated_bible ... ``` at the end.")
             appendLine("The app will automatically detect the ```updated_bible ... ``` block and update the Story Bible in real-time!")
+            if (ds.enableGenerativeUiTool) {
+                appendLine("\n### Generative UI Enabled:")
+                appendLine("When presenting structured interactive cards, character matrices, timelines, or tables, use rich Markdown tables or structured fenced `a2ui` / `html` blocks.")
+            }
+            if (ds.enableMemory && ds.enableMemoryEdit) {
+                appendLine("\n### Memory Saving Enabled:")
+                appendLine("When the user shares a lasting preference or creative canon you should remember across chats, call `save_memory`.")
+            }
+            if (ds.enableImageGenTool) {
+                appendLine("\n### Image Generation Enabled:")
+                appendLine("When the user asks for character art, scenes, or mood images, call `generate_image` and include the returned markdown image(s) in your reply.")
+            }
         }
 
         val messages = mutableListOf<UIMessage>()
         messages.add(UIMessage.system(systemPrompt))
-        updatedHistory.takeLast(10).forEach { msg ->
+        updatedHistory.takeLast(12).forEach { msg ->
             if (msg.role == "user") {
-                messages.add(UIMessage.user(msg.content))
+                val parts = mutableListOf<UIMessagePart>()
+                if (msg.content.isNotBlank()) parts.add(UIMessagePart.Text(msg.content))
+                msg.attachmentPaths.forEach { uriStr ->
+                    parts.add(UIMessagePart.Image(url = uriStr))
+                }
+                messages.add(UIMessage(role = MessageRole.USER, parts = parts))
             } else {
                 messages.add(UIMessage.assistant(msg.content))
             }
         }
 
         val responseBuilder = StringBuilder()
+        val reasoningBuilder = StringBuilder()
         val currentJob = coroutineContext[Job]
         if (currentJob != null) activeJobs[projectId] = currentJob
 
@@ -563,10 +878,18 @@ class StoryStudioRepository(
                 params = TextGenerationParams(
                     model = model,
                     temperature = 0.7f,
-                    maxTokens = 3000
+                    maxTokens = 3000,
+                    thinkingBudget = ds.directorThinkingBudget,
+                    tools = directorTools,
                 )
             ).collect { chunk ->
-                val delta = chunk.choices.firstOrNull()?.delta?.toStreamDeltaText().orEmpty()
+                val deltaMsg = chunk.choices.firstOrNull()?.delta
+                val reasoningDelta = deltaMsg?.toStreamReasoningDeltaText().orEmpty()
+                if (reasoningDelta.isNotEmpty()) {
+                    reasoningBuilder.append(reasoningDelta)
+                    onReasoningChunk(reasoningDelta)
+                }
+                val delta = deltaMsg?.toStreamDeltaText().orEmpty()
                 if (delta.isNotEmpty()) {
                     responseBuilder.append(delta)
                     onChunk(delta)
@@ -574,11 +897,20 @@ class StoryStudioRepository(
             }
 
             val fullText = responseBuilder.toString()
-            val assistantMsg = StoryDirectorMessage(role = "assistant", content = fullText)
+            val assistantMsg = StoryDirectorMessage(
+                role = "assistant",
+                content = fullText,
+                reasoning = reasoningBuilder.toString().takeIf { it.isNotBlank() },
+                modelName = model.displayName,
+            )
 
-            // Check if updated_bible block was emitted
+            // Check if updated_bible block was emitted (preserve existing character avatars!)
+            val existingAvatars = project.bible?.characters
+                ?.mapNotNull { c -> c.avatarPath?.let { c.name.lowercase() to it } }
+                ?.toMap() ?: emptyMap()
+
             var newBible: StoryBible? = project.bible
-            val bibleBlock = Regex("(?s)```(?:updated_bible|json)?\\s*(\\{.*?\\})\\s*```").find(fullText)
+            val bibleBlock = Regex("(?s)```(?:updated_bible|json)?\s*(\{.*?\})\s*```").find(fullText)
             if (bibleBlock != null) {
                 val candidateJson = extractJsonPayload(bibleBlock.groupValues[1])
                 val json = runCatching { JSONObject(candidateJson) }.getOrNull()
@@ -587,11 +919,13 @@ class StoryStudioRepository(
                     val characters = if (charsArray != null) {
                         (0 until charsArray.length()).map { i ->
                             val c = charsArray.getJSONObject(i)
+                            val cName = c.optString("name", "Character ${i + 1}")
                             StoryCharacter(
-                                name = c.optString("name", "Character ${i + 1}"),
+                                name = cName,
                                 role = c.optString("role", "Protagonist"),
                                 description = c.optString("description", ""),
-                                motive = c.optString("motive", "")
+                                motive = c.optString("motive", ""),
+                                avatarPath = existingAvatars[cName.lowercase()],
                             )
                         }
                     } else project.bible?.characters ?: emptyList()

@@ -294,6 +294,7 @@ fun StudioPage(
     var moveAllUnassignedMode by remember { mutableStateOf(false) }
     var singleMoveEntry by remember { mutableStateOf<StudioFeedEntry?>(null) }
     var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showMultiDeleteConfirm by remember { mutableStateOf(false) }
     var pendingLockTarget by remember { mutableStateOf<Pair<String, PendingStudioAction>?>(null) }
     val isSelectionMode = selectedKeys.isNotEmpty()
 
@@ -443,6 +444,44 @@ fun StudioPage(
             }
             toaster.show(
                 if (total == 1) "Moved 1 item to $targetName" else "Moved $total items to $targetName",
+                type = ToastType.Success,
+            )
+        }
+    }
+
+    fun executeDeleteEntries(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        val hubIds = keys.filter { it.startsWith("hub:") }.map { it.removePrefix("hub:") }.toSet()
+        val storyIds = keys.filter { it.startsWith("story:") }.map { it.removePrefix("story:") }.toSet()
+        val voiceIds = keys.filter { it.startsWith("voice:") }.map { it.removePrefix("voice:") }.toSet()
+        val imageIds = keys.filter { it.startsWith("image:") }.mapNotNull { it.removePrefix("image:").toIntOrNull() }
+        scope.launch {
+            var total = 0
+            hubIds.forEach { id ->
+                runCatching { studioRepo.deleteItem(id) }
+                total++
+            }
+            storyIds.forEach { id ->
+                runCatching { storyRepo.deleteProject(id) }
+                total++
+            }
+            if (voiceIds.isNotEmpty()) {
+                voiceMemos.filter { it.id in voiceIds }.forEach { memo ->
+                    runCatching { voiceRepo.deleteRecording(memo) }
+                    total++
+                }
+            }
+            if (imageIds.isNotEmpty()) {
+                imageIds.forEach { id ->
+                    runCatching { genMediaRepo.deleteMedia(id) }
+                    total++
+                }
+                mediaRefreshTick++
+            }
+            selectedKeys = emptySet()
+            showMultiDeleteConfirm = false
+            toaster.show(
+                if (total == 1) "Deleted 1 item" else "Deleted $total items",
                 type = ToastType.Success,
             )
         }
@@ -882,6 +921,22 @@ fun StudioPage(
                             ) {
                                 Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
                             }
+                            FilledTonalIconButton(
+                                onClick = {
+                                    haptics.perform(HapticPattern.Pop)
+                                    showMultiDeleteConfirm = true
+                                },
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.error,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Delete,
+                                    contentDescription = "Delete selected items",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                             Button(
                                 onClick = {
                                     haptics.perform(HapticPattern.Pop)
@@ -889,7 +944,7 @@ fun StudioPage(
                                     singleMoveEntry = null
                                     showMovePicker = true
                                 },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = StudioShapes.Pill,
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                             ) {
                                 Icon(
@@ -2106,11 +2161,25 @@ fun StudioPage(
                             quickActionItem = null
                         },
                     )
+                    val ownerAssistant = remember(item.assistantId, settings.assistants, activeAssistant) {
+                        val resolvedId = item.resolvedAssistantId(settings.assistants)
+                        settings.getAssistantById(resolvedId) ?: activeAssistant
+                    }
+                    val ownerName = ownerAssistant?.name?.ifBlank { "Assistant" } ?: activeAssistantName
                     StudioExpressiveHeroActionTile(
                         icon = Icons.Rounded.SmartToy,
-                        label = "Ask $activeAssistantName",
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        label = "Ask $ownerName",
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        leadingContent = {
+                            UIAvatar(
+                                name = ownerName,
+                                value = ownerAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape),
+                            )
+                        },
                         modifier = Modifier.weight(1f),
                         onClick = {
                             haptics.perform(HapticPattern.Pop)
@@ -2324,11 +2393,24 @@ fun StudioPage(
                             zoomImages = listOf(imageFile.absolutePath) to media.prompt.ifBlank { null }
                         },
                     )
+                    val ownerAssistant = remember(media.assistantId, settings.assistants, activeAssistant) {
+                        media.assistantId?.let { settings.getAssistantById(it) } ?: activeAssistant
+                    }
+                    val ownerName = ownerAssistant?.name?.ifBlank { "Assistant" } ?: activeAssistantName
                     StudioExpressiveHeroActionTile(
                         icon = Icons.Rounded.SmartToy,
-                        label = "Ask $activeAssistantName",
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        label = "Ask $ownerName",
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        leadingContent = {
+                            UIAvatar(
+                                name = ownerName,
+                                value = ownerAssistant?.avatar ?: me.rerere.rikkahub.data.model.Avatar.Dummy,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape),
+                            )
+                        },
                         modifier = Modifier.weight(1f),
                         onClick = {
                             haptics.perform(HapticPattern.Pop)
@@ -2475,8 +2557,8 @@ fun StudioPage(
                     StudioExpressiveHeroActionTile(
                         icon = Icons.Rounded.Collections,
                         label = "Open memos",
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             haptics.perform(HapticPattern.Selection)
@@ -2571,8 +2653,8 @@ fun StudioPage(
                     StudioExpressiveHeroActionTile(
                         icon = Icons.Rounded.ContentCopy,
                         label = "Copy premise",
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             haptics.perform(HapticPattern.Tick)
@@ -2654,6 +2736,22 @@ fun StudioPage(
                 singleMoveEntry = null
                 moveAllUnassignedMode = false
             },
+        )
+    }
+
+    if (showMultiDeleteConfirm && selectedKeys.isNotEmpty()) {
+        val count = selectedKeys.size
+        LastChatDestructiveConfirmDialog(
+            title = if (count == 1) "Delete 1 item?" else "Delete $count items?",
+            consequence = if (count == 1) {
+                "This item will be permanently removed from Creative Studio."
+            } else {
+                "All $count selected items will be permanently removed from Creative Studio."
+            },
+            confirmLabel = "Delete",
+            cancelLabel = "Cancel",
+            onDismiss = { showMultiDeleteConfirm = false },
+            onConfirm = { executeDeleteEntries(selectedKeys) },
         )
     }
 
@@ -3615,6 +3713,7 @@ private fun StudioExpressiveHeroActionTile(
     containerColor: Color,
     contentColor: Color,
     modifier: Modifier = Modifier,
+    leadingContent: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val reduceMotion = LocalMotionPolicy.current.reduceMotion
@@ -3637,7 +3736,7 @@ private fun StudioExpressiveHeroActionTile(
     )
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(radius),
+        shape = StudioSquircleShape(radius),
         color = containerColor,
         interactionSource = interaction,
         modifier = modifier
@@ -3653,20 +3752,26 @@ private fun StudioExpressiveHeroActionTile(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .graphicsLayer { rotationZ = badgeRot }
-                    .clip(CircleShape)
-                    .background(contentColor.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = contentColor,
-                    modifier = Modifier.size(18.dp),
-                )
+            if (leadingContent != null) {
+                Box(modifier = Modifier.graphicsLayer { rotationZ = badgeRot * 0.4f }) {
+                    leadingContent()
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .graphicsLayer { rotationZ = badgeRot }
+                        .clip(CircleShape)
+                        .background(contentColor.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = contentColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
             Text(
                 text = label,

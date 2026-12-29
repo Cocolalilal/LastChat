@@ -1,8 +1,10 @@
 package me.rerere.rikkahub.ui.pages.studio
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,17 +14,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -31,7 +29,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,24 +60,38 @@ fun StudioAssistantPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = StudioShapes.Sheet,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp, bottom = 6.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)),
+            )
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(bottom = 16.dp),
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
@@ -90,172 +102,260 @@ fun StudioAssistantPickerSheet(
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
             LazyColumn(
                 modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (includeAllUnlockedOption && onSelectAllUnlocked != null) {
                     item(key = "__all_unlocked__") {
-                        ListItem(
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            leadingContent = {
+                        StudioSquishSurface(
+                            onClick = onSelectAllUnlocked,
+                            shape = StudioShapes.CardMedium,
+                            color = if (isAllUnlockedSelected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
+                            pressScale = 0.97f,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    modifier = Modifier.size(40.dp),
+                                    color = if (isAllUnlockedSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    },
+                                    modifier = Modifier.size(42.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.FolderShared,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.padding(9.dp),
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.FolderShared,
+                                            contentDescription = null,
+                                            tint = if (isAllUnlockedSelected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "All Unlocked Assistants",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (isAllUnlockedSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (isAllUnlockedSelected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                    Text(
+                                        text = "Locked assistants stay hidden",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isAllUnlockedSelected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                     )
                                 }
-                            },
-                            headlineContent = {
-                                Text(
-                                    text = "All Unlocked Assistants",
-                                    fontWeight = if (isAllUnlockedSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                )
-                            },
-                            supportingContent = {
-                                Text(
-                                    text = "Locked assistants stay hidden",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            },
-                            trailingContent = {
                                 if (isAllUnlockedSelected) {
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = "Selected",
                                         tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
-                            },
-                            modifier = Modifier.clickable { onSelectAllUnlocked() },
-                        )
+                            }
+                        }
                     }
                 }
 
-                items(assistants, key = { it.id.toString() }) { assistant ->
-                    val idStr = assistant.id.toString()
-                    val isSelected = !isUnassignedSelected && !isAllUnlockedSelected && selectedAssistantId == idStr
-                    val isLocked = securitySettings.isAssistantMediaLocked(idStr)
-                    val isCurrentlyUnlocked = idStr in unlockedAssistantIds
-                    val count = itemCounts[idStr] ?: 0
+                // Grouped tonal list of assistants (Relay M3E: 3.dp gaps, 22.dp outer, 6.dp inner)
+                item(key = "__assistants_group__") {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        assistants.forEachIndexed { index, assistant ->
+                            val idStr = assistant.id.toString()
+                            val isSelected = !isUnassignedSelected && !isAllUnlockedSelected && selectedAssistantId == idStr
+                            val isLocked = securitySettings.isAssistantMediaLocked(idStr)
+                            val isCurrentlyUnlocked = idStr in unlockedAssistantIds
+                            val count = itemCounts[idStr] ?: 0
+                            val rowColor = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            }
+                            val titleColor = if (isSelected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                            val subColor = if (isSelected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
 
-                    ListItem(
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        leadingContent = {
-                            UIAvatar(
-                                name = assistant.name.ifBlank { "Assistant" },
-                                value = assistant.avatar,
-                                modifier = Modifier.size(40.dp),
-                            )
-                        },
-                        headlineContent = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            StudioSquishSurface(
+                                onClick = { onSelectAssistant(assistant) },
+                                shape = studioGroupedItemShape(index, assistants.size, outer = 22.dp, inner = 6.dp),
+                                color = rowColor,
+                                pressScale = 0.97f,
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = assistant.name.ifBlank { "Assistant" },
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (isLocked) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Lock,
-                                        contentDescription = if (isCurrentlyUnlocked) "Unlocked" else "Password protected",
-                                        tint = if (isCurrentlyUnlocked) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.size(15.dp),
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    UIAvatar(
+                                        name = assistant.name.ifBlank { "Assistant" },
+                                        value = assistant.avatar,
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(CircleShape),
                                     )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = assistant.name.ifBlank { "Assistant" },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                                color = titleColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (isLocked) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Lock,
+                                                    contentDescription = if (isCurrentlyUnlocked) "Unlocked" else "Password protected",
+                                                    tint = if (isCurrentlyUnlocked) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        subColor
+                                                    },
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                            }
+                                        }
+                                        val parts = buildList {
+                                            add(if (count == 1) "1 item" else "$count items")
+                                            if (isLocked && !isCurrentlyUnlocked) add("Locked")
+                                        }
+                                        Text(
+                                            text = parts.joinToString(" · "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = subColor,
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(26.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                        },
-                        supportingContent = {
-                            val parts = buildList {
-                                add(if (count == 1) "1 item" else "$count items")
-                                if (isLocked && !isCurrentlyUnlocked) add("Locked")
-                            }
-                            Text(
-                                text = parts.joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                        trailingContent = {
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Selected",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        },
-                        modifier = Modifier.clickable { onSelectAssistant(assistant) },
-                    )
+                        }
+                    }
                 }
 
                 if (includeUnassignedOption && onSelectUnassigned != null && unassignedCount > 0) {
                     item(key = "__unassigned__") {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                        )
-                        ListItem(
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            leadingContent = {
+                        StudioSquishSurface(
+                            onClick = onSelectUnassigned,
+                            shape = StudioShapes.CardMedium,
+                            color = if (isUnassignedSelected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
+                            pressScale = 0.97f,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
                                 Surface(
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    modifier = Modifier.size(40.dp),
+                                    modifier = Modifier.size(42.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.FolderShared,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(9.dp),
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.FolderShared,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Unassigned / Legacy",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (isUnassignedSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (isUnassignedSelected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                    Text(
+                                        text = if (unassignedCount == 1) "1 item to assign" else "$unassignedCount items to assign",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isUnassignedSelected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                     )
                                 }
-                            },
-                            headlineContent = {
-                                Text(
-                                    text = "Unassigned / Legacy",
-                                    fontWeight = if (isUnassignedSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                )
-                            },
-                            supportingContent = {
-                                Text(
-                                    text = if (unassignedCount == 1) "1 item to assign" else "$unassignedCount items to assign",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            },
-                            trailingContent = {
                                 if (isUnassignedSelected) {
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = "Selected",
                                         tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
-                            },
-                            modifier = Modifier.clickable { onSelectUnassigned() },
-                        )
+                            }
+                        }
                     }
                 }
             }
-
-            Spacer(Modifier.width(1.dp))
         }
     }
 }
