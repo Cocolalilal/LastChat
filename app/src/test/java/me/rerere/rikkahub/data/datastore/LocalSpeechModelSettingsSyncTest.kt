@@ -1,8 +1,12 @@
 package me.rerere.rikkahub.data.datastore
 
 import android.app.Application
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -44,9 +48,14 @@ class LocalSpeechModelSettingsSyncTest {
         speechStore.clear()
         withTimeout(20_000) { settingsStore.settingsFlow.first { !it.init } }
         settingsStore.update { it.copy(providers = emptyList(), sttModelId = null) }
+        settingsStore.awaitQueuedWrites()
     }
 
-    @After fun tearDown() { appScope.cancel(); stopKoin() }
+    @After fun tearDown() = runBlocking {
+        // Every app-scoped worker must be stopped before the next Robolectric sandbox starts.
+        appScope.coroutineContext[Job]?.cancelAndJoin()
+        stopKoin()
+    }
 
     private fun installed(id: String) = InstalledSherpaModel(
         id = id, displayName = "Speech $id", family = SherpaModelFamily.WHISPER,
@@ -108,17 +117,36 @@ class LocalSpeechModelSettingsSyncTest {
 
     @Test fun backgroundInstallReachesPersistedSelectorWithoutAnySettingsViewModel() = runBlocking {
         val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val firstSnapshot = CompletableDeferred<List<String>>()
         val registry = appScope.launch {
-            collectInstalledSherpaModelsToSettings(speechStore.models, settingsStore) { errors.add(it) }
+            collectInstalledSherpaModelsToSettings(speechStore.models.onEach { snapshot ->
+                firstSnapshot.complete(snapshot.map { it.id })
+            }, settingsStore) { errors.add(it) }
+        }
+        registry.invokeOnCompletion { cause ->
+            if (cause != null && cause !is kotlinx.coroutines.CancellationException) errors.add(cause)
+            if (!firstSnapshot.isCompleted) firstSnapshot.completeExceptionally(
+                cause ?: IllegalStateException("Speech registry exited before subscription"),
+            )
         }
         try {
-            // No Local models page or ViewModel is created; this is the same app-scoped collector.
+            // Await the real app-scope subscription and its initial cleared DataStore snapshot,
+            // then publish the install. No Local models page or ViewModel is created.
+            assertEquals(emptyList<String>(), withTimeout(20_000) { firstSnapshot.await() })
+            assertTrue("Speech registry isn't collecting", registry.isActive)
             speechStore.upsert(installed("a"))
-            val installedSettings = withTimeout(20_000) {
-                settingsStore.settingsFlow.first { settings ->
-                    settings.providers.filterIsInstance<ProviderSetting.LiteRtLocal>()
-                        .any { provider -> provider.models.any { it.modelId == "a" && it.type == ModelType.STT } }
+            assertEquals(listOf("a"), speechStore.current().map { it.id })
+            val installedSettings = try {
+                withTimeout(20_000) {
+                    settingsStore.settingsFlow.first { settings ->
+                        settings.providers.filterIsInstance<ProviderSetting.LiteRtLocal>()
+                            .any { provider -> provider.models.any { it.modelId == "a" && it.type == ModelType.STT } }
+                    }
                 }
+            } catch (timeout: TimeoutCancellationException) {
+                throw AssertionError("Installed model not published: registry active=${registry.isActive}, " +
+                    "store IDs=${speechStore.current().map { it.id }}, " +
+                    "collector errors=${errors.map { it::class.simpleName }}", timeout)
             }
             val selectedId = installedSettings.local().models.single().id
             val remote = ProviderSetting.OpenAI(name = "Concurrent remote edit")
@@ -140,7 +168,7 @@ class LocalSpeechModelSettingsSyncTest {
             assertEquals(remote, removed.providers.last())
             assertTrue(errors.toString(), errors.isEmpty())
         } finally {
-            registry.cancel()
+            registry.cancelAndJoin()
         }
     }
 }

@@ -31,16 +31,36 @@ import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.weather.*
 
+/**
+ * Shared panel presentation contract. Production uses an Android Dialog; an embedded host can
+ * present exactly the same content and actions without creating a second Window.
+ */
+internal interface WeatherPickerHost {
+    @Composable fun Render(onDismiss: () -> Unit, title: @Composable () -> Unit,
+        text: @Composable () -> Unit, confirm: @Composable () -> Unit,
+        dismiss: @Composable () -> Unit, icon: (@Composable () -> Unit)? = null)
+}
+
+private object AndroidWeatherPickerHost : WeatherPickerHost {
+    @Composable override fun Render(onDismiss: () -> Unit, title: @Composable () -> Unit,
+        text: @Composable () -> Unit, confirm: @Composable () -> Unit,
+        dismiss: @Composable () -> Unit, icon: (@Composable () -> Unit)?) {
+        AlertDialog(onDismissRequest = onDismiss, title = title, text = text,
+            confirmButton = confirm, dismissButton = dismiss, icon = icon)
+    }
+}
+
 @Composable internal fun WeatherPlacePicker(
     results: PlaceSearchUi, language: String,
     search: (String, String) -> Unit, reset: () -> Unit, onDismiss: () -> Unit,
     onChoose: (WeatherPlace) -> Unit, device: WeatherLocationSource? = null,
+    host: WeatherPickerHost = AndroidWeatherPickerHost,
 ) {
     var deviceMode by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
     if (deviceMode) {
-        WeatherUseLocationDialog(onBack = { deviceMode = false }, onChoose = onChoose, device = device)
+        WeatherUseLocationDialog(onBack = { deviceMode = false }, onChoose = onChoose, device = device, host = host)
         return
     }
     val submit: () -> Unit = {
@@ -49,7 +69,7 @@ import me.rerere.rikkahub.weather.*
             search(query, language)
         }
     }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(stringResource(R.string.wx_choose)) },
+    host.Render(onDismiss = onDismiss, title = { Text(stringResource(R.string.wx_choose)) },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { keyboard?.hide(); reset(); deviceMode = true }, modifier = Modifier.fillMaxWidth()) {
@@ -71,12 +91,12 @@ import me.rerere.rikkahub.weather.*
                     }
                 }
             }
-        }, confirmButton = { TextButton(onClick = submit, enabled = query.trim().length >= 2 && !results.searching) { Text(stringResource(R.string.wx_search)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.wx_cancel)) } })
+        }, confirm = { TextButton(onClick = submit, enabled = query.trim().length >= 2 && !results.searching) { Text(stringResource(R.string.wx_search)) } },
+        dismiss = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.wx_cancel)) } })
 }
 
 @Composable private fun WeatherUseLocationDialog(
-    onBack: () -> Unit, onChoose: (WeatherPlace) -> Unit, device: WeatherLocationSource?,
+    onBack: () -> Unit, onChoose: (WeatherPlace) -> Unit, device: WeatherLocationSource?, host: WeatherPickerHost,
 ) {
     val context = LocalContext.current
     val source = device ?: remember(context) { AndroidWeatherLocation(context.applicationContext) }
@@ -116,7 +136,7 @@ import me.rerere.rikkahub.weather.*
         onDispose { lifecycle.removeObserver(observer); job?.cancel() }
     }
 
-    AlertDialog(onDismissRequest = onBack, icon = { Icon(Icons.Rounded.MyLocation, null) },
+    host.Render(onDismiss = onBack, icon = { Icon(Icons.Rounded.MyLocation, null) },
         title = { Text(stringResource(R.string.wx_use_location)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -143,12 +163,12 @@ import me.rerere.rikkahub.weather.*
                 }
             }
         },
-        confirmButton = { TextButton(enabled = !locating && !requesting, onClick = {
+        confirm = { TextButton(enabled = !locating && !requesting, onClick = {
             if (source.hasPermission()) start() else {
                 issue = null
                 requesting = true
                 permission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
             }
         }) { Text(stringResource(R.string.wx_use_once)) } },
-        dismissButton = { TextButton(onClick = onBack) { Text(stringResource(R.string.wx_enter_city)) } })
+        dismiss = { TextButton(onClick = onBack) { Text(stringResource(R.string.wx_enter_city)) } })
 }
