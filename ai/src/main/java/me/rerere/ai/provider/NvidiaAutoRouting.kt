@@ -89,7 +89,8 @@ fun nvidiaCandidates(
     val imageCount = parts.count { it is UIMessagePart.Image }
     val hasVideo = parts.any { it is UIMessagePart.Video || it is UIMessagePart.Document && it.mime.startsWith("video/") }
     val audio = parts.any { it is UIMessagePart.Audio }
-    val wantsImage = Modality.IMAGE in params.model.outputModalities
+    // Hosted NIM's media inputs do not establish an implemented image-generation output route.
+    if (Modality.IMAGE in params.model.outputModalities) return emptyList()
     val prompt = messages.lastOrNull { it.role == me.rerere.ai.core.MessageRole.USER }
         ?.parts?.filterIsInstance<UIMessagePart.Text>()?.joinToString(" ") { it.text }.orEmpty().lowercase()
     val phoneAgent = params.tools.any { it.name == "phone_use" }
@@ -121,7 +122,6 @@ fun nvidiaCandidates(
                 (imageCount == 0 || (Modality.IMAGE in model.inputModalities || model.supportsNvidiaVideo()) &&
                     (model.maxImagesInContext == null || imageCount <= model.maxImagesInContext)) &&
                 (!audio || Modality.AUDIO in model.inputModalities || model.modelId.supportsNvidiaOmniAudio()) &&
-                (!wantsImage || Modality.IMAGE in model.outputModalities) &&
                 (!requiresTools || ModelAbility.TOOL in model.abilities)
         }
         .sortedByDescending(::score)

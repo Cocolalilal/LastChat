@@ -693,6 +693,13 @@ class ChatService(
     private val persistenceLocks = ConversationWriteLocks()
     private val generationTasks = ConversationGenerationJobs(appScope)
     private val generationJobs = generationTasks.jobs
+    internal val backgroundReplies = BackgroundReplyRegistry()
+    private val interruptedReplies = openInterruptedReplyLedger(context)
+    val interruptedReplyIds: StateFlow<Set<Uuid>> = interruptedReplies.interrupted
+
+    fun dismissInterruptedReply(conversationId: Uuid) {
+        appScope.launch(Dispatchers.IO) { interruptedReplies.dismiss(conversationId) }
+    }
 
     private val conversationDeletionLedger = ConversationDeletionLedger()
 
@@ -924,16 +931,28 @@ class ChatService(
     private fun getGenerationJob(conversationId: Uuid): Job? = generationTasks.get(conversationId)
 
     private fun launchGeneration(
-        conversationId: Uuid, onlyIfIdle: Boolean = false, block: suspend () -> Unit,
+        conversationId: Uuid, onlyIfIdle: Boolean = false, userInitiated: Boolean = false, block: suspend () -> Unit,
     ): Boolean {
-        val onCompletion: () -> Unit = {
+        val proof = me.rerere.rikkahub.phoneuse.PhoneGenerationProof(queued = onlyIfIdle)
+        val onSettled: (Throwable?, Boolean) -> Unit = { cause, latest ->
             appScope.launch {
-                if (getGenerationJob(conversationId) == null) {
+                if (latest && getGenerationJob(conversationId) == null) {
                     getConversationState(conversationId)?.value?.let { conversation ->
                         val reply = conversation.currentMessages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }
-                            ?.toContentText().orEmpty()
-                        localTools.phoneUseManager.generationSettled(
-                            conversationId, conversation.hasPendingToolApprovals(), reply,
+                        localTools.phoneUseManager.settleGeneration(
+                            conversationId, conversation.hasPendingToolApprovals(), reply?.toContentText().orEmpty(),
+                            proof.id, proof.canAdvance(cause == null, reply?.id),
+                            authorized = {
+                                !conversationDeletionLedger.isTombstoned(conversationId) &&
+                                    me.rerere.rikkahub.phoneuse.phoneQueueDeviceAttended(context) &&
+                                    localTools.phoneUseManager.session.value?.assistantId == conversation.assistantId &&
+                                    settingsStore.settingsFlow.value.assistants.any {
+                                        it.id == conversation.assistantId &&
+                                            me.rerere.rikkahub.data.ai.tools.LocalToolOption.PhoneUse in it.localTools
+                                    }
+                            },
+                            cancel = { stopGeneration(conversationId) },
+                            sendIfIdle = { text -> trySendPhoneFollowUp(conversationId, text) },
                         )
                     }
                 }
@@ -941,8 +960,37 @@ class ChatService(
                 checkAllConversationsReferences()
             }
         }
-        if (onlyIfIdle) return generationTasks.launchIfIdle(conversationId, onCompletion, block)
-        generationTasks.launch(conversationId, onCompletion, block)
+        val onStarted: (Job) -> Unit = { job ->
+            // Never turn scheduler, web API, or an unseen service request into a foreground service.
+            val foreground = isForeground.value
+            val enabled = settingsStore.settingsFlow.value.displaySetting.keepRepliesRunningInBackground
+            val canRequestProtection = userInitiated && foreground && enabled
+            if (shouldProtectReply(userInitiated, foreground, enabled,
+                    canRequestProtection && ChatReplyForegroundService.notificationsVisible(context))
+            ) {
+                backgroundReplies.track(conversationId, job)
+                ChatReplyForegroundService.keepRunning(context)
+            }
+        }
+        val protectedBlock: suspend () -> Unit = {
+            val marker = userInitiated && getConversationPersistenceMode(conversationId) != ChatPersistenceMode.TEMPORARY
+            val run = Uuid.random()
+            try {
+                if (marker) withContext(Dispatchers.IO) {
+                    if (!interruptedReplies.begin(conversationId, run)) {
+                        Log.w(TAG, "Could not persist reply interruption marker")
+                    }
+                }
+                localTools.phoneUseManager.bindGeneration(conversationId, proof.id, queued = onlyIfIdle)
+                withContext(proof) { block() }
+            } finally {
+                if (marker) withContext(Dispatchers.IO + NonCancellable) {
+                    interruptedReplies.finish(conversationId, run)
+                }
+            }
+        }
+        if (onlyIfIdle) return generationTasks.launchIfIdle(conversationId, onSettled = onSettled, onStarted = onStarted, block = protectedBlock)
+        generationTasks.launch(conversationId, onSettled = onSettled, onStarted = onStarted, block = protectedBlock)
         return true
     }
 
@@ -1193,6 +1241,7 @@ class ChatService(
     }
 
     fun stopGeneration(conversationId: Uuid) {
+        localTools.phoneUseManager.disarmAutoNext(conversationId)
         generationTasks.cancel(conversationId)
     }
 
@@ -1345,8 +1394,9 @@ class ChatService(
         approved: Boolean,
         reason: String,
         answer: String?,
+        userInitiated: Boolean = false,
     ) {
-        launchGeneration(conversationId) {
+        launchGeneration(conversationId, userInitiated = userInitiated) {
             try {
                 val currentConversation = ensureConversationLoaded(conversationId)
                     ?: error("Conversation not found")
@@ -1413,6 +1463,7 @@ class ChatService(
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 e.printStackTrace()
+                noteBackgroundReplyFailure(conversationId)
                 _errorFlow.emit(e)
             }
         }
@@ -1424,8 +1475,9 @@ class ChatService(
         answer: Boolean = true,
         persistenceMode: ChatPersistenceMode = ChatPersistenceMode.NORMAL,
         suppressCompletionNotification: Boolean = false,
+        userInitiated: Boolean = false,
     ) {
-        sendMessageInternal(conversationId, content, answer, persistenceMode, suppressCompletionNotification, false)
+        sendMessageInternal(conversationId, content, answer, persistenceMode, suppressCompletionNotification, false, userInitiated && answer)
     }
 
     /** The floating task inbox is a normal conversation turn, never a second device controller. */
@@ -1439,6 +1491,7 @@ class ChatService(
     private fun sendMessageInternal(
         conversationId: Uuid, content: List<UIMessagePart>, answer: Boolean,
         persistenceMode: ChatPersistenceMode, suppressCompletionNotification: Boolean, onlyIfIdle: Boolean,
+        userInitiated: Boolean = false,
     ): Boolean {
         // 标记为临时对话
         val currentMode = getConversationPersistenceMode(conversationId)
@@ -1451,7 +1504,7 @@ class ChatService(
 
         // 取消现有的生成任务
 
-        return launchGeneration(conversationId, onlyIfIdle) {
+        return launchGeneration(conversationId, onlyIfIdle, userInitiated) {
             try {
                 var effectiveContent = content
                 val currentConversation = getConversationFlow(conversationId).value
@@ -1533,6 +1586,7 @@ class ChatService(
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 e.printStackTrace()
+                noteBackgroundReplyFailure(conversationId)
                 _errorFlow.emit(e)
             }
         }
@@ -1547,8 +1601,9 @@ class ChatService(
         message: UIMessage,
         regenerateAssistantMsg: Boolean = true,
         suppressCompletionNotification: Boolean = false,
+        userInitiated: Boolean = false,
     ) {
-        launchGeneration(conversationId) {
+        launchGeneration(conversationId, userInitiated = userInitiated) {
             try {
                 val conversation = getConversationFlow(conversationId).value
 
@@ -1642,6 +1697,7 @@ class ChatService(
                 emitGenerationDone(conversationId)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                noteBackgroundReplyFailure(conversationId)
                 _errorFlow.emit(e)
             }
         }
@@ -1947,8 +2003,10 @@ class ChatService(
                 break
             }
         }.onFailure {
+            currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
             if (it is CancellationException) throw it
             it.printStackTrace()
+            noteBackgroundReplyFailure(conversationId)
             _errorFlow.emit(it)
             Logging.log(TAG, "handleMessageComplete: $it")
             Logging.log(TAG, it.stackTraceToString())
@@ -1959,9 +2017,16 @@ class ChatService(
                 conversation = finalConversation,
                 preserveConsolidation = preserveConsolidation,
             )
+            val proof = currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]
             if (finalConversation.hasPendingToolApprovals()) {
+                proof?.fail()
                 return@onSuccess
             }
+            finalConversation.currentMessages.lastOrNull()?.takeIf { message ->
+                message.role == MessageRole.ASSISTANT && message.parts.any { part ->
+                    part is UIMessagePart.Text && part.text.isNotBlank()
+                }
+            }?.let { proof?.persistedFinalReply(it.id) }
 
             addConversationReference(conversationId) // 添加引用
             appScope.launch {
@@ -2617,6 +2682,7 @@ class ChatService(
         cancelContextCompression(conversationId)
         conversationDeletionLedger.cancelJob(conversationId)?.cancel()
         conversationDeletionLedger.tombstone(conversationId)
+        dismissInterruptedReply(conversationId)
         conversationDeletionLedger.expireUndoWindow(conversationId)
         stopGeneration(conversationId)
         cleanupConversation(conversationId)
@@ -2627,6 +2693,7 @@ class ChatService(
         cancelContextCompression(conversation.id)
         conversationDeletionLedger.cancelJob(conversation.id)?.cancel()
         conversationDeletionLedger.tombstone(conversation.id)
+        dismissInterruptedReply(conversation.id)
         stopGeneration(conversation.id)
 
         val liveSnapshot = getConversationState(conversation.id)?.value
@@ -2690,6 +2757,26 @@ class ChatService(
     }
 
 
+    private suspend fun noteBackgroundReplyFailure(conversationId: Uuid) {
+        if (isForeground.value || conversationDeletionLedger.isTombstoned(conversationId)) return
+        val marked = withContext(Dispatchers.IO) { interruptedReplies.interruptIfActive(conversationId) }
+        if (marked && !isForeground.value && settingsStore.settingsFlow.value.displaySetting.enableNotificationOnMessageGeneration &&
+            ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching {
+                val notification = NotificationCompat.Builder(context, CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID)
+                    .setContentTitle(context.getString(R.string.background_reply_recovery_title))
+                    .setContentText(context.getString(R.string.background_reply_failed_notification))
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    .setAutoCancel(true)
+                    .setContentIntent(getPendingIntent(context, conversationId))
+                    .build()
+                NotificationManagerCompat.from(context).notify(conversationId.toString(), 1, notification)
+            }
+        }
+    }
+
     // 发送生成完成通知
     private fun sendGenerationDoneNotification(conversationId: Uuid) {
         val conversation = getConversationFlow(conversationId).value
@@ -2712,13 +2799,14 @@ class ChatService(
         ) {
             return
         }
-        NotificationManagerCompat.from(context).notify(1, notification.build())
+        runCatching { NotificationManagerCompat.from(context).notify(conversationId.toString(), 1, notification.build()) }
     }
 
     private fun getPendingIntent(context: Context, conversationId: Uuid): PendingIntent {
         val intent = Intent(context, RouteActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra("conversationId", conversationId.toString())
+            data = android.net.Uri.parse("lastchat:reply-completed/$conversationId")
         }
         return PendingIntent.getActivity(
             context,

@@ -31,4 +31,17 @@
     <string name="task_scheduler_status_cancelled">रद्द</string>
     <string name="task_scheduler_notification_ready">जवाब तैयार है। चैट मेन्यू → शेड्यूल किए काम खोलें।</string>
     <string name="task_scheduler_notification_review">काम देखने का समय हो गया। चैट मेन्यू → शेड्यूल किए काम खोलें।</string>
+    <string name="task_scheduler_repeat">दोहराएँ</string>
+    <string name="task_scheduler_once">एक बार</string>
+    <string name="task_scheduler_daily">रोज़</string>
+    <string name="task_scheduler_weekly">हर हफ़्ते</string>
+    <string name="task_scheduler_repeat_note">चुने हुए समय क्षेत्र में तय समय पर चलाने की कोशिश होगी। छूटी तारीखें छोड़ दी जाएँगी। फ़ोन का काम अगले समय से पहले आपकी समीक्षा का इंतज़ार करेगा।</string>
+    <string name="task_scheduler_pause">रोकें</string>
+    <string name="task_scheduler_paused">रुका हुआ</string>
+    <string name="task_scheduler_resume">फिर चालू करें</string>
+    <string name="task_scheduler_edit">समय बदलें</string>
+    <string name="task_scheduler_save">बदलाव करके चलाएँ</string>
+    <string name="task_scheduler_cancel_edit">बदलाव रद्द करें</string>
+    <string name="task_scheduler_last_answer">पिछला पूरा जवाब</string>
+    <string name="task_scheduler_edit_stale">काम लोड हो रहा है या बदल चुका है। नहीं दिखने पर बदलाव रद्द करके दोबारा खोलें।</string>
 </resources>

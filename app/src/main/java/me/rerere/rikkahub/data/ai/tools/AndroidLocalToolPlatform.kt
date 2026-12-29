@@ -20,7 +20,6 @@ import me.rerere.rikkahub.service.AssistantNotificationListener
 import me.rerere.rikkahub.service.ScheduledMessageWorkSpec
 import me.rerere.rikkahub.service.ScheduledMessageWorker
 import me.rerere.rikkahub.service.workManagerOrNull
-import me.rerere.rikkahub.utils.createImageFileFromBase64
 import me.rerere.rikkahub.utils.getImagesDir
 import java.time.Instant
 import java.io.File
@@ -219,9 +218,7 @@ class AndroidGeneratedToolImageSaver(
     ): SavedGeneratedToolImage = withContext(Dispatchers.IO) {
         val imagesDir = context.getImagesDir()
         val timestamp = System.currentTimeMillis()
-        val safeModelName = modelName.replace(Regex("[^A-Za-z0-9._-]+"), "_").take(48).ifBlank { "image" }
-        val imageFile = File(imagesDir, "${timestamp}_${safeModelName}_tool_$index.png")
-        context.createImageFileFromBase64(item.data, imageFile.absolutePath)
+        val imageFile = me.rerere.rikkahub.data.ai.media.storeGeneratedImage(imagesDir, index, item)
         genMediaRepository.insertMedia(
             GenMediaEntity(
                 path = "images/${imageFile.name}",

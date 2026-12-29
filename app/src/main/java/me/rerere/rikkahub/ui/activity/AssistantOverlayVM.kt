@@ -75,7 +75,7 @@ class AssistantOverlayVM(
 
     fun send(parts: List<UIMessagePart>) {
         val id = _conversationId.value ?: return
-        chatService.sendMessage(conversationId = id, content = parts)
+        chatService.sendMessage(conversationId = id, content = parts, userInitiated = true)
     }
 
     internal fun trySendPhoneFollowUp(id: Uuid, text: String): Boolean =
@@ -94,6 +94,7 @@ class AssistantOverlayVM(
             message = message,
             regenerateAssistantMsg = true,
             suppressCompletionNotification = false,
+            userInitiated = true,
         )
     }
 
@@ -111,6 +112,7 @@ class AssistantOverlayVM(
                 approved = approved,
                 reason = reason,
                 answer = answer,
+                userInitiated = true,
             )
         }
     }

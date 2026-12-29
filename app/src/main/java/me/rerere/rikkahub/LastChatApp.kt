@@ -88,6 +88,11 @@ class LastChatApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        // Never send exception contents (which may include provider response data) off-device.
+        runCatching {
+            FirebaseCrashlytics.getInstance().setCrashlyticsCollectionEnabled(false)
+            FirebaseCrashlytics.getInstance().deleteUnsentReports()
+        }
         instance = this
         me.rerere.rikkahub.data.repository.installNvidiaAttemptHistory(this)
         startKoin {
@@ -284,7 +289,6 @@ class LastChatApp : Application(), SingletonImageLoader.Factory {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             if (isHazeDetachedCoordinateCrash(throwable)) {
                 Log.w(TAG, "Suppressed Haze LayoutCoordinate crash after detach", throwable)
-                runCatching { get<FirebaseCrashlytics>().recordException(throwable) }
                 return@setDefaultUncaughtExceptionHandler
             }
             previous?.uncaughtException(thread, throwable)

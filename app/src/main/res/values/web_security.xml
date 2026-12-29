@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="web_security_password_required">Web access always requires a password. Set one below and use only a trusted local network.</string>
+</resources>

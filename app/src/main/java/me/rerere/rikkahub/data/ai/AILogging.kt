@@ -8,11 +8,18 @@ import me.rerere.ai.ui.UIMessage
 
 sealed class AILogging {
     data class Generation(
-        val params: TextGenerationParams,
-        val messages: List<UIMessage>,
-        val providerSetting: ProviderSetting,
+        val modelLabel: String,
+        val providerLabel: String,
+        val messageCount: Int,
         val stream: Boolean,
-    ) : AILogging()
+    ) : AILogging() {
+        // Never retain hydrated keys, custom headers, tool definitions or message/media payloads.
+        constructor(params: TextGenerationParams, messages: List<UIMessage>,
+                    providerSetting: ProviderSetting, stream: Boolean) : this(
+            params.model.displayName.ifBlank { params.model.modelId },
+            providerSetting.name, messages.size, stream,
+        )
+    }
 }
 
 private const val MAX_LOGS = 10

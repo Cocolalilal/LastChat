@@ -52,6 +52,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -243,7 +245,7 @@ fun ChatDrawerContent(
                         icon = {
                             Icon(Icons.Rounded.ChevronLeft, null)
                         },
-                        label = { Text(stringResource(R.string.activity_timeline_collapse)) },
+                        label = stringResource(R.string.activity_timeline_collapse),
                         onClick = onCollapseRequest,
                         containerColor = headerActionColor,
                         size = 42.dp
@@ -408,7 +410,7 @@ fun ChatDrawerContent(
                             icon = {
                                 LastChatSettingsIcon(contentDescription = null)
                             },
-                            label = { Text(stringResource(R.string.settings)) },
+                            label = stringResource(R.string.settings),
                             onClick = {
                                 navController.navigate(Screen.Setting)
                                 dismissDrawerAfterSelection()
@@ -547,7 +549,7 @@ fun CollapsedChatSideRail(
         ) {
             DrawerAction(
                 icon = { Icon(Icons.Rounded.ChevronRight, null) },
-                label = { Text(stringResource(R.string.activity_timeline_expand)) },
+                label = stringResource(R.string.activity_timeline_expand),
                 onClick = onExpand,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 size = 48.dp
@@ -558,7 +560,7 @@ fun CollapsedChatSideRail(
             ) {
                 DrawerAction(
                     icon = { Icon(Icons.Rounded.Image, null) },
-                    label = { Text(stringResource(R.string.chat_drawer_imagine)) },
+                    label = stringResource(R.string.chat_drawer_imagine),
                     onClick = onOpenImageGen,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     shape = RoundedCornerShape(10.dp),
@@ -566,7 +568,7 @@ fun CollapsedChatSideRail(
                 )
                 DrawerAction(
                     icon = { LastChatBarChartIcon(contentDescription = null) },
-                    label = { Text(stringResource(R.string.menu_statistics_title)) },
+                    label = stringResource(R.string.menu_statistics_title),
                     onClick = onOpenStatistics,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     shape = RoundedCornerShape(10.dp),
@@ -584,7 +586,7 @@ fun CollapsedChatSideRail(
 
             DrawerAction(
                 icon = { LastChatSettingsIcon(contentDescription = null) },
-                label = { Text(stringResource(R.string.settings)) },
+                label = stringResource(R.string.settings),
                 onClick = onOpenSettings,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 size = 48.dp
@@ -597,7 +599,7 @@ fun CollapsedChatSideRail(
 private fun DrawerAction(
     modifier: Modifier = Modifier,
     icon: @Composable () -> Unit,
-    label: @Composable () -> Unit,
+    label: String,
     onClick: () -> Unit,
     containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     shape: Shape = CircleShape,
@@ -607,13 +609,13 @@ private fun DrawerAction(
     LastChatDrawerAction(
         onClick = onClick,
         onHaptic = { haptics.perform(HapticPattern.Pop) },
-        modifier = modifier,
+        modifier = modifier.semantics { contentDescription = label },
         containerColor = containerColor,
         shape = shape,
         size = size,
     ) {
         containerSize, iconSize ->
-        Tooltip(tooltip = { label() }) {
+        Tooltip(tooltip = { Text(label) }) {
             Box(
                 modifier = Modifier.size(containerSize),
                 contentAlignment = Alignment.Center,

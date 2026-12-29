@@ -44,12 +44,14 @@ class WebApiHelpersTest {
             validateWebAccessToken(settings.copy(webServerAccessPassword = "changed"), response.token),
         )
         assertEquals(HttpStatusCode.Unauthorized, validateWebAccessToken(settings, null))
+        assertEquals(HttpStatusCode.Forbidden,
+            validateWebAccessToken(settings.copy(webServerJwtEnabled = false), response.token))
     }
 
     @Test
     fun publicWebApiPaths_doNotRequireExistingToken() {
         assertTrue(isPublicWebApiPath("/api/auth/token"))
-        assertTrue(isPublicWebApiPath("/api/bootstrap"))
+        assertTrue(!isPublicWebApiPath("/api/bootstrap"))
         assertTrue(isPublicWebApiPath("/api/ai-icon"))
         assertTrue(!isPublicWebApiPath("/api/conversations/paged"))
         assertTrue(!isPublicWebApiPath("/api/settings/stream"))

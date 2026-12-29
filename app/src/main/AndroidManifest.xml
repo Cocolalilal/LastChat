@@ -34,7 +34,7 @@
 
   <application
         android:name=".LastChatApp"
-    android:allowBackup="true"
+    android:allowBackup="false"
     android:appCategory="productivity"
     android:largeHeap="true"
     android:dataExtractionRules="@xml/data_extraction_rules"
@@ -46,6 +46,7 @@
     android:theme="@style/Theme.Rikkahub"
         android:usesCleartextTraffic="true"
     tools:targetApi="33">
+    <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
     <service
       android:name=".phoneuse.PhoneUseAccessibilityService"
       android:enabled="@bool/phone_use_supported"
@@ -180,6 +181,12 @@
           android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
           android:value="Persistent local HTTP server that serves the LastChat web UI on the LAN" />
     </service>
+
+    <service
+        android:name=".service.ChatReplyForegroundService"
+        android:exported="false"
+        android:stopWithTask="false"
+        android:foregroundServiceType="dataSync" />
 
     <service
         android:name=".service.nvidia.NvidiaProbeForegroundService"

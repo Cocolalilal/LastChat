@@ -23,9 +23,6 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import me.rerere.ai.provider.ImageGenerationParams
-import me.rerere.ai.provider.ImageGenerationMethod
-import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
@@ -492,7 +489,8 @@ class LocalTools(
                 When the user asks you to create, draw, render, or generate an image, call `generate_image`.
                 - Rewrite short or vague requests into a richer visual prompt before calling the tool.
                 - After the tool returns, include each returned `markdown_image` in your reply.
-                - Do not call this tool for ordinary image analysis.
+                - Do not call this tool for ordinary image analysis or for video generation. It only creates still images using a configured image-generation route.
+                - Do not claim image or video was generated if the tool reports no configured route or an error.
                 """.trimIndent()
             },
             execute = { args ->
@@ -508,54 +506,18 @@ class LocalTools(
                 }
                 val count = params["count"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()?.coerceIn(1, 4) ?: 1
                 val settings = settingsStore.settingsFlow.value
-                val model = settings.findModelById(settings.imageGenerationModelId)
-                    ?: error("No image generation model selected")
-                val provider = model.findProvider(settings.providers)
-                    ?: error("Image generation provider not found")
-
-                val items = when (model.imageGenerationMethod ?: ImageGenerationMethod.DIFFUSION) {
-                    ImageGenerationMethod.DIFFUSION -> {
-                        val result = providerManager.getProviderByType(provider).generateImage(
-                            providerSetting = provider,
-                            params = ImageGenerationParams(
-                                model = model,
-                                prompt = prompt,
-                                numOfImages = count,
-                                aspectRatio = aspectRatio,
-                                customHeaders = model.customHeaders,
-                                customBody = model.customBodies,
-                            )
-                        )
-                        result.items
-                    }
-
-                    ImageGenerationMethod.MULTIMODAL -> {
-                        val modelWithImageOutput = model.copy(outputModalities = model.outputModalities + Modality.IMAGE)
-                        val result = providerManager.getProviderByType(provider).generateText(
-                            providerSetting = provider,
-                            messages = listOf(me.rerere.ai.ui.UIMessage.user(prompt)),
-                            params = me.rerere.ai.provider.TextGenerationParams(
-                                model = modelWithImageOutput,
-                                tools = emptyList(),
-                                customHeaders = model.customHeaders,
-                                customBody = model.customBodies,
-                            )
-                        )
-                        result.choices.flatMap { choice ->
-                            choice.message?.parts.orEmpty().filterIsInstance<me.rerere.ai.ui.UIMessagePart.Image>()
-                        }.map { part ->
-                            me.rerere.ai.ui.ImageGenerationItem(data = part.url, mimeType = "image/png")
-                        }.ifEmpty {
-                            error("No images generated")
-                        }
-                    }
-                }
+                val route = me.rerere.rikkahub.data.ai.media.resolveConfiguredImageRoute(settings)
+                    ?: error(me.rerere.rikkahub.data.ai.media.IMAGE_ROUTE_UNAVAILABLE)
+                val model = route.model
+                val items = me.rerere.rikkahub.data.ai.media.generateConfiguredImages(
+                    providerManager, route, prompt, count, aspectRatio
+                )
 
                 val files = items.take(count).mapIndexed { index, item ->
                     generatedToolImageSaver.save(
                         item = item,
                         prompt = prompt,
-                        modelName = model.displayName.ifBlank { model.modelId },
+                        modelName = "${route.provider.name} · ${model.displayName.ifBlank { model.modelId }}",
                         index = index,
                     )
                 }
@@ -563,6 +525,9 @@ class LocalTools(
                 buildJsonObject {
                     put("success", true)
                     put("saved_to_gallery", true)
+                    put("generation_provider", route.provider.name)
+                    put("generation_model", route.model.modelId)
+                    put("generation_route", route.kind.name)
                     put(
                         "images",
                         JsonArray(
@@ -583,7 +548,7 @@ class LocalTools(
 
     fun getNotificationTools(assistantId: Uuid, conversationId: Uuid): List<Tool> {
         return listOf(
-            UserTaskTool.make { kind, prompt, due ->
+            UserTaskTool.make { kind, prompt, due, interval, zone ->
                 check(hasSavedConversation(conversationId, assistantId))
                 val settings = settingsStore.settingsFlow.value
                 val assistant = checkNotNull(settings.assistants.firstOrNull { it.id == assistantId })
@@ -592,6 +557,7 @@ class LocalTools(
                 me.rerere.rikkahub.service.scheduling.TaskScheduler.get(context).schedule(
                     conversationId.toString(), model?.id?.toString(), kind, prompt, due,
                     needsNetwork = model?.findProvider(settings.providers) !is me.rerere.ai.provider.ProviderSetting.LiteRtLocal,
+                    interval = interval, zone = zone,
                 )
             },
             Tool(
@@ -706,14 +672,22 @@ class LocalTools(
                 hasControlHost = { phoneUseManager.controller.value != null },
             )
             tools.add(phoneTool.copy(execute = { args ->
-                phoneUseManager.runAction(conversationId, assistantId,
-                    phoneUseActionOf(args.toString()) ?: "observe", stopGeneration) {
+                val proof = kotlinx.coroutines.currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]
+                val action = phoneUseActionOf(args.toString()) ?: "observe"
+                phoneUseManager.runAction(conversationId, assistantId, action, stopGeneration, proof?.id) {
+                    check(me.rerere.rikkahub.phoneuse.phoneQueueDeviceAttended(context)) {
+                        proof?.fail()
+                        phoneUseManager.disarmAutoNext(conversationId)
+                        "Phone must be unlocked with the screen on to perform screen actions."
+                    }
                     val currentAssistant = settingsStore.settingsFlow.value.assistants.firstOrNull { it.id == assistantId }
                     check(currentAssistant != null && LocalToolOption.PhoneUse in currentAssistant.localTools) {
                         phoneUseManager.stop()
                         "Phone use has been disabled for this character."
                     }
-                    phoneTool.execute(args)
+                    phoneTool.execute(args).also {
+                        proof?.actionSucceeded(action, phoneUseCompletionStatusOf(args.toString()))
+                    }
                 }
             }))
         }

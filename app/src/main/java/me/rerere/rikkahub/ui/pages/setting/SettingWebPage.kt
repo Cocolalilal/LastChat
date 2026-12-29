@@ -141,7 +141,7 @@ fun SettingWebPage(
         }) { settings -> settings.copy(
                 webServerPort = request.port,
                 webServerAccessPassword = request.password,
-                webServerJwtEnabled = settings.webServerJwtEnabled && request.password.isNotBlank(),
+                webServerJwtEnabled = request.password.isNotBlank(),
                 webServerEnabled = true,
                 webServerBackgroundSetupShown = true,
             ) }
@@ -379,18 +379,13 @@ fun SettingWebPage(
 
                     SettingGroupItem(
                         title = stringResource(R.string.setting_page_web_server_protect),
-                        subtitle = stringResource(R.string.setting_page_web_server_protect_desc),
+                        subtitle = stringResource(R.string.web_security_password_required),
                         icon = { Icon(Icons.Rounded.Lock, null) },
                         trailing = {
                             HapticSwitch(
-                                checked = settings.webServerJwtEnabled,
-                                enabled = !serverLocked && (settings.webServerJwtEnabled || passwordText.isNotBlank()),
-                                onCheckedChange = { enabled ->
-                                    vm.updateSettings { settings -> settings.copy(
-                                            webServerJwtEnabled = enabled,
-                                            webServerAccessPassword = passwordText,
-                                        ) }
-                                }
+                                checked = passwordText.isNotBlank(),
+                                enabled = false,
+                                onCheckedChange = {},
                             )
                         }
                     )
@@ -407,7 +402,7 @@ fun SettingWebPage(
                                 if (!serverLocked) {
                                     vm.updateSettings { settings -> settings.copy(
                                             webServerAccessPassword = value,
-                                            webServerJwtEnabled = settings.webServerJwtEnabled && value.isNotBlank(),
+                                            webServerJwtEnabled = value.isNotBlank(),
                                         ) }
                                 }
                             },

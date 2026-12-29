@@ -9,13 +9,15 @@ on:
         default: ''
         type: string
   pull_request:
-    branches: [LastChat]
+    branches: [LastChat, feature/rohit-assistant-upgrade]
     paths:
       - '.github/workflows/stable-arm64-validation.yml'
       - 'app/**'
       - 'ai/**'
       - 'shared/**'
       - 'common/**'
+      - 'document/**'
+      - 'tools/ci/**'
       - 'speech/**'
       - 'tts/**'
       - 'web-ui/**'
@@ -153,13 +155,13 @@ jobs:
           LASTCHAT_QEMU_ARM: /usr/bin/qemu-arm
         run: |
           chmod +x gradlew
-          ./gradlew --no-build-cache :ai:testDebugUnitTest --tests '*NvidiaAutoRoutingTest' --tests '*ProviderMultimodalToolSerializationTest' --tests '*AiPowerEffortTest' --tests '*OpenAIReasoningRequestTest' --tests '*NvidiaResponseStreamTest' --tests '*NvidiaHostedEndpointTest' --tests '*NvidiaAttemptHistoryTest' \
+          ./gradlew --no-build-cache :ai:testDebugUnitTest --tests '*NvidiaAutoRoutingTest' --tests '*ProviderMultimodalToolSerializationTest' --tests '*AiPowerEffortTest' --tests '*OpenAIReasoningRequestTest' --tests '*NvidiaResponseStreamTest' --tests '*NvidiaHostedEndpointTest' --tests '*NvidiaAttemptHistoryTest' --tests '*ApiKeyResolutionTest' \
             :common:testDebugUnitTest --tests '*StagedAttachmentTest' \
             :workspace:testDebugUnitTest --tests '*Rootfs*Test' \
             :speech:testDebugUnitTest --tests '*SherpaCatalogTest' \
             :tts:testDebugUnitTest \
             :app:testStableDebugUnitTest \
-            --tests '*GenerationHandlerSkillToolTest' --tests '*AdditionalContextTest' --tests '*AiPowerBudgetPresetsTest' --tests '*LivePhoneInboxTest' --tests '*LiveVoicePolicyTest' --tests '*UserTaskRulesTest' --tests '*UserTaskToolTest' --tests '*ScheduledMessageWorkSpecTest' --tests '*NvidiaProbeRunnerTest' --tests '*NvidiaProbeFailureTest' \
+            --tests '*GenerationHandlerSkillToolTest' --tests '*AdditionalContextTest' --tests '*AiPowerBudgetPresetsTest' --tests '*LivePhoneInboxTest' --tests '*LiveVoicePolicyTest' --tests '*BackgroundReplyPolicyTest' --tests '*UserTaskRulesTest' --tests '*UserTaskToolTest' --tests '*ScheduledMessageWorkSpecTest' --tests '*NvidiaProbeRunnerTest' --tests '*NvidiaProbeFailureTest' --tests '*PhoneAutoNextTest' --tests '*RecurringTaskRulesTest' --tests '*ImageRoutePolicyTest' --tests '*ConfiguredImageGenerationTest' --tests '*GeneratedImagePayloadTest' --tests '*WebSecurityPolicyTest' --tests '*WebApiHelpersTest' --tests '*CredentialRedirectGuardTest' \
             --tests '*SettingsStoreDurabilityTest' --tests '*SettingsMergeTest' --tests '*AddonAssignmentTest' \
             --tests '*SkillExportImportTest' --tests '*PhoneUseContinuationTest' --tests '*PhoneUseToolTest' \
             --tests '*AvatarSerializationTest' --tests '*StartupDependenciesTest' \
@@ -254,7 +256,11 @@ jobs:
           run-id: ${{ needs.mode.outputs.existing_run_id || github.run_id }}
           github-token: ${{ github.token }}
       - run: sudo chmod a+rw /dev/kvm
-      - name: Verify stable release startup and Android backend
+      - name: Validate real Android UI smoke script
+        run: |
+          bash -n tools/ci/check-release-ui.sh
+          bash tools/ci/check-release-ui.sh --self-test
+      - name: Verify stable release startup, Android backend and UI evidence
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -264,7 +270,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
             bash tools/ci/check-release-startup.sh startup-apk stable
-            bash tools/ci/check-release-backend.sh backend-test-apk
+            bash -c 'backend_rc=0; bash tools/ci/check-release-backend.sh backend-test-apk || backend_rc=$?; ui_rc=0; bash tools/ci/check-release-ui.sh stable startup-smoke-logs/ui || ui_rc=$?; test "$backend_rc" -eq 0 && test "$ui_rc" -eq 0'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

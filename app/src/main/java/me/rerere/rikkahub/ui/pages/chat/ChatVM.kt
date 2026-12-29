@@ -100,6 +100,9 @@ class ChatVM(
     val contextCompressionStatus = chatService.observeContextCompression(_conversationId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    val interruptedReplyIds = chatService.interruptedReplyIds
+    fun dismissInterruptedReply() = chatService.dismissInterruptedReply(_conversationId)
+
     fun optimizeContext() = chatService.requestContextCompression(_conversationId)
     fun cancelContextOptimization() = chatService.cancelContextCompression(_conversationId)
 
@@ -466,7 +469,7 @@ class ChatVM(
             content
         }
 
-        chatService.sendMessage(_conversationId, processedContent, answer, persistenceMode)
+        chatService.sendMessage(_conversationId, processedContent, answer, persistenceMode, userInitiated = true)
     }
 
     suspend fun executeGenerativeUiTurn(
@@ -536,6 +539,7 @@ class ChatVM(
                 approved = approved,
                 reason = reason,
                 answer = answer,
+                userInitiated = true,
             )
         }
     }
@@ -578,7 +582,7 @@ class ChatVM(
         message: UIMessage,
         regenerateAssistantMsg: Boolean = true,
     ) {
-        chatService.regenerateAtMessage(_conversationId, message, regenerateAssistantMsg)
+        chatService.regenerateAtMessage(_conversationId, message, regenerateAssistantMsg, userInitiated = true)
     }
 
     fun saveConversationAsync() {

@@ -111,13 +111,9 @@ import android.content.ClipData
 import me.rerere.rikkahub.ui.components.ui.ToastType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import me.rerere.ai.provider.Modality
-import me.rerere.ai.provider.ModelType
 import me.rerere.ai.ui.ImageAspectRatio
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.FormItem
 import me.rerere.rikkahub.ui.components.ui.ImagePreviewDialog
@@ -577,14 +573,20 @@ private fun FloatingInputBar(
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val selectedRoute = me.rerere.rikkahub.data.ai.media.resolveConfiguredImageRoute(
+                    settings, withReference = selectedImage != null,
+                )
+                Text(selectedRoute?.label ?: "Configure an image generator in Settings.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 // Top row: Image picker + TextField
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // Image picker button (for image-to-image generation)
-                    val model = settings.findModelById(settings.imageGenerationModelId)
-                    val supportsImageInput = model?.inputModalities?.contains(Modality.IMAGE) == true
+                    val supportsImageInput = me.rerere.rikkahub.data.ai.media
+                        .resolveConfiguredImageRoute(settings, withReference = true) != null
                     
                     if (supportsImageInput) {
                         Surface(
@@ -947,18 +949,16 @@ private fun SettingsBottomSheet(
                 label = { Text(stringResource(R.string.imggen_page_model_selection)) },
                 description = { Text(stringResource(R.string.imggen_page_model_selection_desc)) }
             ) {
-                ModelSelector(
-                    modelId = settings.imageGenerationModelId,
-                    providers = settings.providers,
-                    type = ModelType.IMAGE,
-                    onlyIcon = false,
-                    onSelect = { model ->
+                me.rerere.rikkahub.ui.components.ai.ConfiguredImageRouteSelector(
+                    settings = settings,
+                    onSelect = { modelId ->
                         scope.launch {
-                            vm.settingsStore.update { oldSettings ->
-                                oldSettings.copy(imageGenerationModelId = model.id)
-                            }
+                            vm.settingsStore.update { it.copy(imageGenerationModelId = modelId) }
                         }
-                    }
+                    },
+                    onAutomatic = { automatic ->
+                        scope.launch { vm.settingsStore.update { it.copy(imageGenerationAutoRouting = automatic) } }
+                    },
                 )
             }
 

@@ -59,6 +59,10 @@ class FloatingTaskInboxUiTest {
         ui.onNodeWithContentDescription("Test helper, phone use controls").performClick()
         ui.onNodeWithText(context.getString(R.string.phone_inbox_count, 0)).performClick()
         ui.onNodeWithText(context.getString(R.string.phone_inbox_current, "Open YouTube")).assertExists()
+        ui.onNode(isToggleable()).assertIsOff()
+        ui.onNode(isToggleable()).performClick().assertIsOn()
+        ui.onNode(isToggleable()).performClick().assertIsOff()
+
         ui.onNode(hasSetTextAction()).performTextInput("Find a landscape")
         ui.onNodeWithContentDescription(context.getString(R.string.phone_inbox_close)).performClick()
         ui.onNodeWithText(context.getString(R.string.phone_inbox_count, 0)).performClick()

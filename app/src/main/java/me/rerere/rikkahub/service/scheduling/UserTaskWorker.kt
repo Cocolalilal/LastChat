@@ -36,26 +36,36 @@ class UserTaskWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val id = inputData.getString("id") ?: return Result.failure()
         val store = TaskScheduler.get(applicationContext)
         val task = store.find(id) ?: return Result.success()
+        // Older installed work uses generation zero. An edited, paused, or resumed job invalidates it.
+        val revision = inputData.getLong("revision", 0L)
+        if (!TaskRules.currentGeneration(task.revision, revision)) {
+            // A process may have died after committing the next date but before
+            // WorkManager accepted it. Repair only the current queued revision.
+            return try { store.reconcileTask(id); Result.success() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { if (runAttemptCount < 2) Result.retry() else Result.failure() }
+        }
         when (task.phase) {
             TaskPhase.RUNNING -> {
                 // Process died during an in-flight provider call. Don't charge the user twice.
                 store.move(id, TaskPhase.RUNNING, TaskPhase.FAILED,
-                    "The run was interrupted. It was not sent to the model again.")
+                    "The run was interrupted. It was not sent to the model again.", revision)
                 return Result.failure()
             }
             TaskPhase.QUEUED -> Unit
             else -> return Result.success() // Already cancelled, completed, or handed off.
         }
+        if (System.currentTimeMillis() < task.due) return Result.retry()
         val conversationId = runCatching { Uuid.parse(task.conversationId) }.getOrNull()
         if (conversationId == null || !conversations.hasSavedTaskConversation(conversationId)) {
-            store.move(id, TaskPhase.QUEUED, TaskPhase.CANCELLED)
+            store.move(id, TaskPhase.QUEUED, TaskPhase.CANCELLED, revision = revision)
             return Result.success()
         }
         if (task.kind == TaskKind.PHONE_OR_SCREEN) {
-            if (store.move(id, TaskPhase.QUEUED, TaskPhase.AWAITING_USER)) notifyQuietly(task)
+            if (store.move(id, TaskPhase.QUEUED, TaskPhase.AWAITING_USER, revision = revision)) notifyQuietly(task)
             return Result.success()
         }
-        if (!store.move(id, TaskPhase.QUEUED, TaskPhase.RUNNING)) return Result.success()
+        if (!store.move(id, TaskPhase.QUEUED, TaskPhase.RUNNING, revision = revision)) return Result.success()
         return try {
             val answer = withTimeout(120_000) {
                 val snapshot = settings.settingsFlow.first()
@@ -73,17 +83,17 @@ class UserTaskWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 response.choices.firstOrNull()?.message?.toContentText()?.trim()
                     ?.takeIf { it.isNotBlank() } ?: error("Empty model reply")
             }
-            if (store.move(id, TaskPhase.RUNNING, TaskPhase.READY, answer)) notifyQuietly(task)
+            if (store.complete(task, answer)) notifyQuietly(task)
             Result.success()
         } catch (_: TimeoutCancellationException) {
-            store.move(id, TaskPhase.RUNNING, TaskPhase.FAILED, "The model did not finish in time. No automatic retry.")
+            store.move(id, TaskPhase.RUNNING, TaskPhase.FAILED, "The model did not finish in time. No automatic retry.", revision)
             Result.failure()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             // Network/provider errors may contain sensitive details. Do not write them to notifications or logs.
             store.move(id, TaskPhase.RUNNING, TaskPhase.FAILED,
-                "Could not get an answer. Check your model, connection, and provider quota before retrying.")
+                "Could not get an answer. Check your model, connection, and provider quota before retrying.", revision)
             Result.failure()
         }
     }

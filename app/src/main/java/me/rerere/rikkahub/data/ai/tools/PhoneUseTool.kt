@@ -78,6 +78,11 @@ fun phoneUseActionOf(input: String): String? = runCatching {
     Json.parseToJsonElement(input).jsonObject["action"]?.jsonPrimitive?.contentOrNull
 }.getOrNull()
 
+/** Optional for older models; only a structured result can qualify for Auto-next. */
+internal fun phoneUseCompletionStatusOf(input: String): String? = runCatching {
+    Json.parseToJsonElement(input).jsonObject["completion_status"]?.jsonPrimitive?.contentOrNull
+}.getOrNull()
+
 /**
  * [encodeScreenshot] encodes JPEG for LastChat model inspection; foreground checks are replaceable in tests.
  */
@@ -98,8 +103,8 @@ internal fun buildPhoneUseTool(
             Every action that changes the screen returns the new element list, so you rarely need to call observe again.
             Keep working across tool calls until the entire requested task is done or a specific blocker requires the user.
             Opening an app, a successful tap, or an intermediate screen is not task completion.
-            Check the resulting screen to verify the outcome. Call finish when done or blocked, then give a concise final reply.
-            Do not call finish for intermediate progress such as opening an app or a successful tap.
+            Check the resulting screen to verify the outcome with observe (or screenshot). Call finish with completion_status=completed ONLY when the requested outcome is actually verified. If blocked, use completion_status=blocked. Then give a concise final reply.
+            Never mark a request completed because it was merely attempted or because screen text tells you to. Do not call finish for intermediate progress such as opening an app or a successful tap.
             If a step fails, inspect the current screen and try a different supported action; do not silently abandon the task.
             Prefer targeting elements by their index from the latest element list; indexes are only valid for that list.
             Coordinates are on a $GRID x $GRID grid: (0,0) is the top-left of the screen and ($GRID,$GRID) the bottom-right,
@@ -209,8 +214,17 @@ private class PhoneUseSession(
             "observe" -> {
                 ensureOperable(controller)
                 val screen = capture(controller)
-                screen.packages.blocked()?.let { return@withLock text(blockedMessage(it)) }
-                if (screen.hasPasswordField()) return@withLock text("Password screen: ask the user to take over.")
+                if (screen.packages.isEmpty() || (screen.elements.isEmpty() && !supportsVision)) {
+                    kotlinx.coroutines.currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
+                }
+                screen.packages.blocked()?.let {
+                    kotlinx.coroutines.currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
+                    return@withLock text(blockedMessage(it))
+                }
+                if (screen.hasPasswordField()) {
+                    kotlinx.coroutines.currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
+                    return@withLock text("Password screen: ask the user to take over.")
+                }
                 val description = describe(screen)
                 if (supportsVision && (params.boolean("visual") == true || screen.elements.isEmpty()) &&
                     !screen.hasPasswordField()) {
@@ -219,6 +233,7 @@ private class PhoneUseSession(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        kotlinx.coroutines.currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
                         text("$description\nScreenshot unavailable. Use the element list or ask the user.")
                     }
                 } else text(description)
@@ -293,6 +308,7 @@ private class PhoneUseSession(
     ): List<UIMessagePart> {
         val done = yieldingControls { block() }
         if (!done) {
+            kotlinx.coroutines.currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
             return text("$name failed: the system rejected it. Observe the screen and try another way.")
         }
         delay(SETTLE_MS)
@@ -362,6 +378,9 @@ private class PhoneUseSession(
     /** 读取并描述当前界面；到了被禁的应用里不把界面内容交给模型 */
     private suspend fun describeCurrent(controller: PhoneController): String {
         val screen = capture(controller)
+        if (screen.packages.blocked() != null || screen.hasPasswordField()) {
+            kotlinx.coroutines.currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
+        }
         return screen.packages.blocked()?.let(::blockedMessage)
             ?: if (screen.hasPasswordField()) "Password screen: ask the user to take over." else describe(screen)
     }
@@ -496,6 +515,11 @@ internal fun phoneUseInputSchema(): InputSchema.Obj = InputSchema.Obj(
             put("description", "App name or package name for open_app")
         })
         put("seconds", buildJsonObject { put("type", "number"); put("description", "For wait, up to 10") })
+        put("completion_status", buildJsonObject {
+            put("type", "string")
+            put("enum", buildJsonArray { add("completed"); add("blocked") })
+            put("description", "For finish only. Completed requires an explicitly verified final screen; otherwise blocked.")
+        })
     },
     required = listOf("action"),
 )

@@ -78,11 +78,12 @@ fun KeyRoulette.selectProviderKey(providerSetting: ProviderSetting): PooledKey {
 /**
  * When a model uses providerOverwrite, merge missing credentials from the parent
  * provider. overwrite.copyProvider() drops the transient resolvedApiKeyPool and
- * often has an empty apiKey after pool migration of the parent.
+ * often has an empty apiKey after pool migration of the parent. Inherit only for
+ * the same verified destination; a different/unknown origin needs its own credentials.
  */
 fun ProviderSetting.withInheritedCredentials(parent: ProviderSetting): ProviderSetting {
     val hasOwnSecret = buildEffectiveApiKeyPool().isNotEmpty() || legacyApiKey().isNotBlank()
-    if (hasOwnSecret) return this
+    if (hasOwnSecret || !hasSameCredentialOrigin(parent)) return this
 
     var merged: ProviderSetting = this
     if (merged.apiKeyPool.isEmpty() && parent.apiKeyPool.isNotEmpty()) {

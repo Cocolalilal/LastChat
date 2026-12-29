@@ -347,7 +347,11 @@ internal fun PhoneUseActivityPill(
     needsReply: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val status = if (needsReply) "Reply needed" else phoneTaskLabel(task)
+    val actionStatus = if (needsReply) "Reply needed" else phoneTaskLabel(task)
+    val status = if (task.autoNext && task.followUps.entries.isNotEmpty() && actionStatus.isNotBlank()) {
+        androidx.compose.ui.res.stringResource(me.rerere.rikkahub.R.string.phone_inbox_auto_status,
+            actionStatus, task.followUps.entries.size)
+    } else actionStatus
     val reduceMotion = rememberSystemMotionPolicy().reduceMotion
     val opacity by androidx.compose.animation.core.animateFloatAsState(
         if (status.isBlank()) 0f else 1f,

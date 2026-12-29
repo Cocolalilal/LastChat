@@ -1,0 +1,369 @@
+#!/usr/bin/env bash
+# Post-install UI smoke on a fresh disposable GitHub API35 emulator only.
+# Run after tools/ci/check-release-startup.sh.
+# bash tools/ci/check-release-ui.sh stable [evidence-directory]
+# bash tools/ci/check-release-ui.sh --self-test
+set -Eeuo pipefail
+
+ui() {
+  PYTHONUTF8=1 python3 - "$@" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+cmd=sys.argv[1]
+def box(e):
+    m=re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]",e.get("bounds",""))
+    if not m: return None
+    x,y,X,Y=map(int,m.groups())
+    return (x,y,X,Y) if X-x>=4 and Y-y>=4 and X<=10000 and Y<=10000 else None
+def local(e,p):
+    return e.get("package")==p and e.get("visible-to-user","true")!="false" and box(e)!=None
+def chain(e,parents):
+    while e is not None:
+        yield e
+        e=parents.get(e)
+def enabled(nodes):
+    return all(e.get("enabled","true")!="false" and e.get("visible-to-user","true")!="false" for e in nodes)
+def matches(e,labels):
+    return any(
+       (bool(re.fullmatch(r"View model history \([0-9]+\)",v)) if l=="@history_count" else v==l)
+       for v in (e.get("text",""),e.get("content-desc","")) for l in labels)
+def find(root,p,labels):
+    def has(*wanted):
+        return any(local(e,p) and matches(e,wanted) for e in root.iter("node"))
+    for l in labels:
+        if l=="@settings_root":
+            rows=("Advanced Settings","Characters","Add-ons","Default Models","Providers","Plugins","Web Access","Android Integration","Workspace","Data Management","Chat Storage","About")
+            if has("Settings","General Settings","Models & Services","Data Settings") and sum(has(v) for v in rows)>=2: return True
+        elif l=="@home":
+            if has("Temporary Chat","Make Normal Chat","New Message") or (has("Messages") and has("Chat Model")): return True
+        elif l=="@drawer":
+            if has("Statistics") and has("Imagine","Search chats and messages"): return True
+        elif has(l): return True
+    return False
+def signature(root,p):
+    # Ignore status bar/battery/clock and unlabeled purely decorative animation.
+    return sorted((e.get("text",""),e.get("content-desc",""),e.get("class",""),e.get("bounds",""),e.get("enabled","true"))
+                  for e in root.iter("node") if local(e,p) and (e.get("text","") or e.get("content-desc","")))
+def point(root,p,labels,scroll=False):
+    parents={c:e for e in root.iter() for c in e}
+    found=set()
+    for e in root.iter("node"):
+        if not local(e,p): continue
+        ancestors=list(chain(e,parents))
+        if not enabled(ancestors): continue
+        x,y,X,Y=box(e)
+        if scroll:
+            if e.get("scrollable")=="true" and X-x>=100 and Y-y>=160:
+                mid=(x+X)//2
+                found.add((mid,y+int((Y-y)*.8),mid,y+int((Y-y)*.28)))
+            continue
+        if not matches(e,labels): continue
+        target=next((q for q in ancestors if local(q,p) and q.get("clickable")=="true"),None)
+        if target is None: continue
+        a,b,A,B=box(target)
+        x,y,X,Y=max(x,a),max(y,b),min(X,A),min(Y,B)
+        if X-x>=4 and Y-y>=4: found.add(((x+X)//2,(y+Y)//2))
+    return next(iter(found)) if len(found)==1 else None
+def foreground(text,p):
+    return any(re.search(r"\b(?:topResumedActivity|mResumedActivity)\s*[:=].*?\b"+re.escape(p)+r"/[\w.$]+",l) for l in text.splitlines())
+if cmd=="self-test":
+    p="lastchat.rikkafork.cocolal"
+    r=ET.fromstring(f"""<hierarchy><node package="{p}" bounds="[0,0][1080,2200]">
+      <node package="{p}" bounds="[16,100][1040,1960]" scrollable="true">
+        <node package="{p}" text="Settings" bounds="[20,220][300,300]" clickable="true"/>
+        <node package="{p}" bounds="[20,400][1000,530]" clickable="true"><node package="{p}" text="Providers" bounds="[40,420][240,490]"/></node>
+        <node package="{p}" text="Live voice" bounds="[10,540][500,620]" clickable="true" enabled="false"/>
+        <node package="{p}" text="View model history (0)" bounds="[20,640][700,720]" clickable="true"/>
+        <node package="{p}" content-desc="Messages" bounds="[20,740][120,840]" clickable="true"/>
+        <node package="{p}" text="Hidden" bounds="[0,0][0,0]" clickable="true"/>
+        <node package="{p}" text="Hidden2" bounds="[20,850][100,950]" clickable="true" visible-to-user="false"/>
+        <node package="com.android.permissioncontroller" text="Settings" bounds="[0,1200][160,1380]" clickable="true"/>
+      </node></node></hierarchy>""")
+    assert point(r,p,["Settings"])==(160,260)
+    assert point(r,p,["Providers"])==(140,455)
+    assert point(r,p,["Messages"])==(70,790)
+    assert point(r,p,["@history_count"])==(360,680)
+    assert point(r,p,["Live voice"]) is None
+    assert point(r,p,["Hidden"]) is None
+    assert point(r,p,["Hidden2"]) is None
+    assert point(r,p,["Provider"]) is None
+    assert point(r,p,["Settings","Providers"]) is None
+    assert find(r,p,["Live voice"])
+    assert point(r,p,[],True)==(528,1588,528,620)
+    assert foreground("topResumedActivity=ActivityRecord{a u0 "+p+"/.RouteActivity t9}",p)
+    assert not foreground("mResumedActivity: ActivityRecord{a u0 "+p+".dev/.RouteActivity t9}",p)
+    assert not foreground("mResumedActivity: ActivityRecord{a u0 com.android.settings/.Settings t9}",p)
+    assert not foreground("Hist #0: "+p+"/.RouteActivity",p)
+    def fixture(*labels):
+        tree=ET.Element("hierarchy")
+        for i,label in enumerate(labels):
+            ET.SubElement(tree,"node",{"text":label,"package":p,"bounds":"[0,"+str(i*50)+"][280,"+str((i+1)*50)+"]"})
+        return tree
+    root_settings=fixture("Settings","General Settings","Providers","Default Models")
+    root_home=fixture("Messages","Chat Model")
+    root_drawer=fixture("Statistics","Imagine")
+    assert find(root_settings,p,["@settings_root"])
+    assert not find(fixture("Settings","Providers"),p,["@settings_root"])
+    assert find(root_home,p,["@home"]) and not find(fixture("Messages"),p,["@home"])
+    assert find(root_drawer,p,["@drawer"]) and not find(root_drawer,p,["@home"])
+    assert signature(root_settings,p)!=signature(root_home,p)
+    assert signature(root_drawer,p)==signature(fixture("Statistics","Imagine"),p)
+    other=ET.SubElement(root_drawer,"node",{"package":"com.android.systemui","text":"01:01","bounds":"[0,0][100,20]"})
+    assert signature(root_drawer,p)==signature(fixture("Statistics","Imagine"),p)
+    assert not signature(fixture(),p)
+    print("UI XML parser fixtures: 23/23 passed")
+    sys.exit(0)
+path=sys.argv[2]
+if cmd=="png":
+    with open(path,"rb") as f: ok=f.read(8)==bytes([137,80,78,71,13,10,26,10])
+    sys.exit(0 if ok else 1)
+p=sys.argv[3]
+if cmd=="foreground":
+    sys.exit(0 if foreground(open(path,encoding="utf-8",errors="replace").read(),p) else 1)
+try: root=ET.parse(path).getroot()
+except (OSError,ET.ParseError): sys.exit(1)
+labels=sys.argv[4:]
+if cmd=="same":
+    try: other=ET.parse(labels[0]).getroot()
+    except (OSError,ET.ParseError,IndexError): sys.exit(1)
+    sig=signature(root,p)
+    sys.exit(0 if sig and sig==signature(other,p) else 1)
+if cmd=="find": sys.exit(0 if find(root,p,labels) else 1)
+q=point(root,p,labels,cmd=="scroll")
+if q is None: sys.exit(1)
+print(*q)
+PY
+}
+if [[ "${1:-}" == --self-test ]]; then ui self-test; exit 0; fi
+flavor="${1:-stable}"
+case "$flavor" in stable) app=lastchat.rikkafork.cocolal;; dev) app=lastchat.rikkafork.cocolal.dev;; *) exit 2;; esac
+out="${2:-release-ui-smoke-logs/$flavor}"
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux ]] || { echo "Fresh disposable GitHub CI emulator required."; exit 2; }
+for cmd in adb timeout python3 awk grep; do command -v "$cmd" >/dev/null || exit 2; done
+mapfile -t devices < <(timeout 15s adb devices | awk 'NR>1 && NF>=2 {print $1" "$2}')
+[[ ${#devices[@]} -eq 1 && "${devices[0]}" =~ ^(emulator-[0-9]+)[[:space:]]device$ ]] || { echo "Expected exactly one online emulator."; exit 2; }
+serial="${BASH_REMATCH[1]}"
+ad() { timeout --kill-after=2s 20s adb -s "$serial" "$@"; }
+[[ "$(ad shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]] || exit 2
+[[ "$(ad shell getprop ro.build.version.sdk | tr -d '\r')" == 35 ]] || exit 2
+mkdir -p -- "$out/pages"
+scratch=$(mktemp -d)
+printf 'page\timage\taccessibility_tree\n' > "$out/pages.tsv"
+printf 'stage\tresult\tdetail\n' > "$out/status.tsv"
+record() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" | tee -a "$out/status.tsv"; }
+skip() { record "$1" "NOT FOUND" "$2"; }
+die() { record "$1" FAIL "$2"; exit 1; }
+deadline=$((SECONDS+480))
+budget() { (( SECONDS < deadline )); }
+remote="/data/local/tmp/lastchat-ui-smoke-$flavor.xml"
+started=0
+cleanup() {
+  local rc=$?
+  trap - EXIT
+  set +e
+  rm -rf -- "$scratch"
+  if (( started )); then
+    ad logcat -d -b crash > "$out/final-crash.txt" 2>&1
+    local report_rc=$?
+    ad shell dumpsys activity activities > "$out/final-activities.txt" 2>&1
+    ad shell pidof "$app" > "$out/final-pid.txt" 2>&1
+    ad exec-out screencap -p > "$out/final-screen.png" 2>/dev/null
+    if (( report_rc != 0 )); then record process FAIL "Crash log inaccessible"; rc=1
+    elif grep -Fq "Process: $app," "$out/final-crash.txt" || grep -Fq "Process: $app:" "$out/final-crash.txt"; then record process FAIL "Crash log names tested app"; rc=1
+    elif ! grep -Eq '^[[:space:]]*[0-9]+([[:space:]][0-9]+)*[[:space:]]*$' "$out/final-pid.txt"; then record process FAIL "Process not alive at final observation"; rc=1
+    else record process PASS "Process alive and no tested-app crash in captured crash buffer"; fi
+    ad shell rm -f "$remote" >/dev/null 2>&1
+    ad shell am force-stop "$app" >/dev/null 2>&1
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+ad shell pm path "$app" | grep -q '^package:' || die install "APK not installed by startup smoke"
+ad shell am force-stop "$app" >/dev/null
+# Isolated emulator only; no account or provider is configured by this script.
+ad logcat -b crash -c >/dev/null
+started=1
+ad shell am start -W -n "$app/me.rerere.rikkahub.RouteActivity" > "$out/launch.txt" 2>&1 || die startup "ADB launch failed"
+grep -Eq 'Status:[[:space:]]*ok' "$out/launch.txt" || die startup "Android did not return Status: ok"
+
+
+# Capture XML first: UIAutomator waits for idle whereas screencap does not.
+# Keep unproven pixels outside the uploaded evidence; only publish a PNG when
+# the expected app labels and foreground match on both sides of the capture.
+read_ui() {
+  local target="$1"
+  budget || return 1
+  ad shell rm -f "$remote" >/dev/null || return 1
+  ad shell uiautomator dump "$remote" > "$scratch/dump.log" 2>&1 || return 1
+  ad exec-out cat "$remote" > "$target" 2>/dev/null || return 1
+  [[ -s "$target" ]] || return 1
+  ad shell dumpsys activity activities > "$scratch/activities.txt" 2>&1 &&
+    ui foreground "$scratch/activities.txt" "$app"
+}
+observe() {
+  read_ui "$scratch/current.xml" || return 1
+  LAST="$scratch/current.xml"
+}
+expect() {
+  local i
+  for i in 1 2 3; do
+    if observe && ui find "$LAST" "$app" "$@"; then return 0; fi
+    budget || return 1
+  done
+  return 1
+}
+show() {
+  local name="$1" i; shift
+  for i in 1 2 3; do
+    budget || return 1
+    if read_ui "$scratch/before.xml" && ui find "$scratch/before.xml" "$app" "$@"; then
+      sleep 0.35
+      ad exec-out screencap -p > "$scratch/frame.png" 2>/dev/null && ui png "$scratch/frame.png" || continue
+      if read_ui "$scratch/after.xml" && ui find "$scratch/after.xml" "$app" "$@" &&
+        ui same "$scratch/before.xml" "$app" "$scratch/after.xml"; then
+        cp -- "$scratch/frame.png" "$out/pages/$name.png" &&
+        cp -- "$scratch/after.xml" "$out/pages/$name.xml" || return 1
+        LAST="$out/pages/$name.xml"
+        printf '%s\tpages/%s.png\tpages/%s.xml\n' "$name" "$name" "$name" >> "$out/pages.tsv"
+        record "$name" PASS "Verified foreground, matching named UI trees before/after PNG"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+tap_here() {
+  local l="$1" p x y
+  # Exhaustive allow-list of passive navigation. Never allow Connect, Generate,
+  # Send, Test, permissions, purchases, logins, account setup or external links.
+  case "$l" in
+    "Skip intro"|"Messages"|"Settings"|"Providers"|"NVIDIA NIM"|"@history_count"|"More Options"|"Scheduled tasks"|"Cancel"|\
+    "Advanced Settings"|"Characters"|"Add-ons"|"Default Models"|"Plugins"|"Web Access"|"Android Integration"|\
+    "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine") ;;
+    *) return 1;;
+  esac
+  p=$(ui tap "$LAST" "$app" "$l") || return 1
+  read -r x y <<< "$p"
+  [[ "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ ]] || return 1
+  ad shell input tap "$x" "$y" >/dev/null
+}
+tap_from() { local marker="$1" label="$2"; expect "$marker" && tap_here "$label"; }
+back_expect() {
+  # Called only after clicking a named, app-owned page entry.
+  ad shell dumpsys activity activities > "$scratch/back-activities.txt" 2>&1 &&
+    ui foreground "$scratch/back-activities.txt" "$app" || return 1
+  ad shell input keyevent KEYCODE_BACK >/dev/null && expect "$@"
+}
+seek_tap() {
+  local section="$1" l="$2" dir p a b c d
+  expect "$section" || return 1
+  if tap_here "$l"; then return 0; fi
+  # Swipe only the one identified app scroll container. Row labels can start
+  # above after Back restores a LazyColumn; search both directions, bounded.
+  for dir in down down down up up up up; do
+    p=$(ui scroll "$LAST" "$app") || return 1
+    read -r a b c d <<< "$p"
+    if [[ "$dir" == up ]]; then ad shell input swipe "$c" "$d" "$a" "$b" 350 >/dev/null || return 1
+    else ad shell input swipe "$a" "$b" "$c" "$d" 350 >/dev/null || return 1; fi
+    observe && ui find "$LAST" "$app" "$section" || return 1
+    if tap_here "$l"; then return 0; fi
+  done
+  return 1
+}
+settings_page() {
+  local name="$1" row="$2"; shift 2
+  if ! seek_tap @settings_root "$row"; then
+    skip "$name" "Named row absent, ambiguous or not safely actionable"
+    return 0
+  fi
+  if show "$name" "$@"; then
+    back_expect @settings_root || die "$name-return" "Settings did not return after Back"
+  elif expect @settings_root; then
+    skip "$name" "Tap did not leave Settings"
+  else
+    skip "$name" "Destination markers or matching screenshot unavailable"
+    back_expect @settings_root || die "$name-return" "Could not safely return to Settings"
+  fi
+}
+providers() {
+  if ! seek_tap @settings_root "Providers" ||
+    ! show providers "Model Providers" "Search providers..." "No providers yet"; then
+    die providers "Release must expose the verified Model Providers page"
+  fi
+  # Do not import a provider to make screenshots, fetch a model list or add a key.
+  if tap_from "Model Providers" "NVIDIA NIM"; then
+    if show nvidia-detail "NVIDIA model history" "Configuration"; then
+      if seek_tap "NVIDIA NIM" "@history_count"; then
+        if show model-history "No model attempts recorded yet." "Clear history"; then
+          tap_here "Cancel" || back_expect "Configuration" || die model-history-return "History dialog did not close"
+        else skip model-history "History dialog not verified; no mutation attempted"; fi
+      else skip model-history "History button not accessible on this clean installation"; fi
+      if expect "Test all text models"; then record model-health "NOT OPENED" "Test control visible; no API request"
+      else skip model-health "Test control not visible; no API request"; fi
+    else skip nvidia-detail "Provider detail not verified"; fi
+    if ! expect "Model Providers"; then
+      back_expect "Model Providers" || die provider-return "Could not safely return to providers"
+    fi
+  else
+    skip nvidia-detail "No existing selectable NVIDIA NIM provider; no provider was added"
+    skip model-history "Provider detail prerequisite absent"
+    skip model-health "No live probe or provider configuration"
+  fi
+  back_expect @settings_root || die providers-return "Settings did not return"
+}
+
+# The source cold-start screenshot may precede onboarding. Name it from the
+# observed page instead of reporting a home picture as an onboarding picture.
+expect "Skip intro" @home || die cold-start "No foreground onboarding/chat UI"
+if ui find "$LAST" "$app" "Skip intro"; then
+  show onboarding "Skip intro" || die onboarding "No stable onboarding capture"
+  tap_here "Skip intro" || die onboarding-skip "Skip intro not uniquely actionable"
+fi
+show home-chat @home || die home-chat "No stable home chat capture"
+tap_from @home "Messages" && show conversation-drawer @drawer || die conversation-drawer "Verified drawer required"
+tap_here "Settings" && show settings @settings_root || die settings "Release must expose its drawer Settings button"
+# The root LazyColumn is traversed in source order (SettingPage.kt). Only inspect
+# the named entry pages; never touch their configuration switches, external links,
+# backup/import/export buttons, device permissions, server or generation buttons.
+settings_page advanced-settings "Advanced Settings" "Theme Settings" "Color Mode" "UI Customization"
+settings_page characters "Characters" "Search characters..." "Default Character" "Import Character Card"
+settings_page add-ons "Add-ons" "Skills" "Lorebooks"
+settings_page default-models "Default Models" "Global default chat model" "Processing" "Conversation"
+providers
+settings_page plugins "Plugins" "No MCP servers found" "Add one to get started"
+settings_page web-access "Web Access" "LastChat in a browser" "Server is offline"
+settings_page android-integration "Android Integration" "Try It" "Digital Assistant"
+settings_page workspace "Workspace" "No workspaces found" "Create Workspace" "Click + to create your first workspace"
+# BackupVM loads the remote WebDAV listing in init; do not instantiate it even
+# with the unconfigured disposable profile.
+record data-management "NOT OPENED" "Opening Backup initializes a WebDAV listing; no remote I/O requested"
+settings_page chat-storage "Chat Storage" "App storage" "Memory embeddings"
+settings_page about "About" "Source Code" "Architecture" "Device"
+back_expect @home @drawer || die settings-return "Cannot safely return to the original chat or drawer"
+
+for row in "Statistics" "Imagine"; do
+  if ! ui find "$LAST" "$app" @drawer; then
+    if ! tap_from @home "Messages" || ! expect @drawer; then skip "$row" "Drawer unavailable"; continue; fi
+  fi
+  if ! tap_here "$row"; then skip "$row" "Drawer entry not uniquely actionable"; continue; fi
+  if [[ "$row" == Statistics ]]; then
+    show statistics "Conversations" "Activity Timeline" || skip statistics "Statistics page not verified"
+  else
+    show imagine "Describe the image you want to generate..." "Generate Image" "No generated images" || skip imagine "Gallery not verified"
+  fi
+  back_expect @home @drawer || die drawer-page-return "Could not return after a passive drawer page"
+done
+if ui find "$LAST" "$app" @drawer; then back_expect @home || die drawer-return "Drawer did not close"; fi
+
+# More Options is already labelled in ChatToolbarInChatLayer and is intentionally
+# absent in NewChat. Do not send a message to manufacture the prerequisite.
+if tap_from @home "More Options" && show chat-options "Scheduled tasks" "Live voice"; then
+  if ui find "$LAST" "$app" "Live voice"; then record live-voice "NOT OPENED" "Voice entry visible; microphone untouched"
+  else skip live-voice "No voice item"; fi
+  if tap_here "Scheduled tasks"; then
+    show schedule "Add task" "New task" "Create task" || skip schedule "Schedule content not verified"
+  else skip schedule "Schedule entry missing or disabled"; fi
+else
+  record chat-options "NOT OPENED" "In-chat layer absent/disabled on this fresh install"
+  skip schedule "No in-chat menu; no synthetic conversation sent"
+  skip live-voice "No in-chat menu; microphone untouched"
+fi

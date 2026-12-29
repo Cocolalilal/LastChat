@@ -377,6 +377,9 @@ class OpenAIProvider(
         require(providerSetting.nvidiaHostedBaseUrl() != null) {
             "NVIDIA Auto requires the hosted NVIDIA NIM provider (https://integrate.api.nvidia.com/v1)."
         }
+        require(Modality.IMAGE !in params.model.outputModalities) {
+            "NVIDIA Auto analyzes photos and supported videos. Select a configured image generation provider to create pictures."
+        }
         flow {
             val candidates = resolveNvidiaCandidates(providerSetting, messages, params)
             emitAll(nvidiaResponseStream(
@@ -394,6 +397,9 @@ class OpenAIProvider(
 
         }
     } else if (providerSetting.isNvidiaNim()) {
+        require(Modality.IMAGE !in params.model.outputModalities) {
+            "Hosted NVIDIA NIM image/video inputs are for analysis; use a configured image-generation provider."
+        }
         me.rerere.ai.provider.recordNvidiaDirectStream(providerSetting.id, params.model.modelId) {
             chatCompletionsAPI.streamText(providerSetting, messages, params)
         }
@@ -419,6 +425,9 @@ class OpenAIProvider(
         require(providerSetting.nvidiaHostedBaseUrl() != null) {
             "NVIDIA Auto requires the hosted NVIDIA NIM provider (https://integrate.api.nvidia.com/v1)."
         }
+        require(Modality.IMAGE !in params.model.outputModalities) {
+            "NVIDIA Auto analyzes photos and supported videos. Select a configured image generation provider to create pictures."
+        }
         raceNvidiaModels(
             resolveNvidiaCandidates(providerSetting, messages, params),
             nvidiaParallelism(messages, params),
@@ -431,6 +440,9 @@ class OpenAIProvider(
             }
         }
     } else if (providerSetting.isNvidiaNim()) {
+        require(Modality.IMAGE !in params.model.outputModalities) {
+            "Hosted NVIDIA NIM image/video inputs are for analysis; use a configured image-generation provider."
+        }
         me.rerere.ai.provider.recordNvidiaDirectResponse(providerSetting.id, params.model.modelId) {
             chatCompletionsAPI.generateText(providerSetting, messages, params)
         }
@@ -503,6 +515,9 @@ class OpenAIProvider(
             "Expected OpenAI provider setting"
         }
 
+        require(!providerSetting.isNvidiaNim() && providerSetting.baseUrl.urlHostOrNull()?.lowercase() != "integrate.api.nvidia.com") {
+            "Hosted NVIDIA NIM does not have a verified image-generation route in LastChat. Use image settings."
+        }
         val key = selectKey(providerSetting).value
 
         val requestBody = json.encodeToString(

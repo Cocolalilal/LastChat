@@ -63,6 +63,7 @@ data class Settings(
     val subagentModelId: Uuid? = null,
     val subagentThinkingBudget: Int = 0,
     val imageGenerationModelId: Uuid = Uuid.random(),
+    val imageGenerationAutoRouting: Boolean = false,
     val titlePrompt: String = DEFAULT_TITLE_PROMPT,
     val translateModeId: Uuid = Uuid.random(),
     val translatePrompt: String = DEFAULT_TRANSLATION_PROMPT,
@@ -262,6 +263,7 @@ data class DisplaySetting(
     val enableUIHaptics: Boolean = true,
     val enableBlurEffect: Boolean = false,
     val enableNotificationOnMessageGeneration: Boolean = false,
+    val keepRepliesRunningInBackground: Boolean = true,
     val codeBlockAutoWrap: Boolean = false,
     val codeBlockAutoCollapse: Boolean = true,
     val rpStyleRules: List<RpStyleRule> = emptyList(),
@@ -759,6 +761,8 @@ fun Model.findProvider(
     if (checkOverwrite && providerOverwrite != null) {
         return providerOverwrite
             .copyProvider(proxy = provider.proxy, models = emptyList())
+            // A user-configured destination key belongs to the override, not the parent.
+            .also { it.resolvedApiKeyPool = providerOverwrite.resolvedApiKeyPool.toList() }
             .withInheritedCredentials(provider)
     }
     return provider

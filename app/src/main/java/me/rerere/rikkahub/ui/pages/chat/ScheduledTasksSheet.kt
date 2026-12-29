@@ -6,6 +6,7 @@ import android.text.format.DateFormat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,13 +39,23 @@ internal fun ScheduledTasksSheet(
     val jobs by remember(store, conversationId) { store.tasks(conversationId) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
-    val zone = ZoneId.systemDefault()
+    val listState = rememberLazyListState()
+    // Preserve only identity and the selected zone, never an entire task. Once the
+    // private store reloads after rotation, re-resolve the exact generation. A stale
+    // edit stays an edit and cannot silently become a new scheduled task.
+    var editingId by rememberSaveable(conversationId) { mutableStateOf<String?>(null) }
+    var editingRevision by rememberSaveable(conversationId) { mutableLongStateOf(-1L) }
+    var editingZoneId by rememberSaveable(conversationId) { mutableStateOf<String?>(null) }
+    val isEditing = editingId != null
+    val editing = jobs.firstOrNull { it.id == editingId && it.revision == editingRevision && TaskRules.editable(it.phase) }
+    val zone = editingZoneId?.let(ZoneId::of) ?: ZoneId.systemDefault()
     val timeFormatter = remember(Locale.getDefault()) {
         DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withLocale(Locale.getDefault())
     }
-    fun formatEpoch(epoch: Long) = timeFormatter.format(Instant.ofEpochMilli(epoch).atZone(zone))
+    fun formatEpoch(epoch: Long, targetZone: ZoneId = zone) = timeFormatter.format(Instant.ofEpochMilli(epoch).atZone(targetZone))
     var prompt by rememberSaveable(conversationId) { mutableStateOf("") }
     var phone by rememberSaveable(conversationId) { mutableStateOf(false) }
+    var interval by rememberSaveable(conversationId) { mutableStateOf(RepeatInterval.ONCE) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     // Store the user's wall-clock choice, not a silently normalized DST time.
@@ -61,7 +72,7 @@ internal fun ScheduledTasksSheet(
     }
     ModalBottomSheet(onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        LazyColumn(modifier = Modifier.fillMaxWidth().imePadding(),
+        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().imePadding(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
@@ -73,10 +84,11 @@ internal fun ScheduledTasksSheet(
                 }
             }
             item {
+                if (isEditing) Text(stringResource(R.string.task_scheduler_edit), style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !phone, onClick = { phone = false },
+                    FilterChip(selected = !phone, enabled = !isEditing && !busy, onClick = { phone = false },
                         label = { Text(stringResource(R.string.task_scheduler_chat)) })
-                    FilterChip(selected = phone, onClick = { phone = true },
+                    FilterChip(selected = phone, enabled = !isEditing && !busy, onClick = { phone = true },
                         label = { Text(stringResource(R.string.task_scheduler_phone)) })
                 }
                 Text(if (phone) stringResource(R.string.task_scheduler_consent) else
@@ -89,6 +101,15 @@ internal fun ScheduledTasksSheet(
                     modifier = Modifier.fillMaxWidth(), maxLines = 5)
             }
             item {
+                Text(stringResource(R.string.task_scheduler_repeat), style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RepeatInterval.entries.forEach { value ->
+                        FilterChip(selected = interval == value, enabled = !busy, onClick = { interval = value },
+                            label = { Text(stringResource(repeatString(value))) })
+                    }
+                }
+                if (interval != RepeatInterval.ONCE) Text(stringResource(R.string.task_scheduler_repeat_note),
+                    style = MaterialTheme.typography.bodySmall)
                 Text(timeFormatter.format(local) + " · " + zone.id, style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(onClick = {
@@ -107,7 +128,9 @@ internal fun ScheduledTasksSheet(
                 }
                 if (due == null) Text(stringResource(R.string.task_scheduler_invalid_time),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                Button(enabled = !busy && due != null && (phone || modelId != null) && TaskRules.validPrompt(prompt),
+                if (isEditing && editing == null) Text(stringResource(R.string.task_scheduler_edit_stale),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Button(enabled = !busy && due != null && (if (isEditing) editing != null else phone || modelId != null) && TaskRules.validPrompt(prompt),
                     onClick = {
                         val epoch = TaskRules.resolveLocal(local, zone, System.currentTimeMillis())
                         if (epoch == null) { notice = context.getString(R.string.task_scheduler_invalid_time) }
@@ -115,8 +138,10 @@ internal fun ScheduledTasksSheet(
                             busy = true
                             scope.launch {
                                 try {
-                                    store.schedule(conversationId, modelId,
-                                        if (phone) TaskKind.PHONE_OR_SCREEN else TaskKind.CHAT, prompt, epoch, needsNetwork)
+                                    if (!isEditing) store.schedule(conversationId, modelId,
+                                        if (phone) TaskKind.PHONE_OR_SCREEN else TaskKind.CHAT, prompt, epoch, needsNetwork, interval, zone)
+                                    else check(store.update(checkNotNull(editing), prompt, epoch, interval, zone))
+                                    editingId = null; editingRevision = -1L; editingZoneId = null
                                     prompt = ""
                                     notice = context.getString(R.string.task_scheduler_queued)
                                 } catch (e: CancellationException) { throw e }
@@ -124,7 +149,12 @@ internal fun ScheduledTasksSheet(
                                 finally { busy = false }
                             }
                         }
-                    }) { Text(stringResource(R.string.task_scheduler_schedule)) }
+                    }) { Text(stringResource(if (!isEditing) R.string.task_scheduler_schedule else R.string.task_scheduler_save)) }
+                if (isEditing) TextButton(enabled = !busy, onClick = {
+                    editingId = null; editingRevision = -1L; editingZoneId = null
+                    prompt = ""; phone = false; interval = RepeatInterval.ONCE
+                    localStamp = LocalDateTime.now().plusMinutes(15).withSecond(0).withNano(0).toString()
+                }) { Text(stringResource(R.string.task_scheduler_cancel_edit)) }
                 if (notice.isNotBlank()) Text(notice, style = MaterialTheme.typography.bodySmall)
             }
             if (jobs.isNotEmpty()) item {
@@ -135,30 +165,71 @@ internal fun ScheduledTasksSheet(
                 var expanded by rememberSaveable(job.id) { mutableStateOf(false) }
                 OutlinedCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(formatEpoch(job.due) + " · " + stringResource(statusString(job.phase)),
+                        val taskZone = job.zoneId?.let(ZoneId::of) ?: ZoneId.systemDefault()
+                        Text(formatEpoch(job.due, taskZone) + " · " + stringResource(statusString(job.phase)),
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(stringResource(repeatString(job.interval)) + " · " + taskZone.id, style = MaterialTheme.typography.bodySmall)
                         Text(job.prompt, maxLines = if (expanded) Int.MAX_VALUE else 2,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         if (expanded && job.result.isNotBlank()) SelectionContainer { Text(job.result) }
+                        if (expanded && job.lastAnswer.isNotBlank() && job.lastAnswer != job.result) {
+                            Text(stringResource(R.string.task_scheduler_last_answer), style = MaterialTheme.typography.labelLarge)
+                            SelectionContainer { Text(job.lastAnswer) }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(onClick = { expanded = !expanded }) {
                                 Text(stringResource(if (expanded) R.string.task_scheduler_less else R.string.task_scheduler_details))
                             }
                             if (job.phase == TaskPhase.AWAITING_USER) {
-                                TextButton(enabled = canPrepare, onClick = {
+                                TextButton(enabled = canPrepare && !busy, onClick = {
+                                    busy = true
                                     scope.launch {
-                                        if (store.move(job.id, TaskPhase.AWAITING_USER, TaskPhase.OPENED)) onPrepare(job.prompt)
+                                        try { if (store.complete(job)) onPrepare(job.prompt) }
+                                        catch (e: CancellationException) { throw e }
+                                        catch (_: Exception) { notice = context.getString(R.string.task_scheduler_queue_error) }
+                                        finally { busy = false }
                                     }
                                 }) { Text(stringResource(R.string.task_scheduler_prepare)) }
                             }
-                            TextButton(onClick = {
+                            TextButton(enabled = !busy, onClick = {
+                                busy = true
                                 scope.launch {
                                     try { if (TaskRules.cancellable(job.phase)) store.cancel(job.id) else store.forget(job.id) }
                                     catch (e: CancellationException) { throw e }
                                     catch (_: Exception) { notice = context.getString(R.string.task_scheduler_queue_error) }
+                                    finally { busy = false }
                                 }
                             }) { Text(stringResource(if (TaskRules.cancellable(job.phase))
                                 R.string.task_scheduler_cancel else R.string.task_scheduler_remove)) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (TaskRules.editable(job.phase)) TextButton(enabled = !busy, onClick = {
+                                editingId = job.id; editingRevision = job.revision; editingZoneId = taskZone.id
+                                prompt = job.prompt; phone = job.kind == TaskKind.PHONE_OR_SCREEN
+                                interval = job.interval
+                                localStamp = Instant.ofEpochMilli(job.due).atZone(taskZone).toLocalDateTime().toString()
+                                notice = ""
+                                scope.launch { listState.animateScrollToItem(0) }
+                            }) { Text(stringResource(R.string.task_scheduler_edit)) }
+                            if (TaskRules.pausable(job.phase)) TextButton(enabled = !busy, onClick = {
+                                busy = true
+                                scope.launch {
+                                    try { check(store.pause(job)) }
+                                    catch (e: CancellationException) { throw e }
+                                    catch (_: Exception) { notice = context.getString(R.string.task_scheduler_queue_error) }
+                                    finally { busy = false }
+                                }
+                            }) { Text(stringResource(R.string.task_scheduler_pause)) }
+                            if (job.phase == TaskPhase.PAUSED || job.phase == TaskPhase.FAILED)
+                                TextButton(enabled = !busy && (job.due > System.currentTimeMillis() || job.interval != RepeatInterval.ONCE), onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        try { check(store.resume(job)) }
+                                        catch (e: CancellationException) { throw e }
+                                        catch (_: Exception) { notice = context.getString(R.string.task_scheduler_queue_error) }
+                                        finally { busy = false }
+                                    }
+                                }) { Text(stringResource(R.string.task_scheduler_resume)) }
                         }
                         if (job.phase == TaskPhase.AWAITING_USER && !canPrepare) {
                             Text(stringResource(R.string.task_scheduler_draft_busy), style = MaterialTheme.typography.bodySmall)
@@ -178,4 +249,11 @@ private fun statusString(phase: TaskPhase): Int = when (phase) {
     TaskPhase.OPENED -> R.string.task_scheduler_status_opened
     TaskPhase.FAILED -> R.string.task_scheduler_status_failed
     TaskPhase.CANCELLED -> R.string.task_scheduler_status_cancelled
+    TaskPhase.PAUSED -> R.string.task_scheduler_paused
+}
+
+private fun repeatString(value: RepeatInterval): Int = when (value) {
+    RepeatInterval.ONCE -> R.string.task_scheduler_once
+    RepeatInterval.DAILY -> R.string.task_scheduler_daily
+    RepeatInterval.WEEKLY -> R.string.task_scheduler_weekly
 }
