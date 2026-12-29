@@ -36,6 +36,19 @@ class NvidiaAutoRoutingTest {
     }
 
     @Test
+    fun cosmosHostedMediaGeneratorNeverBecomesAnAutoChatOrHealthProbeCandidate() {
+        val cosmos = Model(modelId = "nvidia/cosmos3-nano")
+        assertFalse(cosmos.isNvidiaTextCandidate())
+        assertFalse(cosmos.copy(modelId = " NVIDIA/COSMOS3-NANO ").isNvidiaTextCandidate())
+        assertTrue(omni.isNvidiaTextCandidate())
+        val configured = provider.copy(models = provider.models + cosmos)
+        val candidates = nvidiaCandidates(configured, listOf(UIMessage.user("Hello")), params,
+            discovered = listOf(cosmos))
+        assertFalse(candidates.contains(cosmos))
+        assertTrue(candidates.contains(omni))
+    }
+
+    @Test
     fun nvidiaAccountLimitsDoNotRotateKeysOrModels() = runBlocking {
         listOf(401, 402, 403, 429).forEach { assertTrue(provider.stopsAtNvidiaAccountLimit(it)) }
         assertFalse(provider.stopsAtNvidiaAccountLimit(503))

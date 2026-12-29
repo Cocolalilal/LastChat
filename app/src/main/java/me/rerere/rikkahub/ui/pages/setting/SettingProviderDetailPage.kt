@@ -460,21 +460,31 @@ fun SettingProviderDetailPage(id: Uuid, recoveryAssistantId: Uuid? = null, vm: S
     var savingResetJob by remember { mutableStateOf<Job?>(null) }
     var isSaving by remember { mutableStateOf(false) }
 
-    val onEdit = { newProvider: ProviderSetting ->
-        isSaving = true
-        savingResetJob?.cancel()
-        vm.editProvider(newProvider)
-        savingResetJob = scope.launch {
-            delay(600)
-            isSaving = false
-        }
-    }
     val requestedAssistant = recoveryAssistantId?.let { target -> settings.assistants.find { it.id == target } }
     val activeAssistant = requestedAssistant ?: settings.getCurrentAssistant()
     // A removed origin must not silently redirect recovery to an unrelated global assistant.
     val targetAssistantId = recoveryAssistantId ?: activeAssistant.id
     val activeModelId = activeAssistant.chatModelId ?: settings.chatModelId
     val autoIsActive = provider.enabled && provider.models.any { it.isNvidiaAuto() && it.id == activeModelId }
+    val providerManager = koinInject<ProviderManager>()
+    val setupStates by vm.nvidiaSetup.collectAsStateWithLifecycle()
+    val startNvidiaSetup = { preserve: Boolean ->
+        vm.setupNvidiaProvider(id, targetAssistantId, preserve) { savedProvider ->
+            providerManager.getProviderByType(savedProvider).listModels(savedProvider)
+        }
+    }
+    val onEdit = { newProvider: ProviderSetting ->
+        isSaving = true
+        savingResetJob?.cancel()
+        val savedKey = newProvider.hasNewNvidiaSecretComparedWith(provider)
+        val preserve = settings.preserveChatDuringNvidiaSetup(targetAssistantId, id)
+        vm.editProvider(newProvider)
+        if (savedKey) startNvidiaSetup(preserve)
+        savingResetJob = scope.launch {
+            delay(600)
+            isSaving = false
+        }
+    }
     val useAutomatic = {
         // Save a just-pasted key before selecting Auto. No test, old message resend or other
         // assistant change is triggered by this button.
@@ -639,6 +649,12 @@ fun SettingProviderDetailPage(id: Uuid, recoveryAssistantId: Uuid? = null, vm: S
                         SettingProviderConfigPage(
                             provider = provider,
                             providerTags = settings.providerTags,
+                            setupState = setupStates[id],
+                            onNvidiaSetup = {
+                                startNvidiaSetup(settings.preserveChatDuringNvidiaSetup(targetAssistantId, id))
+                            },
+                            onUseNvidiaAuto = useAutomatic,
+                            autoIsActive = autoIsActive,
                             onEdit = {
                                 onEdit(it)
                             },
@@ -681,6 +697,10 @@ fun SettingProviderDetailPage(id: Uuid, recoveryAssistantId: Uuid? = null, vm: S
 private fun SettingProviderConfigPage(
     provider: ProviderSetting,
     providerTags: List<DataTag>,
+    setupState: NvidiaSetupState?,
+    onNvidiaSetup: () -> Unit,
+    onUseNvidiaAuto: () -> Unit,
+    autoIsActive: Boolean,
     onEdit: (ProviderSetting) -> Unit,
     onUpdateTags: (ProviderSetting, List<DataTag>) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
@@ -725,7 +745,16 @@ private fun SettingProviderConfigPage(
                 it.subscriptionAccount == null && me.rerere.ai.provider.providers.opencode.OpenCodeEndpoint.from(it.baseUrl) != null
             }?.let { ProviderUsageCard(it) }
 
-            if (provider.isNvidiaNim()) NvidiaHistorySettings(provider.id)
+            if (provider.isNvidiaNim()) {
+                NvidiaAutomaticSetupCard(
+                    state = setupState,
+                    hasKey = provider.hasSetupKey(),
+                    autoIsActive = autoIsActive,
+                    onSetup = onNvidiaSetup,
+                    onUseAuto = onUseNvidiaAuto,
+                )
+                NvidiaHistorySettings(provider.id)
+            }
 
             // Tags section
             Card(
@@ -795,6 +824,50 @@ private fun SettingProviderConfigPage(
                     )
                 )
         )
+    }
+}
+
+@Composable
+private fun NvidiaAutomaticSetupCard(
+    state: NvidiaSetupState?,
+    hasKey: Boolean,
+    autoIsActive: Boolean,
+    onSetup: () -> Unit,
+    onUseAuto: () -> Unit,
+) {
+    Card(
+        shape = me.rerere.rikkahub.ui.theme.AppShapes.CardLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.nim_setup_title), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.nim_setup_explain), style = MaterialTheme.typography.bodySmall)
+            val message = when (state?.phase) {
+                null -> if (hasKey) null else stringResource(R.string.nim_setup_key)
+                NvidiaSetupPhase.LOADING -> stringResource(R.string.nim_setup_loading)
+                NvidiaSetupPhase.AUTO_SELECTED -> stringResource(R.string.nim_setup_auto, state?.count ?: 0)
+                NvidiaSetupPhase.MANUAL_PRESERVED -> stringResource(R.string.nim_setup_manual, state?.count ?: 0)
+                NvidiaSetupPhase.NO_CHAT -> stringResource(R.string.nim_setup_no_chat)
+                NvidiaSetupPhase.NEED_KEY -> stringResource(R.string.nim_setup_key)
+                NvidiaSetupPhase.AUTH_ERROR -> stringResource(R.string.nim_setup_auth)
+                NvidiaSetupPhase.RATE_LIMIT -> stringResource(R.string.nim_setup_rate)
+                NvidiaSetupPhase.UNAVAILABLE -> stringResource(R.string.nim_setup_unavailable)
+                NvidiaSetupPhase.SAVE_FAILED -> stringResource(R.string.nim_setup_save_failed)
+                NvidiaSetupPhase.CHANGED -> stringResource(R.string.nim_setup_changed)
+            }
+            if (state?.phase == NvidiaSetupPhase.LOADING) LinearProgressIndicator(Modifier.fillMaxWidth())
+            message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            OutlinedButton(
+                onClick = onSetup,
+                enabled = hasKey && state?.phase != NvidiaSetupPhase.LOADING,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(stringResource(R.string.nim_setup_refresh)) }
+            if (hasKey && !autoIsActive && state?.phase == NvidiaSetupPhase.MANUAL_PRESERVED) {
+                TextButton(onClick = onUseAuto, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.nim_setup_switch))
+                }
+            }
+        }
     }
 }
 

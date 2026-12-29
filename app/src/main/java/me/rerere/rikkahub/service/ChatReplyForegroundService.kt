@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings as AndroidSettings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -56,6 +57,22 @@ class ChatReplyForegroundService : Service() {
             NotificationManagerCompat.from(context).areNotificationsEnabled() &&
                 (manager.getNotificationChannel(CHANNEL)?.importance ?: NotificationManager.IMPORTANCE_NONE) != NotificationManager.IMPORTANCE_NONE
         } catch (_: Exception) { false }
+
+        /** Only navigate to this app's notification controls after an explicit user tap. */
+        internal fun openNotificationSettings(context: Context): Boolean {
+            val appSettings = Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            // Global app permission must be granted before changing an individual channel.
+            val channelSettings = Intent(AndroidSettings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
+                .putExtra(AndroidSettings.EXTRA_CHANNEL_ID, CHANNEL)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+                runCatching { context.startActivity(channelSettings) }.isSuccess
+            ) return true
+            return runCatching { context.startActivity(appSettings) }.isSuccess
+        }
 
         internal fun keepRunning(context: Context): Boolean = try {
             ContextCompat.startForegroundService(context, Intent(context, ChatReplyForegroundService::class.java))

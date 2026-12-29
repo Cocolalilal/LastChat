@@ -35,4 +35,12 @@
     <string name="live_voice_wake_timeout">Wake listener stopped. Tap Speak, or arm it again.</string>
     <string name="live_voice_wake_failed">Optional wake pack could not be installed. Normal voice chat still works.</string>
     <string name="live_voice_wake_help">Optional: listen locally for “Hey Juli” for one 45-second window. Wait for “Listening…” before your request. Screen off or leaving the app stops the mic.</string>
+    <string name="live_voice_native_manual">Android recognition may play a mic tone each time. Install the local pack for automatic turn-taking.</string>
+    <string name="live_voice_language">Conversation language: %1$s</string>
+    <string name="live_voice_choose_pack">Choose installed speech pack</string>
+    <string name="live_voice_download_pack">Install recommended speech pack (%1$d MB)</string>
+    <string name="live_voice_pack_downloading">Downloading speech pack… %1$d%%</string>
+    <string name="live_voice_android_tts_settings">Open Android text-to-speech settings</string>
+    <string name="live_voice_interrupt">Interrupt and speak</string>
+    <string name="live_voice_pause_cap">Conversation paused after 12 turns. Tap Speak to continue.</string>
 </resources>

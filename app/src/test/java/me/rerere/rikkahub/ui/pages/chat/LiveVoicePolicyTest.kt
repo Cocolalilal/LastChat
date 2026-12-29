@@ -36,4 +36,21 @@ class LiveVoicePolicyTest {
         assertNull(liveFinalTranscript("  ", userEnded = false, foreground = true))
         assertEquals("नमस्ते", liveFinalTranscript(" नमस्ते ", userEnded = false, foreground = true))
     }
+    @Test fun nativeRecognitionNeverAutoRestarts() {
+        assertFalse(shouldResumeLiveCapture(true,true,false,false,false,true,false,true,1,1,1))
+    }
+    @Test fun resumesOnlyAfterCompleteReply() {
+        assertTrue(shouldResumeLiveCapture(true,true,true,false,false,true,false,true,2,2,1))
+        assertFalse(shouldResumeLiveCapture(true,true,true,false,false,true,true,true,2,2,1))
+        assertFalse(shouldResumeLiveCapture(true,true,true,false,false,true,false,true,1,2,1))
+        assertFalse(shouldResumeLiveCapture(true,true,true,false,false,true,false,true,0,0,1))
+        assertFalse(shouldResumeLiveCapture(true,true,true,true,false,true,false,true,1,1,1))
+        assertFalse(shouldResumeLiveCapture(true,true,true,false,true,true,false,true,1,1,1))
+        assertFalse(shouldResumeLiveCapture(true,true,true,false,false,true,false,true,1,1,12))
+    }
+    @Test fun picksVerifiedRecommendedLanguagePacks() {
+        assertEquals("sherpa-streaming-indic-lekhan-hi-320ms", recommendedLivePack("hi"))
+        assertEquals("sherpa-streaming-zipformer-en-2023-06-26", recommendedLivePack("en"))
+        assertNull(recommendedLivePack("fr"))
+    }
 }

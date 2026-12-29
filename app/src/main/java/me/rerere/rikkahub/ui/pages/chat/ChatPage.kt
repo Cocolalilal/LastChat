@@ -815,6 +815,7 @@ fun ChatPage(
                     true
                 } else false
             },
+            onInterrupt = { vm.stopGeneration(); loadingJob?.cancel() },
             onManageModels = { navController.navigate(Screen.SettingLocalLlm) },
             onDismiss = {
                 mutedRegularJob = loadingJob

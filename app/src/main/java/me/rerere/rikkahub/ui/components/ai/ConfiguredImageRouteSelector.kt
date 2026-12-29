@@ -22,6 +22,7 @@ internal fun ConfiguredImageRouteSelector(
     settings: Settings,
     onSelect: (Uuid) -> Unit,
     onAutomatic: (Boolean) -> Unit,
+    onMediaAccount: (Uuid?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val configured = configuredImageRoutes(settings)
@@ -29,7 +30,9 @@ internal fun ConfiguredImageRouteSelector(
     // selectable image entries here only. Never change their stored provider metadata.
     val allowed = configured.map { it.model.id }.toSet()
     val providers = settings.providers.mapNotNull { provider ->
-        val routes = provider.models.filter { it.id in allowed }.map { it.copy(type = ModelType.IMAGE) }
+        val routes = provider.models.filter { it.id in allowed }.map { it.copy(type = ModelType.IMAGE) } +
+            configured.filter { it.provider.id == provider.id && it.kind == me.rerere.rikkahub.data.ai.media.MediaRouteKind.NVIDIA_COSMOS }
+                .map { it.model }
         if (routes.isEmpty()) null else provider.copyProvider(models = routes)
     }
     val route = resolveConfiguredImageRoute(settings)
@@ -47,7 +50,19 @@ internal fun ConfiguredImageRouteSelector(
         )
         Text(route?.let { "Next text-to-image route: ${it.label}" } ?: "No compatible configured image generator selected.",
             style = MaterialTheme.typography.bodySmall)
-        Text("Automatic uses one already configured generator, selected before sending. Services may consume credits or charge. The app does not switch generators after a failed request. NVIDIA hosted photo/video analysis is not media generation. Video generation is not implemented.",
+        val accounts = settings.providers.filterIsInstance<me.rerere.ai.provider.ProviderSetting.OpenAI>()
+            .filter { me.rerere.rikkahub.data.ai.media.isManagedMediaAccount(it) }
+        accounts.forEach { account ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Allow NVIDIA media · ${account.name}", modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium)
+                HapticSwitch(checked = settings.nvidiaMediaAccountId == account.id,
+                    onCheckedChange = { onMediaAccount(if (it) account.id else null) })
+            }
+        }
+        Text("NVIDIA media is optional: enabling it permits this account’s key and your explicit photo/video prompt to be sent to ai.api.nvidia.com (Cosmos3 Nano). NVIDIA may retain prompts; availability and credits depend on your account. No generation runs at setup. In chat use /image or /video followed by your description. Cosmos creates silent 480p/24fps video previews (1–12 seconds; about 2 seconds by default).",
+            style = MaterialTheme.typography.bodySmall)
+        Text("Automatic selects one configured generator before sending; services may charge. No automatic repeat or provider switch after submission.",
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

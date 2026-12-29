@@ -26,6 +26,7 @@ internal data class ConfiguredImageRoute(
             MediaRouteKind.IMAGE_ENDPOINT -> "Image generation API"
             MediaRouteKind.IMAGE_CHAT -> "Image-output chat API"
             MediaRouteKind.COMFY_WORKFLOW -> "ComfyUI workflow"
+            MediaRouteKind.NVIDIA_COSMOS -> "NVIDIA media API"
         }
 }
 
@@ -58,7 +59,14 @@ private fun ProviderSetting.hasGenerationCredentials(): Boolean = when (this) {
 
 /** Uses only stored provider/model configurations. Input vision never establishes image output capability. */
 internal fun configuredImageRoutes(settings: Settings): List<ConfiguredImageRoute> =
-    settings.providers.filter { it.enabled }.flatMap { owner ->
+    (listOfNotNull(authorizedHostedMediaAccount(settings)?.let { owner ->
+        ConfiguredImageRoute(
+            Model(modelId = CosmosMediaClient.MODEL, displayName = "Cosmos3 Nano", type = ModelType.IMAGE,
+                id = cosmosImageModelId(owner.id),
+                outputModalities = listOf(Modality.IMAGE)),
+            owner, MediaRouteKind.NVIDIA_COSMOS, canUseReference = false,
+        )
+    }) + settings.providers.filter { it.enabled }.flatMap { owner ->
         owner.models.mapNotNull { model ->
             if (model.isNvidiaAuto() || model.modelId.isBlank()) return@mapNotNull null
             // Avoid automatic credential inheritance across model-level endpoint overrides.
@@ -76,7 +84,8 @@ internal fun configuredImageRoutes(settings: Settings): List<ConfiguredImageRout
                 is ProviderSetting.Google ->
                     if (method == ImageGenerationMethod.MULTIMODAL) MediaRouteKind.IMAGE_CHAT else MediaRouteKind.IMAGE_ENDPOINT
                 is ProviderSetting.OpenAI -> {
-                    // Hosted NVIDIA/OpenCode/subscription routes do not implement a verified image-generation API here.
+                    // A model from NVIDIA’s chat catalog does not implement an image-output endpoint.
+                    // The separate consented media adapter is registered above.
                     if (provider.baseUrl.urlHostOrNull()?.lowercase() == "integrate.api.nvidia.com" ||
                         provider.isNvidiaNim() || provider.subscriptionAccount != null ||
                         OpenCodeEndpoint.from(provider.baseUrl) != null) null
@@ -90,7 +99,7 @@ internal fun configuredImageRoutes(settings: Settings): List<ConfiguredImageRout
             ConfiguredImageRoute(model, provider, kind,
                 canUseReference = kind == MediaRouteKind.IMAGE_CHAT && Modality.IMAGE in model.inputModalities)
         }
-    }.distinctBy { it.model.id }
+    }).distinctBy { it.model.id }
 
 internal fun resolveConfiguredImageRoute(settings: Settings, withReference: Boolean = false): ConfiguredImageRoute? =
     selectConfiguredImageRoute(
@@ -102,7 +111,7 @@ internal fun resolveConfiguredImageRoute(settings: Settings, withReference: Bool
     )
 
 internal const val IMAGE_ROUTE_UNAVAILABLE =
-    "No compatible image generator is configured and enabled. NVIDIA NIM photo/video analysis is not generation. Select a configured image-output model or image API in Image settings. Video generation is not implemented in LastChat."
+    "No compatible image generator is enabled for this request. [Open Models](lastchat://settings/models) → Image generation: choose an image-output model or enable the NVIDIA media account. Vision-only chat models cannot create images."
 
 /** A single resolved provider/model is invoked once. No silent paid fallback or model swap. */
 internal suspend fun generateConfiguredImages(
@@ -116,6 +125,11 @@ internal suspend fun generateConfiguredImages(
     require(referenceUrl == null || route.canUseReference) { "This route cannot edit a reference image." }
     val model = route.model
     val provider = route.provider
+    if (route.kind == MediaRouteKind.NVIDIA_COSMOS) {
+        require(count == 1) { "Cosmos returns one image per request. Set the count to 1; no generation was submitted." }
+        val data = CosmosMediaClient.generate(provider as ProviderSetting.OpenAI, CreationType.IMAGE, prompt, aspectRatio)
+        return listOf(ImageGenerationItem(data, "image/jpeg"))
+    }
     val instance = manager.getProviderByType(provider)
     val wanted = count.coerceIn(1, 4)
     val images = dispatchConfiguredImageRoute(route.kind,

@@ -2,6 +2,7 @@ package me.rerere.rikkahub.ui.pages.chat
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -45,6 +46,10 @@ import me.rerere.asr.wake.JuliWakeController
 import me.rerere.asr.wake.JuliWakePack
 import me.rerere.asr.ASRStatus
 import me.rerere.asr.local.SherpaModelStore
+import me.rerere.asr.local.SherpaCatalog
+import me.rerere.asr.local.SherpaDownloadManager
+import me.rerere.asr.local.SherpaDownload
+import me.rerere.asr.local.SherpaModelMetadata
 import me.rerere.asr.local.SherpaSttRuntime
 import me.rerere.asr.providers.DeviceOfflineASRController
 import me.rerere.asr.providers.SherpaASRController
@@ -67,7 +72,7 @@ import java.util.Locale
 @Composable
 internal fun LiveVoiceDialog(
     settings: Settings, assistant: Assistant, conversation: Conversation, loadingJob: Job?,
-    onSend: (String) -> Boolean, onManageModels: () -> Unit, onDismiss: () -> Unit,
+    onSend: (String) -> Boolean, onInterrupt: () -> Unit, onManageModels: () -> Unit, onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext
@@ -90,9 +95,25 @@ internal fun LiveVoiceDialog(
         settings.providers.asSequence().flatMap { it.models.asSequence() }
             .firstOrNull { it.id == settings.sttModelId }?.modelId
     }
-    val pack = remember(installed, locale, preferredId) {
+    val catalog = koinInject<SherpaCatalog>()
+    val downloads = koinInject<SherpaDownloadManager>()
+    val downloadStates by downloads.downloads.collectAsStateWithLifecycle()
+    var availablePacks by remember { mutableStateOf<List<SherpaModelMetadata>>(emptyList()) }
+    LaunchedEffect(catalog) {
+        availablePacks = try { catalog.catalog().models }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { emptyList() }
+    }
+    var sessionPackId by remember(tag) { mutableStateOf<String?>(null) }
+    val recommendedId = recommendedLivePack(locale.language)
+    val recommendation = availablePacks.firstOrNull { it.id == recommendedId }
+    val pack = remember(installed, locale, preferredId, sessionPackId, recommendedId) {
         val matches = installed.filter { liveInputSupports(it.languages, locale) }
-        matches.firstOrNull { it.id == preferredId } ?: matches.minByOrNull { it.sizeInBytes }
+        matches.firstOrNull { it.id == sessionPackId } ?:
+            matches.firstOrNull { it.id == preferredId } ?:
+            matches.firstOrNull { it.id == recommendedId } ?:
+            matches.sortedWith(compareByDescending<me.rerere.asr.local.InstalledSherpaModel> { it.streaming }
+                .thenBy { it.sizeInBytes }).firstOrNull()
     }
     val nativeAvailable = remember(app) {
         Build.VERSION.SDK_INT >= 31 && runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(app) }.getOrDefault(false)
@@ -134,9 +155,9 @@ internal fun LiveVoiceDialog(
     var error by remember { mutableStateOf<String?>(null) }
     var transcript by remember { mutableStateOf("") }
     var muteReply by remember { mutableStateOf(false) }
-    var handsFree by remember { mutableStateOf(false) }
+    var handsFree by remember { mutableStateOf(true) }
     var pendingFollowup by remember { mutableStateOf(false) }
-    var sawPlayback by remember { mutableStateOf(false) }
+    var pendingInterrupt by remember { mutableStateOf(false) }
     var consecutive by remember { mutableIntStateOf(0) }
     var keepQueued by remember { mutableStateOf(prefs.getBoolean("finish_queued", false)) }
     val alive = remember { booleanArrayOf(true) }
@@ -150,7 +171,7 @@ internal fun LiveVoiceDialog(
         if (loadingJob != null) awaitingStart = false
         else if (awaitingStart) { delay(4500); awaitingStart = false }
     }
-    val canStart = capture == null && !awaitingStart && loadingJob == null && localProvider != null && (pack != null || nativeAvailable)
+    val canStart = capture == null && !awaitingStart && loadingJob == null && !audioBusy && (pack != null || nativeAvailable)
     fun releaseFocus() { focus?.let { manager.abandonAudioFocusRequest(it) }; focus = null }
     fun close(background: Boolean) {
         if (!alive[0]) return
@@ -159,6 +180,7 @@ internal fun LiveVoiceDialog(
         capture?.dispose()
         capture = null
         pendingFollowup = false
+        pendingInterrupt = false
         releaseFocus()
         latestDismiss()
     }
@@ -189,13 +211,13 @@ internal fun LiveVoiceDialog(
         val controller = when {
             wake && wakeReady -> JuliWakeController(app)
             wake -> return
-            pack != null -> SherpaASRController(app, pack.id, store, runtime, inference)
+            pack != null -> SherpaASRController(app, pack.id, store, runtime, inference, conversationMode = true, languageHint = locale.language)
             nativeAvailable && Build.VERSION.SDK_INT >= 31 -> DeviceOfflineASRController(app, locale)
             else -> return
         }
         tts.stop()
         pendingFollowup = false
-        sawPlayback = false
+        pendingInterrupt = false
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -204,6 +226,8 @@ internal fun LiveVoiceDialog(
                     capture = null // prevents final transcript dispatch from an interrupted turn
                     controller.dispose()
                     releaseFocus()
+                    pendingFollowup = false
+                    pendingInterrupt = false
                     error = context.getString(R.string.live_voice_focus)
                 }
             }.build()
@@ -263,8 +287,8 @@ internal fun LiveVoiceDialog(
                     transcript = text
                     if (!latestBusy && latestSend(text)) {
                         awaitingStart = true
-                        pendingFollowup = handsFree
-                        if (handsFree) consecutive++
+                        pendingFollowup = handsFree && controller is SherpaASRController && localProvider != null
+                        if (pendingFollowup) consecutive++
                     } else error = context.getString(R.string.live_voice_not_sent)
                 }
             }
@@ -282,12 +306,18 @@ internal fun LiveVoiceDialog(
     }
     LaunchedEffect(pendingFollowup, playback.status, playback.currentChunkIndex, playback.totalChunks,
         speaking, loadingJob, handsFree, canStart, muteReply, ttsError) {
-        if (!pendingFollowup || !handsFree || muteReply || ttsError != null) return@LaunchedEffect
-        if (playback.status == PlaybackStatus.Playing || playback.status == PlaybackStatus.Buffering) sawPlayback = true
-        if (sawPlayback && canStart && !audioBusy && playback.status == PlaybackStatus.Ended &&
-            playback.currentChunkIndex >= playback.totalChunks && consecutive < 12) {
-            delay(550) // wait for the speaker and room echo to settle; canceled if playback restarts
+        if (shouldResumeLiveCapture(pendingFollowup, handsFree, pack != null, muteReply, ttsError != null,
+                canStart, audioBusy, playback.status == PlaybackStatus.Ended,
+                playback.currentChunkIndex, playback.totalChunks, consecutive)) {
+            delay(550) // canceled if synthesis or playback restarts
             if (alive[0] && !latestBusy) latestStart()
+        }
+    }
+
+    LaunchedEffect(pendingInterrupt, canStart, audioBusy, loadingJob) {
+        if (pendingInterrupt && canStart && !audioBusy) {
+            delay(550)
+            if (alive[0] && !latestBusy) { consecutive = 0; latestStart() }
         }
     }
 
@@ -295,6 +325,7 @@ internal fun LiveVoiceDialog(
     var languages by remember { mutableStateOf(false) }
     var profiles by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf(false) }
+    var packPicker by remember { mutableStateOf(false) }
     val controlsEnabled = !audioBusy && capture == null && !awaitingStart && loadingJob == null
     AlertDialog(onDismissRequest = { close(false) },
         title = { Text(stringResource(R.string.live_voice_title)) },
@@ -309,25 +340,64 @@ internal fun LiveVoiceDialog(
                     else -> stringResource(R.string.live_voice_ready)
                 }, style = MaterialTheme.typography.titleMedium)
                 val shown = if (capture != null) captureState.transcript else transcript
+                if (pendingFollowup && consecutive >= 12 && canStart) {
+                    Text(stringResource(R.string.live_voice_pause_cap), style = MaterialTheme.typography.bodySmall)
+                }
                 if (shown.isNotBlank()) Text(shown.takeLast(320), maxLines = 4)
                 (error ?: ttsError)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (pack == null && !nativeAvailable) Text(stringResource(R.string.live_voice_no_asr))
-                if (voicesChecked && localProvider == null) Text(stringResource(R.string.live_voice_no_tts))
-                TextButton(onClick = { options = !options }) { Text(stringResource(R.string.live_voice_options)) }
-                if (options) {
-                    Column {
-                        TextButton(enabled = controlsEnabled, onClick = { languages = true }) {
-                            Text(locale.getDisplayLanguage(locale))
-                        }
-                        DropdownMenu(expanded = languages, onDismissRequest = { languages = false }) {
-                            listOf(Locale.getDefault().toLanguageTag(), "hi-IN", "en-IN").distinct().forEach { option ->
-                                DropdownMenuItem(text = { Text(Locale.forLanguageTag(option).displayName) }, onClick = {
-                                    tag = option; prefs.edit().putString("language", option).apply(); languages = false
-                                })
-                            }
+                if (pack == null && nativeAvailable) Text(stringResource(R.string.live_voice_native_manual), style = MaterialTheme.typography.bodySmall)
+                if (voicesChecked && localProvider == null) {
+                    Text(stringResource(R.string.live_voice_no_tts))
+                    TextButton(onClick = {
+                        runCatching { context.startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
+                            .onFailure { error = context.getString(R.string.live_voice_no_tts) }
+                    }) { Text(stringResource(R.string.live_voice_android_tts_settings)) }
+                }
+                Column {
+                    TextButton(enabled = controlsEnabled, onClick = { languages = true }) {
+                        Text(stringResource(R.string.live_voice_language, locale.getDisplayLanguage(locale)))
+                    }
+                    DropdownMenu(expanded = languages, onDismissRequest = { languages = false }) {
+                        listOf(Locale.getDefault().toLanguageTag(), "hi-IN", "en-IN").distinct().forEach { option ->
+                            val optionLocale = Locale.forLanguageTag(option)
+                            DropdownMenuItem(text = { Text(optionLocale.getDisplayLanguage(optionLocale)) }, onClick = {
+                                tag = option; prefs.edit().putString("language", option).apply(); languages = false
+                                pendingFollowup = false
+                            })
                         }
                     }
-                    Text(pack?.displayName ?: stringResource(R.string.live_voice_android_asr), style = MaterialTheme.typography.bodySmall)
+                }
+                Text(pack?.displayName ?: stringResource(R.string.live_voice_android_asr), style = MaterialTheme.typography.bodySmall)
+                recommendation?.takeIf { model -> installed.none { it.id == model.id } }?.let { model ->
+                    val state = downloadStates[model.id]
+                    TextButton(enabled = controlsEnabled && state !is SherpaDownload.Running, onClick = {
+                        sessionPackId = model.id
+                        downloads.download(model)
+                    }) { Text(if (state is SherpaDownload.Running) stringResource(R.string.live_voice_pack_downloading, state.progress.percent)
+                        else stringResource(R.string.live_voice_download_pack, (model.downloadSizeBytes + 999999L) / 1000000L)) }
+                    if (state is SherpaDownload.Failed) {
+                        Text(state.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Column {
+                    TextButton(enabled = controlsEnabled && installed.any { liveInputSupports(it.languages, locale) },
+                        onClick = { packPicker = true }) { Text(stringResource(R.string.live_voice_choose_pack)) }
+                    DropdownMenu(expanded = packPicker, onDismissRequest = { packPicker = false }) {
+                        installed.filter { liveInputSupports(it.languages, locale) }.forEach { model ->
+                            DropdownMenuItem(text = { Text(model.displayName) }, onClick = {
+                                sessionPackId = model.id; packPicker = false
+                            })
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = handsFree && pack != null, enabled = pack != null && controlsEnabled,
+                        onCheckedChange = { handsFree = it; pendingFollowup = false; consecutive = 0 })
+                    Text(stringResource(R.string.live_voice_handsfree))
+                }
+                TextButton(onClick = { options = !options }) { Text(stringResource(R.string.live_voice_options)) }
+                if (options) {
                     Column {
                         TextButton(enabled = controlsEnabled, onClick = { profiles = true }) {
                             Text(stringResource(preset.label))
@@ -358,12 +428,6 @@ internal fun LiveVoiceDialog(
                     TextButton(enabled = localProvider != null && controlsEnabled, onClick = {
                         localProvider?.let { tts.speak(if (locale.language == "hi") "नमस्ते। मेरी आवाज़ ऐसी है।" else "Hello. This is my voice.", true, it) }
                     }) { Text(stringResource(R.string.live_voice_preview)) }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = handsFree, onCheckedChange = {
-                            handsFree = it; pendingFollowup = false; consecutive = 0
-                        })
-                        Text(stringResource(R.string.live_voice_handsfree))
-                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = keepQueued, onCheckedChange = {
                             keepQueued = it; prefs.edit().putBoolean("finish_queued", it).apply()
@@ -402,7 +466,14 @@ internal fun LiveVoiceDialog(
                 onClick = {
                     when {
                         capture != null -> capture?.stop()
-                        audioBusy || loadingJob != null -> { pendingFollowup = false; muteReply = true; tts.stop() }
+                        audioBusy || loadingJob != null -> {
+                            pendingFollowup = false
+                            pendingInterrupt = true
+                            muteReply = true
+                            tts.stop()
+                            onInterrupt()
+                            awaitingStart = false
+                        }
                         ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
                             { requestWakePermission = false; permission.launch(Manifest.permission.RECORD_AUDIO) }
                         else -> { consecutive = 0; startTurn() }
@@ -411,7 +482,7 @@ internal fun LiveVoiceDialog(
                 Text(stringResource(when {
                     capture is JuliWakeController -> R.string.live_voice_wake_stop
                     capture != null -> R.string.live_voice_finish_turn
-                    audioBusy || loadingJob != null -> R.string.live_voice_mute
+                    audioBusy || loadingJob != null -> R.string.live_voice_interrupt
                     else -> R.string.live_voice_start
                 }))
             }

@@ -234,6 +234,61 @@ class PhoneUseToolTest {
         assertEquals(listOf(PhoneKey.ENTER), controller.keys)
     }
 
+    @Test fun `a rejected submit reports the successful edit without replaying it`() = runTest {
+        manager.attach(controller)
+        controller.enterResult = false
+        val output = call { put("action", "type"); put("text", "hi"); put("submit", true) }
+        assertTrue(output.contains("Text was entered, but submission was not confirmed"))
+        assertEquals(listOf(null to "hi"), controller.texts)
+        assertEquals(listOf(PhoneKey.ENTER), controller.keys)
+    }
+
+    @Test fun `unknown submit outcome remains unknown with no automatic resubmit`() = runTest {
+        manager.attach(controller)
+        controller.enterFailure = IllegalStateException("IME unavailable")
+        val output = call { put("action", "type"); put("element", "1"); put("text", "hi"); put("submit", true) }
+        assertTrue(output.contains("Do not type it again"))
+        assertEquals(listOf(1 to "hi"), controller.texts)
+        assertEquals(listOf(PhoneKey.ENTER), controller.keys)
+    }
+
+    @Test fun `failed text entry never attempts submit`() = runTest {
+        manager.attach(controller)
+        controller.textResult = false
+        val output = call { put("action", "type"); put("text", "hi"); put("submit", true) }
+        assertTrue(output.contains("no submit was attempted"))
+        assertTrue(controller.keys.isEmpty())
+    }
+
+    @Test fun `cancelling an input never becomes a retryable failure`() = runTest {
+        manager.attach(controller)
+        controller.enterFailure = kotlinx.coroutines.CancellationException("cancelled")
+        val error = runCatching {
+            call { put("action", "type"); put("text", "hi"); put("submit", true) }
+        }.exceptionOrNull()
+        assertTrue(error is kotlinx.coroutines.CancellationException)
+        assertFalse(manager.acting.value)
+        assertEquals(1, controller.keys.size)
+    }
+
+    @Test fun `a supplied malformed selector never becomes a different action target`() = runTest {
+        manager.attach(controller)
+        for (action in listOf("type", "tap", "long_press", "swipe", "scroll")) {
+            for (index in listOf("invalid", "-1", "1.9", "2147483648")) {
+                val error = runCatching {
+                    call {
+                        put("action", action); put("element", index); put("text", "hi")
+                        put("x", 200); put("y", 200); put("to_x", 300); put("to_y", 300)
+                    }
+                }.exceptionOrNull()
+                assertTrue("$action: $index", error?.message?.contains("Invalid element index") == true)
+            }
+        }
+        assertTrue(controller.gestures.isEmpty())
+        assertTrue(controller.texts.isEmpty())
+        assertTrue(controller.keys.isEmpty())
+    }
+
     @Test
     fun `action name is read from complete input only`() {
         assertEquals("tap", phoneUseActionOf("""{"action":"tap","element":3}"""))
@@ -329,6 +384,9 @@ class PhoneUseToolTest {
         var passwordScreen = false
         val keys = mutableListOf<PhoneKey>()
         val texts = mutableListOf<Pair<Int?, String>>()
+        var textResult = true
+        var enterResult = true
+        var enterFailure: RuntimeException? = null
         val opened = mutableListOf<String>()
         var afterGesture: () -> Unit = {}
 
@@ -368,11 +426,15 @@ class PhoneUseToolTest {
 
         override suspend fun setText(elementIndex: Int?, text: String): Boolean {
             texts += elementIndex to text
-            return true
+            return textResult
         }
 
         override suspend fun pressKey(key: PhoneKey): Boolean {
             keys += key
+            if (key == PhoneKey.ENTER) {
+                enterFailure?.let { throw it }
+                return enterResult
+            }
             return true
         }
 

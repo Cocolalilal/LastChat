@@ -29,6 +29,24 @@ class SettingsMergeTest {
         assertEquals("x1", merged.translatePrompt)
     }
 
+    @Test fun mediaSettingsMergeWithoutDroppingConcurrentEditOrRestoringRevokedConsent() {
+        val account = kotlin.uuid.Uuid.random()
+        val base = Settings(titlePrompt = "before", imageGenerationAutoRouting = false, nvidiaMediaAccountId = null)
+        val edited = base.copy(imageGenerationAutoRouting = true, nvidiaMediaAccountId = account)
+        val latest = base.copy(titlePrompt = "new elsewhere")
+        val merged = mergeSettingsEdit(base, edited, latest)
+        assertEquals(true, merged.imageGenerationAutoRouting)
+        assertEquals(account, merged.nvidiaMediaAccountId)
+        assertEquals("new elsewhere", merged.titlePrompt)
+
+        val revoked = merged.copy(nvidiaMediaAccountId = null, imageGenerationAutoRouting = false)
+        val staleUnrelatedEdit = merged.copy(titlePrompt = "new title")
+        val result = mergeSettingsEdit(merged, staleUnrelatedEdit, revoked)
+        assertEquals(null, result.nvidiaMediaAccountId)
+        assertEquals(false, result.imageGenerationAutoRouting)
+        assertEquals("new title", result.titlePrompt)
+    }
+
     @Test
     fun nestedObjectsMergePerField() {
         val base = Settings()

@@ -1,0 +1,16 @@
+<resources>
+    <string name="nim_setup_title">ऑटोमैटिक NVIDIA सेटअप</string>
+    <string name="nim_setup_explain">API key सेव करते ही असली चैट मॉडल सूची अपडेट होती है। आपका मौजूदा मॉडल चयन बना रहेगा। सेटअप के दौरान कोई चैट अनुरोध नहीं भेजा जाता और केवल मॉडल सूची से key की पहुँच की पुष्टि नहीं होती।</string>
+    <string name="nim_setup_loading">NVIDIA मॉडल सूची अपडेट हो रही है…</string>
+    <string name="nim_setup_auto">%1$d चैट मॉडल मिले। ऑटोमैटिक चुना गया। असली चैट पहुँच जाँचने के लिए संदेश भेजें या Test Connection चुनें।</string>
+    <string name="nim_setup_manual">%1$d चैट मॉडल मिले। आपका मौजूदा मॉडल चयन बना रहा। नीचे ऑटोमैटिक चुन सकते हैं।</string>
+    <string name="nim_setup_no_chat">सूची में कोई संगत चैट मॉडल नहीं मिला। पुरानी सेटिंग सुरक्षित हैं।</string>
+    <string name="nim_setup_key">NVIDIA API key डालकर सेव करें।</string>
+    <string name="nim_setup_auth">NVIDIA ने पहुँच अस्वीकार की (HTTP 401 या 403)। सेव की गई API key और अकाउंट पहुँच जाँचें।</string>
+    <string name="nim_setup_rate">NVIDIA ने कोटा या रेट लिमिट बताई। थोड़ी देर बाद फिर कोशिश करें।</string>
+    <string name="nim_setup_unavailable">NVIDIA मॉडल सूची नहीं मिली। पुरानी सेटिंग सुरक्षित हैं। फिर कोशिश करने के लिए सेटअप अपडेट करें।</string>
+    <string name="nim_setup_save_failed">सेटअप की सेटिंग सेव नहीं हुई। फिर कोशिश करें।</string>
+    <string name="nim_setup_changed">सेटअप के दौरान प्रदाता या असिस्टेंट बदला। जरूरत हो तो फिर अपडेट करें।</string>
+    <string name="nim_setup_refresh">सेटअप अपडेट करें</string>
+    <string name="nim_setup_switch">इस असिस्टेंट के लिए ऑटोमैटिक चुनें</string>
+</resources>

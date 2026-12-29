@@ -469,7 +469,8 @@ class ChatVM(
             content
         }
 
-        chatService.sendMessage(_conversationId, processedContent, answer, persistenceMode, userInitiated = true)
+        chatService.sendMessage(_conversationId, processedContent, answer, persistenceMode, userInitiated = true,
+            originalComposerContent = content)
     }
 
     suspend fun executeGenerativeUiTurn(

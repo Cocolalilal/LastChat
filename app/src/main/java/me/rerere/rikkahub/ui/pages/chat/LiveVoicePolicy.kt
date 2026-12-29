@@ -55,3 +55,16 @@ internal fun speakablePrefixLength(text: String, final: Boolean): Int {
 
     return if (final) trimmedEnd + 1 else 0
 }
+
+internal fun recommendedLivePack(language: String): String? = when (language) {
+    "hi" -> "sherpa-streaming-indic-lekhan-hi-320ms"
+    "en" -> "sherpa-streaming-zipformer-en-2023-06-26"
+    else -> null
+}
+
+/** A completed real playback is needed; idle/no-audio must not activate the microphone. */
+internal fun shouldResumeLiveCapture(pending: Boolean, handsFree: Boolean, localPack: Boolean,
+    muted: Boolean, ttsFailed: Boolean, canStart: Boolean, audioBusy: Boolean, ended: Boolean,
+    chunkIndex: Int, totalChunks: Int, turns: Int): Boolean =
+    pending && handsFree && localPack && !muted && !ttsFailed && canStart && !audioBusy &&
+        ended && totalChunks > 0 && chunkIndex >= totalChunks && turns < 12

@@ -64,6 +64,8 @@ data class Settings(
     val subagentThinkingBudget: Int = 0,
     val imageGenerationModelId: Uuid = Uuid.random(),
     val imageGenerationAutoRouting: Boolean = false,
+    /** This specific hosted account may send explicit media prompts and its key to ai.api.nvidia.com. */
+    val nvidiaMediaAccountId: Uuid? = null,
     val titlePrompt: String = DEFAULT_TITLE_PROMPT,
     val translateModeId: Uuid = Uuid.random(),
     val translatePrompt: String = DEFAULT_TRANSLATION_PROMPT,
@@ -732,7 +734,9 @@ internal fun Settings.clearMissingModelReferences(): Settings {
         titleModelId = titleModelId.ensureValid(chatFallback),
         summarizerModelId = summarizerModelId.ensureValidOrNull(),
         subagentModelId = subagentModelId.ensureValidOrNull(),
-        imageGenerationModelId = imageGenerationModelId.ensureValid(imageFallback),
+        imageGenerationModelId = if (nvidiaMediaAccountId?.let {
+            me.rerere.rikkahub.data.ai.media.cosmosImageModelId(it) } == imageGenerationModelId &&
+            providers.any { it.id == nvidiaMediaAccountId }) imageGenerationModelId else imageGenerationModelId.ensureValid(imageFallback),
         translateModeId = translateModeId.ensureValid(chatFallback),
         suggestionModelId = suggestionModelId.ensureValidOrDisabled(chatFallback),
         ocrModelId = ocrModelId.ensureValid(multimodalFallback),

@@ -58,9 +58,8 @@ private fun systemServiceEnabled(context: Context): Boolean = runCatching {
         .orEmpty().any { ComponentName.unflattenFromString(it.id) == expected }
 }.getOrDefault(false)
 
-/** Visible even before a character has the Phone use tool. No permission is granted by tapping this card. */
 @Composable
-internal fun PhoneAccessibilityPermissionCard(modifier: Modifier = Modifier) {
+internal fun rememberPhonePermissionStatus(): PhonePermissionStatus {
     val context = LocalContext.current
     val manager = koinInject<PhoneUseManager>()
     val controller by manager.controller.collectAsStateWithLifecycle()
@@ -70,6 +69,16 @@ internal fun PhoneAccessibilityPermissionCard(modifier: Modifier = Modifier) {
     val enabled = remember(context, lifecycle, connected) {
         supported && (connected || systemServiceEnabled(context))
     }
+    return PhonePermissionStatus.resolve(supported, connected, enabled)
+}
+
+/** Visible even before a character has the Phone use tool. No permission is granted by tapping this card. */
+@Composable
+internal fun PhoneAccessibilityPermissionCard(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val permissionStatus = rememberPhonePermissionStatus()
+    val supported = permissionStatus != PhonePermissionStatus.UNSUPPORTED
+    val connected = permissionStatus == PhonePermissionStatus.CONNECTED
     var disclosure by rememberSaveable { mutableStateOf(false) }
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.35f
     // Maintain contrast even if the user selects the monochrome/AMOLED preset. Text and status
@@ -84,7 +93,7 @@ internal fun PhoneAccessibilityPermissionCard(modifier: Modifier = Modifier) {
         connected -> if (dark) Color(0xFFB9F3E8) else Color(0xFF063B32)
         else -> if (dark) Color(0xFFFFE4AC) else Color(0xFF422D00)
     }
-    val status = stringResource(when (PhonePermissionStatus.resolve(supported, connected, enabled)) {
+    val status = stringResource(when (permissionStatus) {
         PhonePermissionStatus.UNSUPPORTED -> R.string.phone_permission_unsupported
         PhonePermissionStatus.CONNECTED -> R.string.phone_permission_connected
         PhonePermissionStatus.WAITING -> R.string.phone_permission_enabled_waiting

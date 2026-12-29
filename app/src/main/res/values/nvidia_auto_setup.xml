@@ -1,0 +1,16 @@
+<resources>
+    <string name="nim_setup_title">Automatic NVIDIA setup</string>
+    <string name="nim_setup_explain">Saving an API key refreshes the real chat model list. Your existing model choice is preserved. No chat request is sent during setup, and the catalogue alone cannot confirm key access.</string>
+    <string name="nim_setup_loading">Refreshing NVIDIA model catalogue…</string>
+    <string name="nim_setup_auto">%1$d chat models found. Automatic is selected. Send a message or use Test Connection to check inference access.</string>
+    <string name="nim_setup_manual">%1$d chat models found. Your current model was kept. You can switch to Automatic below.</string>
+    <string name="nim_setup_no_chat">The catalogue returned no compatible chat models. Existing settings were kept.</string>
+    <string name="nim_setup_key">Enter and save an NVIDIA API key to start.</string>
+    <string name="nim_setup_auth">NVIDIA rejected access (HTTP 401 or 403). Check the saved API key and account access.</string>
+    <string name="nim_setup_rate">NVIDIA reported a quota or rate limit. Try the setup again later.</string>
+    <string name="nim_setup_unavailable">The NVIDIA model list could not be read. Existing settings were kept. Tap Refresh setup to retry.</string>
+    <string name="nim_setup_save_failed">Setup could not save settings. Please try again.</string>
+    <string name="nim_setup_changed">The provider or assistant changed during setup. Refresh again if needed.</string>
+    <string name="nim_setup_refresh">Refresh setup</string>
+    <string name="nim_setup_switch">Use Automatic for this assistant</string>
+</resources>

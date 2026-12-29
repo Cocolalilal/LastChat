@@ -43,6 +43,9 @@ fun String.supportsNvidiaOmniAudio(): Boolean =
 // In the compact response even entity taggers, safety classifiers and encoders have no type
 // field. Leave those entries available to their intended APIs, never treat them as chat.
 internal fun String.isNvidiaSpecialist(): Boolean {
+    // NVIDIA documents Cosmos3 Nano as a media/action generator at its own
+    // /v1/cosmos endpoint, not as a chat-completions deployment.
+    if (trim().equals("nvidia/cosmos3-nano", ignoreCase = true)) return true
     val slug = lowercase().substringAfterLast('/')
     return slug == "starcoder2-15b" || listOf("gliner", "embed", "rerank", "nemoguard", "guardrail", "safety-guard",
         "topic-control", "video-detector", "nvclip", "ising-calibration", "pplx-decider",

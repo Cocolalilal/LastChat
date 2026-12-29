@@ -3,6 +3,8 @@ package me.rerere.ai.provider.providers.openai
 import me.rerere.ai.util.toProviderError
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import java.io.IOException
 import kotlinx.coroutines.channels.awaitClose
 import me.rerere.common.platform.PlatformLog
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +39,8 @@ import me.rerere.ai.provider.ProviderProxy
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.isNvidiaNim
 import me.rerere.ai.provider.safeNvidiaHistoryId
+import me.rerere.ai.provider.hasNvidiaContent
+import me.rerere.ai.util.ProviderStreamInterrupted
 import me.rerere.ai.provider.isNvidiaAuto
 import me.rerere.ai.provider.nvidiaHostedBaseUrl
 import me.rerere.ai.provider.openAiChatCompletionsUrl
@@ -213,62 +217,104 @@ class ChatCompletionsAPI(
 
         PlatformLog.i(TAG, "streamText: ${encodedRequestBody.size} encoded bytes")
 
+        val hosted = providerSetting.nvidiaHostedBaseUrl() != null
         var hasEmittedChunk = false
+        var hasUsableOutput = false
+        var completed = false
         val job = launch {
-            httpClient.streamEvents(request).collect { event ->
-                when (event) {
-                    is PlatformServerEvent.Open -> Unit
-                    PlatformServerEvent.Closed -> {
-                        if (hasEmittedChunk) {
-                            keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
-                        }
-                        close()
-                    }
-                    is PlatformServerEvent.Failure -> {
-                        val statusCode = event.statusCode ?: 0
-                        val cause = parseStreamFailure(event)
-                        if (statusCode != 0) {
-                            keyRoulette.reportHttpStatusFailure(
-                                key = selectedKey,
-                                providerSetting = providerSetting,
-                                statusCode = statusCode,
-                                errorBody = if (providerSetting.nvidiaHostedBaseUrl() != null) null else event.body ?: event.message,
-                            )
-                            close(
-                                if (statusCode in setOf(404, 410) && providerSetting.nvidiaHostedBaseUrl() != null)
-                                    me.rerere.ai.provider.NvidiaDeploymentNotFound(providerSetting.id, statusCode, params.model.modelId)
-                                else KeyRequestException(
-                                    statusCode = statusCode,
-                                    message = if (providerSetting.nvidiaHostedBaseUrl() != null)
-                                        nvidiaInferenceFailure(statusCode, params.model.modelId)
-                                    else cause.message ?: "Stream failed #$statusCode",
-                                    cause = if (providerSetting.nvidiaHostedBaseUrl() != null) null else cause,
-                                )
-                            )
-                        } else {
-                            close(cause)
-                        }
-                    }
-                    is PlatformServerEvent.Event -> {
-                        if (event.event == "error") {
-                            close(me.rerere.ai.util.providerHttpError(null, event.data))
-                            return@collect
-                        }
-                        if (event.data == "[DONE]") {
-                            keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
-                            close()
-                            return@collect
-                        }
-                        try {
-                            parseStreamData(event.data).forEach { chunk ->
-                                hasEmittedChunk = true
-                                send(chunk)
+            try {
+                httpClient.streamEvents(request).collect { event ->
+                    when (event) {
+                        is PlatformServerEvent.Open -> Unit
+                        PlatformServerEvent.Closed -> {
+                            // Hosted streams need a finish marker: a clean socket EOF can still
+                            // truncate a reply. Do not execute partial tool calls on such a close.
+                            if (hosted && (!completed || !hasUsableOutput)) {
+                                close(ProviderStreamInterrupted(hasUsableOutput))
+                                return@collect
                             }
-                        } catch (e: Throwable) {
-                            close(e)
+                            if (hasEmittedChunk) {
+                                keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
+                            }
+                            close()
+                        }
+                        is PlatformServerEvent.Failure -> {
+                            val statusCode = event.statusCode ?: 0
+                            if (statusCode in 200..299 || (hosted && statusCode == 0)) {
+                                // The HTTP handshake succeeded (or no response arrived); failure
+                                // is in the transport stream, not an HTTP rejection. Do not report
+                                // a false key failure, leak the remote body or replay emitted output.
+                                close(ProviderStreamInterrupted(hasUsableOutput))
+                                return@collect
+                            }
+                            val cause = parseStreamFailure(event)
+                            if (statusCode != 0) {
+                                keyRoulette.reportHttpStatusFailure(
+                                    key = selectedKey,
+                                    providerSetting = providerSetting,
+                                    statusCode = statusCode,
+                                    errorBody = if (providerSetting.nvidiaHostedBaseUrl() != null) null else event.body ?: event.message,
+                                )
+                                close(
+                                    if (statusCode in setOf(404, 410) && providerSetting.nvidiaHostedBaseUrl() != null)
+                                        me.rerere.ai.provider.NvidiaDeploymentNotFound(providerSetting.id, statusCode, params.model.modelId)
+                                    else KeyRequestException(
+                                        statusCode = statusCode,
+                                        message = if (providerSetting.nvidiaHostedBaseUrl() != null)
+                                            nvidiaInferenceFailure(statusCode, params.model.modelId)
+                                        else cause.message ?: "Stream failed #$statusCode",
+                                        cause = if (providerSetting.nvidiaHostedBaseUrl() != null) null else cause,
+                                    )
+                                )
+                            } else {
+                                close(cause)
+                            }
+                        }
+                        is PlatformServerEvent.Event -> {
+                            if (event.event == "error") {
+                                close(me.rerere.ai.util.providerHttpError(null, event.data))
+                                return@collect
+                            }
+                            if (event.data == "[DONE]") {
+                                completed = true
+                                if (hosted && !hasUsableOutput) {
+                                    close(ProviderStreamInterrupted(false))
+                                    return@collect
+                                }
+                                keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
+                                close()
+                                return@collect
+                            }
+                            try {
+                                parseStreamData(event.data).forEach { chunk ->
+                                    hasEmittedChunk = true
+                                    hasUsableOutput = hasUsableOutput || chunk.hasNvidiaContent() ||
+                                        chunk.choices.any { choice ->
+                                            (choice.delta?.parts.orEmpty() + choice.message?.parts.orEmpty()).any {
+                                                it is UIMessagePart.Reasoning || it is UIMessagePart.Thinking
+                                            }
+                                        }
+                                    completed = completed || chunk.choices.any { choice ->
+                                        choice.finishReason in setOf("stop", "length", "tool_calls", "function_call", "content_filter")
+                                    }
+                                    send(chunk)
+                                }
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (e: Throwable) {
+                                close(e)
+                            }
                         }
                     }
                 }
+                // Some platform adapters end the flow without delivering a Closed event.
+                // Explicitly close the callbackFlow instead of leaving a hung request.
+                if (hosted && (!completed || !hasUsableOutput)) close(ProviderStreamInterrupted(hasUsableOutput)) else close()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: IOException) {
+                // close(cause) preserves already buffered chunks, unlike cancel(cause).
+                close(ProviderStreamInterrupted(hasUsableOutput))
             }
         }
 

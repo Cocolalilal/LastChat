@@ -44,6 +44,8 @@ class SherpaASRController(
     private val store: SherpaModelStore,
     private val runtime: SherpaSttRuntime,
     private val inferenceManager: LocalInferenceManager,
+    private val conversationMode: Boolean = false,
+    private val languageHint: String = "",
 ) : ASRController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(ASRState(isAvailable = true))
@@ -66,7 +68,9 @@ class SherpaASRController(
         sessionJob = scope.launch(Dispatchers.IO) {
             runCatching {
                 inferenceManager.withLease(LocalInferenceWorkload.SPEECH, modelId) {
-                    val model = store.get(modelId) ?: error("Local speech model is not installed")
+                    val installed = store.get(modelId) ?: error("Local speech model is not installed")
+                    val model = if (conversationMode && installed.family == me.rerere.asr.local.SherpaModelFamily.WHISPER && installed.config.language.isBlank() && languageHint in listOf("hi", "en"))
+                        installed.copy(config = installed.config.copy(language = languageHint)) else installed
                     if (stopRequested) {
                         finishIdle("")
                     } else {
@@ -114,7 +118,7 @@ class SherpaASRController(
         val segment = ByteArrayOutputStream()
         var speechSeen = false
         var silentBuffers = 0
-        val endpoint = ConservativeSpeechEndpointDetector()
+        val endpoint = if (conversationMode) ConservativeSpeechEndpointDetector.forConversation() else ConservativeSpeechEndpointDetector()
         val readBuffer = ByteArray(BUFFER_BYTES)
         try {
             val activeRecorder = createRecorder()
@@ -159,7 +163,7 @@ class SherpaASRController(
                 }
             }
             runCatching { activeRecorder.stop() }
-            if (segment.size() >= MIN_SEGMENT_BYTES) chunks.send(pcm16ToFloat(segment.toByteArray()))
+            if (speechSeen && segment.size() >= MIN_SEGMENT_BYTES) chunks.send(pcm16ToFloat(segment.toByteArray()))
             chunks.close()
             decoder.await()
             finishIdle(completed.joinToString(" "))
@@ -174,7 +178,7 @@ class SherpaASRController(
         val session = runtime.openOnlineSession(model)
         val completed = mutableListOf<String>()
         var recorder: AudioRecord? = null
-        val endpoint = ConservativeSpeechEndpointDetector()
+        val endpoint = if (conversationMode) ConservativeSpeechEndpointDetector.forConversation() else ConservativeSpeechEndpointDetector()
         val readBuffer = ByteArray(BUFFER_BYTES)
         try {
             val activeRecorder = createRecorder()
@@ -190,7 +194,7 @@ class SherpaASRController(
                 if (read <= 0) continue
                 val amplitude = calculateRmsAmplitude(readBuffer, read)
                 _state.update { it.copy(amplitudes = it.amplitudes.appendAmplitude(amplitude)) }
-                val partial = session.accept(pcm16ToFloat(readBuffer, read))
+                val partial = cleanTranscript(session.accept(pcm16ToFloat(readBuffer, read)))
                 publish(joinTranscript(completed, partial))
                 if (session.isEndpoint() && partial.isNotBlank()) {
                     completed += partial
@@ -200,7 +204,9 @@ class SherpaASRController(
                     stopRequested = true
                 }
             }
-            val final = session.finish()
+            runCatching { activeRecorder.stop() }
+            _state.update { it.copy(status = ASRStatus.Stopping) }
+            val final = cleanTranscript(session.finish())
             if (final.isNotBlank()) completed += final
             finishIdle(completed.joinToString(" "))
         } finally {
@@ -208,6 +214,9 @@ class SherpaASRController(
             session.close()
         }
     }
+
+    private fun cleanTranscript(text: String): String =
+        if (modelId == "sherpa-streaming-indic-lekhan-hi-320ms") text.replace("<hi>", "").trim() else text
 
     private fun releaseRecorder(recorder: AudioRecord?) {
         runCatching { recorder?.stop() }

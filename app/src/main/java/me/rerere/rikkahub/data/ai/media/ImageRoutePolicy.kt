@@ -1,6 +1,6 @@
 package me.rerere.rikkahub.data.ai.media
 
-internal enum class MediaRouteKind { IMAGE_ENDPOINT, IMAGE_CHAT, COMFY_WORKFLOW }
+internal enum class MediaRouteKind { IMAGE_ENDPOINT, IMAGE_CHAT, COMFY_WORKFLOW, NVIDIA_COSMOS }
 
 /** Select one route before sending the request. Never switch providers after network submission. */
 internal data class ImageRouteCandidate<ID, T>(
@@ -27,6 +27,6 @@ internal fun <ID, T> selectConfiguredImageRoute(
 internal suspend fun <T> dispatchConfiguredImageRoute(
     kind: MediaRouteKind, direct: suspend () -> T, chat: suspend () -> T,
 ): T = when (kind) {
-    MediaRouteKind.IMAGE_ENDPOINT, MediaRouteKind.COMFY_WORKFLOW -> direct()
+    MediaRouteKind.IMAGE_ENDPOINT, MediaRouteKind.COMFY_WORKFLOW, MediaRouteKind.NVIDIA_COSMOS -> direct()
     MediaRouteKind.IMAGE_CHAT -> chat()
 }

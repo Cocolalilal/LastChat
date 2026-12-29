@@ -7,12 +7,23 @@ import kotlin.uuid.Uuid
 
 internal const val MAX_REPLY_PROTECTION_MS = 10 * 60 * 1000L
 
+internal enum class BackgroundReplyAvailability { DISABLED, NOTIFICATIONS_BLOCKED, READY }
+
+/** “Ready” describes permission readiness, not a guarantee against OS process death. */
+internal fun backgroundReplyAvailability(enabled: Boolean, notificationsVisible: Boolean): BackgroundReplyAvailability =
+    when {
+        !enabled -> BackgroundReplyAvailability.DISABLED
+        !notificationsVisible -> BackgroundReplyAvailability.NOTIFICATIONS_BLOCKED
+        else -> BackgroundReplyAvailability.READY
+    }
+
 internal fun shouldProtectReply(
     userInitiated: Boolean,
     appForeground: Boolean,
     enabled: Boolean,
     notificationsVisible: Boolean,
-): Boolean = userInitiated && appForeground && enabled && notificationsVisible
+): Boolean = userInitiated && appForeground &&
+    backgroundReplyAvailability(enabled, notificationsVisible) == BackgroundReplyAvailability.READY
 
 /** Only explicit UI-started reply jobs are registered; no work is created by the service. */
 internal class BackgroundReplyRegistry {

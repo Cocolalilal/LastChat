@@ -55,6 +55,12 @@ fun mergeSettingsEdit(base: Settings, edited: Settings, latest: Settings): Setti
             edited.imageGenerationModelId,
             latest.imageGenerationModelId,
         ),
+        imageGenerationAutoRouting = selectEditedValue(
+            base.imageGenerationAutoRouting, edited.imageGenerationAutoRouting, latest.imageGenerationAutoRouting,
+        ),
+        nvidiaMediaAccountId = selectEditedValue(
+            base.nvidiaMediaAccountId, edited.nvidiaMediaAccountId, latest.nvidiaMediaAccountId,
+        ),
         titlePrompt = selectEditedValue(base.titlePrompt, edited.titlePrompt, latest.titlePrompt),
         translateModeId = selectEditedValue(base.translateModeId, edited.translateModeId, latest.translateModeId),
         translatePrompt = selectEditedValue(base.translatePrompt, edited.translatePrompt, latest.translatePrompt),

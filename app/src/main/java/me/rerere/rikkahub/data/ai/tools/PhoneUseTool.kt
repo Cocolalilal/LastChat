@@ -120,6 +120,11 @@ internal fun buildPhoneUseTool(
             press back or home and tell the user to finish that step themselves.
             Stop and ask the user before irreversible steps such as paying, sending messages or deleting data,
             unless they already told you to do exactly that.
+            For email tasks use list_apps and the installed email client, for example Gmail. Prepare a draft
+            and verify the recipient, subject and message. Send only after explicit authorization covers that exact email;
+            otherwise leave it as a draft for review. After sending, inspect the visible confirmation and do not submit again
+            if the outcome is uncertain. If sign-in is needed, ask the user to sign in manually. This tool is
+            screen control, not a connected Gmail API.
         """.trimIndent().replace("\n", " "),
         parameters = ::phoneUseInputSchema,
         execute = { input ->
@@ -264,7 +269,7 @@ private class PhoneUseSession(
                 ensureOperable(controller)
                 val screen = verifiedScreen(controller)
                 check(!screen.hasPasswordField()) { "Password screen requires manual user input." }
-                val area = params.int("element")?.let { screen.element(it) }
+                val area = params.elementIndexOrNull()?.let { screen.element(it) }
                 val left = area?.left ?: 0
                 val top = area?.top ?: 0
                 val width = area?.let { it.right - it.left } ?: screen.width
@@ -289,10 +294,26 @@ private class PhoneUseSession(
                 val input = params.string("text") ?: error("text is required")
                 val screen = verifiedScreen(controller)
                 check(!screen.hasPasswordField()) { "Password screen requires manual user input." }
-                val element = params.int("element")?.also { screen.element(it) }
-                act(controller, action) {
-                    controller.setText(element, input) &&
-                        (params.boolean("submit") != true || controller.pressKey(PhoneKey.ENTER))
+                val element = params.elementIndexOrNull()?.also { screen.element(it) }
+                val submit = params.boolean("submit") == true
+                var textEntered = false
+                act(controller, action, rejectedMessage = {
+                    if (textEntered) {
+                        "Text was entered, but submission was not confirmed. Observe the screen before continuing. " +
+                            "Do not type it again or retry an uncertain send; ask the user if the outcome is unclear."
+                    } else {
+                        "Text entry was not confirmed; no submit was attempted. Observe the screen before continuing."
+                    }
+                }) {
+                    textEntered = controller.setText(element, input)
+                    textEntered && (!submit || try {
+                        controller.pressKey(PhoneKey.ENTER)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // The field has already changed, regardless of the IME response.
+                        false
+                    })
                 }
             }
 
@@ -304,12 +325,13 @@ private class PhoneUseSession(
     private suspend fun act(
         controller: PhoneController,
         name: String,
+        rejectedMessage: () -> String = { "$name failed: the system rejected it. Observe the screen and try another way." },
         block: suspend () -> Boolean,
     ): List<UIMessagePart> {
         val done = yieldingControls { block() }
         if (!done) {
             kotlinx.coroutines.currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
-            return text("$name failed: the system rejected it. Observe the screen and try another way.")
+            return text(rejectedMessage())
         }
         delay(SETTLE_MS)
         return text("$name done.\n" + describeCurrent(controller))
@@ -396,7 +418,7 @@ private class PhoneUseSession(
     ): Pair<Float, Float> {
         val screen = observedScreen ?: verifiedScreen(controller)
         check(!screen.hasPasswordField()) { "Password screen requires manual user input." }
-        params.int("element")?.let { index ->
+        params.elementIndexOrNull()?.let { index ->
             val element = screen.element(index)
             return (element.left + element.right) / 2f to (element.top + element.bottom) / 2f
         }
@@ -464,7 +486,12 @@ private fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.cont
 
 private fun JsonObject.number(key: String) = string(key)?.toDoubleOrNull()?.takeIf { it.isFinite() }
 
-private fun JsonObject.int(key: String) = number(key)?.toInt()
+// Only an omitted selector means "use the focused field / full screen / coordinates".
+private fun JsonObject.elementIndexOrNull(): Int? {
+    if ("element" !in this) return null
+    return string("element")?.toIntOrNull()?.takeIf { it >= 0 }
+        ?: error("Invalid element index. Observe the screen again and use the exact nonnegative index from its element list.")
+}
 
 private fun JsonObject.boolean(key: String) = string(key)?.toBooleanStrictOrNull()
 

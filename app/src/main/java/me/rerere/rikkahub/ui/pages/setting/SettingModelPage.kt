@@ -913,6 +913,9 @@ private fun DefaultImageGenerationModelSetting(
                     onAutomatic = { automatic ->
                         vm.updateSettings { it.copy(imageGenerationAutoRouting = automatic) }
                     },
+                    onMediaAccount = { id -> vm.updateSettings {
+                        it.copy(nvidiaMediaAccountId = id, imageGenerationAutoRouting = id != null || it.imageGenerationAutoRouting)
+                    } },
                 )
             }
         }

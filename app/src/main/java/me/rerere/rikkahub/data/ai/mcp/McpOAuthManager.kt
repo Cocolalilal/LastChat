@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.ai.mcp
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import me.rerere.rikkahub.BuildConfig
 import io.ktor.http.ContentType
 import io.ktor.server.application.call
 import io.ktor.server.cio.CIO
@@ -59,7 +60,7 @@ sealed class McpOAuthStatus {
     data object WaitingForUser : McpOAuthStatus()
     data object ExchangingCode : McpOAuthStatus()
     data object Connected : McpOAuthStatus()
-    data class Error(val message: String) : McpOAuthStatus()
+    data class Error(val message: String, val networkUnreachable: Boolean = false) : McpOAuthStatus()
 }
 
 @Serializable
@@ -131,7 +132,7 @@ class McpOAuthManager(
             runCatching { beginAuthorization(config) }
                 .onFailure { error ->
                     Log.e(TAG, "Unable to authorize ${config.commonOptions.name}", error)
-                    setStatus(config.id, McpOAuthStatus.Error(error.message ?: "OAuth setup failed"))
+                    setStatus(config.id, error.asMcpSignInError())
                 }
         }
     }
@@ -163,7 +164,7 @@ class McpOAuthManager(
             }
                 .onFailure { error ->
                     Log.e(TAG, "Unable to finish MCP authorization", error)
-                    setStatus(serverId, McpOAuthStatus.Error(error.message ?: "OAuth sign-in failed"))
+                    setStatus(serverId, error.asMcpSignInError())
                 }
         }
     }
@@ -263,31 +264,40 @@ class McpOAuthManager(
         require(serverUrl.isNotBlank()) { "MCP server URL is required" }
         setStatus(config.id, McpOAuthStatus.Discovering)
 
+        val isOfficialCanva = CanvaMcp.matches(serverUrl, CanvaMcp.ENDPOINT)
+        val canvaClientId = if (isOfficialCanva) requireNotNull(
+            CanvaMcp.publicClientId(BuildConfig.CANVA_MCP_CLIENT_METADATA_URL)
+        ) { CanvaMcp.SETUP_NOTE } else null
+
         val resourceMetadata = discoverProtectedResource(serverUrl)
         val serverMetadata = discoverAuthorizationServer(resourceMetadata.authorizationServer)
-        val redirectUri = if (isNotionMcpResource(serverUrl)) {
-            NOTION_OAUTH_REDIRECT_URI
-        } else {
-            "http://127.0.0.1:${ensureCallbackServer()}/mcp/oauth/${config.id}"
+        val redirectUri = when {
+            canvaClientId != null -> CanvaMcp.CALLBACK
+            isNotionMcpResource(serverUrl) -> NOTION_OAUTH_REDIRECT_URI
+            else -> "http://127.0.0.1:${ensureCallbackServer()}/mcp/oauth/${config.id}"
         }
-        val registrationEndpoint = serverMetadata.registrationEndpoint
-            ?: error("The authorization server does not support automatic client registration")
         val scopes = resourceMetadata.scopes.ifEmpty { serverMetadata.scopes }
         val registrationScope = scopes.joinToString(" ")
         val tokenEndpointAuthMethod = selectTokenEndpointAuthMethod(serverMetadata.tokenEndpointAuthMethods)
-        val registration = loadRegistration(config.id)
-            ?.takeIf {
-                it.redirectUri == redirectUri &&
-                    it.registrationEndpoint == registrationEndpoint &&
-                    it.scope == registrationScope &&
-                    it.tokenEndpointAuthMethod == tokenEndpointAuthMethod
-            }
-            ?: registerClient(
-                endpoint = registrationEndpoint,
-                redirectUri = redirectUri,
-                scope = scopes,
-                tokenEndpointAuthMethod = tokenEndpointAuthMethod,
-            ).also { saveRegistration(config.id, it) }
+        val registration = if (canvaClientId != null) {
+            OAuthClientRegistration(clientId = canvaClientId, redirectUri = redirectUri, tokenEndpointAuthMethod = "none")
+        } else {
+            val registrationEndpoint = serverMetadata.registrationEndpoint
+                ?: error("The authorization server does not support automatic client registration")
+            loadRegistration(config.id)
+                ?.takeIf {
+                    it.redirectUri == redirectUri &&
+                        it.registrationEndpoint == registrationEndpoint &&
+                        it.scope == registrationScope &&
+                        it.tokenEndpointAuthMethod == tokenEndpointAuthMethod
+                }
+                ?: registerClient(
+                    endpoint = registrationEndpoint,
+                    redirectUri = redirectUri,
+                    scope = scopes,
+                    tokenEndpointAuthMethod = tokenEndpointAuthMethod,
+                ).also { saveRegistration(config.id, it) }
+        }
 
         val verifier = randomUrlSafe(64)
         val challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
@@ -415,7 +425,7 @@ class McpOAuthManager(
                             }
                             result.exceptionOrNull()?.let { error ->
                                 Log.e(TAG, "Unable to finish MCP authorization", error)
-                                setStatus(serverId, McpOAuthStatus.Error(error.message ?: "OAuth sign-in failed"))
+                                setStatus(serverId, error.asMcpSignInError())
                             }
                             call.respondText(
                                 callbackPage(serverId, result.isSuccess),
@@ -694,6 +704,10 @@ class McpOAuthManager(
         refreshLocks.getOrPut(serverId) { Mutex() }
     }
 }
+
+internal fun Throwable.asMcpSignInError(): McpOAuthStatus.Error =
+    if (isMcpNetworkUnreachable()) McpOAuthStatus.Error(MCP_NETWORK_RETRY, true)
+    else McpOAuthStatus.Error(message ?: "OAuth sign-in failed")
 
 internal data class McpAuthChallenge(
     val resourceMetadataUrl: String? = null,

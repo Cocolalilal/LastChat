@@ -324,4 +324,81 @@ class NvidiaHostedEndpointTest {
         assertFalse(ModelAbility.TOOL in merged.abilities)
         assertTrue(Modality.IMAGE in merged.inputModalities)
     }
+    private enum class BreakAt { BEFORE_OUTPUT, AFTER_TEXT, AFTER_TOOL, EOF_ONLY, THROWN_IO }
+
+    private class InterruptedFixture(private val breakAt: BreakAt) : PlatformHttpClient {
+        val first = "nvidia/nemotron-3-ultra-550b-a55b"
+        val second = "google/gemma-3-12b-it"
+        val posts = mutableListOf<String>()
+
+        override suspend fun execute(request: PlatformHttpRequest): PlatformHttpResponse {
+            check(request.method == "GET") { "Unexpected non-streaming inference" }
+            val data = """{"data":[{"id":"$first"},{"id":"$second"}]}"""
+            return PlatformHttpResponse(200, emptyMap(), data.encodeToByteArray())
+        }
+
+        override fun streamEvents(request: PlatformHttpRequest): Flow<PlatformServerEvent> = kotlinx.coroutines.flow.flow {
+            val model = Json.parseToJsonElement(request.body!!.decodeToString()).jsonObject.getValue("model")
+                .jsonPrimitive.content
+            posts += model
+            emit(PlatformServerEvent.Open(200))
+            if (model == second) {
+                emit(PlatformServerEvent.Event(data = """{"choices":[{"index":0,"delta":{"role":"assistant","content":"Complete"},"finish_reason":"stop"}]}"""))
+                emit(PlatformServerEvent.Event(data = "[DONE]"))
+                return@flow
+            }
+            if (breakAt == BreakAt.AFTER_TEXT || breakAt == BreakAt.EOF_ONLY || breakAt == BreakAt.THROWN_IO) {
+                emit(PlatformServerEvent.Event(data = """{"choices":[{"index":0,"delta":{"role":"assistant","content":"Partial text"},"finish_reason":null}]}"""))
+            }
+            if (breakAt == BreakAt.AFTER_TOOL) {
+                emit(PlatformServerEvent.Event(data = """{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"fixture","arguments":"{"}}]},"finish_reason":null}]}"""))
+            }
+            if (breakAt == BreakAt.EOF_ONLY) {
+                emit(PlatformServerEvent.Closed)
+            } else if (breakAt == BreakAt.THROWN_IO) {
+                throw java.io.IOException("transport-private-fixture")
+            } else {
+                emit(PlatformServerEvent.Failure(statusCode = 200, message = "Software caused connection abort",
+                    body = "transport-private-fixture"))
+            }
+        }
+    }
+
+    @Test fun successfulHandshakeThenSocketAbortIsTransportNotHttpErrorAndAutoCanRecoverBeforeContent() = runBlocking {
+        val direct = InterruptedFixture(BreakAt.BEFORE_OUTPUT)
+        val directResult = runCatching {
+            OpenAIProvider(direct, media).streamText(provider(), messages,
+                TextGenerationParams(model = Model(modelId = direct.first))).toList()
+        }.exceptionOrNull()
+        assertTrue(directResult is me.rerere.ai.util.ProviderStreamInterrupted)
+        assertFalse(directResult!!.message!!.contains("HTTP 200"))
+        assertFalse(directResult.message!!.contains("transport-private-fixture"))
+        assertEquals(listOf(direct.first), direct.posts)
+
+        val auto = InterruptedFixture(BreakAt.BEFORE_OUTPUT)
+        val p = provider()
+        val recovered = OpenAIProvider(auto, media).streamText(p, messages,
+            TextGenerationParams(model = nvidiaAutoModel())).toList()
+        assertTrue(recovered.any { it.hasNvidiaContent() })
+        assertEquals(listOf(auto.first, auto.second), auto.posts)
+        assertEquals(NvidiaHealth.INCONCLUSIVE, NvidiaModelHealth.status(p.id, auto.first))
+    }
+
+    @Test fun interruptedTextToolAndPrematureEofKeepAlreadyReceivedChunksAndNeverReplay() = runBlocking {
+        for (fault in listOf(BreakAt.AFTER_TEXT, BreakAt.AFTER_TOOL, BreakAt.EOF_ONLY, BreakAt.THROWN_IO)) {
+            val fixture = InterruptedFixture(fault)
+            val received = mutableListOf<me.rerere.ai.ui.MessageChunk>()
+            val err = runCatching {
+                OpenAIProvider(fixture, media).streamText(provider(), messages,
+                    TextGenerationParams(model = nvidiaAutoModel())).toList(received)
+            }.exceptionOrNull()
+            assertTrue("Expected transport failure for $fault", err is me.rerere.ai.util.ProviderStreamInterrupted)
+            assertTrue((err as me.rerere.ai.util.ProviderStreamInterrupted).hasUsableOutput)
+            assertTrue(received.any { it.hasNvidiaContent() })
+            assertEquals(listOf(fixture.first), fixture.posts)
+            assertFalse(err.message!!.contains("transport-private-fixture"))
+            assertTrue(err.message!!.contains("check whether any actions already ran"))
+        }
+    }
+
 }

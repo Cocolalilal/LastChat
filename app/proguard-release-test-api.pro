@@ -388,6 +388,8 @@
 -keep,allowoptimization class me.rerere.asr.local.SherpaSttRuntime { public *; }
 -keep,allowoptimization,includedescriptorclasses class me.rerere.asr.local.InstalledSherpaModel { public *; }
 -keep,allowoptimization enum me.rerere.asr.local.SherpaModelFamily { public *; }
+# The protocol smoke test selects explicit serialized reply styles from its separate APK.
+-keep,allowoptimization enum me.rerere.rikkahub.data.model.ReplyStyle { public *; }
 
 -keep,allowoptimization class me.rerere.asr.local.SherpaSttRuntime$OnlineSession { public *; }
 

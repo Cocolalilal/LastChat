@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="task_scheduler_title">शेड्यूल किए काम</string>
+    <string name="task_scheduler_close">बंद करें</string>
     <string name="task_scheduler_timing">अपने समय क्षेत्र का समय चुनें। बैटरी सेवर, इंटरनेट बंद होने या ऐप को फ़ोर्स स्टॉप करने पर Android काम देर से चला सकता है।</string>
     <string name="task_scheduler_no_notifications">सूचनाएँ बंद हैं। नतीजे फिर भी यहाँ मिलेंगे।</string>
     <string name="task_scheduler_chat">चैट का जवाब</string>

@@ -46,4 +46,15 @@ class ConservativeSpeechEndpointDetectorTest {
             now += 100L
         }
     }
+    @Test fun shortAnswerEndsPromptlyInConversation() {
+        val detector = ConservativeSpeechEndpointDetector.forConversation()
+        var now = 1000L
+        repeat(3) { assertFalse(detector.onFrame(0.5f, now)); now += 100L }
+        repeat(11) { assertFalse(detector.onFrame(0.01f, now)); now += 100L }
+        assertTrue(detector.onFrame(0.01f, now))
+    }
+    @Test fun conversationSilenceDoesNotEndBeforeSpeech() {
+        val detector = ConservativeSpeechEndpointDetector.forConversation()
+        repeat(50) { assertFalse(detector.onFrame(0.01f, 1000L + it*100L)) }
+    }
 }

@@ -224,9 +224,26 @@ fun OnboardingPage(vm: OnboardingVM = koinViewModel()) {
                     },
                     onNext = {
                         haptics.perform(HapticPattern.Pop)
-                        goTo(SetupPage.Bridge)
+                        goTo(SetupPage.Permissions)
                     },
                 )
+
+                SetupPage.Permissions -> Column(
+                    Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = SetupEdgePadding),
+                ) {
+                    Column(
+                        Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 24.dp),
+                    ) {
+                        me.rerere.rikkahub.ui.pages.onboarding.DevicePermissionSetupPanel()
+                    }
+                    Button(
+                        onClick = { goTo(SetupPage.Bridge) },
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        shape = AppShapes.ButtonRounded,
+                    ) {
+                        Text(androidx.compose.ui.res.stringResource(R.string.device_permission_continue))
+                    }
+                }
 
                 SetupPage.Bridge -> CenterTextPage(
                     text = "There are infinite\noptions when it\ncomes to LLM\nproviders...",
@@ -595,7 +612,7 @@ private fun IntroPage(
             TwoSetupButtons(
                 leftText = "Skip intro",
                 onLeft = onSkip,
-                rightIcon = Icons.AutoMirrored.Rounded.ArrowForward,
+                rightText = androidx.compose.ui.res.stringResource(R.string.device_permission_title),
                 onRight = onNext,
             )
         }
@@ -1704,6 +1721,7 @@ private fun setupCardColor(): Color {
 
 private enum class SetupPage {
     Intro,
+    Permissions,
     Bridge,
     ProviderOverview,
     GuidedChoice,
@@ -1828,7 +1846,8 @@ private fun CustomProviderKeyPage(
 private fun previousPage(page: SetupPage): SetupPage? {
     return when (page) {
         SetupPage.Intro -> null
-        SetupPage.Bridge -> SetupPage.Intro
+        SetupPage.Permissions -> SetupPage.Intro
+        SetupPage.Bridge -> SetupPage.Permissions
         SetupPage.ProviderOverview -> SetupPage.Bridge
         SetupPage.GuidedChoice -> SetupPage.ProviderOverview
         SetupPage.GuidedSignup -> SetupPage.GuidedChoice

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,6 +38,7 @@ import me.rerere.rikkahub.ui.components.ui.HapticSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,8 +50,12 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.service.BackgroundReplyAvailability
+import me.rerere.rikkahub.service.ChatReplyForegroundService
+import me.rerere.rikkahub.service.backgroundReplyAvailability
 import me.rerere.rikkahub.data.datastore.LongTextPasteMode
 import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.data.datastore.TtsAutoplayMode
@@ -65,6 +71,7 @@ import me.rerere.rikkahub.ui.components.ui.permission.PermissionNotification
 import me.rerere.rikkahub.ui.components.ui.permission.rememberPermissionState
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.HapticPattern
+import me.rerere.rikkahub.ui.hooks.rememberAppLifecycleState
 import me.rerere.rikkahub.ui.hooks.rememberAmoledDarkMode
 import me.rerere.rikkahub.ui.hooks.rememberColorMode
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
@@ -105,6 +112,20 @@ fun SettingDisplayPage(vm: SettingVM = koinViewModel()) {
         ) else emptySet(),
     )
     PermissionManager(permissionState = permissionState)
+    val backgroundLifecycle by rememberAppLifecycleState()
+    val permissionGranted = permissionState.allPermissionsGranted
+    var replyNotificationsVisible by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(backgroundLifecycle, permissionGranted, displaySetting.keepRepliesRunningInBackground) {
+        if (backgroundLifecycle.isAtLeast(Lifecycle.State.STARTED)) {
+            replyNotificationsVisible = if (displaySetting.keepRepliesRunningInBackground)
+                ChatReplyForegroundService.notificationsVisible(context) else false
+        }
+    }
+    val replyAvailability = if (!displaySetting.keepRepliesRunningInBackground) {
+        BackgroundReplyAvailability.DISABLED
+    } else {
+        replyNotificationsVisible?.let { backgroundReplyAvailability(true, it) }
+    }
 
     Scaffold(
         topBar = {
@@ -247,6 +268,30 @@ fun SettingDisplayPage(vm: SettingVM = koinViewModel()) {
                             )
                         }
                     )
+                    replyAvailability?.let { status ->
+                        SettingGroupItem(
+                            title = stringResource(R.string.background_reply_status),
+                            subtitle = stringResource(when (status) {
+                                BackgroundReplyAvailability.DISABLED -> R.string.background_reply_status_disabled
+                                BackgroundReplyAvailability.NOTIFICATIONS_BLOCKED -> R.string.background_reply_status_blocked
+                                BackgroundReplyAvailability.READY -> R.string.background_reply_status_ready
+                            }),
+                            onClick = if (status == BackgroundReplyAvailability.NOTIFICATIONS_BLOCKED) {
+                                {
+                                    if (!ChatReplyForegroundService.openNotificationSettings(context)) {
+                                        android.widget.Toast.makeText(context, R.string.background_reply_status_settings_unavailable,
+                                            android.widget.Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            } else null,
+                            trailing = if (status == BackgroundReplyAvailability.NOTIFICATIONS_BLOCKED) {
+                                {
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error)
+                                }
+                            } else null,
+                        )
+                    }
                     SettingGroupItem(
                         title = stringResource(R.string.setting_display_page_notification_message_generated),
                         subtitle = stringResource(R.string.setting_display_page_notification_message_generated_desc),

@@ -34,7 +34,7 @@ fun providerHttpError(status: Int?, body: String?, message: String? = null): Htt
     // Do not expose HTML, serialized SSE or a JSON parser exception as a chat error.
     val plain = raw.takeIf { !it.startsWith('<') && !it.startsWith('{') && !it.startsWith('[') &&
         !it.startsWith("event:") && !it.startsWith("data:") && it.length in 1..300 }
-    return HttpException(listOfNotNull(status?.takeIf { it > 0 }?.let { "HTTP $it" }, parsed ?: plain ?: fallback).joinToString(": "))
+    return HttpException(listOfNotNull(status?.takeIf { it > 0 && it !in 200..299 }?.let { "HTTP $it" }, parsed ?: plain ?: fallback).joinToString(": "))
 }
 
 fun PlatformServerEvent.Failure.toProviderError(): HttpException = providerHttpError(statusCode, body, message)

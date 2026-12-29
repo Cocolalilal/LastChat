@@ -164,7 +164,7 @@ fun SettingAndroidIntegrationPage(
             ) {
                 
                 item("phone-accessibility-permission") {
-                    me.rerere.rikkahub.phoneuse.PhoneAccessibilityPermissionCard(
+                    me.rerere.rikkahub.ui.pages.onboarding.DevicePermissionSetupPanel(
                         Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
