@@ -1,5 +1,7 @@
 package me.rerere.ai.provider.providers
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -9,7 +11,10 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
 import me.rerere.ai.provider.nvidiaResponseStream
 import me.rerere.ai.provider.nvidiaHealthFor
-import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.nvidiaHostedBaseUrl
+import me.rerere.ai.provider.openAiModelsUrl
+import me.rerere.ai.provider.openAiUsesResponsesForText
+import me.rerere.ai.provider.withCurrentNvidiaModels
 import me.rerere.ai.provider.isNvidiaAuto
 import me.rerere.ai.provider.nvidiaCandidates
 import me.rerere.ai.provider.NvidiaModelHealth
@@ -45,6 +50,7 @@ import me.rerere.ai.ui.MessageChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.ProviderProxy
+import me.rerere.ai.util.KeyRequestException
 import me.rerere.ai.util.KeyOutcome
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.PooledKey
@@ -89,7 +95,7 @@ class OpenAIProvider(
             
             // Fetch regular models
             val fetchedRegularModels = fetchModelsFromUrl(
-                url = "${providerSetting.baseUrl}/models",
+                url = providerSetting.openAiModelsUrl(),
                 key = key,
                 providerSetting = providerSetting
             )
@@ -217,6 +223,12 @@ class OpenAIProvider(
             // Don't fail completely if embedding endpoint fails, just return empty
             if (forceEmbeddingType) {
                 return emptyList()
+            }
+            if (providerSetting.nvidiaHostedBaseUrl() != null) {
+                throw KeyRequestException(
+                    statusCode = response.statusCode,
+                    message = "NVIDIA model listing failed (HTTP ${response.statusCode}) for /v1/models.",
+                )
             }
             error("Failed to get models: ${response.statusCode} ${response.body.decodeToString()}")
         }
@@ -360,7 +372,10 @@ class OpenAIProvider(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams
-    ): Flow<MessageChunk> = if (providerSetting.isNvidiaNim() && params.model.isNvidiaAuto()) {
+    ): Flow<MessageChunk> = if (params.model.isNvidiaAuto()) {
+        require(providerSetting.nvidiaHostedBaseUrl() != null) {
+            "NVIDIA Auto requires the hosted NVIDIA NIM provider (https://integrate.api.nvidia.com/v1)."
+        }
         flow {
             val candidates = resolveNvidiaCandidates(providerSetting, messages, params)
             emitAll(nvidiaResponseStream(
@@ -376,7 +391,7 @@ class OpenAIProvider(
             ) { model -> chatCompletionsAPI.streamText(providerSetting, messages, params.forNvidiaModel(model)) })
 
         }
-    } else if (providerSetting.useResponseApi) {
+    } else if (providerSetting.openAiUsesResponsesForText()) {
         responseAPI.streamText(
             providerSetting = providerSetting,
             messages = messages,
@@ -394,7 +409,10 @@ class OpenAIProvider(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams
-    ): MessageChunk = if (providerSetting.isNvidiaNim() && params.model.isNvidiaAuto()) {
+    ): MessageChunk = if (params.model.isNvidiaAuto()) {
+        require(providerSetting.nvidiaHostedBaseUrl() != null) {
+            "NVIDIA Auto requires the hosted NVIDIA NIM provider (https://integrate.api.nvidia.com/v1)."
+        }
         raceNvidiaModels(
             resolveNvidiaCandidates(providerSetting, messages, params),
             nvidiaParallelism(messages, params),
@@ -405,7 +423,7 @@ class OpenAIProvider(
                 check(it.hasNvidiaContent()) { "Model returned no usable response" }
             }
         }
-    } else if (providerSetting.useResponseApi) {
+    } else if (providerSetting.openAiUsesResponsesForText()) {
         responseAPI.generateText(
             providerSetting = providerSetting,
             messages = messages,
@@ -424,10 +442,29 @@ class OpenAIProvider(
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): List<Model> {
-        val candidates = nvidiaCandidates(provider, messages, params)
-        return candidates.ifEmpty {
-            nvidiaCandidates(provider, messages, params, listModels(provider))
+        val cached = nvidiaCandidates(provider, messages, params)
+        if (cached.any { NvidiaModelHealth.status(provider.id, it.modelId) == NvidiaHealth.WORKING }) {
+            return cached.filter { NvidiaModelHealth.status(provider.id, it.modelId) == NvidiaHealth.WORKING } +
+                cached.filterNot { NvidiaModelHealth.status(provider.id, it.modelId) == NvidiaHealth.WORKING }
         }
+        // A model list may have been saved before models were renamed or retired.
+        // Discover when Auto has no recently successful compatible model, then infer
+        // using only real current IDs rather than sending a stale or virtual alias.
+        val fresh = try {
+            withTimeoutOrNull(8_000L) { listModels(provider) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: KeyRequestException) {
+            if (e.statusCode in setOf(401, 402, 403, 404, 429)) throw e
+            null
+        } catch (_: Exception) {
+            null
+        }
+        if (fresh != null) {
+            val current = provider.withCurrentNvidiaModels(fresh)
+            return nvidiaCandidates(current, messages, params)
+        }
+        return cached
     }
 
     private fun nvidiaParallelism(messages: List<UIMessage>, params: TextGenerationParams): Int =

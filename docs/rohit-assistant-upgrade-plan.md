@@ -244,3 +244,13 @@ Mark every check PASS / FAIL / BLOCKED / NOT RUN. Record build SHA, API/ABI, tes
 - Known limitations and next release:
 
 **Definition of done:** All committed features claimed in release notes work and have matching evidence; anything still blocked by permissions, provider quota, device support or missing signing is disclosed. No “100% bug-free”, “always running” or “unlimited” claim without proof.
+
+## 8. Follow-up requirements (NVIDIA model health and automatic routing)
+
+- NVIDIA public hosted NIM uses the exact HTTPS host and chat completions route described by its official [LLM API reference](https://docs.api.nvidia.com/nim/reference/llm-apis). Verify saved URL normalization, model discovery, actual model IDs and use of the Chat Completions API; show a distinct HTTP 404/path or model-not-found diagnosis, not a misleading key error.
+- Model Health: user-started testing of the discovered text-compatible models, bounded parallel requests, a distinct result for each model, progress and cancellation that do not depend on an open settings dialog. Do not bypass NVIDIA rate limits. Test actual visible model content, distinguish timeout, incomplete reasoning, transient connection error, 401/403, 404 and 429, and avoid calling a transient timeout an unavailable model. Background execution must respect Android limits and show when the system stops work; see [Android foreground-service timeouts](https://developer.android.com/develop/background-work/services/fgs/timeout).
+- Model History: a bounded local Settings view of actual model attempts and provider-reported token usage (unknown when absent), success/failure status, time and brief classification. Never persist request text, API key or other secrets in history. A successful automatic fallback should not display a disruptive per-attempt failure popup; terminal failure remains visible.
+- Wake word: reuse Sherpa where practical, require explicit microphone activation and visible controls; optional model downloads must be explained with size and license. No always-on lock-screen microphone claim.
+- APK target: approximately 86.6 MB old ARM64 build, desired new APK no larger than 110 MB; no hundreds of MB of bundled voice checkpoints. Match the installed app signing identity before promising an in-place update. Raw CI debug certificate is not automatically the owner's production certificate.
+
+These are acceptance criteria, not a claim that live NVIDIA credentials, the final APK or physical-device behavior have been verified.

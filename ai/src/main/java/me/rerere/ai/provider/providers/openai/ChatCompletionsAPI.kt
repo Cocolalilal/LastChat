@@ -36,6 +36,9 @@ import me.rerere.ai.provider.OpenAICompatibilityMode
 import me.rerere.ai.provider.ProviderProxy
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.nvidiaHostedBaseUrl
+import me.rerere.ai.provider.openAiChatCompletionsUrl
 import me.rerere.ai.provider.supportsNvidiaVideo
 import me.rerere.ai.provider.supportsNvidiaOmniAudio
 import me.rerere.ai.provider.selectProviderKey
@@ -108,7 +111,7 @@ class ChatCompletionsAPI(
             val response = httpClient.execute(
                 PlatformHttpRequest(
                     method = "POST",
-                    url = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}",
+                    url = providerSetting.openAiChatCompletionsUrl(),
                     headers = params.customHeaders.toHeaderMap()
                         .withReferHeaders(providerSetting.baseUrl, params.sessionId)
                         .withAuthAndJson(selectedKey.value),
@@ -127,7 +130,9 @@ class ChatCompletionsAPI(
                 )
                 throw KeyRequestException(
                     statusCode = response.statusCode,
-                    message = "Failed to get response: ${response.statusCode} $errorBody",
+                    message = if (response.statusCode == 404 && providerSetting.nvidiaHostedBaseUrl() != null)
+                        "NVIDIA model '${params.model.modelId}' returned HTTP 404 at /v1/chat/completions. Refresh the NVIDIA model list and check model availability."
+                    else "Failed to get response: ${response.statusCode} $errorBody",
                 )
             }
             keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
@@ -192,7 +197,7 @@ class ChatCompletionsAPI(
         val encodedRequestBody = json.encodeToString(requestBody).encodeToByteArray()
         val request = PlatformHttpRequest(
             method = "POST",
-            url = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}",
+            url = providerSetting.openAiChatCompletionsUrl(),
             headers = params.customHeaders.toHeaderMap()
                 .withReferHeaders(providerSetting.baseUrl, params.sessionId)
                 .withAuthAndJson(selectedKey.value),
@@ -227,7 +232,9 @@ class ChatCompletionsAPI(
                             close(
                                 KeyRequestException(
                                     statusCode = statusCode,
-                                    message = cause.message ?: "Stream failed #$statusCode",
+                                    message = if (statusCode == 404 && providerSetting.nvidiaHostedBaseUrl() != null)
+                                        "NVIDIA model '${params.model.modelId}' returned HTTP 404 at /v1/chat/completions. Refresh the NVIDIA model list and check model availability."
+                                    else cause.message ?: "Stream failed #$statusCode",
                                     cause = cause,
                                 )
                             )
@@ -341,6 +348,7 @@ class ChatCompletionsAPI(
         providerSetting: ProviderSetting.OpenAI,
         stream: Boolean = false,
     ): JsonObject {
+        require(!params.model.isNvidiaAuto()) { "NVIDIA Auto is a local routing choice, not an inference model ID." }
         val host = providerSetting.baseUrl.urlHostOrNull().orEmpty()
         val isVenice = me.rerere.ai.provider.providers.venice.VeniceEndpoint.matches(providerSetting.baseUrl)
         return buildJsonObject {
@@ -542,7 +550,14 @@ class ChatCompletionsAPI(
                     }
                 }
             }
-        }.mergeCustomBody(params.customBody)
+        }.mergeCustomBody(params.customBody).let { body ->
+            // Custom JSON from a previous Auto configuration must not replace the
+            // concrete hosted model selected by the router with an obsolete alias.
+            if (providerSetting.nvidiaHostedBaseUrl() == null) body else buildJsonObject {
+                body.forEach { (name, value) -> put(name, value) }
+                put("model", params.model.modelId)
+            }
+        }
     }
 
     private fun isModelAllowTemperature(model: Model): Boolean {
@@ -1063,7 +1078,10 @@ private fun List<CustomHeader>.toHeaderMap(): Map<String, String> {
 }
 
 private fun Map<String, String>.withAuthAndJson(apiKey: String): Map<String, String> {
-    return this + mapOf(
+    return filterKeys {
+        !it.equals("Authorization", ignoreCase = true) &&
+            !it.equals("Content-Type", ignoreCase = true)
+    } + mapOf(
         "Authorization" to "Bearer $apiKey",
         "Content-Type" to "application/json"
     )

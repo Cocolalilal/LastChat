@@ -56,6 +56,7 @@ import androidx.compose.material3.FloatingToolbarDefaults.ScreenOffset
 import androidx.compose.material3.FloatingToolbarDefaults.floatingToolbarVerticalNestedScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.FloatingActionButton
@@ -86,8 +87,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
@@ -134,14 +135,12 @@ import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.isNvidiaNim
 import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.supportsNvidiaOmniAudio
+import me.rerere.ai.provider.supportsNvidiaVideo
+import me.rerere.rikkahub.service.nvidia.ProbeRow
+import me.rerere.rikkahub.service.nvidia.ProbeStatus
 import me.rerere.ai.provider.isNvidiaTextCandidate
 import me.rerere.ai.provider.nvidiaAutoModel
-import me.rerere.ai.provider.NvidiaModelHealth
-import me.rerere.ai.provider.NvidiaHealth
-import me.rerere.ai.provider.nvidiaHealthFor
-import me.rerere.ai.provider.hasNvidiaContent
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ImageGenerationMethod
@@ -907,111 +906,123 @@ private fun NvidiaModelHealthDialog(
     provider: ProviderSetting.OpenAI,
     onDismiss: () -> Unit,
 ) {
-    val manager = koinInject<ProviderManager>()
-    val resolver = koinInject<ModelMetadataResolver>()
-    val scope = rememberCoroutineScope()
-    val health by NvidiaModelHealth.results.collectAsStateWithLifecycle()
-    var models by remember(provider.id) { mutableStateOf<List<Model>>(emptyList()) }
-    var completed by remember(provider.id) { mutableStateOf(0) }
-    var running by remember(provider.id) { mutableStateOf(false) }
-    var currentModel by remember(provider.id) { mutableStateOf<String?>(null) }
-    var listError by remember(provider.id) { mutableStateOf<String?>(null) }
-    var testJob by remember { mutableStateOf<Job?>(null) }
-    val checked = health.filterKeys { it.first == provider.id }
-
-    fun runTests() {
-        if (running) return
-        running = true
-        completed = 0
-        models = emptyList()
-        listError = null
-        testJob = scope.launch {
-            try {
-                val instance = manager.getProviderByType(provider)
-                val fetched = try {
-                    withTimeoutOrNull(30_000L) {
-                        resolveProviderModels(resolver, provider, instance.listModels(provider))
-                    } ?: error("Timed out")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    listError = "Could not refresh the API list. Testing saved models only."
-                    emptyList()
-                }
-                models = (fetched + provider.models + provider.nvidiaAutoCandidates)
-                    .distinctBy { it.modelId }
-                    .filter { it.isNvidiaTextCandidate() }
-                    .sortedBy { it.modelId }
-                for (model in models) {
-                    currentModel = model.modelId
-                    val result = try {
-                        withTimeoutOrNull(35_000L) {
-                            val reply = instance.generateText(
-                                provider, listOf(UIMessage.user("Reply with OK.")),
-                                TextGenerationParams(model = model, maxTokens = 128),
-                            )
-                            check(reply.hasNvidiaContent()) { "Empty response" }
-                            NvidiaHealth.WORKING
-                        } ?: NvidiaHealth.TIMEOUT
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        nvidiaHealthFor(e)
-                    }
-                    NvidiaModelHealth.update(provider.id, model.modelId, result)
-                    completed++
-                    // Sequential requests avoid overwhelming a free API.
-                    delay(400)
-                }
-            } finally {
-                currentModel = null
-                running = false
-            }
+    val service = koinInject<me.rerere.rikkahub.service.nvidia.NvidiaModelHealthService>()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scans by service.scans.collectAsStateWithLifecycle()
+    val foregroundId by service.foreground.collectAsStateWithLifecycle()
+    val id = provider.id.toString()
+    val scan = scans[id]
+    val running = scan?.running == true
+    val busyElsewhere = scans.any { (other, state) -> other != id && state.running }
+    val rows = scan?.rows.orEmpty().ifEmpty {
+        (provider.models + provider.nvidiaAutoCandidates).filter { it.isNvidiaTextCandidate() }
+            .distinctBy { it.modelId }.sortedBy { it.modelId }.map { ProbeRow(it) }
+    }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(15_000)
         }
     }
 
     AlertDialog(
-        onDismissRequest = { testJob?.cancel(); onDismiss() },
+        onDismissRequest = onDismiss,
         title = { Text("NVIDIA model health") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Send a small text request to every discovered chat model. Uses your API quota; image/video capabilities are not tested.",
+                Text("Tests real API text replies, two models at a time. Image/audio/video and tools are listed from metadata, not tested. Uses your NVIDIA API allowance.",
                     style = MaterialTheme.typography.bodySmall)
-                listError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (running) LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
-                if (models.isNotEmpty()) {
-                    Text("$completed / ${models.size} tested", style = MaterialTheme.typography.labelLarge)
+                if (running) {
+                    LinearProgressIndicator(progress = {
+                        if (rows.isEmpty()) 0f else (scan?.completed ?: 0).toFloat() / rows.size
+                    }, modifier = Modifier.fillMaxWidth())
+                    Text(if (foregroundId == (id to scan?.runId)) "Running in background • Close without canceling"
+                        else "Running • Closing the window does not cancel. Android may interrupt the app.",
+                        style = MaterialTheme.typography.labelSmall)
                 }
+                if (busyElsewhere) Text("Another NVIDIA scan is running. Stop it or wait before starting another.",
+                    style = MaterialTheme.typography.bodySmall)
+                if (scan?.discovering == true) Text("Refreshing model list…", style = MaterialTheme.typography.labelMedium)
+                if (scan?.discoveryFailed == true && scan.stopReason == null) Text(
+                    if (scan.discoveryStatus == ProbeStatus.UNAVAILABLE)
+                        "Model list endpoint returned HTTP 404. Expected hosted base: https://integrate.api.nvidia.com/v1 and /models. Testing saved models only."
+                    else "Could not refresh the model list. Testing saved models only.",
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                when (scan?.stopReason) {
+                    ProbeStatus.AUTH_ERROR -> Text("Paused: NVIDIA denied access. Check the API key/account and restart manually.",
+                        color = MaterialTheme.colorScheme.error)
+                    ProbeStatus.RATE_LIMITED -> Text("Paused: NVIDIA rate or credit limit reached. Wait until the provider allows more requests.",
+                        color = MaterialTheme.colorScheme.error)
+                    else -> Unit
+                }
+                if (scan?.cancelled == true) Text("Stopped. Completed checks are kept; remaining models were not tested.",
+                    style = MaterialTheme.typography.bodySmall)
+                if (rows.isNotEmpty()) Text("${scan?.completed ?: 0} / ${rows.size} tested", style = MaterialTheme.typography.labelLarge)
+                if (!running && rows.isNotEmpty() && rows.all { it.status == ProbeStatus.UNAVAILABLE }) Text(
+                    "Every tested model returned Not Found (404/410). Check exact API model IDs and the hosted /v1/chat/completions endpoint. These are not timeout failures.",
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(models, key = { it.modelId }) { model ->
-                        val status = checked[provider.id to model.modelId]?.status.takeIf { models.indexOf(model) < completed }
-                        val label = if (currentModel == model.modelId) "Testing…" else when (status) {
-                            NvidiaHealth.WORKING -> "Working"
-                            NvidiaHealth.AUTH_ERROR -> "Access denied / key error"
-                            NvidiaHealth.RATE_LIMITED -> "Rate limit / credits"
-                            NvidiaHealth.TIMEOUT -> "Timed out"
-                            NvidiaHealth.UNAVAILABLE -> "Not responding"
-                            null -> "Not tested"
+                    verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    items(rows, key = { it.model.modelId }) { row ->
+                        val stale = row.checkedAt?.let { now - it >= 5 * 60_000 } == true
+                        val label = when (row.status) {
+                            ProbeStatus.WAITING -> if (running) "Queued" else "Not tested"
+                            ProbeStatus.TESTING -> "Testing…"
+                            ProbeStatus.RETRYING -> "Retrying once…"
+                            ProbeStatus.WORKING -> "Working — text replied"
+                            ProbeStatus.REASONING_ONLY -> "Responded — reasoning only"
+                            ProbeStatus.EMPTY_RESPONSE -> "Replied without visible text"
+                            ProbeStatus.AUTH_ERROR -> "Access denied / key error"
+                            ProbeStatus.RATE_LIMITED -> "Rate limit / credits"
+                            ProbeStatus.TIMEOUT -> "Timed out — not confirmed offline"
+                            ProbeStatus.REQUEST_REJECTED -> "API rejected test request"
+                            ProbeStatus.UNAVAILABLE -> "Model / endpoint not found"
+                            ProbeStatus.TEMPORARY_ERROR -> "Temporary network/server error"
+                            ProbeStatus.UNKNOWN_ERROR -> "Could not confirm — unknown error"
+                            ProbeStatus.STOPPED -> "Not completed"
                         }
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(model.modelId, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            Text(label, color = when (status) {
-                                NvidiaHealth.WORKING -> MaterialTheme.colorScheme.primary
-                                null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                else -> MaterialTheme.colorScheme.error
-                            }, style = MaterialTheme.typography.labelSmall)
+                        val model = row.model
+                        val caps = buildList {
+                            add("Text")
+                            if (Modality.IMAGE in model.inputModalities) add("Image")
+                            if (Modality.AUDIO in model.inputModalities || model.modelId.supportsNvidiaOmniAudio()) add("Audio")
+                            if (model.supportsNvidiaVideo()) add("Video")
+                            if (ModelAbility.TOOL in model.abilities) add("Tools")
+                        }.joinToString(" · ")
+                        Column(Modifier.fillMaxWidth()) {
+                            Text(model.modelId, style = MaterialTheme.typography.bodySmall)
+                            Text(caps, style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(buildString {
+                                append(if (stale) "Stale • $label" else label)
+                                row.latencyMs?.let { append(" · "); append(it / 1000); append("s") }
+                            }, color = when {
+                                stale -> MaterialTheme.colorScheme.onSurfaceVariant
+                                row.status == ProbeStatus.WORKING -> MaterialTheme.colorScheme.primary
+                                row.status in setOf(ProbeStatus.AUTH_ERROR, ProbeStatus.RATE_LIMITED, ProbeStatus.UNAVAILABLE,
+                                    ProbeStatus.REQUEST_REJECTED) -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = ::runTests, enabled = !running) { Text("Test all") }
+            TextButton(onClick = {
+                if (service.start(provider)) {
+                    service.scans.value[id]?.let { started ->
+                        me.rerere.rikkahub.service.nvidia.NvidiaProbeForegroundService.keepRunning(context, id, started.runId)
+                    }
+                }
+            }, enabled = !running && !busyElsewhere) { Text("Test all") }
         },
         dismissButton = {
-            TextButton(onClick = { testJob?.cancel(); onDismiss() }) { Text(if (running) "Cancel" else "Close") }
+            Row {
+                if (running) TextButton(onClick = { service.cancel(provider) }) { Text("Stop tests") }
+                TextButton(onClick = onDismiss) { Text(if (running) "Hide" else "Close") }
+            }
         },
     )
 }

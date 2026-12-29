@@ -47,6 +47,8 @@ val appModule = module {
         AppScope()
     }
 
+    single { me.rerere.rikkahub.service.nvidia.NvidiaModelHealthService(get(), get(), get()) }
+
     single<EmojiData> {
         EmojiUtils.loadEmoji(get())
     }

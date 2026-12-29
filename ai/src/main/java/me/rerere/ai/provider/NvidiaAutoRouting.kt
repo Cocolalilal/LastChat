@@ -11,14 +11,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.ui.MessageChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.common.http.urlHostOrNull
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 const val NVIDIA_AUTO_MODEL_ID = "lastchat/nvidia-auto"
 
 fun ProviderSetting.isNvidiaNim(): Boolean =
-    this is ProviderSetting.OpenAI && baseUrl.urlHostOrNull()?.lowercase() == "integrate.api.nvidia.com"
+    this is ProviderSetting.OpenAI && nvidiaHostedBaseUrl() != null
 
 fun Model.isNvidiaAuto(): Boolean = modelId == NVIDIA_AUTO_MODEL_ID
 
@@ -41,10 +40,10 @@ fun String.supportsNvidiaOmniAudio(): Boolean =
     equals("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", ignoreCase = true)
 
 fun Model.isNvidiaTextCandidate(): Boolean =
-    !isNvidiaAuto() && type == ModelType.CHAT && Modality.TEXT in outputModalities &&
+    modelId.isNotBlank() && !isNvidiaAuto() && type == ModelType.CHAT && Modality.TEXT in outputModalities &&
         providerOverwrite == null
 
-enum class NvidiaHealth { WORKING, UNAVAILABLE, RATE_LIMITED, AUTH_ERROR, TIMEOUT }
+enum class NvidiaHealth { WORKING, UNAVAILABLE, RATE_LIMITED, AUTH_ERROR, TIMEOUT, INCONCLUSIVE }
 
 data class NvidiaHealthResult(
     val status: NvidiaHealth,
@@ -73,7 +72,9 @@ fun nvidiaHealthFor(error: Throwable): NvidiaHealth {
     return when (code) {
         401, 403 -> NvidiaHealth.AUTH_ERROR
         429, 402 -> NvidiaHealth.RATE_LIMITED
-        else -> NvidiaHealth.UNAVAILABLE
+        404, 410 -> NvidiaHealth.UNAVAILABLE
+        408 -> NvidiaHealth.TIMEOUT
+        else -> NvidiaHealth.INCONCLUSIVE
     }
 }
 
@@ -101,7 +102,8 @@ fun nvidiaCandidates(
         val status = NvidiaModelHealth.status(provider.id, model.modelId)
         add(when (status) {
             NvidiaHealth.WORKING -> 40
-            null -> 0
+            null, NvidiaHealth.INCONCLUSIVE -> 0
+            NvidiaHealth.TIMEOUT -> -15
             else -> -100
         })
         if ("nemotron" in id) add(35)
