@@ -89,8 +89,8 @@ android {
         applicationId = "lastchat.rikkafork.cocolal"
         minSdk = 28
         targetSdk = 36
-        versionCode = 46
-        versionName = "1.4.12"
+        versionCode = 47
+        versionName = "1.4.13"
 
         // Optional *public* client ID metadata URL approved by Canva for this app and callback.
         val canvaClientMetadataUrl = providers.gradleProperty("lastchat.canva.publicClientMetadataUrl").orNull.orEmpty()
@@ -306,6 +306,7 @@ kotlin {
 dependencies {
     implementation("androidx.dynamicanimation:dynamicanimation:1.1.0")
     implementation(project(":ui-core"))
+    implementation(project(":farmtools"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.process)

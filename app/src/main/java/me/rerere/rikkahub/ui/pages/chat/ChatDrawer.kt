@@ -63,6 +63,7 @@ import androidx.navigation.NavHostController
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Agriculture
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Edit
@@ -378,6 +379,13 @@ fun ChatDrawerContent(
                             icon = { Icon(Icons.Rounded.WbSunny, null, modifier = Modifier.size(24.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                         )
+                        LastChatDrawerQuickAction(
+                            label = stringResource(R.string.chat_drawer_farm_tools),
+                            onClick = { openFarmTools(context); dismissDrawerAfterSelection() },
+                            onHaptic = { haptics.perform(HapticPattern.Tick) },
+                            icon = { Icon(Icons.Rounded.Agriculture, null, modifier = Modifier.size(24.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        )
                     }
                 },
                 bottomContent = {
@@ -537,6 +545,7 @@ fun CollapsedChatSideRail(
     vm: ChatVM,
     modifier: Modifier = Modifier,
 ) {
+    val railContext = LocalContext.current
     val currentAssistant = settings.getAssistantById(current.assistantId) ?: settings.getCurrentAssistant()
     val defaultAssistantName = stringResource(R.string.assistant_page_default_assistant)
     val assistantName = currentAssistant.name.ifEmpty { defaultAssistantName }
@@ -590,6 +599,14 @@ fun CollapsedChatSideRail(
                     icon = { Icon(Icons.Rounded.WbSunny, null) },
                     label = stringResource(R.string.wx_drawer),
                     onClick = onOpenWeather,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = RoundedCornerShape(10.dp),
+                    size = 48.dp
+                )
+                DrawerAction(
+                    icon = { Icon(Icons.Rounded.Agriculture, null) },
+                    label = stringResource(R.string.chat_drawer_farm_tools),
+                    onClick = { openFarmTools(railContext) },
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     shape = RoundedCornerShape(10.dp),
                     size = 48.dp
