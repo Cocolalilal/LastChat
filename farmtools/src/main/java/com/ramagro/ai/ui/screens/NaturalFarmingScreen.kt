@@ -54,7 +54,7 @@ fun NaturalFarmingScreen(vm: MainViewModel, lang: String, onBack: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { FilterChipPill("L", unit == "L", { unit = "L" }); FilterChipPill("kg", unit == "kg", { unit = "kg" }) }
                 Text(t("कुल मात्रा", "Calculated total") + ": " + (total?.let { "${"%.2f".format(Locale.US,it)} $unit" } ?: "—"), color = c.text, style = MaterialTheme.typography.titleMedium)
             } }
-            item { SearchBar(value = search, onValueChange = { search = it }, placeholder = t("प्रशिक्षण विषय खोजें…", "Search training topics…"), onSubmit = {}) }
+            item { SearchBar(value = search, onValueChange = { search = it }, placeholder = t("प्रशिक्षण विषय खोजें…", "Search training topics…")) }
             items(topics, key = { it.en }) { topic ->
                 RaCard(onClick = { IntentHelper.openUrl(context, topic.source) }) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -604,8 +604,8 @@ fun HomeScreen(
                                 Icon(Icons.Default.Spa, contentDescription = null, tint = c.btnDarkFg, modifier = Modifier.size(20.dp))
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(t("प्राकृतिक खेती व देसी खाद (18)", "Natural Farming (18 Formulations)"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(t("जीवामृत, नीमास्त्र, पंचगव्य — विधि व मात्रा", "Jeevamrit, Neemastra, Panchagavya & dosage"), fontSize = 11.5.sp, color = c.text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(t("प्राकृतिक खेती", "Natural Farming"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(t("ICAR/KVK संदर्भ और आपकी मात्रा गणना", "ICAR/KVK topics & your quantity calculator"), fontSize = 11.5.sp, color = c.text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = c.primary)
@@ -712,7 +712,7 @@ fun HomeScreen(
                         )
                     }
                     IconButton(onClick = { onOpenGpt("") }) {
-                        Icon(Icons.Default.Mic, contentDescription = "Voice", tint = c.text2, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.MenuBook, contentDescription = t("ऑफ़लाइन गाइड खोलें", "Open offline guide"), tint = c.text2, modifier = Modifier.size(18.dp))
                     }
                     IconButton(
                         onClick = {

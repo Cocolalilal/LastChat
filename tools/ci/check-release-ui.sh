@@ -240,7 +240,7 @@ if q is None: sys.exit(1)
 print(*q)
 PY
 }
-if [[ "${1:-}" == --self-test ]]; then ui self-test; exit 0; fi
+if [[ "${1:-}" == --self-test ]]; then ui self-test; python3 "$(dirname "$0")/check-farm-ai-draft.py" --self-test; exit 0; fi
 flavor="${1:-stable}"
 case "$flavor" in stable) app=lastchat.rikkafork.cocolal;; dev) app=lastchat.rikkafork.cocolal.dev;; *) exit 2;; esac
 out="${2:-release-ui-smoke-logs/$flavor}"
@@ -590,4 +590,8 @@ if [[ "$flavor" == stable ]]; then
   python3 tools/ci/check-direct-app-open.py "$serial" "$app" "$out/direct-open" ||
     die direct-app-open "Foreground typed command did not launch or return its local receipt"
   record direct-app-open PASS "Real composer opened Android Settings; Back returned to the local receipt"
+  # Last test: allow the unsent draft to remain open for evidence; never send it or configure a model.
+  python3 tools/ci/check-farm-ai-draft.py "$serial" "$app" "$out/farm-ai-draft" ||
+    die farm-ai-draft "Host Farm review did not produce the real editable unsent chat draft"
+  record farm-ai-draft PASS "Farm reviewed exact question, opened host assistant chooser and populated editable unsent composer"
 fi
