@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Translate
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.Modality
+import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_OCR_PROMPT
@@ -231,6 +232,7 @@ private fun DefaultSTTModelSetting(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 HelperReasoningSettings(
+                    model = settings.sttModelId?.let { settings.findModelById(it) },
                     reasoningTokens = settings.sttThinkingBudget,
                     onUpdateReasoningTokens = {
                         vm.updateSettings { settings -> settings.copy(
@@ -481,6 +483,7 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                     }
                 }
                 HelperReasoningSettings(
+                    model = settings.suggestionModelId?.let { settings.findModelById(it) },
                     reasoningTokens = settings.suggestionThinkingBudget,
                     onUpdateReasoningTokens = { tokens ->
                         vm.updateSettings { settings -> settings.copy(
@@ -581,6 +584,7 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                     }
                 }
                 HelperReasoningSettings(
+                    model = settings.titleModelId?.let { settings.findModelById(it) },
                     reasoningTokens = settings.titleThinkingBudget,
                     onUpdateReasoningTokens = { tokens ->
                         vm.updateSettings { settings -> settings.copy(
@@ -655,6 +659,7 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 HelperReasoningSettings(
+                    model = settings.summarizerModelId?.let { settings.findModelById(it) },
                     reasoningTokens = settings.summarizerThinkingBudget,
                     onUpdateReasoningTokens = { tokens ->
                         vm.updateSettings { settings -> settings.copy(
@@ -729,6 +734,7 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 HelperReasoningSettings(
+                    model = settings.subagentModelId?.let { settings.findModelById(it) },
                     reasoningTokens = settings.subagentThinkingBudget,
                     onUpdateReasoningTokens = { tokens ->
                         vm.updateSettings { settings -> settings.copy(
@@ -866,6 +872,7 @@ containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceCon
                     }
                 }
                 HelperReasoningSettings(
+                    model = settings.ocrModelId?.let { settings.findModelById(it) },
                     reasoningTokens = settings.ocrThinkingBudget,
                     onUpdateReasoningTokens = { tokens ->
                         vm.updateSettings { settings -> settings.copy(
@@ -997,6 +1004,7 @@ private fun DefaultEmbeddingModelSetting(
 
 @Composable
 private fun HelperReasoningSettings(
+    model: Model?,
     reasoningTokens: Int,
     onUpdateReasoningTokens: (Int) -> Unit,
 ) {
@@ -1004,6 +1012,7 @@ private fun HelperReasoningSettings(
 
     if (showReasoningPicker) {
         ReasoningPicker(
+            model = model,
             reasoningTokens = reasoningTokens,
             onDismissRequest = { showReasoningPicker = false },
             onUpdateReasoningTokens = onUpdateReasoningTokens,

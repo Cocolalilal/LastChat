@@ -117,6 +117,7 @@ fun LocalToolOption.toDefinitionPreviews(): List<LocalToolDefinitionPreview> = w
         )
     )
     LocalToolOption.Notifications -> listOf(
+        LocalToolDefinitionPreview(UserTaskTool.NAME, UserTaskTool.DESCRIPTION, UserTaskTool.schema),
         LocalToolDefinitionPreview(
             name = "send_notification",
             description = "Send a notification to the user",
@@ -311,6 +312,7 @@ class LocalTools(
         context = context,
         genMediaRepository = genMediaRepository,
     ),
+    private val hasSavedConversation: suspend (Uuid, Uuid) -> Boolean = { _, _ -> false },
 ) {
     val askUserTool by lazy {
         Tool(
@@ -581,6 +583,17 @@ class LocalTools(
 
     fun getNotificationTools(assistantId: Uuid, conversationId: Uuid): List<Tool> {
         return listOf(
+            UserTaskTool.make { kind, prompt, due ->
+                check(hasSavedConversation(conversationId, assistantId))
+                val settings = settingsStore.settingsFlow.value
+                val assistant = checkNotNull(settings.assistants.firstOrNull { it.id == assistantId })
+                check(LocalToolOption.Notifications in assistant.localTools)
+                val model = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
+                me.rerere.rikkahub.service.scheduling.TaskScheduler.get(context).schedule(
+                    conversationId.toString(), model?.id?.toString(), kind, prompt, due,
+                    needsNetwork = model?.findProvider(settings.providers) !is me.rerere.ai.provider.ProviderSetting.LiteRtLocal,
+                )
+            },
             Tool(
                 name = "send_notification",
                 description = "Send a notification to the user",

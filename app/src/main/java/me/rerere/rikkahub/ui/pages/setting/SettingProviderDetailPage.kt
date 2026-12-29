@@ -1110,6 +1110,8 @@ private fun ModelList(
                     val installed = providerSetting.models.any { it.isNvidiaAuto() }
                     Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(stringResource(R.string.nvidia_app_token_quota), style = MaterialTheme.typography.titleMedium)
+                            Text(stringResource(R.string.nvidia_provider_token_notice), style = MaterialTheme.typography.bodySmall)
                             Text("Automatic", style = MaterialTheme.typography.titleMedium)
                             Text("Selects compatible NVIDIA models for text, photos and supported video analysis. " +
                                 "Prioritizes Nemotron and working models, retries failures, and can search the web. " +

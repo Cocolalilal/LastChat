@@ -30,7 +30,7 @@ adb shell chown -R "$app_uid:$app_uid" "$app_fixture_root"
 adb shell restorecon -R "$app_fixture_root"
 adb logcat -c
 adb shell am instrument -w -r \
-  -e class me.rerere.rikkahub.data.ai.PlaceholderRuntimeInstrumentedTest \
+  -e class me.rerere.rikkahub.data.ai.PlaceholderRuntimeInstrumentedTest,me.rerere.rikkahub.service.scheduling.UserTaskPersistenceInstrumentedTest \
   lastchat.rikkafork.cocolal.test/androidx.test.runner.AndroidJUnitRunner \
   | tee "$log_root/stable-backend-instrumentation.txt"
 adb logcat -d -b crash > "$log_root/stable-backend-crashes.txt"

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_inbox_title">Chat &amp; tasks</string>
+    <string name="phone_inbox_count">Chat &amp; tasks (%1$d)</string>
+    <string name="phone_inbox_close">Close task inbox</string>
+    <string name="phone_inbox_current">Current request: %1$s</string>
+    <string name="phone_inbox_finishing">Finishing the current gesture before you can type.</string>
+    <string name="phone_inbox_approval">A tool needs your approval. Close this panel to review it.</string>
+    <string name="phone_inbox_yield">Phone gestures wait while this panel is open. Close it to continue; queued messages stay here.</string>
+    <string name="phone_inbox_ready">Send next starts one follow-up in this chat. Nothing runs automatically.</string>
+    <string name="phone_inbox_remove">Remove queued message %1$d</string>
+    <string name="phone_inbox_field">Message or next task</string>
+    <string name="phone_inbox_add">Add to queue</string>
+    <string name="phone_inbox_send">Send next</string>
+    <string name="phone_inbox_still_busy">A reply is still finishing. Your message is still queued.</string>
+</resources>

@@ -2,110 +2,75 @@ package me.rerere.common.platform.android
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.Base64
+import android.util.Base64OutputStream
+import android.webkit.MimeTypeMap
 import androidx.core.net.toUri
-import me.rerere.common.platform.PlatformMediaEncoder
-import okio.buffer
-import okio.sink
-import okio.source
+import java.io.ByteArrayOutputStream
 import java.io.File
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
+import java.io.OutputStream
+import me.rerere.common.io.MediaMemoryBudget
+import me.rerere.common.platform.PlatformMediaEncoder
 
 class AndroidPlatformMediaEncoder : PlatformMediaEncoder {
-    override fun encodeImage(url: String, withPrefix: Boolean): Result<String> = runCatching {
+    private val inlineLimit get() = MediaMemoryBudget.inlineBytes(Runtime.getRuntime().maxMemory())
+
+    override fun maxInlineRequestChars(): Long = 2L * inlineLimit
+
+    override fun encodeImage(url: String, withPrefix: Boolean) = encode(url, withPrefix, "image")
+    override fun encodeVideo(url: String, withPrefix: Boolean) = encode(url, withPrefix, "video")
+    override fun encodeAudio(url: String, withPrefix: Boolean) = encode(url, withPrefix, "audio")
+
+    private fun encode(url: String, withPrefix: Boolean, kind: String): Result<String> = runCatching {
         when {
-            url.startsWith("file://") -> {
-                val file = url.toFile()
-                if (!file.isSupportedType()) {
-                    convertToJpeg(file)
-                    println("File converted to JPEG format: ${file.absolutePath}")
+            url.startsWith("https:") || url.startsWith("http:") -> url
+            url.startsWith("data:") -> {
+                val comma = url.indexOf(',')
+                require(comma >= 0 && url.length.toLong() - comma - 1 <= ((inlineLimit + 2) / 3) * 4) {
+                    MediaMemoryBudget.sizeMessage()
                 }
-                if (file.guessMimeType().getOrNull() != "image/webp") {
-                    convertToJpeg(file)
-                    println("File converted to JPEG format: ${file.absolutePath}")
+                if (withPrefix) url else url.substring(comma + 1)
+            }
+            url.startsWith("file://") -> {
+                val file = File(requireNotNull(url.toUri().path) { "Invalid file URI" })
+                require(file.isFile) { "Attachment is no longer available" }
+                val detected = if (kind == "image") file.guessMimeType().getOrNull() else
+                    MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())?.takeIf { it.startsWith("$kind/") }
+                val convert = kind == "image" && (detected !in supportedTypes || file.length() > inlineLimit)
+                require(convert || file.length() <= inlineLimit) { MediaMemoryBudget.sizeMessage() }
+                val sink = ByteArrayOutputStream()
+                var bytes = 0L
+                Base64OutputStream(sink, Base64.NO_WRAP).use { base64 ->
+                    val bounded = object : OutputStream() {
+                        override fun write(value: Int) {
+                            require(bytes < inlineLimit) { MediaMemoryBudget.sizeMessage() }
+                            base64.write(value); bytes++
+                        }
+                        override fun write(buffer: ByteArray, offset: Int, length: Int) {
+                            require(length.toLong() <= inlineLimit - bytes) { MediaMemoryBudget.sizeMessage() }
+                            base64.write(buffer, offset, length); bytes += length
+                        }
+                    }
+                    if (convert) writeJpegCopy(file, bounded) else file.inputStream().use { it.copyTo(bounded, 64 * 1024) }
                 }
-                val encoded = base64Encode(file.readByteArray())
-                if (withPrefix) "data:${file.guessMimeType().getOrThrow()};base64,$encoded" else encoded
+                val mime = if (convert) "image/jpeg" else detected ?: if (kind == "audio") "audio/mpeg" else "video/mp4"
+                val encoded = sink.toString("US-ASCII")
+                if (withPrefix) "data:$mime;base64,$encoded" else encoded
             }
-
-            url.startsWith("data:") -> {
-                if (withPrefix) url else url.substringAfter("base64,")
-            }
-            url.startsWith("http:") || url.startsWith("https:") -> url
-            else -> throw IllegalArgumentException("Unsupported URL format: $url")
+            else -> error("Unsupported attachment URL")
         }
     }
 
-    override fun encodeVideo(url: String, withPrefix: Boolean): Result<String> = runCatching {
-        when {
-            url.startsWith("file://") -> {
-                val file = url.toFile()
-                val encoded = base64Encode(file.readByteArray())
-                if (withPrefix) "data:video/mp4;base64,$encoded" else encoded
-            }
-            url.startsWith("data:") -> {
-                if (withPrefix) url else url.substringAfter("base64,")
-            }
-            url.startsWith("http:") -> url
-            else -> throw IllegalArgumentException("Unsupported URL format: $url")
-        }
-    }
-
-    override fun encodeAudio(url: String, withPrefix: Boolean): Result<String> = runCatching {
-        when {
-            url.startsWith("file://") -> {
-                val file = url.toFile()
-                val encoded = base64Encode(file.readByteArray())
-                if (withPrefix) "data:audio/mp3;base64,$encoded" else encoded
-            }
-            url.startsWith("data:") -> {
-                if (withPrefix) url else url.substringAfter("base64,")
-            }
-            url.startsWith("http:") -> url
-            else -> throw IllegalArgumentException("Unsupported URL format: $url")
-        }
-    }
-
-    private fun String.toFile(): File {
-        if (!startsWith("file://")) {
-            throw IllegalArgumentException("Unsupported URL format: $this")
-        }
-        val filePath = toUri().path ?: throw IllegalArgumentException("Invalid file URI: $this")
-        val file = File(filePath)
-        if (!file.exists()) {
-            throw IllegalArgumentException("File does not exist: $this")
-        }
-        return file
-    }
-
-    private fun convertToJpeg(file: File) = runCatching {
+    // Convert only the transmitted bytes. Never re-encode or overwrite the user's local original.
+    private fun writeJpegCopy(file: File, output: OutputStream) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-
-        val maxDimension = 4096
-        var inSampleSize = 1
-        if (bounds.outWidth > maxDimension || bounds.outHeight > maxDimension) {
-            val halfW = bounds.outWidth / 2
-            val halfH = bounds.outHeight / 2
-            while ((halfW / inSampleSize) >= maxDimension && (halfH / inSampleSize) >= maxDimension) {
-                inSampleSize *= 2
-            }
+        BitmapFactory.decodeFile(file.path, bounds)
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = MediaMemoryBudget.sampleSize(bounds.outWidth, bounds.outHeight, 2048)
         }
-
-        val opts = BitmapFactory.Options().apply {
-            this.inSampleSize = inSampleSize
-        }
-        val bitmap = BitmapFactory.decodeFile(file.absolutePath, opts)
-            ?: throw IllegalStateException("Failed to decode image: ${file.absolutePath}")
-        file.sink().buffer().outputStream().use { outputStream ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 80, outputStream)
-        }
-        bitmap.recycle()
-    }
-
-    private fun File.isSupportedType(): Boolean {
-        val mimeType = guessMimeType().getOrNull() ?: return false
-        return mimeType in supportedTypes
+        val bitmap = BitmapFactory.decodeFile(file.path, options) ?: error("Unsupported image")
+        try { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output)) { "Could not encode image" } }
+        finally { bitmap.recycle() }
     }
 
     private fun File.guessMimeType(): Result<String> = runCatching {
@@ -114,7 +79,6 @@ class AndroidPlatformMediaEncoder : PlatformMediaEncoder {
             val read = input.read(bytes)
             if (read < 12) error("File too short to determine MIME type")
 
-            println("guessMimeType bytes = ${bytes.joinToString(",")}")
 
             if (bytes.copyOfRange(4, 12).toString(Charsets.US_ASCII) == "ftypheic") {
                 return@runCatching "image/heic"
@@ -142,31 +106,11 @@ class AndroidPlatformMediaEncoder : PlatformMediaEncoder {
                 return@runCatching "image/gif"
             }
 
-            error(
-                "Failed to guess MIME type: $header, ${
-                    bytes.joinToString(",") {
-                        it.toUByte().toString()
-                    }
-                }"
-            )
-        }
-    }
-
-    private fun File.readByteArray(): ByteArray {
-        return source().buffer().use { source ->
-            source.readByteArray()
+            error("Unrecognized image encoding")
         }
     }
 
     private companion object {
-        val supportedTypes = setOf(
-            "image/jpeg",
-            "image/png",
-            "image/gif",
-            "image/webp",
-        )
+        val supportedTypes = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
     }
 }
-
-@OptIn(ExperimentalEncodingApi::class)
-private fun base64Encode(bytes: ByteArray): String = Base64.encode(bytes)

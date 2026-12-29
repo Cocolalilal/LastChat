@@ -6,7 +6,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.emitAll
+import me.rerere.ai.provider.nvidiaResponseStream
+import me.rerere.ai.provider.nvidiaHealthFor
 import me.rerere.ai.provider.isNvidiaNim
 import me.rerere.ai.provider.isNvidiaAuto
 import me.rerere.ai.provider.nvidiaCandidates
@@ -361,18 +363,18 @@ class OpenAIProvider(
     ): Flow<MessageChunk> = if (providerSetting.isNvidiaNim() && params.model.isNvidiaAuto()) {
         flow {
             val candidates = resolveNvidiaCandidates(providerSetting, messages, params)
-            // Commit only a completed stream so a failed model cannot leave duplicate text or tool calls.
-            // Use one request for media/history with tool results; race two ordinary text requests.
-            val parallelism = nvidiaParallelism(messages, params)
-            val chunks = raceNvidiaModels(candidates, parallelism,
-                onFailure = { model, status -> NvidiaModelHealth.update(providerSetting.id, model.modelId, status) },
-                onSuccess = { model -> NvidiaModelHealth.update(providerSetting.id, model.modelId, NvidiaHealth.WORKING) }
-            ) { model ->
-                chatCompletionsAPI.streamText(providerSetting, messages, params.forNvidiaModel(model)).toList().also {
-                    check(it.any { chunk -> chunk.hasNvidiaContent() }) { "Model returned no usable response" }
-                }
-            }
-            chunks.forEach { emit(it) }
+            emitAll(nvidiaResponseStream(
+                candidates = candidates,
+                usable = { chunk: MessageChunk -> chunk.hasNvidiaContent() || chunk.choices.any { choice ->
+                    (choice.delta?.parts.orEmpty() + choice.message?.parts.orEmpty()).any {
+                        it is me.rerere.ai.ui.UIMessagePart.Reasoning || it is me.rerere.ai.ui.UIMessagePart.Thinking
+                    }
+                } },
+                isTerminal = { nvidiaHealthFor(it) in setOf(NvidiaHealth.RATE_LIMITED, NvidiaHealth.AUTH_ERROR) },
+                onFailure = { model, e -> NvidiaModelHealth.update(providerSetting.id, model.modelId, nvidiaHealthFor(e)) },
+                onSuccess = { model -> NvidiaModelHealth.update(providerSetting.id, model.modelId, NvidiaHealth.WORKING) },
+            ) { model -> chatCompletionsAPI.streamText(providerSetting, messages, params.forNvidiaModel(model)) })
+
         }
     } else if (providerSetting.useResponseApi) {
         responseAPI.streamText(
@@ -633,7 +635,6 @@ private fun Map<String, String>.withReferHeaders(
 ): Map<String, String> {
     val host = baseUrl.urlHostOrNull()?.lowercase()
     var headers = when (host) {
-        "aihubmix.com" -> this + ("APP-Code" to "DKHA9468")
         "openrouter.ai" -> this + mapOf(
             "X-Title" to "LastChat",
             "HTTP-Referer" to "https://github.com/Cocolalilal/LastChat"

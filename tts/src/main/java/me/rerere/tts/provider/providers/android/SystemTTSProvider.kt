@@ -48,7 +48,22 @@ class SystemTTSProvider(
                 }
 
                 val voiceName = providerSetting.voiceName?.takeIf { it.isNotBlank() }
-                if (voiceName != null) {
+                // Fail closed: engines can change or uninstall a voice after discovery.
+                // Never let the live-session path silently choose a network default.
+                if (providerSetting.requireInstalledOfflineVoice) {
+                    val selected = runCatching { ttsInstance.voices.orEmpty().firstOrNull {
+                        it.name == voiceName && !it.isNetworkConnectionRequired &&
+                            TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty()
+                    } }.getOrNull()
+                    if (selected == null || ttsInstance.setVoice(selected) != TextToSpeech.SUCCESS) {
+                        if (continuation.isActive) continuation.resumeWithException(
+                            IllegalStateException("Selected offline voice is not installed")
+                        )
+                        ttsInstance.shutdown()
+                        return@OnInitListener
+                    }
+                }
+                if (!providerSetting.requireInstalledOfflineVoice && voiceName != null) {
                     val voice = ttsInstance.voices?.firstOrNull { it.name == voiceName }
                     if (voice == null) {
                         PlatformLog.w(TAG, "generateSpeech: Voice $voiceName not found")
@@ -63,9 +78,8 @@ class SystemTTSProvider(
 
                 // Create temporary file for audio output using temp directory like LastChatApp
                 val tempDir = context.appTempFolder
-                val audioFile = tempDir.resolve("tts_${System.currentTimeMillis()}.wav")
-
                 val utteranceId = Uuid.random().toString()
+                val audioFile = tempDir.resolve("tts_${utteranceId}.wav")
 
                 ttsInstance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {

@@ -44,6 +44,20 @@ data class ReasoningConfig(
     val presetTokens: List<Int> = listOf(1024, 4096, 16_000, 32_000, 64_000),
 )
 
+/**
+ * A generic effort parameter is safe only for the levels explicitly advertised by
+ * a model. Keep legacy providers with no configuration backward compatible.
+ * Unsupported preset changes (including model switches) fall back to provider default.
+ */
+fun ReasoningConfig?.explicitEffortOrNull(level: ReasoningLevel): String? {
+    if (level == ReasoningLevel.AUTO || level == ReasoningLevel.OFF) return null
+    if (this == null) return level.effort.takeUnless { level == ReasoningLevel.MAX }
+    if (type != ReasoningModeType.EFFORT) return null
+    val supported = supportedLevels.map { it.lowercase() }
+    if (level.effort in supported || (supported.isEmpty() && level != ReasoningLevel.MAX)) return level.effort
+    return "xhigh".takeIf { level == ReasoningLevel.MAX && it in supported }
+}
+
 @Serializable
 data class ReasoningRequestBehavior(
     val off: List<CustomBody> = emptyList(),

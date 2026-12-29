@@ -69,6 +69,7 @@ fun nvidiaHealthFor(error: Throwable): NvidiaHealth {
     val message = error.message.orEmpty()
     val code = (error as? me.rerere.ai.util.KeyRequestException)?.statusCode
         ?: Regex("HTTP (\\d{3})").find(message)?.groupValues?.get(1)?.toIntOrNull()
+    if (error is NvidiaStreamTimeout) return NvidiaHealth.TIMEOUT
     return when (code) {
         401, 403 -> NvidiaHealth.AUTH_ERROR
         429, 402 -> NvidiaHealth.RATE_LIMITED
@@ -148,28 +149,34 @@ internal suspend fun <T : Any> raceNvidiaModels(
     request: suspend (Model) -> T,
 ): T {
     require(candidates.isNotEmpty()) { "NVIDIA Automatic: no compatible model. Refresh models or check attachment capabilities." }
-    for (batch in candidates.take(8).chunked(parallelism.coerceIn(1, 2))) {
+    for (batch in candidates.take(4).chunked(parallelism.coerceIn(1, 2))) {
         val result = coroutineScope {
-            val channel = Channel<T?>(batch.size)
+            val channel = Channel<Result<T?>>(batch.size)
             val jobs = batch.map { model ->
                 launch {
                     val value = try {
-                        withTimeoutOrNull(150_000L) { request(model) }.also {
+                        withTimeoutOrNull(75_000L) { request(model) }.also {
                             if (it == null) onFailure(model, NvidiaHealth.TIMEOUT)
                             else onSuccess(model)
                         }
                     } catch (e: CancellationException) {
+                        channel.trySend(Result.failure(e))
                         throw e
                     } catch (e: Exception) {
-                        onFailure(model, nvidiaHealthFor(e))
+                        val status = nvidiaHealthFor(e)
+                        onFailure(model, status)
+                        if (status == NvidiaHealth.RATE_LIMITED || status == NvidiaHealth.AUTH_ERROR) {
+                            channel.trySend(Result.failure(e))
+                            return@launch
+                        }
                         null
                     }
-                    channel.send(value)
+                    channel.send(Result.success(value))
                 }
             }
             try {
                 repeat(batch.size) {
-                    channel.receive()?.let { return@coroutineScope it }
+                    channel.receive().getOrThrow()?.let { return@coroutineScope it }
                 }
                 null
             } finally {

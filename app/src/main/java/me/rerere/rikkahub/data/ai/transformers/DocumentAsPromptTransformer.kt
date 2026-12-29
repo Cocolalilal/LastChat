@@ -68,6 +68,15 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
                         val documents = filterIsInstance<UIMessagePart.Document>()
                         if (documents.isNotEmpty()) {
                             documents.forEach { document ->
+                                // Storage and model input are different: never expand a large local file
+                                // into one prompt or run full-document OCR just because it was attached.
+                                val localSource = runCatching { java.io.File(java.net.URI(document.url)) }.getOrNull()
+                                if (localSource != null && localSource.isFile && localSource.length() > MAX_TEXT_FILE_SIZE_BYTES) {
+                                    add(0, UIMessagePart.Text(
+                                        "Attachment stored locally: ${document.fileName}. Its contents were not sent to the model; select a smaller excerpt or page range."
+                                    ))
+                                    return@forEach
+                                }
                                 val liveOcrPageNumbers = mutableListOf<Int>()
                                 val prompt = when (document.mime) {
                                     "application/pdf" -> parsePdfPrompt(

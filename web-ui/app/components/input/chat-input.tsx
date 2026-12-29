@@ -317,32 +317,17 @@ function ChatInputInner({
         return;
       }
 
-      const allFiles = Array.from(fileList);
-      const results = await Promise.all(
-        allFiles.map(async (f) => ({ file: f, allowed: await isAllowedUploadFile(f) })),
-      );
-      const uploadableFiles = results.filter((r) => r.allowed).map((r) => r.file);
-      const skippedFiles = results.filter((r) => !r.allowed).map((r) => r.file);
-
-      if (skippedFiles.length > 0) {
-        toast.warning(t("chat.unsupported_file_skipped", { count: skippedFiles.length }));
-      }
-
-      if (uploadableFiles.length === 0) {
-        return;
-      }
-
-      const formData = new FormData();
-      uploadableFiles.forEach((file) => {
-        formData.append("files", file, file.name);
-      });
-
       setUploading(true);
       setError(null);
+      let skipped = 0;
       try {
-        const response = await api.postMultipart<UploadFilesResponseDto>("files/upload", formData);
-        const parts = response.files.map(toMessagePart);
-        onAddParts(parts);
+        // Probe and transfer one file at a time, keeping completed attachments on later failures.
+        for (const file of Array.from(fileList)) {
+          if (!(await isAllowedUploadFile(file))) { skipped++; continue; }
+          const response = await api.postFile<UploadFilesResponseDto>("files/upload-stream", file);
+          onAddParts(response.files.map(toMessagePart));
+        }
+        if (skipped) toast.warning(t("chat.unsupported_file_skipped", { count: skipped }));
       } catch (uploadError) {
         const message =
           uploadError instanceof Error ? uploadError.message : t("chat.upload_failed");

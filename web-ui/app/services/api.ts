@@ -229,6 +229,18 @@ const api = {
       return handleError(error);
     }
   },
+  async postFile<T>(url: string, file: File): Promise<T> {
+    try {
+      // Body is a browser Blob, not an ArrayBuffer/Base64 copy. The server owns the idle timeout.
+      return await kyInstance.post(url, {
+        body: file, timeout: false, retry: 0,
+        headers: { "X-LastChat-Filename": encodeURIComponent(file.name),
+          "Content-Type": file.type || "application/octet-stream" },
+      }).json<T>();
+    } catch (error) {
+      return handleError(error);
+    }
+  },
   async postMultipart<T>(url: string, formData: FormData, options?: Options): Promise<T> {
     try {
       return await kyInstance.post(url, { ...options, body: formData }).json<T>();

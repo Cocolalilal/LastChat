@@ -28,6 +28,7 @@ import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.explicitEffortOrNull
 import me.rerere.ai.provider.ProviderProxy
 import me.rerere.ai.provider.SubscriptionAccountType
 import me.rerere.ai.provider.ProviderSetting
@@ -302,7 +303,7 @@ class ResponseAPI(
                     put("reasoning", buildJsonObject {
                         put("summary", "auto")
                         if (level != ReasoningLevel.AUTO) {
-                            put("effort", level.effort)
+                            params.model.reasoningConfig.explicitEffortOrNull(level)?.let { put("effort", it) }
                         }
                     })
                 }
@@ -848,7 +849,6 @@ private fun Map<String, String>.withReferHeaders(
 ): Map<String, String> {
     val host = baseUrl.urlHostOrNull()?.lowercase()
     var headers = when (host) {
-        "aihubmix.com" -> this + ("APP-Code" to "DKHA9468")
         "openrouter.ai" -> this + mapOf(
             "X-Title" to "LastChat",
             "HTTP-Referer" to "https://github.com/Cocolalilal/LastChat"

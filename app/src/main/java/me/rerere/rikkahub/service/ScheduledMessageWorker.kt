@@ -60,9 +60,13 @@ class ScheduledMessageWorker(
             }
             me.rerere.common.android.Logging.log(
                 TAG,
-                "Processing scheduled message attempt=${runAttemptCount + 1} createdAt=$createdAtMillis scheduledAt=$scheduledAtMillis latenessMs=$latenessMillis reason=$reason"
+                "Processing scheduled message attempt=${runAttemptCount + 1} createdAt=$createdAtMillis scheduledAt=$scheduledAtMillis latenessMs=$latenessMillis"
             )
 
+            if (!canPost()) {
+                me.rerere.common.android.Logging.log(TAG, "Notification permission or channel unavailable; no model call")
+                return Result.failure()
+            }
             val settings = settingsStore.settingsFlow.first()
             val assistant = settings.getAssistantById(assistantId) ?: return Result.failure()
             val conversation = conversationRepository.getConversationById(conversationId) ?: return Result.failure()
@@ -72,8 +76,8 @@ class ScheduledMessageWorker(
             
             // RAG Retrieval
             val lastUserMessage = conversation.currentMessages.lastOrNull { it.role == MessageRole.USER }?.toText() ?: ""
-            val memories = if (lastUserMessage.isNotBlank()) {
-                val searchLimit = if (assistant.ragLimit > 50) 9999 else assistant.ragLimit
+            val memories = if (assistant.enableMemory && lastUserMessage.isNotBlank() && assistant.ragLimit > 0) {
+                val searchLimit = assistant.ragLimit.coerceIn(0, 50)
                 memoryRepository.retrieveRelevantMemories(
                     assistantId = assistant.id.toString(),
                     query = lastUserMessage,
@@ -104,21 +108,9 @@ class ScheduledMessageWorker(
             """.trimIndent()
 
             val modelId = assistant.chatModelId ?: settings.chatModelId
-            val model = settings.findModelById(modelId)
-            if (model == null) {
-                me.rerere.common.android.Logging.log(TAG, "Retrying scheduled message because model is unavailable for assistant ${assistant.id}")
-                return Result.retry()
-            }
-            val provider = model.findProvider(settings.providers)
-            if (provider == null) {
-                me.rerere.common.android.Logging.log(TAG, "Retrying scheduled message because provider is unavailable for model ${model.modelId}")
-                return Result.retry()
-            }
-            val providerHandler = runCatching { providerManager.getProviderByType(provider) }
-                .getOrElse {
-                    me.rerere.common.android.Logging.log(TAG, "Retrying scheduled message because provider handler lookup failed: ${it.message}")
-                    return Result.retry()
-                }
+            val model = settings.findModelById(modelId) ?: return Result.failure()
+            val provider = model.findProvider(settings.providers) ?: return Result.failure()
+            val providerHandler = providerManager.getProviderByType(provider)
 
             val content = try {
                 val result = providerHandler.generateText(
@@ -133,34 +125,31 @@ class ScheduledMessageWorker(
                 result.choices.firstOrNull()?.message?.toContentText()?.trim()
                     ?.takeIf { it.isNotBlank() }
                     ?: run {
-                        me.rerere.common.android.Logging.log(TAG, "Retrying scheduled message because generated content was blank")
-                        return Result.retry()
+                        me.rerere.common.android.Logging.log(TAG, "Scheduled message produced no text")
+                        return Result.failure()
                     }
-            } catch (e: Exception) {
-                me.rerere.common.android.Logging.log(TAG, "Retrying scheduled message after generation failure: ${e.message}")
-                return Result.retry()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                me.rerere.common.android.Logging.log(TAG, "Legacy scheduled model call failed; not issuing a duplicate request")
+                return Result.failure()
             }
 
-            if (!sendNotification(assistant.name, content, conversationId)) {
-                if (runAttemptCount + 1 < ScheduledMessageWorkSpec.MAX_NOTIFICATION_PERMISSION_RETRIES) {
-                    me.rerere.common.android.Logging.log(
-                        TAG,
-                        "Notification could not be posted, retrying scheduled message (${runAttemptCount + 1}/${ScheduledMessageWorkSpec.MAX_NOTIFICATION_PERMISSION_RETRIES})"
-                    )
-                    return Result.retry()
-                }
-                me.rerere.common.android.Logging.log(
-                    TAG,
-                    "Dropping scheduled message after notification-post retries; permission or channel access is unavailable"
-                )
-                return Result.success()
-            }
-            Result.success()
-        } catch (e: Exception) {
-            e.printStackTrace()
-            me.rerere.common.android.Logging.log(TAG, "Retrying scheduled message after unexpected failure: ${e.message}")
-            Result.retry()
+            if (sendNotification(assistant.name, content, conversationId)) Result.success() else Result.failure()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            me.rerere.common.android.Logging.log(TAG, "Legacy scheduled notification did not complete")
+            Result.failure()
         }
+    }
+
+    private fun canPost(): Boolean {
+        val manager = applicationContext.getSystemService(android.app.NotificationManager::class.java)
+        manager.createNotificationChannel(android.app.NotificationChannel(
+            "assistant_scheduled", "Scheduled Messages", android.app.NotificationManager.IMPORTANCE_DEFAULT))
+        return androidx.core.app.NotificationManagerCompat.from(applicationContext).areNotificationsEnabled() &&
+            manager.getNotificationChannel("assistant_scheduled")?.importance != android.app.NotificationManager.IMPORTANCE_NONE
     }
 
     private fun sendNotification(title: String, content: String, conversationId: Uuid): Boolean {
@@ -194,11 +183,7 @@ class ScheduledMessageWorker(
             .setAutoCancel(true)
             .build()
 
-        if (androidx.core.app.ActivityCompat.checkSelfPermission(
-                applicationContext,
-                android.Manifest.permission.POST_NOTIFICATIONS
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
+        if (canPost()) {
             notificationManager.notify(System.currentTimeMillis().toInt(), notification)
             return true
         }

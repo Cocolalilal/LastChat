@@ -55,30 +55,29 @@ internal suspend fun Context.prepareImportedPickerFiles(
         }
     }
 
-    val importedImages = if (imageUris.isNotEmpty()) {
-        ChatAttachmentManager.importChatFiles(imageUris)
-    } else {
-        emptyList()
-    }
-
+    val importedImages = mutableListOf<Uri>()
     val importedDocuments = mutableListOf<UIMessagePart.Document>()
     val failedFileNames = mutableListOf<String>()
-    documentsToImport.forEach { document ->
-        val localUri = ChatAttachmentManager.importChatFile(
-            uri = document.sourceUri,
-            fileNameHint = document.fileName,
-            mimeHint = document.mimeType,
-        )?.uri
-        if (localUri == null) {
-            failedFileNames.add(document.fileName)
-            return@forEach
+    // A storage, read-permission or decode error belongs to this file, not the entire picker result.
+    suspend fun importOne(uri: Uri, name: String, mime: String? = null): Uri? {
+        val result = try {
+            ChatAttachmentManager.importChatFile(uri, fileNameHint = name, mimeHint = mime)?.uri
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
-
+        if (result == null) failedFileNames.add(name)
+        return result
+    }
+    for (uri in imageUris) {
+        importOne(uri, getFileNameFromUri(uri) ?: "image")?.let(importedImages::add)
+    }
+    for (document in documentsToImport) {
+        val localUri = importOne(document.sourceUri, document.fileName, document.mimeType) ?: continue
         importedDocuments.add(
             UIMessagePart.Document(
-                url = localUri.toString(),
-                fileName = document.fileName,
-                mime = document.mimeType
+                url = localUri.toString(), fileName = document.fileName, mime = document.mimeType,
             )
         )
     }

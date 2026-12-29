@@ -17,6 +17,7 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.path
 import io.ktor.server.request.receive
+import io.ktor.server.request.receiveChannel
 import io.ktor.server.request.receiveMultipart
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
@@ -31,7 +32,6 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
-import io.ktor.utils.io.readAvailable
 import java.io.File
 import java.io.Writer
 import java.security.MessageDigest
@@ -54,7 +54,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okio.Buffer
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -899,6 +898,24 @@ private fun Route.webRoutes(
     }
 
     route("/files") {
+        // Browser Blob bodies stream directly to disk; no multipart decoder ceiling or full-file array.
+        post("/upload-stream") {
+            val encoded = call.request.headers["X-LastChat-Filename"] ?: throw BadRequestException("Missing file name")
+            if (encoded.length > 2048) throw BadRequestException("File name is too long")
+            val name = try { java.net.URLDecoder.decode(encoded, "UTF-8") }
+                catch (_: IllegalArgumentException) { throw BadRequestException("Invalid file name") }
+            val length = call.request.headers[HttpHeaders.ContentLength]?.let {
+                it.toLongOrNull()?.takeIf { n -> n >= 0 } ?: throw BadRequestException("Invalid Content-Length")
+            }
+            val record = WebUploadRegistry.saveUpload(
+                context = context, originalFileName = name,
+                mimeType = call.request.headers[HttpHeaders.ContentType] ?: "application/octet-stream",
+                channel = call.receiveChannel(), expectedSize = length,
+            )
+            call.respond(HttpStatusCode.Created, UploadFilesResponseDto(files = listOf(UploadedFileDto(
+                id = record.id, url = record.uri, fileName = record.fileName, mime = record.mime, size = record.size,
+            ))))
+        }
         post("/upload") {
             val multipart = call.receiveMultipart()
             val uploadedFiles = mutableListOf<UploadedFileDto>()
@@ -910,16 +927,11 @@ private fun Route.webRoutes(
                         val originalFileName = part.originalFileName?.takeIf { it.isNotBlank() } ?: "file"
                         val mimeType = part.contentType?.toString()?.takeIf { it.isNotBlank() }
                             ?: "application/octet-stream"
-                        val bytes = readPartBytes(part, MAX_UPLOAD_FILE_SIZE_BYTES)
-                        if (bytes.isEmpty()) {
-                            throw BadRequestException("Uploaded file is empty")
-                        }
-
                         val record = WebUploadRegistry.saveUpload(
                             context = context,
                             originalFileName = originalFileName,
                             mimeType = mimeType,
-                            bytes = bytes,
+                            channel = part.provider(), maxBytes = MAX_UPLOAD_FILE_SIZE_BYTES.toLong(),
                         )
                         uploadedFiles += UploadedFileDto(
                             id = record.id,
@@ -1165,25 +1177,6 @@ private fun guessAssetContentType(path: String): ContentType {
         "woff2" -> ContentType("font", "woff2")
         else -> ContentType.Application.OctetStream
     }
-}
-
-private suspend fun readPartBytes(part: PartData.FileItem, maxBytes: Int): ByteArray {
-    val input = part.provider()
-    val output = Buffer()
-    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-    var totalBytes = 0
-
-    while (true) {
-        val read = input.readAvailable(buffer, 0, buffer.size)
-        if (read <= 0) break
-        totalBytes += read
-        if (totalBytes > maxBytes) {
-            throw BadRequestException("File too large: max ${maxBytes / (1024 * 1024)} MB")
-        }
-        output.write(buffer, 0, read)
-    }
-
-    return output.readByteArray()
 }
 
 private fun List<Conversation>.sortedForWeb(): List<Conversation> {

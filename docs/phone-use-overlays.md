@@ -95,3 +95,23 @@ Inspect the captured screenshots, frame reports and recording alongside test ass
 Record any emulator timeout scaling with the results. Unaccelerated runs may require
 Android's hardware-timeout multiplier to complete startup; those runs cannot validate
 physical-device startup time, ANR thresholds, or frame pacing.
+
+## Chat & tasks during phone use
+
+Over another app, tap the avatar to expand the ordinary phone controls, then **Chat & tasks**.
+When using the Android system assistant, tap the speech bubble in the floating controls directly.
+Both show the current user request, the latest reply, and the same short FIFO. Type a
+message or task, tap **Add to queue**, and close the inbox to continue the current task.
+The inbox pauses new phone gestures while open; an in-flight gesture finishes before typing
+is enabled. A phone action suggested against the screen before the interruption is not replayed:
+the controller must observe the current screen again before another tap or upload. Closing the inbox does not undo a separately chosen manual pause. You can
+remove a queued item without stopping the active one.
+
+Follow-ups are deliberately **not** an unattended background automation: after completion
+open the inbox and tap **Send next**. This submits one message through the selected
+conversation's ordinary model and approval pipeline. It cannot replace another active
+generation, approve a tool request, or run in parallel with another phone task. Stop or
+disconnect cancels the current task and discards queued follow-ups and unsent drafts. Folding
+and reopening the panel within the same conversation preserves what you were typing. The queue is held in
+process memory only (five entries, 2,048 characters each); it is not restored after Android
+kills the app. No new Android permission, remote endpoint or accessibility grant is added.

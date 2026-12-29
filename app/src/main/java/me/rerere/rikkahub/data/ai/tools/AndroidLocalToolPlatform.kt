@@ -144,6 +144,9 @@ class AndroidLocalToolNotificationPlatform(
         delayMinutes: Long,
     ): ScheduledLocalToolMessage {
         return try {
+            if (reason.isBlank() || reason.length > ScheduledMessageWorkSpec.MAX_LEGACY_REASON ||
+                delayMinutes !in 0..ScheduledMessageWorkSpec.MAX_DELAY_MINUTES)
+                return ScheduledLocalToolMessage(status = "error: invalid delay or reminder length")
             val createdAt = System.currentTimeMillis()
             val scheduledAt = createdAt + (delayMinutes * 60 * 1000)
             val uniqueWorkName = ScheduledMessageWorkSpec.buildUniqueWorkName(

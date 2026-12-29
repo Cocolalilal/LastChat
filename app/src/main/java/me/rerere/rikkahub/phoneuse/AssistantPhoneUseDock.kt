@@ -90,16 +90,25 @@ internal fun AssistantPhoneUseReply(
                 else tts.speak(it.toContentText(), overrideSetting = settings.getEffectiveTTSProvider(assistant))
             },
             compact = compact,
+            onTaskInbox = if (task.running || task.inboxOpen || task.hasInboxDraft || task.followUps.entries.isNotEmpty())
+                ({ manager.showTaskInbox(task.conversationId, !task.inboxOpen) }) else null,
             onCompactSettled = { manager.overlayCompactReady.value = it },
             modifier = Modifier.weight(1f, fill = false),
             phoneTask = task, windowDrag = drag,
             openDescription = "Open assistant",
             onPausePhone = { manager.togglePause() }, onStopPhone = {
-                if (task.action != "reply") manager.cancelAndReturn()
+                manager.cancelAndReturn()
                 chatService.stopGeneration(task.conversationId)
             },
         )
-        AssistantInputReveal(visible = !compact, onHidden = { manager.overlayInputHidden.value = it }) {
+        if (task.inboxOpen) {
+            PhoneTaskInboxPanel(task, manager,
+                messages.lastOrNull { it.role == me.rerere.ai.core.MessageRole.USER }?.toContentText().orEmpty(),
+                reply?.toContentText().orEmpty(),
+                { text -> chatService.trySendPhoneFollowUp(task.conversationId, text) },
+                { chatService.stopGeneration(task.conversationId) })
+        }
+        AssistantInputReveal(visible = !compact && !task.inboxOpen, onHidden = { manager.overlayInputHidden.value = it }) {
             PhoneUseReplyComposer(task, manager, onReplyFocus, onSend = { text ->
                 manager.resumeReply(task.conversationId) { chatService.stopGeneration(task.conversationId) }
                 chatService.sendMessage(task.conversationId, listOf(me.rerere.ai.ui.UIMessagePart.Text(text)),

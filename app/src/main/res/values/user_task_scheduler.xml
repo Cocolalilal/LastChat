@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="task_scheduler_title">Scheduled tasks</string>
+    <string name="task_scheduler_timing">Choose a local time. Android may run the task later during battery saving, after a force-stop, or while offline.</string>
+    <string name="task_scheduler_no_notifications">Notifications are off. You can still see results here.</string>
+    <string name="task_scheduler_chat">Chat reply</string>
+    <string name="task_scheduler_phone">Phone or screen</string>
+    <string name="task_scheduler_consent">At the scheduled time, you’ll be invited back to this chat. Nothing controls the phone or shares the screen without you.</string>
+    <string name="task_scheduler_prompt_scope">Only this prompt is sent to %1$s. Results appear here; no files, chat history, or tools are used.</string>
+    <string name="task_scheduler_missing_model">no model selected</string>
+    <string name="task_scheduler_prompt">What should happen?</string>
+    <string name="task_scheduler_date">Date</string>
+    <string name="task_scheduler_time">Time</string>
+    <string name="task_scheduler_invalid_time">Choose a future time that exists in your time zone.</string>
+    <string name="task_scheduler_schedule">Schedule</string>
+    <string name="task_scheduler_queued">Scheduled. You can cancel it below.</string>
+    <string name="task_scheduler_queue_error">Could not update the schedule. Check the date and time. If the task list is full, remove finished items.</string>
+    <string name="task_scheduler_this_chat">In this chat</string>
+    <string name="task_scheduler_less">Less</string>
+    <string name="task_scheduler_details">Details</string>
+    <string name="task_scheduler_prepare">Open draft</string>
+    <string name="task_scheduler_cancel">Cancel</string>
+    <string name="task_scheduler_remove">Remove</string>
+    <string name="task_scheduler_draft_busy">Your composer already has a draft. Finish it first; nothing will be overwritten.</string>
+    <string name="task_scheduler_status_queued">Queued</string>
+    <string name="task_scheduler_status_running">Running</string>
+    <string name="task_scheduler_status_ready">Answer ready</string>
+    <string name="task_scheduler_status_waiting">Needs your approval</string>
+    <string name="task_scheduler_status_opened">Opened as draft</string>
+    <string name="task_scheduler_status_failed">Did not finish</string>
+    <string name="task_scheduler_status_cancelled">Cancelled</string>
+    <string name="task_scheduler_notification_ready">Your reply is ready. Open the chat menu → Scheduled tasks.</string>
+    <string name="task_scheduler_notification_review">Time to review your task. Open the chat menu → Scheduled tasks.</string>
+</resources>
