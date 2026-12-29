@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -131,6 +132,16 @@ import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.isNvidiaTextCandidate
+import me.rerere.ai.provider.nvidiaAutoModel
+import me.rerere.ai.provider.NvidiaModelHealth
+import me.rerere.ai.provider.NvidiaHealth
+import me.rerere.ai.provider.nvidiaHealthFor
+import me.rerere.ai.provider.hasNvidiaContent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ImageGenerationMethod
@@ -785,6 +796,7 @@ private fun ConnectionTesterButton(
     scope: CoroutineScope
 ) {
     var showTestDialog by remember { mutableStateOf(false) }
+    var showAllTests by remember { mutableStateOf(false) }
     val providerManager = koinInject<ProviderManager>()
     IconButton(
         onClick = {
@@ -815,6 +827,15 @@ private fun ConnectionTesterButton(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         model = it
+                    }
+                    if (provider is ProviderSetting.OpenAI && provider.isNvidiaNim()) {
+                        OutlinedButton(
+                            onClick = {
+                                showTestDialog = false
+                                showAllTests = true
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Test all text models") }
                     }
                     when (testState) {
                         is UiState.Loading -> {
@@ -876,6 +897,123 @@ private fun ConnectionTesterButton(
             }
         )
     }
+    if (showAllTests && provider is ProviderSetting.OpenAI && provider.isNvidiaNim()) {
+        NvidiaModelHealthDialog(provider = provider, onDismiss = { showAllTests = false })
+    }
+}
+
+@Composable
+private fun NvidiaModelHealthDialog(
+    provider: ProviderSetting.OpenAI,
+    onDismiss: () -> Unit,
+) {
+    val manager = koinInject<ProviderManager>()
+    val resolver = koinInject<ModelMetadataResolver>()
+    val scope = rememberCoroutineScope()
+    val health by NvidiaModelHealth.results.collectAsStateWithLifecycle()
+    var models by remember(provider.id) { mutableStateOf<List<Model>>(emptyList()) }
+    var completed by remember(provider.id) { mutableStateOf(0) }
+    var running by remember(provider.id) { mutableStateOf(false) }
+    var currentModel by remember(provider.id) { mutableStateOf<String?>(null) }
+    var listError by remember(provider.id) { mutableStateOf<String?>(null) }
+    var testJob by remember { mutableStateOf<Job?>(null) }
+    val checked = health.filterKeys { it.first == provider.id }
+
+    fun runTests() {
+        if (running) return
+        running = true
+        completed = 0
+        models = emptyList()
+        listError = null
+        testJob = scope.launch {
+            try {
+                val instance = manager.getProviderByType(provider)
+                val fetched = try {
+                    withTimeoutOrNull(30_000L) {
+                        resolveProviderModels(resolver, provider, instance.listModels(provider))
+                    } ?: error("Timed out")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    listError = "Could not refresh the API list. Testing saved models only."
+                    emptyList()
+                }
+                models = (fetched + provider.models + provider.nvidiaAutoCandidates)
+                    .distinctBy { it.modelId }
+                    .filter { it.isNvidiaTextCandidate() }
+                    .sortedBy { it.modelId }
+                for (model in models) {
+                    currentModel = model.modelId
+                    val result = try {
+                        withTimeoutOrNull(35_000L) {
+                            val reply = instance.generateText(
+                                provider, listOf(UIMessage.user("Reply with OK.")),
+                                TextGenerationParams(model = model, maxTokens = 128),
+                            )
+                            check(reply.hasNvidiaContent()) { "Empty response" }
+                            NvidiaHealth.WORKING
+                        } ?: NvidiaHealth.TIMEOUT
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        nvidiaHealthFor(e)
+                    }
+                    NvidiaModelHealth.update(provider.id, model.modelId, result)
+                    completed++
+                    // Sequential requests avoid overwhelming a free API.
+                    delay(400)
+                }
+            } finally {
+                currentModel = null
+                running = false
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { testJob?.cancel(); onDismiss() },
+        title = { Text("NVIDIA model health") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Send a small text request to every discovered chat model. Uses your API quota; image/video capabilities are not tested.",
+                    style = MaterialTheme.typography.bodySmall)
+                listError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (running) LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+                if (models.isNotEmpty()) {
+                    Text("$completed / ${models.size} tested", style = MaterialTheme.typography.labelLarge)
+                }
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(models, key = { it.modelId }) { model ->
+                        val status = checked[provider.id to model.modelId]?.status.takeIf { models.indexOf(model) < completed }
+                        val label = if (currentModel == model.modelId) "Testing…" else when (status) {
+                            NvidiaHealth.WORKING -> "Working"
+                            NvidiaHealth.AUTH_ERROR -> "Access denied / key error"
+                            NvidiaHealth.RATE_LIMITED -> "Rate limit / credits"
+                            NvidiaHealth.TIMEOUT -> "Timed out"
+                            NvidiaHealth.UNAVAILABLE -> "Not responding"
+                            null -> "Not tested"
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(model.modelId, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            Text(label, color = when (status) {
+                                NvidiaHealth.WORKING -> MaterialTheme.colorScheme.primary
+                                null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                else -> MaterialTheme.colorScheme.error
+                            }, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = ::runTests, enabled = !running) { Text("Test all") }
+        },
+        dismissButton = {
+            TextButton(onClick = { testJob?.cancel(); onDismiss() }) { Text(if (running) "Cancel" else "Close") }
+        },
+    )
 }
 
 @Composable
@@ -921,10 +1059,14 @@ private fun ModelList(
             }.onSuccess { freshModels ->
                 ApiModelListCache.put(apiModelCacheKey, freshModels)
                 modelList = freshModels
-                val updatedProvider = syncFreshModelMetadata(
+                val syncedProvider = syncFreshModelMetadata(
                     freshModels = freshModels,
                     currentProvider = providerSetting,
                 )
+                val updatedProvider = if (syncedProvider is ProviderSetting.OpenAI &&
+                    syncedProvider.isNvidiaNim() && syncedProvider.models.any { it.isNvidiaAuto() }
+                ) syncedProvider.copy(nvidiaAutoCandidates = freshModels.filter { it.isNvidiaTextCandidate() })
+                else syncedProvider
                 if (updatedProvider != providerSetting) {
                     onUpdateProvider(updatedProvider)
                 }
@@ -962,6 +1104,34 @@ private fun ModelList(
             state = lazyListState
         ) {
 
+
+            if (providerSetting is ProviderSetting.OpenAI && providerSetting.isNvidiaNim()) {
+                item(key = "nvidia-automatic") {
+                    val installed = providerSetting.models.any { it.isNvidiaAuto() }
+                    Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Automatic", style = MaterialTheme.typography.titleMedium)
+                            Text("Selects compatible NVIDIA models for text, photos and supported video analysis. " +
+                                "Prioritizes Nemotron and working models, retries failures, and can search the web. " +
+                                "Parallel text requests may use extra API quota.",
+                                style = MaterialTheme.typography.bodySmall)
+                            if (installed) {
+                                Text("Added — select Automatic · NVIDIA in the chat model picker.",
+                                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                            } else {
+                                Button(onClick = {
+                                    onUpdateProvider(providerSetting.copy(
+                                        models = providerSetting.models + nvidiaAutoModel(),
+                                        nvidiaAutoCandidates = modelList.orEmpty().filter { it.isNvidiaTextCandidate() },
+                                    ))
+                                }, enabled = !isReloadingModels, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Add Automatic model")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // 模型列表
             itemsIndexed(modelOrder.items, key = { _, item -> item.id }) { index, item ->

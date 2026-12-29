@@ -73,6 +73,33 @@ class ProviderMultimodalToolSerializationTest {
     )
 
     @Test
+    fun nvidiaOmniSerializesVideoAlongsideText() {
+        val api = ChatCompletionsAPI(httpClient = httpClient, keyRoulette = KeyRoulette.default(), mediaEncoder = mediaEncoder)
+        val method = ChatCompletionsAPI::class.java.getDeclaredMethod(
+            "buildChatCompletionRequest",
+            List::class.java,
+            TextGenerationParams::class.java,
+            ProviderSetting.OpenAI::class.java,
+            Boolean::class.javaPrimitiveType,
+        ).apply { isAccessible = true }
+        val video = "data:video/mp4;base64,AAAA"
+        val request = method.invoke(
+            api,
+            listOf(UIMessage(role = MessageRole.USER, parts = listOf(
+                UIMessagePart.Text("Describe this video"), UIMessagePart.Video(video),
+            ))),
+            TextGenerationParams(model = Model(modelId = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning")),
+            ProviderSetting.OpenAI(baseUrl = "https://integrate.api.nvidia.com/v1"),
+            false,
+        ) as JsonObject
+        val content = request["messages"]?.jsonArray?.first()?.jsonObject?.get("content")?.jsonArray
+            ?: error("Missing multimodal content")
+        assertEquals("text", content.first().jsonObject["type"]?.jsonPrimitive?.content)
+        assertEquals("video_url", content[1].jsonObject["type"]?.jsonPrimitive?.content)
+        assertEquals(video, content[1].jsonObject["video_url"]?.jsonObject?.get("url")?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun claudeProvider_combinesParallelToolResultsIntoSingleUserMessage_andNestsImages() {
         val provider = ClaudeProvider(httpClient, mediaEncoder)
         val toolMessage = UIMessage(

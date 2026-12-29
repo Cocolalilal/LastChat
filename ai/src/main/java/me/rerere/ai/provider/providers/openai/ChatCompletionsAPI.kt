@@ -34,6 +34,9 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.OpenAICompatibilityMode
 import me.rerere.ai.provider.ProviderProxy
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.supportsNvidiaVideo
+import me.rerere.ai.provider.supportsNvidiaOmniAudio
 import me.rerere.ai.provider.selectProviderKey
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.registry.ModelRegistry
@@ -642,7 +645,10 @@ class ChatCompletionsAPI(
 
                     // content
                     val shouldCacheMessage = index in cacheBreakpointIndices
-                    if (message.parts.isOnlyTextPart() && !shouldCacheMessage) {
+                    val supportsNvidiaVideo = providerSetting.isNvidiaNim() && modelId.supportsNvidiaVideo()
+                    val hasVideo = message.parts.any { it is UIMessagePart.Video ||
+                        it is UIMessagePart.Document && it.mime.startsWith("video/") }
+                    if (message.parts.isOnlyTextPart() && !shouldCacheMessage && !(supportsNvidiaVideo && hasVideo)) {
                         // 如果只是纯文本，直接赋值给content
                         put(
                             "content",
@@ -651,7 +657,9 @@ class ChatCompletionsAPI(
                     } else {
                         // 否则，使用parts构建
                         val uploadableParts = message.parts
-                            .filter { it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Audio }
+                            .filter { it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Audio ||
+                                supportsNvidiaVideo && (it is UIMessagePart.Video ||
+                                    it is UIMessagePart.Document && it.mime.startsWith("video/")) }
                         val cacheableTextPartIndex = if (shouldCacheMessage) {
                             uploadableParts.indexOfLast { part ->
                                 part is UIMessagePart.Text && part.text.isNotBlank()
@@ -689,8 +697,28 @@ class ChatCompletionsAPI(
                                         })
                                     }
 
+                                    is UIMessagePart.Video, is UIMessagePart.Document -> {
+                                        val url = when (part) {
+                                            is UIMessagePart.Video -> part.url
+                                            is UIMessagePart.Document -> part.url
+                                            else -> error("Expected video")
+                                        }
+                                        val encoded = mediaEncoder.encodeVideo(url).getOrThrow()
+                                        add(buildJsonObject {
+                                            put("type", "video_url")
+                                            put("video_url", buildJsonObject { put("url", encoded) })
+                                        })
+                                    }
+
                                     is UIMessagePart.Audio -> {
                                         add(buildJsonObject {
+                                            if (providerSetting.isNvidiaNim() && modelId.supportsNvidiaOmniAudio()) {
+                                                put("type", "audio_url")
+                                                put("audio_url", buildJsonObject {
+                                                    put("url", mediaEncoder.encodeAudio(part.url).getOrThrow())
+                                                })
+                                                return@buildJsonObject
+                                            }
                                             mediaEncoder.encodeAudio(part.url, withPrefix = false).onSuccess { base64Data ->
                                                 val format = if (part.url.endsWith(".wav") || part.url.startsWith("data:audio/wav")) "wav" else "mp3"
                                                 put("type", "input_audio")
