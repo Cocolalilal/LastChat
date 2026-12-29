@@ -1,0 +1,163 @@
+package com.ramagro.ai
+
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.SystemClock
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Rule
+import org.junit.Test
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** Uses visible controls only; zero network, camera or location permissions required. */
+class FarmToolsNavigationTest {
+    @get:Rule val ui = createAndroidComposeRule<FarmToolsActivity>()
+
+    private val evidenceEnabled: Boolean
+        get() = Build.VERSION.SDK_INT >= 31 &&
+            InstrumentationRegistry.getArguments().getString("farmEvidence") == "true"
+    private val routeFrames = mutableSetOf<String>()
+
+    // Compose semantics and its virtual animation clock can be idle before the
+    // Android renderer publishes the corresponding frame to the display. In
+    // evidence mode, wait on a real hardware-renderer frame commit as well.
+    private fun awaitRenderedFrame() {
+        ui.waitForIdle()
+        val committed = CountDownLatch(1)
+        ui.runOnUiThread {
+            val decor = ui.activity.window.decorView
+            check(decor.isHardwareAccelerated) { "Farm screenshot evidence requires the hardware renderer" }
+            decor.viewTreeObserver.registerFrameCommitCallback { committed.countDown() }
+            decor.postInvalidateOnAnimation()
+        }
+        check(committed.await(5, TimeUnit.SECONDS)) { "Farm renderer did not commit a fresh frame" }
+        // The commit is queued to the swap chain; allow real display refreshes
+        // before sampling through UiAutomation (rather than the virtual clock).
+        SystemClock.sleep(150)
+    }
+
+    private fun bodyHash(bitmap: Bitmap): String {
+        // Exclude status/navigation bars: a clock tick must not make a stale
+        // route appear to be a different screen.
+        val top = bitmap.height / 16
+        val height = bitmap.height - top - bitmap.height / 20
+        val pixels = IntArray(bitmap.width * height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, top, bitmap.width, height)
+        val bytes = ByteBuffer.allocate(pixels.size * Int.SIZE_BYTES)
+        bytes.asIntBuffer().put(pixels)
+        return MessageDigest.getInstance("SHA-256").digest(bytes.array())
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    private fun stableRaster(label: String, excluded: Set<String> = emptySet()): Pair<Bitmap, String> {
+        awaitRenderedFrame()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val deadline = SystemClock.elapsedRealtime() + 10_000
+        var previous: String? = null
+        do {
+            val raw = requireNotNull(instrumentation.uiAutomation.takeScreenshot()) {
+                "Missing real emulator frame: $label"
+            }
+            val bitmap = if (raw.config == Bitmap.Config.HARDWARE) {
+                try { requireNotNull(raw.copy(Bitmap.Config.ARGB_8888, false)) }
+                finally { raw.recycle() }
+            } else raw
+            var keep = false
+            try {
+                val hash = bodyHash(bitmap)
+                // Two consecutive identical content rasters after the real
+                // commit, neither from the source UI nor a previously saved route.
+                if (hash !in excluded && hash == previous) {
+                    keep = true
+                    return bitmap to hash
+                }
+                previous = if (hash in excluded) null else hash
+            } finally {
+                if (!keep) bitmap.recycle()
+            }
+            SystemClock.sleep(150)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        error("No fresh, stable emulator raster for $label")
+    }
+
+    private fun beforeNavigation(label: String): String? {
+        if (!evidenceEnabled) return null
+        val (bitmap, hash) = stableRaster("before $label")
+        bitmap.recycle()
+        return hash
+    }
+
+    // Only the instrumented test APK contains this CI output hook. Filenames are
+    // fixed known routes and never contain a user's data. No device storage grant.
+    private fun screenshot(route: String, prior: String? = null): String? {
+        require(route == "onboarding" || route in FarmDestinations.pages)
+        ui.onNodeWithTag(if (route == "onboarding") "onboarding_skip_button" else "farm_route_$route")
+            .assertIsDisplayed()
+        if (!evidenceEnabled) return null
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val (bitmap, hash) = stableRaster(route, routeFrames + listOfNotNull(prior))
+        try {
+            val folder = File(instrumentation.targetContext.cacheDir, "lastchat-farm-previews")
+            check(folder.isDirectory || folder.mkdirs()) { "Cannot create test evidence directory" }
+            val pending = File(folder, "$route.png.pending")
+            FileOutputStream(pending).use { output ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Cannot encode frame: $route" }
+                output.flush()
+                output.fd.sync()
+            }
+            check(pending.length() > 32L && pending.renameTo(File(folder, "$route.png"))) {
+                "Cannot persist frame: $route"
+            }
+            check(routeFrames.add(hash)) { "Duplicate route raster: $route" }
+            return hash
+        } finally { bitmap.recycle() }
+    }
+
+    @Test fun onboardingAndAllTwentyTwoPagesOpenAndNavigateBack() {
+        val skip = hasTestTag("onboarding_skip_button")
+        val home = hasTestTag("farm_route_home")
+        ui.waitUntil(20_000) {
+            ui.onAllNodes(skip or home).fetchSemanticsNodes().isNotEmpty()
+        }
+        var openingRaster: String? = null
+        if (ui.onAllNodes(skip).fetchSemanticsNodes().isNotEmpty()) {
+            openingRaster = screenshot("onboarding")
+            ui.onNode(skip).performClick()
+        }
+        ui.waitUntil(15_000) { ui.onAllNodes(home).fetchSemanticsNodes().isNotEmpty() }
+        screenshot("home", openingRaster)
+        ui.onNodeWithTag("farm_home_list").performScrollToNode(hasTestTag("farm_all_tools"))
+        val homeBeforeServices = beforeNavigation("services")
+        ui.onNodeWithTag("farm_all_tools").performClick()
+        ui.onNodeWithTag("farm_route_services").assertExists()
+        screenshot("services", homeBeforeServices)
+        val destinations = listOf("farms", "weather", "radar", "calculator", "graincalc", "token", "bazaar",
+            "natural", "community", "agrigpt", "dealers", "schemes", "articles", "notifications",
+            "reports", "profile", "search", "map", "scanner")
+        for (target in destinations) {
+            val entry = hasTestTag("farm_open_$target")
+            ui.onNodeWithTag("farm_tools_directory").performScrollToNode(entry)
+            val directoryBeforeRoute = beforeNavigation(target)
+            ui.onNode(entry).performClick()
+            ui.onNodeWithTag("farm_route_$target").assertExists()
+            screenshot(target, directoryBeforeRoute)
+            if (target == "scanner") {
+                ui.onNodeWithTag("scanner_no_photo").performScrollTo().performClick()
+                ui.onNodeWithTag("scanner_confirm_symptoms").performScrollTo().performClick()
+                val analyze = ui.onNodeWithTag("scanner_analyze_button").performScrollTo().assertIsEnabled()
+                val scannerBeforeReport = beforeNavigation("report")
+                analyze.performClick()
+                ui.waitUntil(15_000) { ui.onAllNodesWithTag("farm_route_report").fetchSemanticsNodes().isNotEmpty() }
+                screenshot("report", scannerBeforeReport)
+            }
+            ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+            ui.onNodeWithTag("farm_route_services").assertExists()
+        }
+    }
+}

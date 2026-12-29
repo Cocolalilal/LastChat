@@ -63,6 +63,10 @@ def find(root,p,labels):
             if has("Temporary Chat","Make Normal Chat","New Message") or (has("Messages") and has("Chat Model")): return True
         elif l=="@drawer":
             if has("Statistics") and has("Imagine","Search chats and messages"): return True
+        elif l=="@farm_sidebar":
+            if has("Statistics") and has("Imagine","Search chats and messages") and all(has(t) for t in ("Weather","Farm Tools")): return True
+        elif l=="@farm_onboarding":
+            if has("LastChat") and has("Choose Your Language","अपनी भाषा चुनें") and has("Skip","छोड़ें","Continue","आगे बढ़ें"): return True
         elif l=="@weather_home":
             if has("Weather & Farm Tools") and has("Weather options") and has("LastChat Weather","Hourly Forecast","4-Day Forecast","Farm Tools","Next 12 hours","Next 24 hours","Forecast at a glance"): return True
         elif l=="@weather_picker":
@@ -110,8 +114,15 @@ def point(root,p,labels,scroll=False):
         x,y,X,Y=max(x,a),max(y,b),min(X,A),min(Y,B)
         if X-x>=4 and Y-y>=4: found.add(((x+X)//2,(y+Y)//2))
     return next(iter(found)) if len(found)==1 else None
-def foreground(text,p):
-    return any(re.search(r"\b(?:topResumedActivity|mResumedActivity)\s*[:=].*?\b"+re.escape(p)+r"/[\w.$]+",l) for l in text.splitlines())
+def foreground(text,p,activity=None):
+    pattern=r"\b(?:topResumedActivity|mResumedActivity)\s*[:=].*?\b"+re.escape(p)+r"/([\w.$]+)(?=\s|[}])"
+    for line in text.splitlines():
+        match=re.search(pattern,line)
+        if not match: continue
+        component=match.group(1)
+        if component.startswith("."): component=p+component
+        if not activity or component==activity: return True
+    return False
 if cmd=="self-test":
     p="lastchat.rikkafork.cocolal"
     r=ET.fromstring(f"""<hierarchy><node package="{p}" bounds="[0,0][1080,2200]">
@@ -140,6 +151,13 @@ if cmd=="self-test":
     assert not foreground("mResumedActivity: ActivityRecord{a u0 "+p+".dev/.RouteActivity t9}",p)
     assert not foreground("mResumedActivity: ActivityRecord{a u0 com.android.settings/.Settings t9}",p)
     assert not foreground("Hist #0: "+p+"/.RouteActivity",p)
+    farm="com.ramagro.ai.FarmToolsActivity"
+    route="me.rerere.rikkahub.RouteActivity"
+    assert foreground("topResumedActivity=ActivityRecord{a u0 "+p+"/"+farm+" t9}",p,farm)
+    assert not foreground("topResumedActivity=ActivityRecord{a u0 "+p+"/"+farm+"Preview t9}",p,farm)
+    assert not foreground("topResumedActivity=ActivityRecord{a u0 "+p+"/"+route+" t9}",p,farm)
+    assert not foreground("Hist #0: "+p+"/"+farm,p,farm)
+    assert foreground("mResumedActivity: ActivityRecord{a u0 "+p+"/"+route+" t9}",p,route)
     def fixture(*labels):
         tree=ET.Element("hierarchy")
         for i,label in enumerate(labels):
@@ -152,6 +170,12 @@ if cmd=="self-test":
     assert not find(fixture("Settings","Providers"),p,["@settings_root"])
     assert find(root_home,p,["@home"]) and not find(fixture("Messages"),p,["@home"])
     assert find(root_drawer,p,["@drawer"]) and not find(root_drawer,p,["@home"])
+    assert find(fixture("Statistics","Imagine","Weather","Farm Tools"),p,["@farm_sidebar"])
+    assert not find(fixture("Statistics","Imagine","Weather"),p,["@farm_sidebar"])
+    assert not find(fixture("LastChat Weather","Farm Tools"),p,["@farm_sidebar"])
+    assert find(fixture("LastChat","Choose Your Language","Skip"),p,["@farm_onboarding"])
+    assert find(fixture("LastChat","अपनी भाषा चुनें","छोड़ें"),p,["@farm_onboarding"])
+    assert not find(fixture("LastChat","Choose Your Language"),p,["@farm_onboarding"])
     assert signature(root_settings,p)!=signature(root_home,p)
     assert signature(root_drawer,p)==signature(fixture("Statistics","Imagine"),p)
     assert find(fixture("Weather & Farm Tools","Weather options","Farm Tools"),p,["@weather_home"])
@@ -200,7 +224,8 @@ if cmd=="png":
     sys.exit(0 if ok else 1)
 p=sys.argv[3]
 if cmd=="foreground":
-    sys.exit(0 if foreground(open(path,encoding="utf-8",errors="replace").read(),p) else 1)
+    activity=sys.argv[4] if len(sys.argv)>4 and sys.argv[4] else None
+    sys.exit(0 if foreground(open(path,encoding="utf-8",errors="replace").read(),p,activity) else 1)
 try: root=ET.parse(path).getroot()
 except (OSError,ET.ParseError): sys.exit(1)
 labels=sys.argv[4:]
@@ -279,7 +304,7 @@ read_ui() {
   ad exec-out cat "$remote" > "$target" 2>/dev/null || return 1
   [[ -s "$target" ]] || return 1
   ad shell dumpsys activity activities > "$scratch/activities.txt" 2>&1 &&
-    ui foreground "$scratch/activities.txt" "$app"
+    ui foreground "$scratch/activities.txt" "$app" "${expected_activity:-}"
 }
 observe() {
   read_ui "$scratch/current.xml" || return 1
@@ -320,7 +345,7 @@ tap_here() {
   case "$l" in
     "Skip intro"|"Messages"|"Settings"|"Providers"|"NVIDIA NIM"|"@history_count"|"More Options"|"AI Power"|"Cancel"|\
     "Advanced Settings"|"Characters"|"Add-ons"|"Default Models"|"Plugins"|"Web Access"|"Android Integration"|\
-    "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine"|"Weather"|"Choose a location"|"Use my location"|"Enter a town instead"|"Next 12 hours"|"Next 24 hours"|"@permission_row"|"Generical"|"@prompt_row"|"@style_anchor") ;;
+    "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine"|"Weather"|"Farm Tools"|"Choose a location"|"Use my location"|"Enter a town instead"|"Next 12 hours"|"Next 24 hours"|"@permission_row"|"Generical"|"@prompt_row"|"@style_anchor") ;;
     *) return 1;;
   esac
   p=$(ui tap "$LAST" "$app" "$l") || return 1
@@ -503,6 +528,34 @@ record data-management "NOT OPENED" "Opening Backup initializes a WebDAV listing
 settings_page chat-storage "Chat Storage" "App storage" "Memory embeddings"
 settings_page about "About" "Source Code" "Architecture" "Device"
 back_expect @home @drawer || die settings-return "Cannot safely return to the original chat or drawer"
+
+# The module-only navigation test cannot prove that LastChat actually exposes
+# Farm Tools in the original drawer. Enter it from the real host, never from
+# an explicit ADB Activity launch. First-run capture must stop before any
+# Skip/Continue/location action; Back must return to LastChat's own Activity.
+farm_host_entry() {
+  local expected_activity="me.rerere.rikkahub.RouteActivity"
+  if ! ui find "$LAST" "$app" @drawer; then
+    tap_from @home "Messages" && expect @drawer ||
+      die farm-host-sidebar "Could not open the original LastChat drawer"
+  fi
+  show farm-tools-sidebar @farm_sidebar ||
+    die farm-host-sidebar "Weather and Farm Tools were not both verified in the original drawer"
+  tap_here "Farm Tools" || die farm-host-tap "Farm Tools drawer row was not uniquely actionable"
+  expected_activity="com.ramagro.ai.FarmToolsActivity"
+  show farm-tools-entry @farm_onboarding ||
+    die farm-host-entry "Drawer did not foreground the native Farm Tools onboarding Activity"
+  # Capture named screens and exact component names; do not proceed with setup.
+  ad shell dumpsys activity activities > "$out/farm-entry-activities.txt" 2>&1 &&
+    ui foreground "$out/farm-entry-activities.txt" "$app" "$expected_activity" ||
+    die farm-host-entry "Native Farm Tools component not resumed"
+  ad shell input keyevent KEYCODE_BACK >/dev/null || die farm-host-return "Hardware Back failed"
+  expected_activity="me.rerere.rikkahub.RouteActivity"
+  show farm-tools-return @home @drawer ||
+    die farm-host-return "Back did not return to original LastChat Activity"
+  record farm-host-route PASS "Original drawer opened FarmToolsActivity and Back resumed RouteActivity; no setup/permission/location action"
+}
+if [[ "$flavor" == stable ]]; then farm_host_entry; fi
 
 for row in "Weather" "Statistics" "Imagine"; do
   if ! ui find "$LAST" "$app" @drawer; then

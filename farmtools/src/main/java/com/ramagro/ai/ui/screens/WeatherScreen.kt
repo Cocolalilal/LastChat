@@ -1,0 +1,519 @@
+package com.ramagro.ai.ui.screens
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ramagro.ai.data.model.*
+import com.ramagro.ai.data.seed.AgriData
+import com.ramagro.ai.ui.MainViewModel
+import com.ramagro.ai.ui.components.*
+import com.ramagro.ai.ui.theme.AgroTheme
+import com.ramagro.ai.util.GeoMath
+import com.ramagro.ai.util.IntentHelper
+import kotlin.math.max
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WeatherScreen(
+    vm: MainViewModel,
+    lang: String,
+    locationName: String,
+    weather: WeatherData,
+    dailyAlert: Boolean,
+    speakingId: String?,
+    onBack: () -> Unit,
+    onSearchLocation: (String) -> Unit,
+    onToggleAlert: () -> Unit,
+    onToggleSpeak: (String, String) -> Unit
+) {
+    val c = AgroTheme.colors
+    val ctx = LocalContext.current
+    fun t(hi: String, en: String) = if (lang == "en") en else hi
+
+    val savedLocations by vm.savedLocations.collectAsState()
+
+    var placeQuery by remember { mutableStateOf("") }
+    var showRegionSheet by remember { mutableStateOf(false) }
+    var hourlyRangeIdx by remember { mutableIntStateOf(0) } // 0 = 24h, 1 = 48h
+
+    val summary = remember(locationName, weather, lang) {
+        GeoMath.buildHonestWeatherSummary(locationName, weather, lang)
+    }
+    val hourlySlice = if (hourlyRangeIdx == 0) weather.hourly.take(24) else weather.hourly.take(48)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().background(c.bg),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            AppHeader(
+                title = t("कृषि मौसम विवरण", "Agricultural Weather"),
+                onBack = onBack,
+                right = {
+                    IconButton(onClick = { vm.saveCurrentLocationAsFavorite() }) {
+                        Icon(Icons.Default.BookmarkAdd, contentDescription = "Save location", tint = c.primary)
+                    }
+                    IconButton(onClick = { vm.refreshWeather(showFeedback = true, force = true) }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = c.primary)
+                    }
+                }
+            )
+        }
+
+        item {
+            RaCard {
+                Text(t("मौसम और निजता", "Forecast & privacy"), fontWeight = FontWeight.Bold, color = c.text)
+                Text(t("ऑफ़लाइन स्थान चयन करें। आपकी अनुमति के बाद केवल चुने हुए नगर का मौसम Open-Meteo से लिया जाता है। खेत का सटीक स्थान या नक्शा नहीं भेजा जाता।", "Choose a town locally. Only after your explicit consent is that town's forecast requested from Open-Meteo. Exact field boundaries and private records stay on this device."), fontSize = 12.sp, color = c.text2)
+            }
+        }
+
+        // Local town selection and saved towns
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SearchBar(
+                        value = placeQuery,
+                        onValueChange = { placeQuery = it },
+                        placeholder = t("ऑफ़लाइन नगर खोजें...", "Search offline towns..."),
+                        onSubmit = { if (placeQuery.isNotBlank()) onSearchLocation(placeQuery) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        onClick = { showRegionSheet = true },
+                        shape = RoundedCornerShape(12.dp),
+                        color = c.greenTint,
+                        modifier = Modifier.height(48.dp).testTag("weather_region_picker")
+                    ) {
+                        Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.LocationCity, contentDescription = "Select District", tint = c.primary)
+                        }
+                    }
+                }
+                if (savedLocations.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(savedLocations, key = { it.id }) { loc ->
+                            FilterChipPill(
+                                text = loc.name.substringBefore(","),
+                                selected = loc.name.equals(locationName, true),
+                                icon = Icons.Default.Star,
+                                onClick = { vm.selectSavedLocation(loc) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Honest Loading / Error / Ready states
+        when (weather.status) {
+            WeatherLoadStatus.LOADING -> item {
+                RaCard {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(color = c.primary, modifier = Modifier.size(30.dp))
+                        Text(t("ताज़ा मौसम पूर्वानुमान लोड हो रहा है…", "Fetching live forecast…"), color = c.text2, fontSize = 13.5.sp)
+                    }
+                }
+            }
+            WeatherLoadStatus.ERROR, WeatherLoadStatus.EMPTY -> item {
+                val needsDistrict = locationName.isBlank() || isExampleFarmPlace(locationName)
+                EmptyState(
+                    title = t("मौसम डेटा उपलब्ध नहीं है", "Weather Unavailable"),
+                    desc = if (needsDistrict) t("सूची से ज़िला चुनें। पूर्वानुमान के लिए अलग अनुमति होगी।",
+                        "Choose an offline district, then approve an optional forecast.") else weather.errorMessage.ifBlank {
+                        t("इंटरनेट या प्रदाता से संपर्क नहीं हुआ। कोई नकली मौसम संख्या नहीं दिखाई गई।", "Choose a town and enable the optional forecast, or retry an authorized forecast. No fabricated values displayed.")
+                    },
+                    icon = Icons.Default.CloudOff,
+                    actionLabel = if (needsDistrict) t("ज़िला चुनें", "Choose district") else t("पुनः प्रयास करें", "Retry"),
+                    onAction = { if (needsDistrict) showRegionSheet = true else vm.refreshWeather(showFeedback = true, force = true) }
+                )
+            }
+            WeatherLoadStatus.READY -> {
+                // Hero Weather Card
+                item {
+                    RaCard(containerColor = c.wxClearBg, cornerRadius = 16.dp) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Icon(Icons.Default.LocationOn, contentDescription = null, tint = c.primary, modifier = Modifier.size(15.dp))
+                                    Text(locationName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(weather.temp?.let { "$it°C" } ?: "—", fontSize = 40.sp, fontWeight = FontWeight.Bold, color = c.text)
+                                Text(
+                                    "${weather.condition.ifBlank { "—" }} · ${weather.feelsLike?.let { t("महसूस $it°C", "Feels $it°C") } ?: t("महसूस: अनुपलब्ध", "Feels: N/A")}",
+                                    fontSize = 13.sp, color = c.text2
+                                )
+                                if (weather.updatedAtIst.isNotBlank()) {
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        "${t("अपडेट", "Updated")}: ${weather.updatedAtIst}",
+                                        fontSize = 11.sp, color = c.textMuted
+                                    )
+                                }
+                            }
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                WeatherGlyph(weather.condition, size = 48.dp)
+                                StatusBadge(
+                                    when {
+                                        weather.isStale -> t("पुराना कैश (Stale)", "Stale Cache")
+                                        else -> t("ताज़ा (Live)", "Live Forecast")
+                                    },
+                                    when {
+                                        weather.isStale -> BadgeTone.WARNING
+                                        else -> BadgeTone.SUCCESS
+                                    }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            WxCell(t("नमी", "Humidity"), weather.humidity?.let { "$it%" } ?: "—")
+                            WxCell(t("हवा", "Wind"), weather.wind?.let { "$it km/h" } ?: "—")
+                            WxCell(t("झोंके", "Gusts"), weather.windGust?.let { "$it km/h" } ?: "—")
+                            WxCell(t("बारिश संभ.", "Rain %"), weather.rainProb?.let { "$it%" } ?: t("अज्ञात", "Unknown"))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            WxCell(t("वर्षा (mm)", "Rain mm"), weather.rainMm?.let { "$it mm" } ?: "—")
+                            WxCell(t("दिशा", "Dir"), GeoMath.windDirLabel(weather.windDirDeg))
+                            WxCell(t("बादल", "Cloud"), weather.cloudCover?.let { "$it%" } ?: "—")
+                            WxCell("UV", weather.uvIndex?.toString() ?: "—")
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(color = c.border)
+                        Spacer(Modifier.height(8.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("${t("सूर्योदय", "Sunrise")}: ${weather.sunrise}", fontSize = 11.5.sp, color = c.text2)
+                            Text("${t("दबाव", "Press.")}: ${weather.pressureHpa?.let { "$it hPa" } ?: "—"}", fontSize = 11.5.sp, color = c.text2)
+                            Text("${t("सूर्यास्त", "Sunset")}: ${weather.sunset}", fontSize = 11.5.sp, color = c.text2)
+                        }
+                    }
+                }
+
+                // Model Warnings vs Official IMD Warnings
+                if (weather.warnings.isNotEmpty()) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SectionHeader(t("मॉडल-आधारित मौसम जोखिम", "Model-Based Weather Risks"))
+                            weather.warnings.forEach { w ->
+                                RaCard(
+                                    containerColor = if (w.severity == "high") c.errorBg else c.warningBg,
+                                    borderColor = (if (w.severity == "high") c.error else c.warning).copy(alpha = 0.25f)
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                                        Icon(Icons.Default.Warning, contentDescription = null, tint = if (w.severity == "high") c.error else c.warning)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(w.title, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = c.text)
+                                            Text(w.detail, fontSize = 12.sp, color = c.text2)
+                                            Spacer(Modifier.height(3.dp))
+                                            StatusBadge(t("अनुमानित (आधिकारिक IMD अलर्ट नहीं)", "Model estimate (NOT official IMD alert)"), BadgeTone.WARNING)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Deterministic Hindi/English Summary + Audio
+                item {
+                    RaCard {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(t("खेती मौसम सारांश (डेटा आधारित)", "Plain-Language Summary"), style = MaterialTheme.typography.titleMedium, color = c.text)
+                            AudioControls(
+                                speaking = speakingId == "wx_detail",
+                                onToggle = { onToggleSpeak("wx_detail", summary) },
+                                labelListen = t("सुनें", "Listen"),
+                                labelStop = t("रोकें", "Stop")
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(summary, fontSize = 13.5.sp, color = c.text2, lineHeight = 21.sp)
+                    }
+                }
+
+                // Agricultural Soil & ET0 Model Estimates
+                item {
+                    RaCard(containerColor = c.sageCard) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(t("कृषि मिट्टी व वाष्पोत्सर्जन (ET0)*", "Soil & ET0 Model Estimates*"), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
+                            StatusBadge(t("मॉडल अनुमान", "Model Est."), BadgeTone.INFO)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            WxCell(t("नमी 0–1cm", "Moist 0–1cm"), weather.soilMoisture?.let { "$it%" } ?: "—")
+                            WxCell(t("नमी 3–9cm", "Moist 3–9cm"), weather.soilMoistureDeep?.let { "$it%" } ?: "—")
+                            WxCell(t("मिट्टी ताप", "Soil Temp"), weather.soilTempC?.let { "$it°C" } ?: "—")
+                            WxCell("ET0 / दिन", weather.et0Mm?.let { "$it mm" } ?: "—")
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            t(
+                                "*यह उपग्रह/मॉडल अनुमान हैं, खेत में लगे सेंसर का माप नहीं। सिंचाई से पहले खेत की वास्तविक नमी जाँचें।",
+                                "*Coarse model estimates, not on-farm sensor measurements. Check field soil before irrigating."
+                            ),
+                            fontSize = 11.sp, color = c.textMuted
+                        )
+                    }
+                }
+
+                // Hourly 24–48h Forecast & Evidence-Based Spray Suitability
+                if (hourlySlice.isNotEmpty()) {
+                    item {
+                        RaCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(t("घंटेवार मौसम व स्प्रे अनुकूलता", "Hourly & Spray Suitability"), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
+                                SegmentedToggle(
+                                    options = listOf("24h", "48h"),
+                                    selectedIndex = hourlyRangeIdx,
+                                    onSelect = { hourlyRangeIdx = it },
+                                    modifier = Modifier.width(108.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            HourlyTempChart(hourlySlice.take(12))
+                            Spacer(Modifier.height(10.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(hourlySlice) { hr ->
+                                    val (bg, fg, lbl) = when (hr.sprayStatus) {
+                                        "suitable" -> Triple(c.successBg, c.success, t("अनुकूल*", "OK*"))
+                                        "caution" -> Triple(c.warningBg, c.warning, t("सावधान", "Caution"))
+                                        "avoid" -> Triple(c.errorBg, c.error, t("टालें", "Avoid"))
+                                        else -> Triple(c.surface2, c.textMuted, t("अज्ञात", "N/A"))
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .width(84.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(c.surface2)
+                                            .border(1.dp, c.divider, RoundedCornerShape(10.dp))
+                                            .padding(8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(hr.hourLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = c.text)
+                                        Text("${hr.temp}°", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = c.primary)
+                                        Text(hr.windKmh?.let { "${it}km/h" } ?: "—", fontSize = 10.sp, color = c.text2)
+                                        Text(hr.rainProb?.let { "${it}%" } ?: "—", fontSize = 10.sp, color = c.info)
+                                        Box(
+                                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(bg).padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(lbl, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = fg)
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                t(
+                                    "*केवल मौसम आधारित अनुमान (हवा <11 km/h, बारिश संभ. <30%)। अकेले मौसम से स्प्रे सुरक्षित न मानें — हमेशा दवा लेबल व KVK निर्देश पढ़ें।",
+                                    "*Weather-only estimate (wind <11 km/h, rain chance <30%). Never rely on weather alone — follow product label instructions."
+                                ),
+                                fontSize = 11.sp, color = c.textMuted
+                            )
+                        }
+                    }
+                }
+
+                // 7-Day Daily Forecast
+                if (weather.forecast.isNotEmpty()) {
+                    item {
+                        RaCard {
+                            Text(t("7-दिन का पूर्वानुमान", "7-Day Forecast"), style = MaterialTheme.typography.titleMedium, color = c.text)
+                            Spacer(Modifier.height(8.dp))
+                            weather.forecast.forEachIndexed { idx, d ->
+                                if (idx > 0) HorizontalDivider(color = c.divider)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(d.day, fontWeight = FontWeight.SemiBold, color = c.text, modifier = Modifier.width(52.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Icon(Icons.Default.Umbrella, contentDescription = null, tint = c.info, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            d.rainProb?.let { "$it%" } ?: (d.rainMm?.let { "${it}mm" } ?: "—"),
+                                            fontSize = 12.sp, color = c.text2
+                                        )
+                                    }
+                                    Text(
+                                        d.et0Mm?.let { "ET0 ${it}" } ?: (d.windMaxKmh?.let { "${it} km/h" } ?: ""),
+                                        fontSize = 11.sp, color = c.textMuted
+                                    )
+                                    Text("${d.max}° / ${d.min}°", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            RaCard {
+                Text(t("स्थानीय मौसम रिकॉर्ड", "Local weather records"), fontWeight = FontWeight.Bold, color = c.text)
+                Text(t("ऐतिहासिक जलवायु फ़ीड या खेत सेंसर जुड़े नहीं हैं। स्थानीय वर्षा और सिंचाई का विवरण मेरे खेत की डायरी में रख सकते हैं।", "Historical climate services and field sensors are not connected. Record observed rain and irrigation in your Farm Diary."), fontSize = 12.sp, color = c.text2)
+            }
+        }
+
+        // Attribution & Opt-in Alerts
+        item {
+            RaCard(containerColor = c.sand) {
+                Text(t("डेटा स्रोत व लाइसेंस पारदर्शिता", "Data Sources & Attribution"), fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = c.text)
+                Spacer(Modifier.height(4.dp))
+                Text("• ${weather.source.ifBlank { "Open-Meteo (town forecast; consent required)" }}", fontSize = 12.sp, color = c.text2, fontWeight = FontWeight.SemiBold)
+                if (weather.attribution.isNotBlank()) {
+                    Text("• ${weather.attribution}", fontSize = 11.5.sp, color = c.text2)
+                }
+                if (weather.validUntilIst.isNotBlank()) {
+                    Text("• ${t("कैश वैधता", "Cache valid until")}: ${weather.validUntilIst}", fontSize = 11.5.sp, color = c.textMuted)
+                }
+            }
+        }
+
+        item {
+            RaCard {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(t("मौसम जोखिम सूचना (Opt-in)", "Severe Weather Alerts (Opt-in)"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text)
+                        Text(t("तेज़ गर्मी, पाला, भारी बारिश व तूफ़ान पर स्थानीय नोटिफ़िकेशन (बैकग्राउंड सर्वर बिना पुश नहीं)।", "Local alert on high-risk model forecast (no background push server)."), fontSize = 11.5.sp, color = c.textMuted)
+                    }
+                    Switch(checked = dailyAlert, onCheckedChange = { onToggleAlert() })
+                }
+            }
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrimaryButton(
+                    text = t("आधिकारिक IMD जिला चेतावनी व Mausamgram", "Official IMD Alerts & Mausamgram"),
+                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                    variant = ButtonVariant.SOFT,
+                    onClick = { IntentHelper.openUrl(ctx, "https://mausamgram.imd.gov.in/") }
+                )
+                PrimaryButton(
+                    text = t("IMD KALP कृषि मौसम WebGIS", "IMD KALP Agromet WebGIS"),
+                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                    variant = ButtonVariant.OUTLINE,
+                    compact = true,
+                    onClick = { IntentHelper.openUrl(ctx, "https://webgis.imd.gov.in/agro/") }
+                )
+            }
+        }
+        item { Spacer(Modifier.height(10.dp)) }
+    }
+
+    if (showRegionSheet) {
+        ModalBottomSheet(onDismissRequest = { showRegionSheet = false }, containerColor = c.surface) {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                item {
+                    Text(t("राज्य / ज़िला / गाँव चुनें", "Select State / District / Village"), style = MaterialTheme.typography.titleMedium, color = c.text)
+                    Text(t("GPS बंद होने पर मैनुअल स्थान चुनें", "Manual selection when GPS is unavailable"), fontSize = 12.sp, color = c.textMuted)
+                    Spacer(Modifier.height(8.dp))
+                }
+                items(AgriData.REGION_PRESETS) { preset ->
+                    RaCard(onClick = {
+                        vm.selectRegionPreset(preset)
+                        showRegionSheet = false
+                    }, padding = 12.dp) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column {
+                                Text("${preset.village}, ${preset.district}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
+                                Text(preset.state, fontSize = 12.sp, color = c.text2)
+                            }
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = c.textMuted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HourlyTempChart(hours: List<WeatherHour>) {
+    val c = AgroTheme.colors
+    if (hours.size < 2) return
+    val minT = remember(hours) { hours.minOf { it.temp } }
+    val maxT = remember(hours) { max(minT + 1, hours.maxOf { it.temp }) }
+    val primaryColor = c.primary
+    val rainColor = Color(0xFF0284C7)
+
+    Canvas(modifier = Modifier.fillMaxWidth().height(92.dp)) {
+        val stepX = size.width / (hours.size - 1).coerceAtLeast(1)
+        // Rain probability subtle bars
+        hours.forEachIndexed { idx, h ->
+            val p = (h.rainProb ?: 0) / 100f
+            if (p > 0.02f) {
+                val bh = size.height * 0.45f * p
+                drawRoundRect(
+                    color = rainColor.copy(alpha = 0.25f),
+                    topLeft = Offset(idx * stepX - 6f, size.height - bh),
+                    size = Size(12f, bh),
+                    cornerRadius = CornerRadius(4f, 4f)
+                )
+            }
+        }
+        // Temperature curve
+        val path = Path()
+        hours.forEachIndexed { idx, h ->
+            val x = idx * stepX
+            val norm = (h.temp - minT).toFloat() / (maxT - minT).toFloat()
+            val y = size.height * 0.15f + (1f - norm) * size.height * 0.65f
+            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            drawCircle(primaryColor, radius = 4f, center = Offset(x, y))
+        }
+        drawPath(path, color = primaryColor, style = Stroke(width = 3.5f))
+    }
+}
+
+@Composable
+private fun WxCell(label: String, value: String) {
+    val c = AgroTheme.colors
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, fontSize = 10.5.sp, color = c.textMuted)
+        Text(value, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = c.text)
+    }
+}
