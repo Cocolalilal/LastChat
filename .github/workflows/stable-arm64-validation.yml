@@ -9,7 +9,7 @@ on:
         default: ''
         type: string
   push:
-    branches: [LastChat_dev]
+    branches: [LastChat_dev, LastChat]
     paths: [.github/workflows/stable-arm64-validation.yml]
 
 permissions:
