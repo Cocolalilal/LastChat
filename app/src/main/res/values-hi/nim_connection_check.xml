@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nim_check_401">NVIDIA ने की स्वीकार नहीं की (401)। सहेजी हुई की जाँचें और देखें कि वह चालू है।</string>
+    <string name="nim_check_403">NVIDIA ने अनुमति नहीं दी (403)। अकाउंट और मॉडल की अनुमति जाँचें।</string>
+    <string name="nim_check_404">NVIDIA को एंडपॉइंट या मॉडल नहीं मिला (404)। Models की सूची रीफ़्रेश करके चुनी हुई मॉडल ID जाँचें।</string>
+    <string name="nim_check_need_key">पहले इस प्रोवाइडर में NVIDIA API की जोड़ें या चालू करें।</string>
+    <string name="nim_check_need_model">जाँच से पहले Models में कोई चैट मॉडल चुनें या जोड़ें।</string>
+    <string name="nim_check_catalog_hint">चैट मॉडल नहीं चुना है। यह जाँच बिना प्रॉम्प्ट भेजे NVIDIA की मॉडल सूची पढ़ती है।</string>
+    <string name="nim_check_catalog_button">मॉडल सूची जाँचें</string>
+    <string name="nim_check_catalog_result">NVIDIA से %1$d मॉडल मिले। यह सूची की जाँच है, चैट की अनुमति की नहीं। Models में चैट मॉडल या Automatic जोड़कर चैट जाँचें।</string>
+    <string name="nim_check_bad_format">की का फ़ॉर्मैट जाँचें। केवल की या एक Bearer हेडर पेस्ट करें, पूरी कमांड नहीं।</string>
+    <string name="nim_check_quota">NVIDIA ने क्रेडिट या अनुरोध सीमा बताई है। दोबारा जाँचने से पहले अकाउंट की सीमा देखें।</string>
+    <string name="nim_check_server">NVIDIA की सेवा ने त्रुटि बताई है। थोड़ी देर बाद जाँचें।</string>
+    <string name="nim_check_timeout">जवाब मिलने में ज़्यादा समय लगा। इसका मतलब यह नहीं कि की ग़लत है।</string>
+    <string name="nim_check_network">कनेक्शन नहीं बना। नेटवर्क या प्रॉक्सी जाँचकर फिर कोशिश करें।</string>
+    <string name="nim_check_unknown">जाँच पूरी नहीं हुई। चैट की अनुमति की पुष्टि नहीं हुई है।</string>
+    <string name="nim_check_chat_hint">चुने हुए मॉडल की जाँच एक छोटा प्रॉम्प्ट भेजती है। मॉडल सूची जाँचने से प्रॉम्प्ट नहीं भेजा जाता।</string>
+    <string name="nim_check_chat_button">चुना हुआ मॉडल जाँचें</string>
+</resources>

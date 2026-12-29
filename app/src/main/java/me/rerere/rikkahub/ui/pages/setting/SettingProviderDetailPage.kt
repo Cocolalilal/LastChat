@@ -133,7 +133,11 @@ import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.NvidiaKeyInputException
+import me.rerere.ai.provider.buildEffectiveApiKeyPool
+import me.rerere.ai.provider.legacyApiKey
 import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.util.KeyRequestException
 import me.rerere.ai.provider.isNvidiaAuto
 import me.rerere.ai.provider.supportsNvidiaOmniAudio
 import me.rerere.ai.provider.supportsNvidiaVideo
@@ -518,10 +522,7 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
                         )
                     }
 
-                    ConnectionTesterButton(
-                        provider = provider,
-                        scope = scope
-                    )
+                    ConnectionTesterButton(provider = provider)
 
                     IconButton(
                         onClick = {
@@ -793,10 +794,7 @@ private fun SettingProviderModelPage(
 }
 
 @Composable
-private fun ConnectionTesterButton(
-    provider: ProviderSetting,
-    scope: CoroutineScope
-) {
+private fun ConnectionTesterButton(provider: ProviderSetting) {
     var showTestDialog by remember { mutableStateOf(false) }
     var showAllTests by remember { mutableStateOf(false) }
     val providerManager = koinInject<ProviderManager>()
@@ -805,13 +803,47 @@ private fun ConnectionTesterButton(
             showTestDialog = true
         }
     ) {
-        Icon(Icons.Rounded.NetworkCheck, null)
+        Icon(Icons.Rounded.NetworkCheck, stringResource(R.string.setting_provider_page_test_connection))
     }
     if (showTestDialog) {
         var model by remember(provider) {
             mutableStateOf(provider.models.firstOrNull { it.type == ModelType.CHAT })
         }
-        var testState: UiState<String> by remember { mutableStateOf(UiState.Idle) }
+        val hostedNvidia = provider.isNvidiaNim()
+        val mode = connectionTestMode(
+            hostedNvidia = hostedNvidia,
+            hasKey = provider.buildEffectiveApiKeyPool().isNotEmpty() || provider.legacyApiKey().isNotBlank(),
+            hasChatModel = model != null,
+        )
+        // Cancel an old request on model/provider change or dialog dismissal.
+        val testScope = androidx.compose.runtime.key(provider, model?.id) { rememberCoroutineScope() }
+        var testState: UiState<Int?> by remember(provider, model?.id) { mutableStateOf(UiState.Idle) }
+        fun startCheck(requestedMode: ConnectionTestMode) {
+            if (testState is UiState.Loading) return
+            val selected = model
+            testState = UiState.Loading
+            testScope.launch {
+                try {
+                    val api = providerManager.getProviderByType(provider)
+                    val count = runConnectionCheck(
+                        mode = requestedMode,
+                        listModels = { api.listModels(provider).size },
+                        testChat = {
+                            api.generateText(
+                                providerSetting = provider,
+                                messages = listOf(UIMessage.user("hello")),
+                                params = TextGenerationParams(model = checkNotNull(selected)),
+                            )
+                        },
+                    )
+                    testState = UiState.Success(count)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    testState = UiState.Error(failure)
+                }
+            }
+        }
         AlertDialog(
             onDismissRequest = { showTestDialog = false },
             title = {
@@ -830,8 +862,16 @@ private fun ConnectionTesterButton(
                     ) {
                         model = it
                     }
-                    if (provider is ProviderSetting.OpenAI && provider.isNvidiaNim()) {
+                    if (provider is ProviderSetting.OpenAI && hostedNvidia) {
+                        if (mode == ConnectionTestMode.CHAT) {
+                            OutlinedButton(
+                                onClick = { startCheck(ConnectionTestMode.CATALOG) },
+                                enabled = testState !is UiState.Loading,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(stringResource(R.string.nim_check_catalog_button)) }
+                        }
                         OutlinedButton(
+                            enabled = mode != ConnectionTestMode.NEED_KEY && testState !is UiState.Loading,
                             onClick = {
                                 showTestDialog = false
                                 showAllTests = true
@@ -839,14 +879,22 @@ private fun ConnectionTesterButton(
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("Test all text models") }
                     }
-                    when (testState) {
+                    val hint = when (mode) {
+                        ConnectionTestMode.NEED_KEY -> R.string.nim_check_need_key
+                        ConnectionTestMode.NEED_MODEL -> R.string.nim_check_need_model
+                        ConnectionTestMode.CATALOG -> R.string.nim_check_catalog_hint
+                        ConnectionTestMode.CHAT -> if (hostedNvidia) R.string.nim_check_chat_hint else null
+                    }
+                    if (hint != null) Text(stringResource(hint), style = MaterialTheme.typography.bodyMedium)
+                    when (val result = testState) {
                         is UiState.Loading -> {
                             LinearWavyProgressIndicator()
                         }
 
                         is UiState.Success -> {
                             Text(
-                                text = stringResource(R.string.setting_provider_page_test_success),
+                                text = result.data?.let { stringResource(R.string.nim_check_catalog_result, it) }
+                                    ?: stringResource(R.string.setting_provider_page_test_success),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -854,7 +902,8 @@ private fun ConnectionTesterButton(
 
                         is UiState.Error -> {
                             Text(
-                                text = (testState as UiState.Error).error.message ?: "Error",
+                                text = if (hostedNvidia) stringResource(nvidiaCheckErrorText(result.error))
+                                    else result.error.message ?: stringResource(R.string.nim_check_unknown),
                                 color = MaterialTheme.colorScheme.error,
                                 maxLines = 10
                             )
@@ -870,37 +919,41 @@ private fun ConnectionTesterButton(
                 }
             },
             confirmButton = {
-
                 TextButton(
+                    enabled = (mode == ConnectionTestMode.CATALOG || mode == ConnectionTestMode.CHAT) &&
+                        testState !is UiState.Loading,
                     onClick = {
-                        if (model == null) return@TextButton
-                        val providerInstance = providerManager.getProviderByType(provider)
-                        scope.launch {
-                            runCatching {
-                                testState = UiState.Loading
-                                providerInstance.generateText(
-                                    providerSetting = provider,
-                                    messages = listOf(
-                                        UIMessage.user("hello")
-                                    ),
-                                    params = TextGenerationParams(
-                                        model = model!!,
-                                    )
-                                )
-                                testState = UiState.Success("Success")
-                            }.onFailure {
-                                testState = UiState.Error(it)
-                            }
-                        }
+                        startCheck(mode)
                     }
                 ) {
-                    Text(stringResource(R.string.setting_provider_page_test))
+                    Text(stringResource(when {
+                        mode == ConnectionTestMode.CATALOG -> R.string.nim_check_catalog_button
+                        hostedNvidia && mode == ConnectionTestMode.CHAT -> R.string.nim_check_chat_button
+                        else -> R.string.setting_provider_page_test
+                    }))
                 }
             }
         )
     }
     if (showAllTests && provider is ProviderSetting.OpenAI && provider.isNvidiaNim()) {
         NvidiaModelHealthDialog(provider = provider, onDismiss = { showAllTests = false })
+    }
+}
+
+/** Do not display a remote body/URL or user-pasted input for managed NVIDIA checks. */
+private fun nvidiaCheckErrorText(error: Throwable): Int {
+    val causes = generateSequence(error) { it.cause }.take(8).toList()
+    if (causes.any { it is NvidiaKeyInputException }) return R.string.nim_check_bad_format
+    val status = causes.filterIsInstance<KeyRequestException>().firstOrNull()?.statusCode
+    return when (status ?: 0) {
+        401 -> R.string.nim_check_401
+        403 -> R.string.nim_check_403
+        404 -> R.string.nim_check_404
+        402, 429 -> R.string.nim_check_quota
+        in 500..599 -> R.string.nim_check_server
+        else -> if (causes.any { it is java.io.InterruptedIOException }) R.string.nim_check_timeout
+            else if (causes.any { it is java.io.IOException }) R.string.nim_check_network
+            else R.string.nim_check_unknown
     }
 }
 

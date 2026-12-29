@@ -2079,7 +2079,7 @@ private fun MinimalPickerContent(
             }
         )
 
-        // Reasoning picker - only show if model has reasoning ability (same as floating toolbar)
+        // Keep the AI Power name consistent with the main overflow menu.
         if (currentModel?.abilities?.contains(me.rerere.ai.provider.ModelAbility.REASONING) == true) {
             MinimalPickerItem(
                 icon = {
@@ -2089,7 +2089,7 @@ private fun MinimalPickerContent(
                         modifier = Modifier.size(24.dp)
                     )
                 },
-                title = stringResource(R.string.minimal_input_thinking),
+                title = stringResource(R.string.ai_power_title),
                 subtitle = stringResource(R.string.minimal_input_thinking_desc),
                 onClick = {
                     showReasoningPicker = true

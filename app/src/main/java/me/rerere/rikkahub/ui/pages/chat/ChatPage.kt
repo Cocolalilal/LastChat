@@ -125,6 +125,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.History
@@ -187,6 +188,7 @@ import me.rerere.rikkahub.navigation.CHAT_ROUTE_TARGET_KEY
 import me.rerere.rikkahub.navigation.ChatRouteTarget
 import me.rerere.rikkahub.data.repository.ChatAttachmentManager
 import me.rerere.rikkahub.ui.components.ai.MinimalChatInput
+import me.rerere.rikkahub.ui.components.ai.ReasoningPicker
 import me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage
 import me.rerere.rikkahub.ui.components.avatar.animated.LocalAvatarStage
 import me.rerere.rikkahub.ui.components.avatar.animated.avatarTarget
@@ -1333,6 +1335,7 @@ private fun ChatPageContent(
 
     // State for user message regeneration confirmation dialog
     var showTaskScheduler by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    var showAiPower by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var showUserRegenerateConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var pendingUserRegenerateMessage by rememberSaveable { mutableStateOf<me.rerere.ai.ui.UIMessage?>(null) }
     var showToolbarOverflowMenu by remember { mutableStateOf(false) }
@@ -2203,6 +2206,20 @@ private fun ChatPageContent(
                 }
             }
 
+            if (showAiPower) {
+                ReasoningPicker(
+                    model = currentChatModel,
+                    reasoningTokens = currentAssistant.thinkingBudget ?: 0,
+                    onDismissRequest = { showAiPower = false },
+                    onUpdateReasoningTokens = { tokens ->
+                        if (currentChatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
+                            vm.updateConversationAssistant(currentAssistant.copy(thinkingBudget = tokens))
+                        }
+                        showAiPower = false
+                    },
+                )
+            }
+
             if (showTaskScheduler && activePersistenceMode == ChatPersistenceMode.NORMAL) {
                 ScheduledTasksSheet(
                     conversationId = conversation.id.toString(),
@@ -2266,6 +2283,13 @@ private fun ChatPageContent(
                 ) { state ->
                     if (state == EnterExitState.Visible) 1f else 0.96f
                 }
+                val featureAccess = chatFeatureAccess(
+                    normalChat = activePersistenceMode == ChatPersistenceMode.NORMAL,
+                    hasUserMessage = conversation.messageNodes.any { it.role == me.rerere.ai.core.MessageRole.USER },
+                    modelConfigured = currentChatModel != null,
+                    initialized = conversationInitialized,
+                    busy = loadingJob != null || composerRecording.isRecording,
+                )
                 ChatToolbarOverflowMenu(
                     placement = toolbarPlacement,
                     menuScale = menuScale,
@@ -2273,17 +2297,22 @@ private fun ChatPageContent(
                     hasConversationContent = conversation.messageNodes.isNotEmpty(),
                     chatListState = chatListState,
                     onDismissRequest = { showToolbarOverflowMenu = false },
-                    onScheduleClick = if (activePersistenceMode == ChatPersistenceMode.NORMAL &&
-                        conversation.messageNodes.isNotEmpty()) ({
+                    onScheduleClick = if (featureAccess.scheduleBlock == null) ({
                         showToolbarOverflowMenu = false
                         showTaskScheduler = true
                     }) else null,
+                    scheduleHint = featureAccess.scheduleBlock?.let { stringResource(it.hintRes) },
+                    onAiPowerClick = {
+                        showToolbarOverflowMenu = false
+                        showAiPower = true
+                    },
                     onSearchClick = {
                         showToolbarOverflowMenu = false
                         previewMode = !previewMode
                     },
                     onShareClick = { startChatShareSelection() },
-                    canStartVoice = currentChatModel != null && loadingJob == null && conversationInitialized && !composerRecording.isRecording,
+                    canStartVoice = featureAccess.voiceBlock == null,
+                    voiceHint = featureAccess.voiceBlock?.let { stringResource(it.hintRes) },
                     onVoiceClick = {
                         showToolbarOverflowMenu = false
                         onOpenLiveVoice()
@@ -2565,9 +2594,12 @@ private fun ChatToolbarOverflowMenu(
     chatListState: LazyListState,
     onDismissRequest: () -> Unit,
     onScheduleClick: (() -> Unit)?,
+    scheduleHint: String?,
+    onAiPowerClick: () -> Unit,
     onSearchClick: () -> Unit,
     onShareClick: () -> Unit,
     canStartVoice: Boolean,
+    voiceHint: String?,
     onVoiceClick: () -> Unit,
 ) {
     BackHandler(onBack = onDismissRequest)
@@ -2659,7 +2691,13 @@ private fun ChatToolbarOverflowMenu(
                         label = stringResource(R.string.task_scheduler_title),
                         icon = Icons.Rounded.Schedule,
                         enabled = onScheduleClick != null,
+                        subtitle = scheduleHint,
                         onClick = { onScheduleClick?.invoke() },
+                    )
+                    ChatToolbarOverflowMenuItem(
+                        label = stringResource(R.string.ai_power_title),
+                        icon = Icons.Rounded.Lightbulb,
+                        onClick = onAiPowerClick,
                     )
                     ChatToolbarOverflowMenuItem(
                         label = stringResource(R.string.search_ability_search),
@@ -2676,6 +2714,7 @@ private fun ChatToolbarOverflowMenu(
                         label = stringResource(R.string.live_voice_title),
                         icon = Icons.Rounded.Mic,
                         enabled = canStartVoice,
+                        subtitle = voiceHint,
                         onClick = onVoiceClick,
                     )
                 }
@@ -2689,6 +2728,7 @@ private fun ChatToolbarOverflowMenuItem(
     label: String,
     icon: ImageVector,
     enabled: Boolean = true,
+    subtitle: String? = null,
     onClick: () -> Unit,
 ) {
     val haptics = rememberPremiumHaptics()
@@ -2711,7 +2751,7 @@ private fun ChatToolbarOverflowMenuItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .heightIn(min = 48.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -2725,7 +2765,7 @@ private fun ChatToolbarOverflowMenuItem(
                     onClick()
                 }
             )
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = if (subtitle == null) 0.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
     ) {
@@ -2735,13 +2775,22 @@ private fun ChatToolbarOverflowMenuItem(
             modifier = Modifier.size(20.dp),
             tint = contentColor
         )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = contentColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -2780,10 +2829,10 @@ private fun ChatToolbarActionPill(
     onOpenAssistantPicker: () -> Unit,
 ) {
     val fullPillWidth = topPillSize * 2f
-    val targetWidth = if (actionState.mode == TopBarActionMode.CompactNewChat) {
-        topPillSize
-    } else {
-        fullPillWidth
+    val newChatPillWidth = topPillSize * 3f
+    val targetWidth = when (actionState.mode) {
+        TopBarActionMode.CompactNewChat, TopBarActionMode.InChat -> fullPillWidth
+        TopBarActionMode.NewChat, TopBarActionMode.TemporaryNewChat -> newChatPillWidth
     }
     val pillWidth by androidx.compose.animation.core.animateDpAsState(
         targetValue = targetWidth,
@@ -2841,7 +2890,8 @@ private fun ChatToolbarActionPill(
                     alpha = compactAlpha,
                     enabled = actionState.mode == TopBarActionMode.CompactNewChat,
                     topPillSize = topPillSize,
-                    onToggleTemporaryChat = onToggleTemporaryChat
+                    onToggleTemporaryChat = onToggleTemporaryChat,
+                    onOpenOverflowMenu = onOpenOverflowMenu
                 )
             }
             if (newChatAlpha > 0f) {
@@ -2849,12 +2899,13 @@ private fun ChatToolbarActionPill(
                     alpha = newChatAlpha,
                     enabled = actionState.mode == TopBarActionMode.NewChat,
                     topPillSize = topPillSize,
-                    fullPillWidth = fullPillWidth,
+                    fullPillWidth = newChatPillWidth,
                     currentAssistant = currentAssistant,
                     temporary = false,
                     isGenerating = isGenerating,
                     onToggleTemporaryChat = onToggleTemporaryChat,
-                    onOpenAssistantPicker = onOpenAssistantPicker
+                    onOpenAssistantPicker = onOpenAssistantPicker,
+                    onOpenOverflowMenu = onOpenOverflowMenu
                 )
             }
             if (temporaryAlpha > 0f) {
@@ -2862,12 +2913,13 @@ private fun ChatToolbarActionPill(
                     alpha = temporaryAlpha,
                     enabled = actionState.mode == TopBarActionMode.TemporaryNewChat,
                     topPillSize = topPillSize,
-                    fullPillWidth = fullPillWidth,
+                    fullPillWidth = newChatPillWidth,
                     currentAssistant = currentAssistant,
                     temporary = true,
                     isGenerating = isGenerating,
                     onToggleTemporaryChat = onToggleTemporaryChat,
-                    onOpenAssistantPicker = onOpenAssistantPicker
+                    onOpenAssistantPicker = onOpenAssistantPicker,
+                    onOpenOverflowMenu = onOpenOverflowMenu
                 )
             }
             if (inChatAlpha > 0f) {
@@ -2892,18 +2944,19 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatToolbarCompactLayer(
     enabled: Boolean,
     topPillSize: Dp,
     onToggleTemporaryChat: () -> Unit,
+    onOpenOverflowMenu: () -> Unit,
 ) {
-    Box(
+    Row(
         modifier = Modifier
             .align(Alignment.CenterStart)
-            .size(topPillSize)
+            .size(width = topPillSize * 2f, height = topPillSize)
             .graphicsLayer {
                 this.alpha = alpha
                 val layerScale = 0.92f + alpha * 0.08f
                 scaleX = layerScale
                 scaleY = layerScale
             },
-        contentAlignment = Alignment.Center
+        verticalAlignment = Alignment.CenterVertically
     ) {
         ChatToolbarIconButton(
             icon = Icons.Rounded.HistoryToggleOff,
@@ -2911,6 +2964,13 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatToolbarCompactLayer(
             size = topPillSize,
             enabled = enabled,
             onClick = onToggleTemporaryChat
+        )
+        ChatToolbarIconButton(
+            icon = Icons.Rounded.MoreVert,
+            contentDescription = stringResource(R.string.more_options),
+            size = topPillSize,
+            enabled = enabled,
+            onClick = onOpenOverflowMenu,
         )
     }
 }
@@ -2926,6 +2986,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatToolbarNewChatLayer(
     isGenerating: Boolean = false,
     onToggleTemporaryChat: () -> Unit,
     onOpenAssistantPicker: () -> Unit,
+    onOpenOverflowMenu: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -2958,6 +3019,13 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatToolbarNewChatLayer(
                 onClick = if (enabled) onOpenAssistantPicker else null
             )
         }
+        ChatToolbarIconButton(
+            icon = Icons.Rounded.MoreVert,
+            contentDescription = stringResource(R.string.more_options),
+            size = topPillSize,
+            enabled = enabled,
+            onClick = onOpenOverflowMenu,
+        )
     }
 }
 

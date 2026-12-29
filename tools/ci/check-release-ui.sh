@@ -37,6 +37,18 @@ def find(root,p,labels):
             if has("Temporary Chat","Make Normal Chat","New Message") or (has("Messages") and has("Chat Model")): return True
         elif l=="@drawer":
             if has("Statistics") and has("Imagine","Search chats and messages"): return True
+        elif l=="@chat_options":
+            # Clickable Compose rows may merge title and disabled hint in one text node.
+            def row(title):
+                return any(local(e,p) and any(v==title or v.startswith((title+"\n",title+", ",title+". ",title+" ")) for v in (e.get("text",""),e.get("content-desc",""))) for e in root.iter("node"))
+            if has("AI Power") and row("Scheduled tasks") and row("Live voice"): return True
+        elif l=="@ai_power":
+            if has("AI Power") and has("Choose speed or deeper reasoning. Available modes depend on your AI model and provider; Max may be slower.","This model does not expose adjustable reasoning power.","Choose a chat model first."): return True
+        elif l=="@background_replies":
+            title="Keep replies running when minimized"
+            detail="With notifications allowed, keep user-started replies active for up to 10 minutes. No background microphone."
+            vals=[v for e in root.iter("node") if local(e,p) for v in (e.get("text",""),e.get("content-desc",""))]
+            if any(title in v for v in vals) and any(detail in v for v in vals): return True
         elif has(l): return True
     return False
 def signature(root,p):
@@ -110,7 +122,17 @@ if cmd=="self-test":
     other=ET.SubElement(root_drawer,"node",{"package":"com.android.systemui","text":"01:01","bounds":"[0,0][100,20]"})
     assert signature(root_drawer,p)==signature(fixture("Statistics","Imagine"),p)
     assert not signature(fixture(),p)
-    print("UI XML parser fixtures: 23/23 passed")
+    menu=fixture("AI Power","Scheduled tasks\nSend a message in this normal chat first.","Live voice, Choose a chat model first.")
+    assert find(menu,p,["@chat_options"])
+    assert not find(fixture("AI Power","Live voice"),p,["@chat_options"])
+    assert find(fixture("AI Power","Choose a chat model first."),p,["@ai_power"])
+    assert not find(fixture("AI Power"),p,["@ai_power"])
+    bg_title="Keep replies running when minimized"
+    bg_desc="With notifications allowed, keep user-started replies active for up to 10 minutes. No background microphone."
+    assert find(fixture(bg_title,bg_desc),p,["@background_replies"])
+    assert find(fixture(bg_title+"\n"+bg_desc),p,["@background_replies"])
+    assert not find(fixture(bg_title),p,["@background_replies"])
+    print("UI XML parser fixtures: 30/30 passed")
     sys.exit(0)
 path=sys.argv[2]
 if cmd=="png":
@@ -236,7 +258,7 @@ tap_here() {
   # Exhaustive allow-list of passive navigation. Never allow Connect, Generate,
   # Send, Test, permissions, purchases, logins, account setup or external links.
   case "$l" in
-    "Skip intro"|"Messages"|"Settings"|"Providers"|"NVIDIA NIM"|"@history_count"|"More Options"|"Scheduled tasks"|"Cancel"|\
+    "Skip intro"|"Messages"|"Settings"|"Providers"|"NVIDIA NIM"|"@history_count"|"More Options"|"AI Power"|"Cancel"|\
     "Advanced Settings"|"Characters"|"Add-ons"|"Default Models"|"Plugins"|"Web Access"|"Android Integration"|\
     "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine") ;;
     *) return 1;;
@@ -269,6 +291,24 @@ seek_tap() {
   done
   return 1
 }
+capture_background_replies() {
+  local i p a b c d
+  # Only inspect the actual Advanced Settings LazyColumn. Do not click this
+  # switch: doing so may change app policy and request notification permission.
+  for i in 0 1 2 3; do
+    budget || break
+    observe && ui find "$LAST" "$app" "Advanced Settings" || break
+    if ui find "$LAST" "$app" @background_replies; then
+      if show background-replies @background_replies; then return 0; fi
+      break
+    fi
+    [[ "$i" == 3 ]] && break
+    p=$(ui scroll "$LAST" "$app") || break
+    read -r a b c d <<< "$p"
+    ad shell input swipe "$a" "$b" "$c" "$d" 350 >/dev/null || break
+  done
+  skip background-replies "The named switch and help text were not both verified; no toggle changed"
+}
 settings_page() {
   local name="$1" row="$2"; shift 2
   if ! seek_tap @settings_root "$row"; then
@@ -276,6 +316,7 @@ settings_page() {
     return 0
   fi
   if show "$name" "$@"; then
+    if [[ "$name" == advanced-settings ]]; then capture_background_replies; fi
     back_expect @settings_root || die "$name-return" "Settings did not return after Back"
   elif expect @settings_root; then
     skip "$name" "Tap did not leave Settings"
@@ -319,6 +360,15 @@ if ui find "$LAST" "$app" "Skip intro"; then
   tap_here "Skip intro" || die onboarding-skip "Skip intro not uniquely actionable"
 fi
 show home-chat @home || die home-chat "No stable home chat capture"
+# New chats expose the overflow as well. Record the actual menu now so a later
+# optional settings page cannot consume the entire evidence budget.
+tap_from @home "More Options" && show chat-options @chat_options ||
+  die chat-options "Fresh chat must expose the menu, AI Power, schedule and voice entries"
+record schedule "NOT OPENED" "Visible entry; no chat sent or task queued"
+record live-voice "NOT OPENED" "Visible entry; no microphone or recording started"
+tap_here "AI Power" && show ai-power @ai_power ||
+  die ai-power "AI Power must open its explanatory sheet on the fresh installation"
+back_expect @home || die ai-power-return "Could not return to fresh chat"
 tap_from @home "Messages" && show conversation-drawer @drawer || die conversation-drawer "Verified drawer required"
 tap_here "Settings" && show settings @settings_root || die settings "Release must expose its drawer Settings button"
 # The root LazyColumn is traversed in source order (SettingPage.kt). Only inspect
@@ -353,17 +403,3 @@ for row in "Statistics" "Imagine"; do
   back_expect @home @drawer || die drawer-page-return "Could not return after a passive drawer page"
 done
 if ui find "$LAST" "$app" @drawer; then back_expect @home || die drawer-return "Drawer did not close"; fi
-
-# More Options is already labelled in ChatToolbarInChatLayer and is intentionally
-# absent in NewChat. Do not send a message to manufacture the prerequisite.
-if tap_from @home "More Options" && show chat-options "Scheduled tasks" "Live voice"; then
-  if ui find "$LAST" "$app" "Live voice"; then record live-voice "NOT OPENED" "Voice entry visible; microphone untouched"
-  else skip live-voice "No voice item"; fi
-  if tap_here "Scheduled tasks"; then
-    show schedule "Add task" "New task" "Create task" || skip schedule "Schedule content not verified"
-  else skip schedule "Schedule entry missing or disabled"; fi
-else
-  record chat-options "NOT OPENED" "In-chat layer absent/disabled on this fresh install"
-  skip schedule "No in-chat menu; no synthetic conversation sent"
-  skip live-voice "No in-chat menu; microphone untouched"
-fi
