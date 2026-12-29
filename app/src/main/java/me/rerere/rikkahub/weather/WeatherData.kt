@@ -16,7 +16,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
-/** Only a place explicitly chosen from search. No inferred/device location. */
+/** A searched town, or a coarse area explicitly requested in the Weather location picker. */
 data class WeatherPlace(val id: Long, val name: String, val region: String, val country: String, val latitude: Double, val longitude: Double) {
     val label: String get() = listOf(name, region, country).filter(String::isNotBlank).distinct().joinToString(", ")
     init {

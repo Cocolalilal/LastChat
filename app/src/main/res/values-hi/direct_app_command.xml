@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="direct_app_opening">फ़ोन पर %1$s खोला जा रहा है।</string>
+    <string name="direct_app_photo_picker">यहाँ देखने के लिए एक फ़ोटो चुनें। वह चैट में नहीं जुड़ेगी और न ही भेजी जाएगी।</string>
+    <string name="direct_app_no_youtube">इस Android प्रोफ़ाइल में YouTube ऐप उपलब्ध नहीं है। आप [ब्राउज़र में YouTube खोल सकते हैं](https://www.youtube.com/)।</string>
+    <string name="direct_app_unavailable">इस Android प्रोफ़ाइल में %1$s खोलने के लिए उपलब्ध नहीं है।</string>
+    <string name="direct_app_denied">Android ने %1$s खोलने की अनुमति नहीं दी। देखें कि ऐप बंद या प्रतिबंधित तो नहीं है।</string>
+    <string name="direct_app_foreground_required">ऐप खोलने के लिए इस चैट पर लौटें और भेजें दबाएँ।</string>
+</resources>

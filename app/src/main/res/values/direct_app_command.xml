@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="direct_app_opening">Opening %1$s on your phone.</string>
+    <string name="direct_app_photo_picker">Choose a photo to view here. It won’t be attached or sent.</string>
+    <string name="direct_app_no_youtube">The YouTube app isn’t available in this Android profile. You can [open YouTube in your browser](https://www.youtube.com/).</string>
+    <string name="direct_app_unavailable">%1$s has no available launcher in this Android profile.</string>
+    <string name="direct_app_denied">Android didn’t allow %1$s to open. Check whether the app is disabled or restricted.</string>
+    <string name="direct_app_foreground_required">Return to this chat and tap Send to open the app.</string>
+</resources>

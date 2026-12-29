@@ -1482,6 +1482,36 @@ class ChatService(
             userInitiated && answer, originalComposerContent)
     }
 
+    /**
+     * Records the result of an already attempted foreground launcher action without asking a
+     * provider, triggering auto-next, or replaying an Android intent. Temporary chats stay local
+     * and in memory; normal chats use the same per-conversation write lane as other mutations.
+     */
+    internal fun recordLocalAppOpenTurn(
+        id: Uuid, prompt: String, receipt: String, mode: ChatPersistenceMode,
+    ) {
+        appScope.launch {
+            generationTasks.mutate(id, cancelGeneration = false) {
+                if (conversationDeletionLedger.isTombstoned(id)) return@mutate
+                val effectiveMode = if (mode == ChatPersistenceMode.NORMAL) getConversationPersistenceMode(id) else mode
+                setConversationPersistenceMode(id, effectiveMode)
+                val current = getConversationFlow(id).value
+                val updated = current.copy(
+                    messageNodes = current.messageNodes + UIMessage.user(prompt).toMessageNode() +
+                        UIMessage.assistant(receipt).toMessageNode(),
+                    chatSuggestions = emptyList(),
+                    updateAt = Instant.now(),
+                )
+                if (effectiveMode == ChatPersistenceMode.PERSIST_ON_REPLY) {
+                    updateConversation(id, updated)
+                    if (persistConversationToRepository(updated)) setConversationPersistenceMode(id, ChatPersistenceMode.NORMAL)
+                } else {
+                    saveConversation(id, updated)
+                }
+            }
+        }
+    }
+
     /** The floating task inbox is a normal conversation turn, never a second device controller. */
     internal fun trySendPhoneFollowUp(conversationId: Uuid, text: String): Boolean {
         val chat = getConversationState(conversationId)?.value ?: return false

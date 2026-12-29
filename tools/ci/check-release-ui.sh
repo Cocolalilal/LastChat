@@ -67,6 +67,9 @@ def find(root,p,labels):
             if has("Weather & Farm Tools") and has("Weather options") and has("LastChat Weather","Hourly Forecast","4-Day Forecast","Farm Tools","Next 12 hours","Next 24 hours","Forecast at a glance"): return True
         elif l=="@weather_picker":
             if has("Choose a location") and has("Town or village") and has("Search places") and has("Cancel"): return True
+        elif l=="@weather_device_consent":
+            if has("Use my location") and has("Use once") and has("Enter a town instead") and any(
+                "rounds the coordinates" in v and "Open-Meteo" in v for v in vals): return True
         elif l=="@weather_calendar":
             if has("Crop Calendar") and all(has(t) for t in ("Kharif","Rabi","Zaid")): return True
         elif l=="@chat_options":
@@ -153,6 +156,9 @@ if cmd=="self-test":
     assert signature(root_drawer,p)==signature(fixture("Statistics","Imagine"),p)
     assert find(fixture("Weather & Farm Tools","Weather options","Farm Tools"),p,["@weather_home"])
     assert not find(fixture("LastChat Weather","Hourly Forecast"),p,["@weather_home"])
+    assert find(fixture("Use my location","Use once","Enter a town instead",
+                "LastChat rounds the coordinates before sending them to Open-Meteo."),p,["@weather_device_consent"])
+    assert not find(fixture("Use my location","Town or village","Search places","Cancel"),p,["@weather_device_consent"])
     assert find(fixture("Choose a location","Search places","Town or village","Cancel"),p,["@weather_picker"])
     assert not find(fixture("Choose a location","Cancel"),p,["@weather_picker"])
     assert find(fixture("Crop Calendar","Kharif","Rabi","Zaid"),p,["@weather_calendar"])
@@ -314,7 +320,7 @@ tap_here() {
   case "$l" in
     "Skip intro"|"Messages"|"Settings"|"Providers"|"NVIDIA NIM"|"@history_count"|"More Options"|"AI Power"|"Cancel"|\
     "Advanced Settings"|"Characters"|"Add-ons"|"Default Models"|"Plugins"|"Web Access"|"Android Integration"|\
-    "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine"|"Weather"|"Choose a location"|"Next 12 hours"|"Next 24 hours"|"@permission_row"|"Generical"|"@prompt_row"|"@style_anchor") ;;
+    "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine"|"Weather"|"Choose a location"|"Use my location"|"Enter a town instead"|"Next 12 hours"|"Next 24 hours"|"@permission_row"|"Generical"|"@prompt_row"|"@style_anchor") ;;
     *) return 1;;
   esac
   p=$(ui tap "$LAST" "$app" "$l") || return 1
@@ -506,6 +512,11 @@ for row in "Weather" "Statistics" "Imagine"; do
   if [[ "$row" == Weather ]]; then
     show weather-home @weather_home || die weather-home "Selected native Weather page did not appear"
     if tap_here "Choose a location" && show weather-location @weather_picker; then
+      # Consent page only: never touch Use once or request the Android location permission.
+      tap_here "Use my location" && show weather-device-consent @weather_device_consent ||
+        die weather-device-consent "One-shot approximate location disclosure was not verified"
+      tap_here "Enter a town instead" && expect @weather_picker ||
+        die weather-device-back "Manual town search did not return from disclosure"
       tap_here Cancel && expect @weather_home || die weather-picker-back "Could not return from location picker"
     else die weather-picker "Location picker was not verified (no search or live API access attempted)"; fi
     seek_tap @weather_home "Next 12 hours" && expect "Next 24 hours" && tap_here "Next 24 hours" &&
@@ -518,3 +529,12 @@ for row in "Weather" "Statistics" "Imagine"; do
   back_expect @home @drawer || die drawer-page-return "Could not return after a passive drawer page"
 done
 if ui find "$LAST" "$app" @drawer; then back_expect @home || die drawer-return "Drawer did not close"; fi
+
+
+# On this disposable emulator only, exercise an actually typed local command after the
+# passive screen sweep. No API key, network provider, Accessibility service or Gmail send.
+if [[ "$flavor" == stable ]]; then
+  python3 tools/ci/check-direct-app-open.py "$serial" "$app" "$out/direct-open" ||
+    die direct-app-open "Foreground typed command did not launch or return its local receipt"
+  record direct-app-open PASS "Real composer opened Android Settings; Back returned to the local receipt"
+fi

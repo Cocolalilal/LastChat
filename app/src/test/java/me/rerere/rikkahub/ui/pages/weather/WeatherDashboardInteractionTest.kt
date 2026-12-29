@@ -2,7 +2,14 @@ package me.rerere.rikkahub.ui.pages.weather
 
 import android.app.Application
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -18,6 +25,26 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.time.*
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+/** Robolectric cannot settle the initial AlertDialog Window in this test environment.
+ * Keep the actual picker content, permission and location callbacks; only host the
+ * window slots in a single Activity root. The release emulator exercises the real dialog. */
+private object InlineWeatherPickerHost : WeatherPickerHost {
+    @Composable override fun Render(onDismiss: () -> Unit, title: @Composable () -> Unit,
+        text: @Composable () -> Unit, confirm: @Composable () -> Unit,
+        dismiss: @Composable () -> Unit, icon: (@Composable () -> Unit)?) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                icon?.invoke()
+                title()
+                text()
+                Row { dismiss(); confirm() }
+            }
+        }
+    }
+}
 
 /** Synthetic report only in test sources; no real town search, GPS, hardware or external requests. */
 @RunWith(RobolectricTestRunner::class)
@@ -52,6 +79,56 @@ class WeatherDashboardInteractionTest {
             } }
         }
     }
+    @Test fun pickerDoesNotReadUntilUseOnceAndReturnsOnlyTheRoundedForecastArea(){
+        val reads = AtomicInteger()
+        val chosen = AtomicReference<WeatherPlace?>(null)
+        val fake = object : WeatherLocationSource {
+            override fun hasPermission() = true
+            override fun isEnabled() = true
+            override fun providers() = listOf("network")
+            override suspend fun fix(provider: String) = (26.887654 to 75.802345).also { reads.incrementAndGet() }
+        }
+        compose.setContent { MaterialTheme {
+            WeatherPlacePicker(PlaceSearchUi(), "en", { _, _ -> }, {}, {}, { chosen.set(it) }, fake, InlineWeatherPickerHost)
+        } }
+        compose.onNodeWithText("Town or village").assertExists()
+        compose.onNodeWithText("Use my location").performClick()
+        compose.onNodeWithText("Open-Meteo", substring = true).assertExists()
+        compose.runOnIdle { org.junit.Assert.assertEquals(0, reads.get()) }
+        compose.onNodeWithText("Enter a town instead").performClick()
+        compose.onNodeWithText("Town or village").assertExists()
+        compose.onNodeWithText("Use my location").performClick()
+        compose.onNodeWithText("Use once").performClick()
+        compose.waitUntil(5_000) { chosen.get() != null }
+        compose.runOnIdle {
+            val place = requireNotNull(chosen.get())
+            org.junit.Assert.assertEquals(1, reads.get())
+            org.junit.Assert.assertEquals("Current location", place.label)
+            org.junit.Assert.assertEquals(26.9, place.latitude, 0.0)
+            org.junit.Assert.assertEquals(75.8, place.longitude, 0.0)
+        }
+    }
+
+    @Test fun disabledDeviceLocationKeepsManualWeatherSearchAvailable(){
+        var query = ""
+        val source = object : WeatherLocationSource {
+            override fun hasPermission() = true
+            override fun isEnabled() = false
+            override fun providers(): List<String> = error("No location provider should be consulted")
+            override suspend fun fix(provider: String): Pair<Double, Double>? = error("No location fix should be read")
+        }
+        compose.setContent { MaterialTheme {
+            WeatherPlacePicker(PlaceSearchUi(), "en", { text, _ -> query = text }, {}, {}, { error("No place was chosen") }, source, InlineWeatherPickerHost)
+        } }
+        compose.onNodeWithText("Use my location").performClick()
+        compose.onNodeWithText("Use once").performClick()
+        compose.onNodeWithText("Device location is off", substring=true).assertExists()
+        compose.onNodeWithText("Enter a town instead").performClick()
+        compose.onNodeWithText("Town or village").performTextInput("Jaipur")
+        compose.onNodeWithText("Search places").performClick()
+        compose.runOnIdle { org.junit.Assert.assertEquals("Jaipur", query) }
+    }
+
     @Test fun hourlySelectorShows24ActualRowsAndNoStale12HourLabel(){
         mount()
         compose.onNodeWithText("Next 12 hours").performScrollTo().performClick()

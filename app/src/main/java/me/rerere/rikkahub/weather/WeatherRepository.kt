@@ -5,7 +5,7 @@ import java.net.URLEncoder
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 
-/** No account, permission, GPS, trackers, API secret, or chat content. Public open-access plan is non-commercial and rate-limited. */
+/** No account, precise device coordinates, trackers, API secret, or chat content. Public open-access plan is non-commercial and rate-limited. */
 internal object WeatherEndpoints {
     const val SOURCE = "https://open-meteo.com/"
     const val PLACES_SOURCE = "https://www.geonames.org/"
