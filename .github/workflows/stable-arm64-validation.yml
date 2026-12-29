@@ -114,7 +114,8 @@ jobs:
           LASTCHAT_QEMU_ARM: /usr/bin/qemu-arm
         run: |
           chmod +x gradlew
-          ./gradlew :workspace:testDebugUnitTest --tests '*Rootfs*Test' \
+          ./gradlew :ai:testDebugUnitTest --tests '*NvidiaAutoRoutingTest' --tests '*ProviderMultimodalToolSerializationTest' \
+            :workspace:testDebugUnitTest --tests '*Rootfs*Test' \
             :speech:testDebugUnitTest --tests '*SherpaCatalogTest' \
             :tts:testDebugUnitTest \
             :app:testStableDebugUnitTest \
