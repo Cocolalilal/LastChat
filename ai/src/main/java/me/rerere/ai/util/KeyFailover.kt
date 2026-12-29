@@ -15,7 +15,7 @@ import kotlin.uuid.Uuid
  * Thrown when a provider HTTP request fails with a status that may warrant
  * trying another key from the pool.
  */
-class KeyRequestException(
+open class KeyRequestException(
     val statusCode: Int,
     message: String,
     cause: Throwable? = null,

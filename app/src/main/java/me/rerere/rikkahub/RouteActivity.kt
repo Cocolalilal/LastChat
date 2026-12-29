@@ -108,6 +108,8 @@ import me.rerere.rikkahub.ui.pages.webview.WebViewPage
 import me.rerere.rikkahub.ui.pages.setting.SettingAndroidIntegrationPage
 import me.rerere.rikkahub.ui.pages.setting.SettingUICustomizationPage
 import me.rerere.rikkahub.ui.pages.setting.SettingFontsPage
+import me.rerere.rikkahub.navigation.LocalOpenChatSetting
+import me.rerere.rikkahub.navigation.openFromTap
 import me.rerere.rikkahub.ui.pages.setting.AdaptiveSettingsScaffold
 import me.rerere.rikkahub.ui.pages.setting.SettingsDestination
 import me.rerere.rikkahub.share.ResolvedSharePayload
@@ -714,6 +716,9 @@ class RouteActivity : ComponentActivity() {
         SharedTransitionLayout {
             CompositionLocalProvider(
                 LocalNavController provides navBackStack,
+                LocalOpenChatSetting provides { target ->
+                    target.openFromTap(this@RouteActivity, navBackStack, settings)
+                },
                 LocalSharedTransitionScope provides this,
                 LocalSettings provides settings,
                 LocalHighlighter provides highlighter,
@@ -1029,7 +1034,7 @@ class RouteActivity : ComponentActivity() {
                         val route = it.toRoute<Screen.SettingProviderDetail>()
                         val id = Uuid.parse(route.providerId)
                         AdaptiveSettingsScaffold(selected = SettingsDestination.Providers) {
-                            SettingProviderDetailPage(id = id)
+                            SettingProviderDetailPage(id = id, recoveryAssistantId = route.recoveryAssistantId.toUuidOrNull())
                         }
                     }
 
@@ -1443,7 +1448,7 @@ sealed interface Screen {
     data object SettingProvider : Screen
 
     @Serializable
-    data class SettingProviderDetail(val providerId: String) : Screen
+    data class SettingProviderDetail(val providerId: String, val recoveryAssistantId: String? = null) : Screen
 
     @Serializable
     data object SettingLocalLlm : Screen

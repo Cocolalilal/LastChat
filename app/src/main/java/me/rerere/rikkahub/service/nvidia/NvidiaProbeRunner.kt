@@ -59,6 +59,7 @@ internal class NvidiaProbeRunner<M>(
     private val now: () -> Long = System::currentTimeMillis,
     private val retryDelayMs: Long = 1_500L,
     private val discoveryTimeoutMs: Long = 45_000L,
+    private val authoritativeDiscovery: Boolean = false,
 ) {
     private val lock = Any()
     private var current: Pair<String, Job>? = null
@@ -98,7 +99,9 @@ internal class NvidiaProbeRunner<M>(
                     if (state.isAccountStop) throw AccountProbeStop(state)
                     emptyList()
                 }
-                val all = (saved + discovered).distinctBy(key).sortedBy(key)
+                val list = if (authoritativeDiscovery && scans.value[id]?.discoveryFailed != true) discovered
+                    else saved + discovered
+                val all = list.distinctBy(key).sortedBy(key)
                 update(id) { it.copy(rows = all.map { model -> ProbeRow(model) }, discovering = false) }
                 val next = AtomicInteger(0)
                 val accountBlocked = AtomicBoolean(false)

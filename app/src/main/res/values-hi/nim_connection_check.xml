@@ -2,12 +2,12 @@
 <resources>
     <string name="nim_check_401">NVIDIA ने की स्वीकार नहीं की (401)। सहेजी हुई की जाँचें और देखें कि वह चालू है।</string>
     <string name="nim_check_403">NVIDIA ने अनुमति नहीं दी (403)। अकाउंट और मॉडल की अनुमति जाँचें।</string>
-    <string name="nim_check_404">NVIDIA को एंडपॉइंट या मॉडल नहीं मिला (404)। Models की सूची रीफ़्रेश करके चुनी हुई मॉडल ID जाँचें।</string>
+    <string name="nim_check_404">NVIDIA को यह मॉडल या डिप्लॉयमेंट नहीं मिला। इससे की ग़लत साबित नहीं होती। Automatic चुनें या कोई दूसरा चैट मॉडल जाँचें।</string>
     <string name="nim_check_need_key">पहले इस प्रोवाइडर में NVIDIA API की जोड़ें या चालू करें।</string>
     <string name="nim_check_need_model">जाँच से पहले Models में कोई चैट मॉडल चुनें या जोड़ें।</string>
     <string name="nim_check_catalog_hint">चैट मॉडल नहीं चुना है। यह जाँच बिना प्रॉम्प्ट भेजे NVIDIA की मॉडल सूची पढ़ती है।</string>
     <string name="nim_check_catalog_button">मॉडल सूची जाँचें</string>
-    <string name="nim_check_catalog_result">NVIDIA से %1$d मॉडल मिले। यह सूची की जाँच है, चैट की अनुमति की नहीं। Models में चैट मॉडल या Automatic जोड़कर चैट जाँचें।</string>
+    <string name="nim_check_catalog_result">NVIDIA की सार्वजनिक सूची में %1$d समर्थित मॉडल मिले। इससे आपकी की या चैट की पुष्टि नहीं होती। इसके लिए चैट मॉडल जाँचें।</string>
     <string name="nim_check_bad_format">की का फ़ॉर्मैट जाँचें। केवल की या एक Bearer हेडर पेस्ट करें, पूरी कमांड नहीं।</string>
     <string name="nim_check_quota">NVIDIA ने क्रेडिट या अनुरोध सीमा बताई है। दोबारा जाँचने से पहले अकाउंट की सीमा देखें।</string>
     <string name="nim_check_server">NVIDIA की सेवा ने त्रुटि बताई है। थोड़ी देर बाद जाँचें।</string>
@@ -16,4 +16,12 @@
     <string name="nim_check_unknown">जाँच पूरी नहीं हुई। चैट की अनुमति की पुष्टि नहीं हुई है।</string>
     <string name="nim_check_chat_hint">चुने हुए मॉडल की जाँच एक छोटा प्रॉम्प्ट भेजती है। मॉडल सूची जाँचने से प्रॉम्प्ट नहीं भेजा जाता।</string>
     <string name="nim_check_chat_button">चुना हुआ मॉडल जाँचें</string>
+    <string name="nim_open_provider">NVIDIA सेटिंग्स</string>
+    <string name="nim_use_auto">इस असिस्टेंट के लिए Automatic चुनें</string>
+    <string name="nim_auto_active">इस असिस्टेंट के लिए Automatic चुना है</string>
+    <string name="nim_auto_chosen">इस असिस्टेंट के लिए Automatic चुना गया। जाँचने के लिए संदेश भेजें।</string>
+    <string name="nim_auto_not_saved">मॉडल का चुनाव सहेजा नहीं गया। प्रोवाइडर खोलकर फिर कोशिश करें।</string>
+    <string name="nim_check_catalog_404">NVIDIA की मॉडल सूची का पता (/v1/models) नहीं मिला। यह की या चैट मॉडल की जाँच नहीं है।</string>
+    <string name="nim_check_no_text">NVIDIA से जवाब मिला लेकिन पढ़ने योग्य टेक्स्ट नहीं मिला। चैट की पुष्टि नहीं हुई।</string>
+    <string name="nim_no_chat_deployments">नई मॉडल सूची में जाँचने योग्य कोई चैट मॉडल नहीं मिला।</string>
 </resources>

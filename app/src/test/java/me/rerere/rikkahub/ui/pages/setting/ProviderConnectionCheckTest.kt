@@ -2,6 +2,11 @@ package me.rerere.rikkahub.ui.pages.setting
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.Assistant
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -54,5 +59,27 @@ class ProviderConnectionCheckTest {
         val result = runCatching { runConnectionCheck(ConnectionTestMode.CATALOG, { throw expected },
             { error("unexpected chat") }) }.exceptionOrNull()
         assertSame(expected, result)
+    }
+
+    @Test fun useAutomaticReallyChangesOnlyTheActiveAssistantAndTestSelection() {
+        val ultra = Model(modelId = "nvidia/nemotron-3-ultra-550b-a55b")
+        val other = Model(modelId = "google/gemma-3-12b-it")
+        val p = ProviderSetting.OpenAI(baseUrl = "https://integrate.api.nvidia.com/v1", apiKey = "fixture",
+            models = listOf(Model(modelId = "fastino/gliner2-pii"), ultra, other))
+        val active = Assistant(chatModelId = ultra.id)
+        val unrelated = Assistant(chatModelId = other.id)
+        val initial = Settings(providers = listOf(p), assistants = listOf(active, unrelated), assistantId = active.id)
+        assertEquals(ultra.id, p.connectionTestSelection(null)?.id)
+        assertEquals(other.id, p.connectionTestSelection(other.id)?.id)
+        val changed = initial.activateNvidiaAuto(p.id, active.id)
+        val saved = changed.providers.single() as ProviderSetting.OpenAI
+        val selection = saved.models.single { it.isNvidiaAuto() }
+        assertEquals(selection.id, changed.assistants.first().chatModelId)
+        assertEquals(unrelated, changed.assistants.last())
+        assertEquals(initial.chatModelId, changed.chatModelId)
+        assertEquals("fixture", saved.apiKey)
+        assertEquals(selection.id, saved.connectionTestSelection(changed.assistants.first().chatModelId)?.id)
+        assertTrue(saved.models.contains(ultra))
+        assertEquals(changed, changed.activateNvidiaAuto(p.id, active.id))
     }
 }

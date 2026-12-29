@@ -159,16 +159,20 @@ internal fun recordNvidiaDirectStream(
 ): Flow<MessageChunk> = flow {
     val attempt = NvidiaAttemptHistory.ledger.begin(provider, model, NvidiaAttemptOrigin.DIRECT)
     attempt.selected()
+    var sawAnswer = false
     try {
         request().collect { chunk ->
+            sawAnswer = sawAnswer || chunk.hasNvidiaContent()
             attempt.observe(chunk)
             emit(chunk)
         }
+        if (sawAnswer) NvidiaModelHealth.update(provider, model, NvidiaHealth.WORKING)
         attempt.finish(NvidiaAttemptOutcome.SUCCEEDED)
     } catch (cancelled: CancellationException) {
         attempt.finish(NvidiaAttemptOutcome.CANCELLED)
         throw cancelled
     } catch (error: Exception) {
+        NvidiaModelHealth.update(provider, model, nvidiaHealthFor(error))
         attempt.finish(NvidiaAttemptOutcome.FAILED, nvidiaAttemptError(error))
         throw error
     }
@@ -182,12 +186,14 @@ internal suspend fun recordNvidiaDirectResponse(
     try {
         return request().also {
             attempt.observe(it)
+            if (it.hasNvidiaContent()) NvidiaModelHealth.update(provider, model, NvidiaHealth.WORKING)
             attempt.finish(NvidiaAttemptOutcome.SUCCEEDED)
         }
     } catch (cancelled: CancellationException) {
         attempt.finish(NvidiaAttemptOutcome.CANCELLED)
         throw cancelled
     } catch (error: Exception) {
+        NvidiaModelHealth.update(provider, model, nvidiaHealthFor(error))
         attempt.finish(NvidiaAttemptOutcome.FAILED, nvidiaAttemptError(error))
         throw error
     }

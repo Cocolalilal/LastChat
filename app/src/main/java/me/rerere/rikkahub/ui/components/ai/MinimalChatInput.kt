@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.navigation.LocalOpenChatSetting
+import me.rerere.rikkahub.navigation.SettingsShortcuts
+import me.rerere.rikkahub.navigation.label
 import android.net.Uri
 import android.util.Log
 import android.view.View
@@ -656,6 +659,16 @@ fun MinimalChatInput(
         ) {
             val showSuggestions = !isQuestionnaireActive && !isToolApprovalActive && chatSuggestions.isNotEmpty()
             val showScrollToBottom = !isQuestionnaireActive && !isToolApprovalActive && showScrollToBottomButton
+
+            // Offer local app navigation before Send: no account/model setup or network is needed.
+            val settingsTarget = remember(commandText) { SettingsShortcuts.requested(commandText) }
+            val openSetting = LocalOpenChatSetting.current
+            if (!isQuestionnaireActive && !isToolApprovalActive && settingsTarget != null && openSetting != null) {
+                androidx.compose.material3.AssistChip(
+                    onClick = { keyboardController?.hide(); openSetting(settingsTarget) },
+                    label = { Text(stringResource(R.string.phone_settings_open_named, stringResource(settingsTarget.label))) },
+                )
+            }
 
             // Suggestions and scroll-to-bottom affordance share a row so they never overlap.
             androidx.compose.animation.AnimatedVisibility(

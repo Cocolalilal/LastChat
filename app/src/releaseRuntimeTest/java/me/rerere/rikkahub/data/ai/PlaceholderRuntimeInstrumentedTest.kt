@@ -28,6 +28,7 @@ import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.AdditionalContext
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.ReplyStyle
 import me.rerere.rikkahub.data.model.InjectionPosition
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.LorebookActivationType
@@ -253,6 +254,7 @@ class PlaceholderRuntimeInstrumentedTest {
                         else -> error("Unexpected smoke-test provider")
                     }
                     val assistant = Assistant(name = "Mira", systemPrompt = "{{char}} speaks to {{user}}",
+                        replyStyle = if (streaming) ReplyStyle.ADAPTIVE else ReplyStyle.MODEL_DEFAULT,
                         streamOutput = streaming, enableMemory = false, enableTimeAwareness = false)
                     val settings = Settings(init = false, providers = listOf(configuredProvider), chatModelId = model.id,
                         assistants = listOf(assistant), assistantId = assistant.id, displaySetting = display)
@@ -262,6 +264,9 @@ class PlaceholderRuntimeInstrumentedTest {
                         maxSteps = 1).toList()
                     assertEquals(provider.name, 1, http.requests.size)
                     val body = http.requests.single().body!!.decodeToString()
+                    // Across three real protocol serializers, the presentation preference must reach the
+                    // outgoing request when enabled, and opting out must not add it. Exactly one call per send.
+                    assertEquals(provider.name, streaming, body.contains("Reply presentation preference"))
                     assertTrue(provider.name, body.contains("Mira speaks to Alex"))
                     assertTrue(provider.name, body.contains("User literal {{user}} / {char}"))
                     assertTrue(provider.name, chunks.filterIsInstance<GenerationChunk.Messages>().last().messages.any {

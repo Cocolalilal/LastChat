@@ -36,6 +36,7 @@ import me.rerere.ai.provider.OpenAICompatibilityMode
 import me.rerere.ai.provider.ProviderProxy
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.safeNvidiaHistoryId
 import me.rerere.ai.provider.isNvidiaAuto
 import me.rerere.ai.provider.nvidiaHostedBaseUrl
 import me.rerere.ai.provider.openAiChatCompletionsUrl
@@ -126,12 +127,15 @@ class ChatCompletionsAPI(
                     key = selectedKey,
                     providerSetting = providerSetting,
                     statusCode = response.statusCode,
-                    errorBody = errorBody,
+                    errorBody = if (providerSetting.nvidiaHostedBaseUrl() != null) null else errorBody,
                 )
+                if (response.statusCode in setOf(404, 410) && providerSetting.nvidiaHostedBaseUrl() != null) {
+                    throw me.rerere.ai.provider.NvidiaDeploymentNotFound(providerSetting.id, response.statusCode, params.model.modelId)
+                }
                 throw KeyRequestException(
                     statusCode = response.statusCode,
-                    message = if (response.statusCode == 404 && providerSetting.nvidiaHostedBaseUrl() != null)
-                        "NVIDIA model '${params.model.modelId}' returned HTTP 404 at /v1/chat/completions. Refresh the NVIDIA model list and check model availability."
+                    message = if (providerSetting.nvidiaHostedBaseUrl() != null)
+                        nvidiaInferenceFailure(response.statusCode, params.model.modelId)
                     else "Failed to get response: ${response.statusCode} $errorBody",
                 )
             }
@@ -228,15 +232,17 @@ class ChatCompletionsAPI(
                                 key = selectedKey,
                                 providerSetting = providerSetting,
                                 statusCode = statusCode,
-                                errorBody = event.body ?: event.message,
+                                errorBody = if (providerSetting.nvidiaHostedBaseUrl() != null) null else event.body ?: event.message,
                             )
                             close(
-                                KeyRequestException(
+                                if (statusCode in setOf(404, 410) && providerSetting.nvidiaHostedBaseUrl() != null)
+                                    me.rerere.ai.provider.NvidiaDeploymentNotFound(providerSetting.id, statusCode, params.model.modelId)
+                                else KeyRequestException(
                                     statusCode = statusCode,
-                                    message = if (statusCode == 404 && providerSetting.nvidiaHostedBaseUrl() != null)
-                                        "NVIDIA model '${params.model.modelId}' returned HTTP 404 at /v1/chat/completions. Refresh the NVIDIA model list and check model availability."
+                                    message = if (providerSetting.nvidiaHostedBaseUrl() != null)
+                                        nvidiaInferenceFailure(statusCode, params.model.modelId)
                                     else cause.message ?: "Stream failed #$statusCode",
-                                    cause = cause,
+                                    cause = if (providerSetting.nvidiaHostedBaseUrl() != null) null else cause,
                                 )
                             )
                         } else {
@@ -331,6 +337,15 @@ class ChatCompletionsAPI(
                     nvidiaReportedUsage = me.rerere.ai.provider.nvidiaReportedUsage(jsonObject["usage"] as? JsonObject),
                 )
             }
+    }
+
+    private fun nvidiaInferenceFailure(code: Int, model: String): String {
+        val detail = when (code) {
+            401, 403 -> "Check your saved key and account access."
+            402, 429 -> "Check the account's credit or rate limit."
+            else -> "See the NVIDIA connection test for this model."
+        }
+        return "NVIDIA model '${safeNvidiaHistoryId(model)}' returned HTTP $code at /v1/chat/completions. $detail"
     }
 
     private fun parseStreamFailure(event: PlatformServerEvent.Failure): Throwable = event.toProviderError()

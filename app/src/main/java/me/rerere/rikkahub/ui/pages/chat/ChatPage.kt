@@ -759,7 +759,16 @@ fun ChatPage(
     // Handle Error
     LaunchedEffect(vm) {
         vm.errorFlow.collect { error ->
-            toaster.show(error.toLocalInferenceUserMessage(context) ?: genericErrorMessage, type = ToastType.Error)
+            val missing = generateSequence(error) { it.cause }.take(8)
+                .filterIsInstance<me.rerere.ai.provider.NvidiaDeploymentNotFound>().firstOrNull()
+            val sourceAssistantId = vm.conversation.value.assistantId.toString()
+            val recovery = missing?.let { failure ->
+                me.rerere.rikkahub.ui.components.ui.ToastAction(context.getString(R.string.nim_open_provider)) {
+                    navController.navigate(Screen.SettingProviderDetail(failure.providerId.toString(), sourceAssistantId))
+                }
+            }
+            toaster.show(error.toLocalInferenceUserMessage(context) ?: genericErrorMessage,
+                type = ToastType.Error, action = recovery)
             AvatarStage.Global.emit(AvatarStage.EventKind.Error)
         }
     }

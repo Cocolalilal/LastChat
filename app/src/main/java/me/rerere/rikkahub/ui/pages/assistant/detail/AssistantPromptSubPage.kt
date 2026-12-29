@@ -92,6 +92,7 @@ import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.AssistantRegex
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.QuickMessage
+import me.rerere.rikkahub.data.model.ReplyStyle
 import me.rerere.ai.ui.toMessageNode
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.ui.FormItem
@@ -153,10 +154,12 @@ internal fun AssistantPromptSubPageContent(
             val prompt = holder.assistant.systemPrompt
             val intros = holder.assistant.introTexts()
             val cycle = holder.assistant.cycleIntrosOnNewChat
+            val replyStyle = holder.assistant.replyStyle
             holder.replace(assistant)
             holder.applySystemPrompt(prompt)
             holder.applyIntros(intros)
             holder.setCycleIntros(cycle)
+            holder.setReplyStyle(replyStyle)
             displayed = holder.assistant
         }
     }
@@ -546,10 +549,50 @@ internal fun AssistantPromptSubPageContent(
             }
         }
 
-
+        ReplyStylePicker(
+            selected = displayed.replyStyle,
+            onSelected = { style ->
+                holder.setReplyStyle(style)
+                displayed = holder.assistant
+                flushDraft()
+            },
+        )
     }
 }
 
+@Composable
+private fun ReplyStylePicker(selected: ReplyStyle, onSelected: (ReplyStyle) -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = me.rerere.rikkahub.ui.theme.AppShapes.CardMedium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(stringResource(R.string.reply_style_title), style = MaterialTheme.typography.titleMedium)
+            Text(
+                stringResource(R.string.reply_style_description),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Select(
+                options = ReplyStyle.entries,
+                selectedOption = selected,
+                onOptionSelected = onSelected,
+                optionToString = { style ->
+                    stringResource(when (style) {
+                        ReplyStyle.ADAPTIVE -> R.string.reply_style_adaptive
+                        ReplyStyle.CONCISE -> R.string.reply_style_concise
+                        ReplyStyle.DETAILED -> R.string.reply_style_detailed
+                        ReplyStyle.MODEL_DEFAULT -> R.string.reply_style_model_default
+                    })
+                },
+            )
+        }
+    }
+}
 
 @Composable
 private fun SyncPromptDraft(
@@ -583,6 +626,12 @@ internal class PromptDraftHolder(initial: Assistant) {
         edited = true
     }
 
+    fun setReplyStyle(style: ReplyStyle) {
+        if (assistant.replyStyle == style) return
+        assistant = assistant.copy(replyStyle = style)
+        edited = true
+    }
+
     fun setCycleIntros(enabled: Boolean) {
         if (assistant.cycleIntrosOnNewChat == enabled) return
         assistant = assistant.copy(cycleIntrosOnNewChat = enabled)
@@ -608,8 +657,11 @@ internal class PromptDraftHolder(initial: Assistant) {
         if (!edited) return
         val next = assistant
         if (lastFlushed?.samePromptDraft(next) == true) return
+        // A quick A → B → A choice can finish before DataStore reports B. The second write
+        // must supersede the in-flight B even though the observed persisted snapshot still says A.
+        val pendingWrite = lastFlushed?.samePromptDraft(persisted) == false
         lastFlushed = next
-        if (next.samePromptDraft(persisted)) return
+        if (next.samePromptDraft(persisted) && !pendingWrite) return
         onUpdate(next)
     }
 }
@@ -639,5 +691,6 @@ internal fun Assistant.withIntros(intros: List<String>): Assistant {
 internal fun Assistant.samePromptDraft(other: Assistant): Boolean {
     return systemPrompt == other.systemPrompt &&
         introTexts() == other.introTexts() &&
-        cycleIntrosOnNewChat == other.cycleIntrosOnNewChat
+        cycleIntrosOnNewChat == other.cycleIntrosOnNewChat &&
+        replyStyle == other.replyStyle
 }

@@ -880,7 +880,7 @@ class GenerationHandler(
         contextBudgetScale: Double = 1.0,
     ): BuildMessagesResult {
         val resolvePrompt = promptPlaceholderResolver(context, settings, assistant, model)
-        val resolvedSystemPrompt = resolvePrompt(assistant.systemPrompt)
+        val resolvedSystemPrompt = assistant.replyStyle.applyTo(resolvePrompt(assistant.systemPrompt))
         val resolvedLearningPrompt = if (assistant.learningMode) {
             resolvePrompt(settings.learningModePrompt.ifEmpty { DEFAULT_LEARNING_MODE_PROMPT })
         } else ""
@@ -1117,6 +1117,13 @@ class GenerationHandler(
             baseSystemPromptBuilder.appendLine()
         }
         
+        // Expose read-only, user-tapped app destinations for settings questions without adding tool schemas.
+        val settingsQuery = (messages.lastOrNull { it.role == MessageRole.USER }
+            ?.parts?.singleOrNull() as? UIMessagePart.Text)?.text
+        if (settingsQuery != null && me.rerere.rikkahub.navigation.SettingsShortcuts.requested(settingsQuery) != null) {
+            baseSystemPromptBuilder.appendLine(me.rerere.rikkahub.navigation.SettingsShortcuts.linkHint)
+        }
+
         // Original system prompt  
         if (resolvedSystemPrompt.isNotBlank()) {
             baseSystemPromptBuilder.append(resolvedSystemPrompt)

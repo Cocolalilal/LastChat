@@ -43,8 +43,21 @@ internal fun ProviderSetting.OpenAI.withCurrentNvidiaModels(
         .mapNotNull { discovered ->
             val saved = known[discovered.modelId.lowercase()]
             if (saved == null) discovered
-            else if (saved.isNvidiaTextCandidate()) saved.copy(modelId = discovered.modelId)
+            else if (saved.isNvidiaTextCandidate()) saved.copy(
+                modelId = discovered.modelId,
+                // The compact NVIDIA listing defaults to TOOL when no flag is available.
+                // An explicit no-tools result is authoritative, even for an older saved model.
+                abilities = if (ModelAbility.TOOL !in discovered.abilities) saved.abilities - ModelAbility.TOOL
+                    else saved.abilities,
+                inputModalities = (saved.inputModalities + discovered.inputModalities).distinct(),
+            )
             else null
         }.distinctBy { it.modelId }
     return copy(models = current, nvidiaAutoCandidates = current)
 }
+
+/** Recovery actions navigate using this local provider ID, never URLs from a remote error. */
+class NvidiaDeploymentNotFound(val providerId: kotlin.uuid.Uuid, code: Int, modelId: String) :
+    me.rerere.ai.util.KeyRequestException(code,
+        "NVIDIA model '${safeNvidiaHistoryId(modelId)}' returned HTTP $code at /v1/chat/completions. " +
+            "This deployment is unavailable for this request. Open NVIDIA settings to try Automatic.")

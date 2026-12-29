@@ -172,7 +172,7 @@ jobs:
             --tests '*SkillEditPersistenceTest' --tests '*PromptEditorBehaviorTest' \
             --tests '*LocalSpeechModelSettingsSyncTest' --tests '*LocalSttInstallTest' \
             --tests '*WidgetReliabilityTest' --tests '*WidgetAvatarRendererTest' \
-            --tests '*Tts*Test' --tests '*MarkdownMathParsingTest' --tests '*ContextUsageMenuTest' \
+            --tests '*Tts*Test' --tests '*SettingsShortcutTest' --tests '*PhonePermissionStatusTest' --tests '*ReplyStyleTest' --tests '*AssistantReplyStyleUiTest' --tests '*MarkdownMathParsingTest' --tests '*ContextUsageMenuTest' \
             --tests '*GrokBlinkRenderTest' --tests '*GrokEyeRoundingTest' --tests '*EyeStyleLerpTest' \
             --tests '*AnimatedAvatarContinuityTest' --tests '*ParallelTiltTest' \
             --tests '*SkillActivationResumeTest' --tests '*LorebookEntryEditorTest' \
@@ -231,6 +231,7 @@ jobs:
           path: |
             app/build/reports/tests/
             app/build/test-results/
+            ai/build/test-results/
             workspace/build/test-results/
             speech/build/test-results/
             tts/build/test-results/

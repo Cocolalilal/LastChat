@@ -1,6 +1,10 @@
 package me.rerere.rikkahub.ui.components.chat
 
 import me.rerere.rikkahub.ui.context.LocalChatAnimationsEnabled
+import me.rerere.rikkahub.navigation.SettingsShortcuts
+import me.rerere.rikkahub.navigation.LocalOpenChatSetting
+import me.rerere.rikkahub.navigation.label
+import androidx.compose.material3.AssistChip
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -1496,6 +1500,17 @@ private fun UserMessageTurn(
             }
         }
         
+        // Only a short, explicit request gets a local shortcut; no network, OS grant, or auto-navigation.
+        val prompt = (group.filteredNodes.lastOrNull()?.currentMessage?.parts?.singleOrNull() as? UIMessagePart.Text)?.text
+        val target = remember(prompt) { prompt?.let(SettingsShortcuts::requested) }
+        val openSetting = LocalOpenChatSetting.current
+        if (target != null && openSetting != null) {
+            AssistChip(
+                onClick = { openSetting(target) },
+                label = { Text(stringResource(R.string.phone_settings_open_named, stringResource(target.label))) },
+            )
+        }
+
         // Toolbar - appears on tap
         me.rerere.rikkahub.ui.motion.ExpandableContent(visible = showToolbar) {
             Row(

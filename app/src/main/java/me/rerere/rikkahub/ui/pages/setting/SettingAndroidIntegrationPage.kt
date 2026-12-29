@@ -163,6 +163,11 @@ fun SettingAndroidIntegrationPage(
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 
+                item("phone-accessibility-permission") {
+                    me.rerere.rikkahub.phoneuse.PhoneAccessibilityPermissionCard(
+                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
                 // Try It Section - Demo with selectable text
                 item {
                     SettingsGroup(title = stringResource(R.string.text_selection_try_it)) {

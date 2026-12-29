@@ -90,6 +90,13 @@ class SettingVM(
      * saved after a short pause, applied to the latest settings so other changes aren't lost.
      */
     fun editProvider(provider: me.rerere.ai.provider.ProviderSetting) {
+        if (provider is me.rerere.ai.provider.ProviderSetting.OpenAI) {
+            val old = (_pendingProviderEdit.value?.takeIf { it.id == provider.id }
+                ?: settings.value.providers.firstOrNull { it.id == provider.id }) as? me.rerere.ai.provider.ProviderSetting.OpenAI
+            if (old != null && (old.apiKey != provider.apiKey || old.apiKeyPool != provider.apiKeyPool || old.baseUrl != provider.baseUrl)) {
+                me.rerere.ai.provider.NvidiaModelHealth.clear(provider.id)
+            }
+        }
         if (_pendingProviderEdit.value?.id != provider.id) {
             flushProviderEditNow()
             pendingProviderBase = settingsStore.settingsFlow.value.providers.firstOrNull { it.id == provider.id }

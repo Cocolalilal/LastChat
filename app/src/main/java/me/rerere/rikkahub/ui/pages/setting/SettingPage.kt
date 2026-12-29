@@ -106,6 +106,11 @@ fun SettingPage(
             contentPadding = innerPadding,
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
+            item("phone-accessibility-permission") {
+                me.rerere.rikkahub.phoneuse.PhoneAccessibilityPermissionCard(
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
             if (settings.isNotConfigured()) {
                 item {
                     ProviderConfigWarningCard(navController)

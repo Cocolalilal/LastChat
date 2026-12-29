@@ -138,6 +138,8 @@ import me.rerere.ai.provider.buildEffectiveApiKeyPool
 import me.rerere.ai.provider.legacyApiKey
 import me.rerere.ai.provider.isNvidiaNim
 import me.rerere.ai.util.KeyRequestException
+import me.rerere.ai.provider.hasNvidiaContent
+import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.ai.provider.isNvidiaAuto
 import me.rerere.ai.provider.supportsNvidiaOmniAudio
 import me.rerere.ai.provider.supportsNvidiaVideo
@@ -432,7 +434,7 @@ private object ApiModelListCache {
 }
 
 @Composable
-fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
+fun SettingProviderDetailPage(id: Uuid, recoveryAssistantId: Uuid? = null, vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val navController = LocalNavController.current
     val pendingEdit by vm.pendingProviderEdit.collectAsStateWithLifecycle()
@@ -466,6 +468,22 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
             delay(600)
             isSaving = false
         }
+    }
+    val requestedAssistant = recoveryAssistantId?.let { target -> settings.assistants.find { it.id == target } }
+    val activeAssistant = requestedAssistant ?: settings.getCurrentAssistant()
+    // A removed origin must not silently redirect recovery to an unrelated global assistant.
+    val targetAssistantId = recoveryAssistantId ?: activeAssistant.id
+    val activeModelId = activeAssistant.chatModelId ?: settings.chatModelId
+    val autoIsActive = provider.enabled && provider.models.any { it.isNvidiaAuto() && it.id == activeModelId }
+    val useAutomatic = {
+        // Save a just-pasted key before selecting Auto. No test, old message resend or other
+        // assistant change is triggered by this button.
+        vm.flushProviderEditNow()
+        vm.updateSettings(afterPersist = {
+            toaster.show(context.getString(R.string.nim_auto_chosen), type = ToastType.Success)
+        }, onError = {
+            toaster.show(context.getString(R.string.nim_auto_not_saved), type = ToastType.Error)
+        }) { latest -> latest.activateNvidiaAuto(id, targetAssistantId) }
     }
     val onDelete = {
         vm.flushProviderEditNow()
@@ -522,7 +540,7 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
                         )
                     }
 
-                    ConnectionTesterButton(provider = provider)
+                    ConnectionTesterButton(provider, activeModelId, autoIsActive, useAutomatic)
 
                     IconButton(
                         onClick = {
@@ -648,7 +666,7 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
 
                     page == 1 -> {
                         SettingProviderModelPage(
-                            provider = provider,
+                            provider = provider, autoIsActive = autoIsActive, useAutomatic = useAutomatic,
                             onEdit = onEdit,
                             contentPadding = contentPadding
                         )
@@ -782,19 +800,19 @@ private fun SettingProviderConfigPage(
 
 @Composable
 private fun SettingProviderModelPage(
-    provider: ProviderSetting,
+    provider: ProviderSetting, autoIsActive: Boolean, useAutomatic: () -> Unit,
     onEdit: (ProviderSetting) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     ModelList(
-        providerSetting = provider,
+        providerSetting = provider, autoIsActive = autoIsActive, useAutomatic = useAutomatic,
         onUpdateProvider = onEdit,
         contentPadding = contentPadding
     )
 }
 
 @Composable
-private fun ConnectionTesterButton(provider: ProviderSetting) {
+private fun ConnectionTesterButton(provider: ProviderSetting, activeModelId: Uuid?, autoIsActive: Boolean, useAutomatic: () -> Unit) {
     var showTestDialog by remember { mutableStateOf(false) }
     var showAllTests by remember { mutableStateOf(false) }
     val providerManager = koinInject<ProviderManager>()
@@ -806,8 +824,8 @@ private fun ConnectionTesterButton(provider: ProviderSetting) {
         Icon(Icons.Rounded.NetworkCheck, stringResource(R.string.setting_provider_page_test_connection))
     }
     if (showTestDialog) {
-        var model by remember(provider) {
-            mutableStateOf(provider.models.firstOrNull { it.type == ModelType.CHAT })
+        var model by remember(provider, activeModelId) {
+            mutableStateOf(provider.connectionTestSelection(activeModelId))
         }
         val hostedNvidia = provider.isNvidiaNim()
         val mode = connectionTestMode(
@@ -818,9 +836,11 @@ private fun ConnectionTesterButton(provider: ProviderSetting) {
         // Cancel an old request on model/provider change or dialog dismissal.
         val testScope = androidx.compose.runtime.key(provider, model?.id) { rememberCoroutineScope() }
         var testState: UiState<Int?> by remember(provider, model?.id) { mutableStateOf(UiState.Idle) }
+        var lastMode by remember(provider, model?.id) { mutableStateOf(mode) }
         fun startCheck(requestedMode: ConnectionTestMode) {
             if (testState is UiState.Loading) return
             val selected = model
+            lastMode = requestedMode
             testState = UiState.Loading
             testScope.launch {
                 try {
@@ -829,11 +849,14 @@ private fun ConnectionTesterButton(provider: ProviderSetting) {
                         mode = requestedMode,
                         listModels = { api.listModels(provider).size },
                         testChat = {
-                            api.generateText(
+                            val target = checkNotNull(selected)
+                            val result = api.generateText(
                                 providerSetting = provider,
-                                messages = listOf(UIMessage.user("hello")),
-                                params = TextGenerationParams(model = checkNotNull(selected)),
+                                messages = listOf(UIMessage.user("Reply with the word OK.")),
+                                params = TextGenerationParams(model = target, maxTokens = if (hostedNvidia)
+                                    minOf(target.maxOutputTokens?.coerceAtLeast(1) ?: 512, 512) else null),
                             )
+                            if (hostedNvidia && !result.hasNvidiaContent()) throw NvidiaCheckEmptyReply()
                         },
                     )
                     testState = UiState.Success(count)
@@ -902,11 +925,19 @@ private fun ConnectionTesterButton(provider: ProviderSetting) {
 
                         is UiState.Error -> {
                             Text(
-                                text = if (hostedNvidia) stringResource(nvidiaCheckErrorText(result.error))
+                                text = if (hostedNvidia) stringResource(nvidiaCheckErrorText(result.error, lastMode))
                                     else result.error.message ?: stringResource(R.string.nim_check_unknown),
                                 color = MaterialTheme.colorScheme.error,
                                 maxLines = 10
                             )
+                            if (hostedNvidia && !autoIsActive && lastMode == ConnectionTestMode.CHAT &&
+                                generateSequence(result.error) { it.cause }.take(8).any {
+                                    it is me.rerere.ai.provider.NvidiaDeploymentNotFound
+                                }) {
+                                Button(onClick = useAutomatic, modifier = Modifier.fillMaxWidth()) {
+                                    Text(stringResource(R.string.nim_use_auto))
+                                }
+                            }
                         }
 
                         else -> {}
@@ -941,14 +972,17 @@ private fun ConnectionTesterButton(provider: ProviderSetting) {
 }
 
 /** Do not display a remote body/URL or user-pasted input for managed NVIDIA checks. */
-private fun nvidiaCheckErrorText(error: Throwable): Int {
+private class NvidiaCheckEmptyReply : IllegalStateException()
+
+private fun nvidiaCheckErrorText(error: Throwable, mode: ConnectionTestMode): Int {
     val causes = generateSequence(error) { it.cause }.take(8).toList()
+    if (causes.any { it is NvidiaCheckEmptyReply }) return R.string.nim_check_no_text
     if (causes.any { it is NvidiaKeyInputException }) return R.string.nim_check_bad_format
     val status = causes.filterIsInstance<KeyRequestException>().firstOrNull()?.statusCode
     return when (status ?: 0) {
         401 -> R.string.nim_check_401
         403 -> R.string.nim_check_403
-        404 -> R.string.nim_check_404
+        404, 410 -> if (mode == ConnectionTestMode.CATALOG) R.string.nim_check_catalog_404 else R.string.nim_check_404
         402, 429 -> R.string.nim_check_quota
         in 500..599 -> R.string.nim_check_server
         else -> if (causes.any { it is java.io.InterruptedIOException }) R.string.nim_check_timeout
@@ -970,7 +1004,7 @@ private fun NvidiaModelHealthDialog(
     val scan = scans[id]
     val running = scan?.running == true
     val busyElsewhere = scans.any { (other, state) -> other != id && state.running }
-    val rows = scan?.rows.orEmpty().ifEmpty {
+    val rows = scan?.rows ?: run {
         (provider.models + provider.nvidiaAutoCandidates).filter { it.isNvidiaTextCandidate() }
             .distinctBy { it.modelId }.sortedBy { it.modelId }.map { ProbeRow(it) }
     }
@@ -1014,6 +1048,9 @@ private fun NvidiaModelHealthDialog(
                 }
                 if (scan?.cancelled == true) Text("Stopped. Completed checks are kept; remaining models were not tested.",
                     style = MaterialTheme.typography.bodySmall)
+                if (!running && scan != null && !scan.discoveryFailed && scan.stopReason == null && rows.isEmpty()) {
+                    Text(stringResource(R.string.nim_no_chat_deployments))
+                }
                 if (rows.isNotEmpty()) Text("${scan?.completed ?: 0} / ${rows.size} tested", style = MaterialTheme.typography.labelLarge)
                 if (!running && rows.isNotEmpty() && rows.all { it.status == ProbeStatus.UNAVAILABLE }) Text(
                     "Every tested model returned Not Found (404/410). Check exact API model IDs and the hosted /v1/chat/completions endpoint. These are not timeout failures.",
@@ -1085,7 +1122,7 @@ private fun NvidiaModelHealthDialog(
 
 @Composable
 private fun ModelList(
-    providerSetting: ProviderSetting,
+    providerSetting: ProviderSetting, autoIsActive: Boolean, useAutomatic: () -> Unit,
     onUpdateProvider: (ProviderSetting) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
@@ -1185,10 +1222,12 @@ private fun ModelList(
                                 "Prioritizes Nemotron and working models, uses bounded retry, and supports web search when the assistant's configured search is enabled. " +
                                 "Parallel text requests may use extra API quota.",
                                 style = MaterialTheme.typography.bodySmall)
-                            if (installed) {
-                                Text("Added — select Automatic · NVIDIA in the chat model picker.",
-                                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                            } else {
+                            Button(onClick = useAutomatic, enabled = !autoIsActive &&
+                                (providerSetting.buildEffectiveApiKeyPool().isNotEmpty() || providerSetting.legacyApiKey().isNotBlank()),
+                                modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(if (autoIsActive) R.string.nim_auto_active else R.string.nim_use_auto))
+                            }
+                            if (!installed) {
                                 Button(onClick = {
                                     onUpdateProvider(providerSetting.copy(
                                         models = providerSetting.models + nvidiaAutoModel(),

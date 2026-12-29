@@ -1,6 +1,8 @@
 package me.rerere.ai.provider
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -212,5 +214,114 @@ class NvidiaHostedEndpointTest {
         }.exceptionOrNull()
         assertTrue(failure is IllegalArgumentException)
         assertTrue(http.requests.isEmpty())
+    }
+
+    private class DeploymentFixture(private val chatStatus: (String) -> Int) : PlatformHttpClient {
+        val ultra = "nvidia/nemotron-3-ultra-550b-a55b"
+        val alternate = "google/gemma-3-12b-it"
+        val posts: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
+        private fun id(request: PlatformHttpRequest): String {
+            assertEquals("https://integrate.api.nvidia.com/v1/chat/completions", request.url)
+            assertEquals("Bearer dummy-only", request.headers["Authorization"])
+            return Json.parseToJsonElement(request.body!!.decodeToString()).jsonObject.getValue("model")
+                .jsonPrimitive.content.also { posts.add(it) }
+        }
+        private val catalog = """{"data":[{"id":"fastino/gliner2-pii"},{"id":"$ultra"},
+            {"id":"nvidia/nemotron-safety-guard-8b-v3"},
+            {"id":"other/future-decision-model","supported_endpoints":["/v1/decisions","/v1/systemone"]},
+            {"id":"$alternate","model_type":"vlm","supports_tools":false},
+            {"id":"other/embed","supported_endpoints":["/v1/embeddings"]}]}"""
+        override suspend fun execute(request: PlatformHttpRequest): PlatformHttpResponse {
+            if (request.method == "GET") {
+                assertEquals("https://integrate.api.nvidia.com/v1/models", request.url)
+                return PlatformHttpResponse(200, emptyMap(), catalog.encodeToByteArray())
+            }
+            val model = id(request)
+            val code = chatStatus(model)
+            val body = if (code == 200) """{"id":"fixture","model":"$model","choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop","index":0}]}"""
+                else """{"message":"remote payload not for display"}"""
+            return PlatformHttpResponse(code, emptyMap(), body.encodeToByteArray())
+        }
+        override fun streamEvents(request: PlatformHttpRequest): Flow<PlatformServerEvent> {
+            val model = id(request)
+            val code = chatStatus(model)
+            return if (code != 200) flowOf(PlatformServerEvent.Failure(statusCode = code, body = "not for display"))
+            else flowOf(PlatformServerEvent.Open(200),
+                PlatformServerEvent.Event(data = """{"id":"fixture","model":"$model","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"""),
+                PlatformServerEvent.Event(data = "[DONE]"))
+        }
+    }
+
+    @Test fun exactReported404InManualTestThenAutoStreamingUsesAnotherListedDeployment() = runBlocking {
+        val http = DeploymentFixture { if (it == "google/gemma-3-12b-it") 200 else 404 }
+        val api = OpenAIProvider(http, media)
+        val p = provider()
+        val explicit = TextGenerationParams(model = Model(modelId = http.ultra))
+        val error = runCatching { api.generateText(p, messages, explicit) }.exceptionOrNull()
+        assertTrue(error is NvidiaDeploymentNotFound)
+        assertEquals(p.id, (error as NvidiaDeploymentNotFound).providerId)
+        assertFalse(error.message!!.contains("remote payload"))
+        assertEquals(listOf(http.ultra), http.posts)
+        assertEquals(NvidiaHealth.UNAVAILABLE, NvidiaModelHealth.status(p.id, http.ultra))
+        val list = api.listModels(p)
+        assertEquals(setOf(http.ultra, http.alternate, "other/embed"), list.map { it.modelId }.toSet())
+        assertEquals(ModelType.EMBEDDING, list.single { it.modelId == "other/embed" }.type)
+        val detected = list.single { it.modelId == http.alternate }
+        assertTrue(Modality.IMAGE in detected.inputModalities)
+        assertFalse(ModelAbility.TOOL in detected.abilities)
+        val streamed = api.streamText(p, messages, TextGenerationParams(model = nvidiaAutoModel())).toList()
+        assertTrue(streamed.any { it.hasNvidiaContent() })
+        assertEquals(listOf(http.ultra, http.alternate), http.posts)
+    }
+
+    @Test fun automaticStreamingSkipsUnavailableListedUltraBeforeShowingReply() = runBlocking {
+        val http = DeploymentFixture { if (it == "google/gemma-3-12b-it") 200 else 404 }
+        val api = OpenAIProvider(http, media); val p = provider()
+        val output = api.streamText(p, messages, TextGenerationParams(model = nvidiaAutoModel())).toList()
+        assertEquals(1, output.count { it.hasNvidiaContent() })
+        assertEquals(listOf(http.ultra, http.alternate), http.posts)
+        assertEquals(NvidiaHealth.WORKING, NvidiaModelHealth.status(p.id, http.alternate))
+    }
+
+    @Test fun nonStreamingAutoReturnsAnActual404WhenEveryCompatibleDeploymentFails() = runBlocking {
+        val http = DeploymentFixture { 404 }
+        val p = provider()
+        val error = runCatching { OpenAIProvider(http, media).generateText(p, messages,
+            TextGenerationParams(model = nvidiaAutoModel())) }.exceptionOrNull()
+        assertTrue(error is NvidiaDeploymentNotFound)
+        assertEquals(404, (error as NvidiaDeploymentNotFound).statusCode)
+        assertEquals(setOf(http.ultra, http.alternate), http.posts.toSet())
+        assertEquals(2, http.posts.size)
+    }
+
+    @Test fun accountDenialOrRateLimitStopsStreamingAutoWithoutTryingAnotherModel() = runBlocking {
+        for (status in listOf(401, 403, 429)) {
+            val http = DeploymentFixture { status }
+            val err = runCatching { OpenAIProvider(http, media).streamText(provider(), messages,
+                TextGenerationParams(model = nvidiaAutoModel())).toList() }.exceptionOrNull()
+            assertEquals(status, (err as KeyRequestException).statusCode)
+            assertFalse(err.message!!.contains("not for display"))
+            assertEquals(listOf(http.ultra), http.posts)
+        }
+    }
+
+    @Test fun cachedWorkingPinnedModelCannotHideANewViableDeployment() = runBlocking {
+        val http = DeploymentFixture { if (it == "google/gemma-3-12b-it") 200 else 404 }
+        val p = provider().copy(models = listOf(nvidiaAutoModel(), Model(modelId = http.ultra)))
+        NvidiaModelHealth.update(p.id, http.ultra, NvidiaHealth.WORKING)
+        val output = OpenAIProvider(http, media).streamText(p, messages,
+            TextGenerationParams(model = nvidiaAutoModel())).toList()
+        assertTrue(output.any { it.hasNvidiaContent() })
+        assertEquals(listOf(http.ultra, http.alternate), http.posts)
+    }
+
+    @Test fun freshCapabilitiesRemoveStaleToolFlagButRetainCustomModelName() {
+        val saved = Model(modelId = "google/gemma-3-12b-it", displayName = "My Gemma")
+        val p = provider().copy(models = listOf(saved))
+        val fresh = saved.copy(abilities = emptyList(), inputModalities = listOf(Modality.TEXT, Modality.IMAGE))
+        val merged = p.withCurrentNvidiaModels(listOf(fresh)).models.single()
+        assertEquals("My Gemma", merged.displayName)
+        assertFalse(ModelAbility.TOOL in merged.abilities)
+        assertTrue(Modality.IMAGE in merged.inputModalities)
     }
 }
