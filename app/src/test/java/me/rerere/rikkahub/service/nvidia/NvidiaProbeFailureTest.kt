@@ -5,8 +5,23 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
 import java.net.SocketTimeoutException
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.util.PooledKey
+import kotlin.uuid.Uuid
 
 class NvidiaProbeFailureTest {
+    @Test fun probeSnapshotRetainsResolvedInMemoryKeysWithoutChangingOriginal() {
+        val original = ProviderSetting.OpenAI(apiKey = "", baseUrl = "https://integrate.api.nvidia.com/v1")
+        val dummy = PooledKey(Uuid.random(), "test", "dummy-unit-test-value", 0)
+        original.resolvedApiKeyPool = listOf(dummy)
+        val snapshot = snapshotNvidiaHealthProvider(original)
+        assertNotSame(original, snapshot)
+        assertEquals(original.id, snapshot.id)
+        assertEquals(listOf(dummy), snapshot.resolvedApiKeyPool)
+        assertTrue(snapshot.apiKey.isBlank())
+        assertEquals(listOf(dummy), original.resolvedApiKeyPool)
+    }
+
     @Test fun classificationKeepsProvider404DistinctFromTimeoutAndAccountLimits() {
         val error = IllegalStateException("request failed")
         val expected = mapOf(

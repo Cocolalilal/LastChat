@@ -40,7 +40,7 @@ internal class NvidiaModelHealthService(
     fun start(provider: ProviderSetting.OpenAI): Boolean {
         if (!provider.isNvidiaNim()) return false
         // Snapshot the settings; no key or file is persisted by the scan.
-        val snapshot = provider.copy()
+        val snapshot = snapshotNvidiaHealthProvider(provider)
         val instance = manager.getProviderByType(snapshot)
         val saved = (snapshot.models + snapshot.nvidiaAutoCandidates)
             .filter { it.isNvidiaTextCandidate() }
@@ -97,3 +97,7 @@ internal class NvidiaModelHealthService(
         )
     }
 }
+
+/** Provider copy() drops transient secure-store keys; retain them only in memory for the probe. */
+internal fun snapshotNvidiaHealthProvider(provider: ProviderSetting.OpenAI): ProviderSetting.OpenAI =
+    provider.copy().also { it.resolvedApiKeyPool = provider.resolvedApiKeyPool.toList() }
