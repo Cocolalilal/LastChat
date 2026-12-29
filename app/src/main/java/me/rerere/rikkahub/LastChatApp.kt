@@ -89,6 +89,7 @@ class LastChatApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        me.rerere.rikkahub.data.repository.installNvidiaAttemptHistory(this)
         startKoin {
             androidLogger()
             androidContext(this@LastChatApp)

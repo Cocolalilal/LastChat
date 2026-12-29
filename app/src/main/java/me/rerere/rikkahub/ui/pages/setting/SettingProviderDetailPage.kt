@@ -466,6 +466,7 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
     val onDelete = {
         vm.flushProviderEditNow()
         val deletedId = provider.id
+        me.rerere.ai.provider.NvidiaAttemptHistory.ledger.removeProvider(deletedId)
         vm.updateSettings { latest -> latest.copy(providers = latest.providers.filterNot { it.id == deletedId }) }
         navController.popBackStack()
     }
@@ -704,6 +705,8 @@ private fun SettingProviderConfigPage(
             (provider as? ProviderSetting.OpenAI)?.takeIf {
                 it.subscriptionAccount == null && me.rerere.ai.provider.providers.opencode.OpenCodeEndpoint.from(it.baseUrl) != null
             }?.let { ProviderUsageCard(it) }
+
+            if (provider.isNvidiaNim()) NvidiaHistorySettings(provider.id)
 
             // Tags section
             Card(

@@ -167,7 +167,8 @@ class ChatCompletionsAPI(
                         finishReason = finishReason
                     )
                 ),
-                usage = usage
+                usage = usage,
+                nvidiaReportedUsage = me.rerere.ai.provider.nvidiaReportedUsage(bodyJson["usage"] as? JsonObject),
             )
         }
     }
@@ -326,7 +327,8 @@ class ChatCompletionsAPI(
                     id = id,
                     model = model,
                     choices = choiceList,
-                    usage = usage
+                    usage = usage,
+                    nvidiaReportedUsage = me.rerere.ai.provider.nvidiaReportedUsage(jsonObject["usage"] as? JsonObject),
                 )
             }
     }

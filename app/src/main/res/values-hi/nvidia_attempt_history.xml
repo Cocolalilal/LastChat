@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nvidia_attempt_404">मॉडल या एंडपॉइंट नहीं मिला (404)</string>
+    <string name="nvidia_attempt_history">NVIDIA मॉडल हिस्ट्री</string>
+    <string name="nvidia_attempt_history_desc">इस डिवाइस पर ऑटोमेटिक मॉडल और सीधे अनुरोध या प्रदाता टेस्ट के हाल के प्रयास। दूसरा मॉडल सफल हो तो असफलता चैट में बाधा नहीं बनेगी। टोकन सिर्फ़ प्रदाता की रिपोर्ट से लिए जाते हैं। पहला सही जवाब मिलते ही रोका गया प्रदाता टेस्ट भी रद्द दिख सकता है।</string>
+    <string name="nvidia_attempt_last_selected">आखिरी चुना गया मॉडल: %1$s</string>
+    <string name="nvidia_attempt_open">मॉडल हिस्ट्री देखें (%1$d)</string>
+    <string name="nvidia_attempt_empty">अभी मॉडल का कोई प्रयास दर्ज नहीं है।</string>
+    <string name="nvidia_attempt_clear">हिस्ट्री हटाएँ</string>
+    <string name="nvidia_attempt_clear_confirm">इस NVIDIA प्रदाता के दर्ज प्रयास इस डिवाइस से हटाएँ? चल रहे अनुरोध का नया परिणाम बाद में जुड़ सकता है।</string>
+    <string name="nvidia_attempt_success">सफल</string>
+    <string name="nvidia_attempt_failed">असफल</string>
+    <string name="nvidia_attempt_cancelled">रद्द</string>
+    <string name="nvidia_attempt_selected">चुना गया</string>
+    <string name="nvidia_attempt_unknown">अज्ञात</string>
+    <string name="nvidia_attempt_auth">अनुमति नहीं मिली (401/403)</string>
+    <string name="nvidia_attempt_rate">रेट लिमिट या कोटा (402/429)</string>
+    <string name="nvidia_attempt_timeout">समय समाप्त</string>
+    <string name="nvidia_attempt_unavailable">प्रदाता उपलब्ध नहीं या गलत जवाब</string>
+    <string name="nvidia_attempt_tokens">इनपुट: %1$s  आउटपुट: %2$s  कुल: %3$s</string>
+    <string name="nvidia_attempt_auto">ऑटो</string>
+    <string name="nvidia_attempt_direct">सीधा अनुरोध / प्रदाता टेस्ट</string>
+</resources>

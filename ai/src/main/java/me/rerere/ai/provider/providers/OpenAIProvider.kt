@@ -388,8 +388,13 @@ class OpenAIProvider(
                 isTerminal = { nvidiaHealthFor(it) in setOf(NvidiaHealth.RATE_LIMITED, NvidiaHealth.AUTH_ERROR) },
                 onFailure = { model, e -> NvidiaModelHealth.update(providerSetting.id, model.modelId, nvidiaHealthFor(e)) },
                 onSuccess = { model -> NvidiaModelHealth.update(providerSetting.id, model.modelId, NvidiaHealth.WORKING) },
+                trace = { model -> me.rerere.ai.provider.NvidiaAttemptHistory.ledger.begin(providerSetting.id, model.modelId) },
             ) { model -> chatCompletionsAPI.streamText(providerSetting, messages, params.forNvidiaModel(model)) })
 
+        }
+    } else if (providerSetting.isNvidiaNim()) {
+        me.rerere.ai.provider.recordNvidiaDirectStream(providerSetting.id, params.model.modelId) {
+            chatCompletionsAPI.streamText(providerSetting, messages, params)
         }
     } else if (providerSetting.openAiUsesResponsesForText()) {
         responseAPI.streamText(
@@ -418,10 +423,15 @@ class OpenAIProvider(
             nvidiaParallelism(messages, params),
             onFailure = { model, status -> NvidiaModelHealth.update(providerSetting.id, model.modelId, status) },
             onSuccess = { model -> NvidiaModelHealth.update(providerSetting.id, model.modelId, NvidiaHealth.WORKING) },
+            trace = { model -> me.rerere.ai.provider.NvidiaAttemptHistory.ledger.begin(providerSetting.id, model.modelId) },
         ) { model ->
             chatCompletionsAPI.generateText(providerSetting, messages, params.forNvidiaModel(model)).also {
                 check(it.hasNvidiaContent()) { "Model returned no usable response" }
             }
+        }
+    } else if (providerSetting.isNvidiaNim()) {
+        me.rerere.ai.provider.recordNvidiaDirectResponse(providerSetting.id, params.model.modelId) {
+            chatCompletionsAPI.generateText(providerSetting, messages, params)
         }
     } else if (providerSetting.openAiUsesResponsesForText()) {
         responseAPI.generateText(

@@ -73,6 +73,7 @@ class SettingVM(
                 }
             }
             val current = settings.value
+            me.rerere.ai.provider.NvidiaAttemptHistory.ledger.removeProvider(provider.id)
             updateSettings { current -> current.copy(providers = current.providers.filter { it.id != provider.id }) }
         }
     }

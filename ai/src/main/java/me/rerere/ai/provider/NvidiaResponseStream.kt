@@ -21,11 +21,13 @@ internal fun <M, T : Any> nvidiaResponseStream(
     onSuccess: (M) -> Unit,
     firstResponseMs: Long = 45_000L,
     idleMs: Long = 90_000L,
+    trace: (M) -> NvidiaAttemptHandle? = { null },
     request: suspend (M) -> Flow<T>,
 ): Flow<T> = flow {
     require(candidates.isNotEmpty()) { "No compatible NVIDIA model for this request" }
     var last: Exception? = null
     for (candidate in candidates.take(4)) {
+        val attempt = trace(candidate)
         var committed = false
         try {
             supervisorScope {
@@ -43,12 +45,14 @@ internal fun <M, T : Any> nvidiaResponseStream(
                             val next = input.receiveCatching()
                             next.exceptionOrNull()?.let { throw it }
                             val value = next.getOrNull()?.getOrThrow() ?: error("Model returned no usable response")
+                            attempt?.observe(value)
                             if (usable(value)) found = value
                             else if (preamble.size < 8) preamble.addLast(value)
                         }
                         found
                     } ?: throw NvidiaStreamTimeout("NVIDIA did not start a reply in time")
                     committed = true
+                    attempt?.selected()
                     for (part in preamble) emit(part)
                     emit(first)
                     while (true) {
@@ -56,15 +60,19 @@ internal fun <M, T : Any> nvidiaResponseStream(
                             ?: throw NvidiaStreamTimeout("NVIDIA stopped responding mid-reply")
                         next.exceptionOrNull()?.let { throw it }
                         val value = next.getOrNull()?.getOrThrow() ?: break
+                        attempt?.observe(value)
                         emit(value)
                     }
                 } finally { input.cancel() }
             }
             onSuccess(candidate)
+            attempt?.finish(NvidiaAttemptOutcome.SUCCEEDED)
             return@flow
         } catch (e: CancellationException) {
+            attempt?.finish(NvidiaAttemptOutcome.CANCELLED)
             throw e
         } catch (e: Exception) {
+            attempt?.finish(NvidiaAttemptOutcome.FAILED, nvidiaAttemptError(e))
             onFailure(candidate, e)
             if (committed || isTerminal(e)) throw e
             last = e

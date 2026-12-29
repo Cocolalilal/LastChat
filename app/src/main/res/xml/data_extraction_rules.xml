@@ -7,8 +7,10 @@
   <cloud-backup>
     <!-- Keystore-bound credentials must be reauthorized on another installation. -->
     <exclude domain="sharedpref" path="encrypted_secrets.xml" />
+    <exclude domain="sharedpref" path="nvidia_attempt_history.xml" />
   </cloud-backup>
   <device-transfer>
     <exclude domain="sharedpref" path="encrypted_secrets.xml" />
+    <exclude domain="sharedpref" path="nvidia_attempt_history.xml" />
   </device-transfer>
 </data-extraction-rules>

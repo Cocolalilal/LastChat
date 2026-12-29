@@ -1,5 +1,6 @@
 package me.rerere.rikkahub
 
+import me.rerere.ai.provider.isNvidiaNim
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -723,6 +724,11 @@ class RouteActivity : ComponentActivity() {
                 // Listen for API key authentication / quota errors and notify user
                 LaunchedEffect(Unit) {
                     KeyRoulette.default().authErrorEvents.collect { event ->
+                        // NVIDIA Auto can recover through another model; its final failure is
+                        // reported through the chat/test flow, not by duplicate global popups.
+                        if (settingsStore.settingsFlow.value.providers.any { it.id == event.providerId && it.isNvidiaNim() }) {
+                            return@collect
+                        }
                         val keyLabel = event.keyName.ifBlank { "API Key" }
                         toastState.show(
                             message = this@RouteActivity.getString(R.string.api_key_auth_error_toast, keyLabel),

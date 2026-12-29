@@ -148,23 +148,33 @@ internal suspend fun <T : Any> raceNvidiaModels(
     parallelism: Int = 2,
     onFailure: (Model, NvidiaHealth) -> Unit = { _, _ -> },
     onSuccess: (Model) -> Unit = {},
+    trace: (Model) -> NvidiaAttemptHandle? = { null },
     request: suspend (Model) -> T,
 ): T {
     require(candidates.isNotEmpty()) { "NVIDIA Automatic: no compatible model. Refresh models or check attachment capabilities." }
     for (batch in candidates.take(4).chunked(parallelism.coerceIn(1, 2))) {
         val result = coroutineScope {
-            val channel = Channel<Result<T?>>(batch.size)
+            val channel = Channel<Result<Pair<T, NvidiaAttemptHandle?>?>>(batch.size)
             val jobs = batch.map { model ->
                 launch {
+                    val attempt = trace(model)
                     val value = try {
                         withTimeoutOrNull(75_000L) { request(model) }.also {
-                            if (it == null) onFailure(model, NvidiaHealth.TIMEOUT)
-                            else onSuccess(model)
+                            if (it == null) {
+                                attempt?.finish(NvidiaAttemptOutcome.FAILED, NvidiaAttemptError.TIMEOUT)
+                                onFailure(model, NvidiaHealth.TIMEOUT)
+                            } else {
+                                attempt?.observe(it)
+                                attempt?.finish(NvidiaAttemptOutcome.SUCCEEDED)
+                                onSuccess(model)
+                            }
                         }
                     } catch (e: CancellationException) {
+                        attempt?.finish(NvidiaAttemptOutcome.CANCELLED)
                         channel.trySend(Result.failure(e))
                         throw e
                     } catch (e: Exception) {
+                        attempt?.finish(NvidiaAttemptOutcome.FAILED, nvidiaAttemptError(e))
                         val status = nvidiaHealthFor(e)
                         onFailure(model, status)
                         if (status == NvidiaHealth.RATE_LIMITED || status == NvidiaHealth.AUTH_ERROR) {
@@ -173,12 +183,15 @@ internal suspend fun <T : Any> raceNvidiaModels(
                         }
                         null
                     }
-                    channel.send(Result.success(value))
+                    channel.send(Result.success(value?.let { it to attempt }))
                 }
             }
             try {
                 repeat(batch.size) {
-                    channel.receive().getOrThrow()?.let { return@coroutineScope it }
+                    channel.receive().getOrThrow()?.let { (response, attempt) ->
+                        attempt?.selected()
+                        return@coroutineScope response
+                    }
                 }
                 null
             } finally {

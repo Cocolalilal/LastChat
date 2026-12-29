@@ -816,6 +816,7 @@ data class MessageChunk(
     val model: String,
     val choices: List<UIMessageChoice>,
     val usage: TokenUsage? = null,
+    val nvidiaReportedUsage: me.rerere.ai.provider.NvidiaReportedUsage? = null,
 )
 
 @Serializable
