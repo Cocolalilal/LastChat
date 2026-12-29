@@ -910,7 +910,7 @@ class StoryStudioRepository(
                 ?.toMap() ?: emptyMap()
 
             var newBible: StoryBible? = project.bible
-            val bibleBlock = Regex("(?s)```(?:updated_bible|json)?\s*(\{.*?\})\s*```").find(fullText)
+            val bibleBlock = Regex("""(?s)```(?:updated_bible|json)?\s*(\{.*?\})\s*```""").find(fullText)
             if (bibleBlock != null) {
                 val candidateJson = extractJsonPayload(bibleBlock.groupValues[1])
                 val json = runCatching { JSONObject(candidateJson) }.getOrNull()
