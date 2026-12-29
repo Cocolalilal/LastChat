@@ -197,7 +197,8 @@ internal fun LiveVoiceDialog(
     val latestClose by rememberUpdatedState<(Boolean) -> Unit> { close(it) }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) latestClose(true)
+            if (shouldCloseLiveVoiceForVisibility(event == Lifecycle.Event.ON_STOP,
+                    event == Lifecycle.Event.ON_PAUSE, capture != null)) latestClose(true)
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }

@@ -63,6 +63,12 @@ def find(root,p,labels):
             if has("Temporary Chat","Make Normal Chat","New Message") or (has("Messages") and has("Chat Model")): return True
         elif l=="@drawer":
             if has("Statistics") and has("Imagine","Search chats and messages"): return True
+        elif l=="@weather_home":
+            if has("Weather & Farm Tools") and has("Weather options") and has("LastChat Weather","Hourly Forecast","4-Day Forecast","Farm Tools","Next 12 hours","Next 24 hours","Forecast at a glance"): return True
+        elif l=="@weather_picker":
+            if has("Choose a location") and has("Town or village") and has("Search places") and has("Cancel"): return True
+        elif l=="@weather_calendar":
+            if has("Crop Calendar") and all(has(t) for t in ("Kharif","Rabi","Zaid")): return True
         elif l=="@chat_options":
             # Clickable Compose rows may merge title and disabled hint in one text node.
             def row(title):
@@ -145,6 +151,11 @@ if cmd=="self-test":
     assert find(root_drawer,p,["@drawer"]) and not find(root_drawer,p,["@home"])
     assert signature(root_settings,p)!=signature(root_home,p)
     assert signature(root_drawer,p)==signature(fixture("Statistics","Imagine"),p)
+    assert find(fixture("Weather & Farm Tools","Weather options","Farm Tools"),p,["@weather_home"])
+    assert not find(fixture("LastChat Weather","Hourly Forecast"),p,["@weather_home"])
+    assert find(fixture("Choose a location","Search places","Town or village","Cancel"),p,["@weather_picker"])
+    assert not find(fixture("Choose a location","Cancel"),p,["@weather_picker"])
+    assert find(fixture("Crop Calendar","Kharif","Rabi","Zaid"),p,["@weather_calendar"])
     other=ET.SubElement(root_drawer,"node",{"package":"com.android.systemui","text":"01:01","bounds":"[0,0][100,20]"})
     assert signature(root_drawer,p)==signature(fixture("Statistics","Imagine"),p)
     assert not signature(fixture(),p)
@@ -303,7 +314,7 @@ tap_here() {
   case "$l" in
     "Skip intro"|"Messages"|"Settings"|"Providers"|"NVIDIA NIM"|"@history_count"|"More Options"|"AI Power"|"Cancel"|\
     "Advanced Settings"|"Characters"|"Add-ons"|"Default Models"|"Plugins"|"Web Access"|"Android Integration"|\
-    "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine"|"@permission_row"|"Generical"|"@prompt_row"|"@style_anchor") ;;
+    "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine"|"Weather"|"Choose a location"|"Next 12 hours"|"Next 24 hours"|"@permission_row"|"Generical"|"@prompt_row"|"@style_anchor") ;;
     *) return 1;;
   esac
   p=$(ui tap "$LAST" "$app" "$l") || return 1
@@ -487,12 +498,19 @@ settings_page chat-storage "Chat Storage" "App storage" "Memory embeddings"
 settings_page about "About" "Source Code" "Architecture" "Device"
 back_expect @home @drawer || die settings-return "Cannot safely return to the original chat or drawer"
 
-for row in "Statistics" "Imagine"; do
+for row in "Weather" "Statistics" "Imagine"; do
   if ! ui find "$LAST" "$app" @drawer; then
     if ! tap_from @home "Messages" || ! expect @drawer; then skip "$row" "Drawer unavailable"; continue; fi
   fi
   if ! tap_here "$row"; then skip "$row" "Drawer entry not uniquely actionable"; continue; fi
-  if [[ "$row" == Statistics ]]; then
+  if [[ "$row" == Weather ]]; then
+    show weather-home @weather_home || die weather-home "Selected native Weather page did not appear"
+    if tap_here "Choose a location" && show weather-location @weather_picker; then
+      tap_here Cancel && expect @weather_home || die weather-picker-back "Could not return from location picker"
+    else die weather-picker "Location picker was not verified (no search or live API access attempted)"; fi
+    seek_tap @weather_home "Next 12 hours" && expect "Next 24 hours" && tap_here "Next 24 hours" &&
+      show weather-hour-range "Next 24 hours" || die weather-range "12/24 hour selector did not change"
+  elif [[ "$row" == Statistics ]]; then
     show statistics "Conversations" "Activity Timeline" || skip statistics "Statistics page not verified"
   else
     show imagine "Describe the image you want to generate..." "Generate Image" "No generated images" || skip imagine "Gallery not verified"

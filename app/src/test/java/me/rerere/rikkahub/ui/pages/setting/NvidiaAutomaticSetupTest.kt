@@ -3,6 +3,7 @@ package me.rerere.rikkahub.ui.pages.setting
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import me.rerere.ai.provider.ApiKeyEntry
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.NvidiaKeyInputException
@@ -125,7 +126,7 @@ class NvidiaAutomaticSetupTest {
         assertEquals(NvidiaSetupPhase.NO_CHAT, fetchNvidiaSetupCatalog(listModels = { listOf(specialist) }).failure)
     }
 
-    @Test fun transientFailuresRetryAtMostOnceAndCancellationPropagates() = runBlocking {
+    @Test fun transientFailuresRetryAtMostOnceAndCancellationPropagates() = runTest {
         var tries = 0
         val recovered = fetchNvidiaSetupCatalog(listModels = {
             if (++tries == 1) throw KeyRequestException(503, "fixture")
@@ -139,6 +140,14 @@ class NvidiaAutomaticSetupTest {
         assertEquals(NvidiaSetupPhase.UNAVAILABLE, failed.failure)
         assertEquals(2, timedOut)
         val cancel = CancellationException("fixture cancellation")
-        assertSame(cancel, runCatching { fetchNvidiaSetupCatalog(listModels = { throw cancel }) }.exceptionOrNull())
+        var cancellationCalls = 0
+        val propagated = runCatching {
+            fetchNvidiaSetupCatalog(listModels = { cancellationCalls++; throw cancel })
+        }.exceptionOrNull()
+        // Coroutine stack-trace recovery may copy CancellationException while preserving its
+        // cancellation semantics. Require propagation and make sure no retry was submitted.
+        assertTrue(propagated is CancellationException)
+        assertEquals(cancel.message, propagated?.message)
+        assertEquals(1, cancellationCalls)
     }
 }

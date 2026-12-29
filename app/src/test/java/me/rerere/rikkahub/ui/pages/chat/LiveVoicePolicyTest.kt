@@ -11,6 +11,14 @@ class LiveVoicePolicyTest {
                   network: Boolean = false, installed: Boolean = true) =
         LocalTtsVoice(id, tag, quality, latency, network, installed)
 
+    @Test fun recordingStopsOnPauseAndIdlePermissionPromptRemainsUsable() {
+        assertTrue(shouldCloseLiveVoiceForVisibility(stopped = false, paused = true, captureActive = true))
+        assertFalse(shouldCloseLiveVoiceForVisibility(stopped = false, paused = true, captureActive = false))
+        assertTrue(shouldCloseLiveVoiceForVisibility(stopped = true, paused = false, captureActive = true))
+        assertTrue(shouldCloseLiveVoiceForVisibility(stopped = true, paused = false, captureActive = false))
+        assertFalse(shouldCloseLiveVoiceForVisibility(stopped = false, paused = false, captureActive = true))
+    }
+
     @Test fun noCloudFallback() = assertTrue(installedLiveVoices(listOf(v("network", network = true)), hindi).isEmpty())
     @Test fun noMissingVoice() = assertTrue(installedLiveVoices(listOf(v("missing", installed = false)), hindi).isEmpty())
     @Test fun noCrossLanguageVoice() = assertTrue(installedLiveVoices(listOf(v("wrong", "en-IN")), hindi).isEmpty())

@@ -62,6 +62,11 @@ internal fun recommendedLivePack(language: String): String? = when (language) {
     else -> null
 }
 
+/** Stop any ongoing microphone/wake capture as soon as the dialog loses the resumed state.
+ * An idle dialog may briefly pause for its own permission prompt; ON_STOP still closes it. */
+internal fun shouldCloseLiveVoiceForVisibility(stopped: Boolean, paused: Boolean, captureActive: Boolean): Boolean =
+    stopped || (paused && captureActive)
+
 /** A completed real playback is needed; idle/no-audio must not activate the microphone. */
 internal fun shouldResumeLiveCapture(pending: Boolean, handsFree: Boolean, localPack: Boolean,
     muted: Boolean, ttsFailed: Boolean, canStart: Boolean, audioBusy: Boolean, ended: Boolean,

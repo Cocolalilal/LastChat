@@ -1173,6 +1173,7 @@ fun ChatPage(
                                             onExpand = { isWidePanelCollapsed = false },
                                             onOpenImageGen = { navController.navigate(Screen.ImageGen) },
                                             onOpenStatistics = { navController.navigate(Screen.Menu) },
+                                            onOpenWeather = { navController.navigate(Screen.Weather) { launchSingleTop = true } },
                                             onOpenSettings = { navController.navigate(Screen.Setting) },
                                             onOpenAssistant = {
                                                 showWideRailAssistantPicker = true

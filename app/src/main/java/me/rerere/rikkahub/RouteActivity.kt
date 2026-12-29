@@ -916,6 +916,9 @@ class RouteActivity : ComponentActivity() {
                         }
                     }
 
+                    composable<Screen.Weather> {
+                        me.rerere.rikkahub.ui.pages.weather.WeatherPage()
+                    }
                     composable<Screen.Menu> {
                         MenuPage()
                     }
@@ -1422,6 +1425,9 @@ sealed interface Screen {
 
     @Serializable
     data object Menu : Screen
+
+    @Serializable
+    data object Weather : Screen
 
     @Serializable
     data object Setting : Screen
