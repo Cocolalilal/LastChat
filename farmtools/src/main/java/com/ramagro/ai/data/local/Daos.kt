@@ -11,6 +11,9 @@ interface FarmDao {
     @Query("SELECT * FROM farms ORDER BY id DESC")
     fun observeFarms(): Flow<List<FarmEntity>>
 
+    @Query("SELECT * FROM farms WHERE id = :id LIMIT 1")
+    suspend fun findFarm(id: Long): FarmEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFarm(farm: FarmEntity): Long
 

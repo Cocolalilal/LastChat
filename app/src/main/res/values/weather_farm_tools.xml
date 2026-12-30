@@ -12,7 +12,7 @@
     <string name="wx_choose_hint">Choose a town or village for a local forecast.</string>
     <string name="wx_no_live">No forecast loaded</string>
     <string name="wx_missing_data">No data for this period.</string>
-    <string name="wx_privacy">Or search manually, without location permission. Open-Meteo receives the town name you search and the coordinates of the result you choose. The saved location is refreshed for weather while Home or Weather is open.</string>
+    <string name="wx_privacy">Or search by town/village. Open-Meteo receives the search and selected place.</string>
     <string name="wx_use_location">Use my location</string>
     <string name="wx_use_once">Use once</string>
     <string name="wx_enter_city">Enter a town instead</string>
@@ -118,4 +118,10 @@
     <string name="wx_uv_extreme">Extreme</string>
     <string name="wx_data_time">Conditions at %1$s</string>
     <string name="wx_view_details">View details</string>
+    <string name="wx_short_consent">Approximate area only, sent to Open-Meteo for weather. No movement tracking.</string>
+    <string name="wx_saved_weather_time">Saved weather · %1$s</string>
+    <string name="wx_rename_area">Edit village / area name</string>
+    <string name="wx_rename_hint">This local label does not change your forecast coordinates.</string>
+    <string name="wx_village_label">Village or area name</string>
+    <string name="wx_save_area">Save name</string>
 </resources>

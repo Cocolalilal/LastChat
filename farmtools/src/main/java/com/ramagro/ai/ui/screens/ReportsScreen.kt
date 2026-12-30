@@ -28,12 +28,14 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.ramagro.ai.R
 import com.ramagro.ai.data.local.CalculationEntity
+import com.ramagro.ai.data.local.GrainLogEntity
 import com.ramagro.ai.data.local.PlotEntity
 import com.ramagro.ai.data.local.TokenEntity
 import com.ramagro.ai.data.model.ScanReport
 import com.ramagro.ai.ui.components.*
 import com.ramagro.ai.ui.theme.AgroTheme
 import com.ramagro.ai.util.IntentHelper
+import java.util.Locale
 
 @Composable
 fun ReportsScreen(
@@ -41,6 +43,7 @@ fun ReportsScreen(
     reports: List<ScanReport>,
     plots: List<PlotEntity>,
     calcs: List<CalculationEntity>,
+    grainLogs: List<GrainLogEntity>,
     tokens: List<TokenEntity>,
     onOpenReport: (ScanReport) -> Unit,
     onDeleteReport: (String) -> Unit
@@ -171,10 +174,10 @@ fun ReportsScreen(
             }
 
             2 -> {
-                if (calcs.isEmpty()) {
+                if (calcs.isEmpty() && grainLogs.isEmpty()) {
                     item { EmptyState(t("कोई सहेजी गई गणना नहीं", "No saved calculations"), icon = Icons.Default.Calculate) }
                 } else {
-                    items(calcs, key = { it.id }) { calc ->
+                    items(calcs, key = { "npk-${it.id}" }) { calc ->
                         RaCard {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -187,6 +190,29 @@ fun ReportsScreen(
                                     }
                                 }
                                 StatusBadge("NPK", BadgeTone.INFO)
+                            }
+                        }
+                    }
+                    // The seed calculator already stores real rows in grain_logs. Keep them
+                    // in the existing Calcs tab; namespaced keys avoid collisions with NPK IDs.
+                    items(grainLogs, key = { "seed-${it.id}" }) { log ->
+                        RaCard {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Box(modifier = Modifier.size(42.dp).clip(CircleShape).background(c.greenTint),
+                                    contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Grass, contentDescription = null, tint = c.primary)
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(log.crop, fontWeight = FontWeight.Bold, color = c.text)
+                                    Text(t("बीज गणना", "Seed calculation") + " · " +
+                                        String.format(Locale.US, "%.2f", log.areaBigha) + " " + t("बीघा", "bigha"), fontSize = 12.sp, color = c.text2)
+                                    Text(String.format(Locale.US, "%.2f", log.seedKg) + " kg · " +
+                                        log.totalSeeds + " " + t("अनुमानित दाने", "estimated seeds"),
+                                        fontSize = 12.sp, color = c.textMuted)
+                                    Text(log.createdAt, fontSize = 11.sp, color = c.textMuted)
+                                }
+                                StatusBadge(t("बीज", "Seed"), BadgeTone.SUCCESS)
                             }
                         }
                     }

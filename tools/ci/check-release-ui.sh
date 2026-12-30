@@ -402,7 +402,7 @@ tap_here() {
   case "$l" in
     "English"|"Skip intro"|"Permissions"|"Continue with selected permissions"|"Set up later"|"Manage key and connection diagnostics"|"Messages"|"Settings"|"Providers"|"NVIDIA NIM"|"@history_count"|"More Options"|"AI Power"|"Cancel"|"App notifications"|\
     "Advanced Settings"|"Characters"|"Add-ons"|"Default Models"|"Plugins"|"Web Access"|"Permissions"|\
-    "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine"|"Weather"|"Farm Tools"|"Choose a location"|"Use my location"|"Enter a town instead"|"Next 12 hours"|"Next 24 hours"|"@permission_row"|"Generical"|"@prompt_row"|"@style_anchor") ;;
+    "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine"|"Weather"|"Farm Tools"|"Choose a location"|"Weather options"|"Change location"|"Use my location"|"Enter a town instead"|"Next 12 hours"|"Next 24 hours"|"@permission_row"|"Generical"|"@prompt_row"|"@style_anchor") ;;
     *) return 1;;
   esac
   p=$(ui tap "$LAST" "$app" "$l") || return 1
@@ -666,11 +666,17 @@ for row in "Weather"; do
         die weather-picker "Saved-location change action did not open the location choices"
       record weather-first-visit PASS "Verified accessible saved-area removal control; location picker opened only through explicit Change location"
     fi
-    tap_here "Use my location" && show weather-device-consent @weather_device_consent ||
-      die weather-device-consent "One-shot approximate location disclosure was not verified"
-    tap_here "Enter a town instead" && expect @weather_picker ||
-      die weather-device-back "Manual town search did not return from disclosure"
-    tap_here Cancel && show weather-home @weather_home || die weather-picker-back "Could not return to native forecast without location consent"
+    # The location picker discloses the public approximate area up front; the
+    # explicit Use my location tap now starts acquisition without a second
+    # confirmation. This disposable UI sweep must not send location to a live
+    # provider; fake-location Compose regressions exercise the actual tap.
+    ui find "$LAST" "$app" "Approximate area only, sent to Open-Meteo for weather. No movement tracking." ||
+      die weather-device-consent "Single-step approximate location disclosure was not visible"
+    ui tap "$LAST" "$app" "Use my location" >/dev/null ||
+      die weather-device-action "Explicit location action was not uniquely actionable"
+    show weather-device-consent @weather_picker || die weather-device-consent "Could not capture the disclosed one-step location picker"
+    record weather-device-action PASS "Disclosed and uniquely actionable location button; no real location request from smoke test"
+    tap_here Cancel && show weather-home @weather_home || die weather-picker-back "Could not return to native forecast without a location request"
     seek_tap @weather_home "Next 12 hours" && expect "Next 24 hours" && tap_here "Next 24 hours" &&
       show weather-hour-range "Next 24 hours" || die weather-range "12/24 hour selector did not change"
   fi

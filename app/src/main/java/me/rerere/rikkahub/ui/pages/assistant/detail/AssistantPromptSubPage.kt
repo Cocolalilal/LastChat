@@ -561,7 +561,7 @@ internal fun AssistantPromptSubPageContent(
 }
 
 @Composable
-private fun ReplyStylePicker(selected: ReplyStyle, onSelected: (ReplyStyle) -> Unit) {
+internal fun ReplyStylePicker(selected: ReplyStyle, onSelected: (ReplyStyle) -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         shape = me.rerere.rikkahub.ui.theme.AppShapes.CardMedium,

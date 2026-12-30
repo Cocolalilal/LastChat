@@ -79,7 +79,7 @@ class WeatherDashboardInteractionTest {
             } }
         }
     }
-    @Test fun pickerDoesNotReadUntilUseOnceAndReturnsOnlyTheRoundedForecastArea(){
+    @Test fun pickerReadsOnlyAfterDisclosedLocationTapAndReturnsRoundedArea(){
         val reads = AtomicInteger()
         val chosen = AtomicReference<WeatherPlace?>(null)
         val fake = object : WeatherLocationSource {
@@ -92,13 +92,9 @@ class WeatherDashboardInteractionTest {
             WeatherPlacePicker(PlaceSearchUi(), "en", { _, _ -> }, {}, {}, { chosen.set(it) }, fake, InlineWeatherPickerHost)
         } }
         compose.onNodeWithText("Town or village").assertExists()
-        compose.onNodeWithText("Use my location").performClick()
-        compose.onNodeWithText("Open-Meteo", substring = true).assertExists()
+        compose.onNodeWithText("Approximate area only", substring = true).assertExists()
         compose.runOnIdle { org.junit.Assert.assertEquals(0, reads.get()) }
-        compose.onNodeWithText("Enter a town instead").performClick()
-        compose.onNodeWithText("Town or village").assertExists()
         compose.onNodeWithText("Use my location").performClick()
-        compose.onNodeWithText("Use once").performClick()
         compose.waitUntil(5_000) { chosen.get() != null }
         compose.runOnIdle {
             val place = requireNotNull(chosen.get())
@@ -121,7 +117,6 @@ class WeatherDashboardInteractionTest {
             WeatherPlacePicker(PlaceSearchUi(), "en", { text, _ -> query = text }, {}, {}, { error("No place was chosen") }, source, InlineWeatherPickerHost)
         } }
         compose.onNodeWithText("Use my location").performClick()
-        compose.onNodeWithText("Use once").performClick()
         compose.onNodeWithText("Device location is off", substring=true).assertExists()
         compose.onNodeWithText("Enter a town instead").performClick()
         compose.onNodeWithText("Town or village").performTextInput("Jaipur")

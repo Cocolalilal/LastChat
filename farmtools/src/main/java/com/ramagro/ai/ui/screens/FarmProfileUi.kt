@@ -125,6 +125,7 @@ internal fun FarmProfileContent(vm: MainViewModel, lang: String, onNavigate: (St
     val plots by vm.plots.collectAsState()
     val tokens by vm.tokens.collectAsState()
     val calcs by vm.calculations.collectAsState()
+    val grainLogs by vm.grainLogs.collectAsState()
     val diary by vm.diary.collectAsState()
     var dialog by rememberSaveable { mutableStateOf("") }
     var draftName by rememberSaveable { mutableStateOf("") }
@@ -191,7 +192,7 @@ internal fun FarmProfileContent(vm: MainViewModel, lang: String, onNavigate: (St
                             }
                         }
                     }
-                    Text(t("${diary.size} diary entries · ${calcs.size} calculations", "${diary.size} डायरी प्रविष्टियाँ · ${calcs.size} गणना"),
+                    Text(t("${diary.size} diary entries · ${calcs.size + grainLogs.size} calculations", "${diary.size} डायरी प्रविष्टियाँ · ${calcs.size + grainLogs.size} गणना"),
                         color = c.text2, style = MaterialTheme.typography.bodySmall)
                     FilledTonalButton(onClick = { onNavigate("reports") }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("profile_records_open")) {
                         Icon(Icons.Rounded.Description, null, modifier = Modifier.size(20.dp))

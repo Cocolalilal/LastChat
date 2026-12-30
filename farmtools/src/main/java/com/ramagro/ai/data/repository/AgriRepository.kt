@@ -51,6 +51,8 @@ class AgriRepository(
     suspend fun deleteFarm(id: Long) = db.farmDao().deleteFarm(id)
 
     suspend fun saveDiary(entry: DiaryEntity): Long = db.diaryDao().insertEntry(entry)
+    suspend fun saveDiaryForFarm(farmId: Long?, activity: String, note: String, date: String, createdAt: String): Long =
+        db.insertDiaryForFarm(farmId, activity, note, date, createdAt)
     suspend fun deleteDiary(id: Long) = db.diaryDao().deleteEntry(id)
 
     suspend fun savePlot(plot: PlotEntity): Long = db.plotDao().insertPlot(plot)

@@ -53,5 +53,10 @@ class FarmPageAskTest {
         val region = "Selected public town for crop advice (not device GPS): Sikar, Rajasthan."
         assertFalse(FarmAskDraft.build("Question",null,null,null)!!.contains("Sikar"))
         assertTrue(FarmAskDraft.build("Question",null,null,null,page=summary,region=region)!!.contains("Sikar"))
+        // Either selected summary alone is still reviewed context and must not be
+        // forwarded to external tools. Plain text/public search without a summary is unchanged.
+        assertTrue(FarmAskDraftContract.containsReviewedLocalSummary(FarmAskDraft.build("Question",null,null,null,page=summary)!!))
+        assertTrue(FarmAskDraftContract.containsReviewedLocalSummary(FarmAskDraft.build("Question",null,null,null,region=region)!!))
+        assertFalse(FarmAskDraftContract.containsReviewedLocalSummary("Explain Selected public town for crop advice"))
     }
 }

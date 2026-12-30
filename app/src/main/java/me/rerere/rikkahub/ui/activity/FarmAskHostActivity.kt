@@ -85,6 +85,9 @@ class FarmAskHostActivity : ComponentActivity() {
                             ?: error("Could not attach the reviewed photo")
                         me.rerere.rikkahub.data.ai.FarmVisionOrigin.remember(this@FarmAskHostActivity, imported.uri)
                         if (direct) {
+                            if (FarmVisionContract.wantsPublicReference(text!!)) {
+                                me.rerere.rikkahub.data.ai.FarmVisionOrigin.rememberPublicReference(this@FarmAskHostActivity, imported.uri)
+                            }
                             openConfirmedPhotoChat(text!!, imported.uri)
                         } else {
                             // Retain older explicit draft behavior; never auto-send a legacy prompt.

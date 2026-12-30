@@ -720,7 +720,12 @@ class NvidiaHostedEndpointTest {
                     val model = body.getValue("model").jsonPrimitive.content
                     posted += model
                     assertTrue(body.getValue("messages").toString().contains("data:image/png;base64,AA=="))
+                    if (!partial) assertTrue(body.getValue("messages").toString().contains("Analyze the attached image"))
                     assertNotEquals(textOnly, model)
+                    if (model == nano) {
+                        assertEquals(false, body.getValue("chat_template_kwargs").jsonObject.getValue("enable_thinking").jsonPrimitive.content.toBoolean())
+                        assertFalse(body.getValue("messages").toString().contains("<think>"))
+                    }
                     emit(PlatformServerEvent.Open(200))
                     if (model == nano) {
                         emit(PlatformServerEvent.Event(data = """{"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"thinking only"},"finish_reason":null}]}"""))
@@ -734,9 +739,9 @@ class NvidiaHostedEndpointTest {
                     }
                 }
             }
-            val image = UIMessage(role = me.rerere.ai.core.MessageRole.USER, parts = listOf(
-                me.rerere.ai.ui.UIMessagePart.Text("Analyze photo"),
-                me.rerere.ai.ui.UIMessagePart.Image("data:image/png;base64,AA==")))
+            val image = UIMessage(role = me.rerere.ai.core.MessageRole.USER, parts =
+                listOf(me.rerere.ai.ui.UIMessagePart.Text(if (partial) "Analyze photo" else ""),
+                    me.rerere.ai.ui.UIMessagePart.Image("data:image/png;base64,AA==")))
             val received = mutableListOf<me.rerere.ai.ui.MessageChunk>()
             val error = runCatching {
                 withTimeout(3_000) {
@@ -755,4 +760,26 @@ class NvidiaHostedEndpointTest {
             }
         }
     }
+    @Test fun failedHistoricalPhotoCannotBlockStandaloneGreeting() = runBlocking {
+        val http = RecordingClient()
+        val api = OpenAIProvider(http, media)
+        val p = provider()
+        val photo = UIMessage(role = me.rerere.ai.core.MessageRole.USER,
+            parts = listOf(me.rerere.ai.ui.UIMessagePart.Text("Analyze photo"), me.rerere.ai.ui.UIMessagePart.Image("data:image/png;base64,AA==")))
+        val err = runCatching { api.generateText(p, listOf(photo), TextGenerationParams(model = nvidiaAutoModel())) }.exceptionOrNull()
+        assertNotNull(err)
+        val history = listOf(photo, UIMessage.user("hii"))
+        val answer = api.generateText(p, history, TextGenerationParams(model = nvidiaAutoModel()))
+        assertTrue(answer.hasNvidiaContent())
+        val post = http.requests.last()
+        assertEquals("POST", post.method)
+        val body = Json.parseToJsonElement(post.body!!.decodeToString()).jsonObject
+        assertEquals("real/fresh-model", body.getValue("model").jsonPrimitive.content)
+        assertTrue(body.getValue("messages").toString().contains("hii"))
+        assertFalse(body.getValue("messages").toString().contains("image_url"))
+        assertTrue(history.first().parts.any { it is me.rerere.ai.ui.UIMessagePart.Image })
+        assertEquals(listOf(photo, UIMessage.user("What plant is this photo? ")).first(),
+            nvidiaAutoRequestMessages(listOf(photo, UIMessage.user("What plant is this photo? "))).first())
+    }
+
 }

@@ -156,12 +156,23 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
     // Keep the existing native town if one was already saved. If not, hydrate the
     // already-selected host weather area locally on entry, with no GPS/dialog/network.
     LaunchedEffect(lifecycle, embeddedLaunch, locationPage) {
-        if (embeddedLaunch && locationPage == "weather") {
+        if (embeddedLaunch && locationPage in FarmDestinations.pages) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 val town = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     FarmHostSetup.savedWeatherTownIdOnRequest(context)
                 }
-                if (town != null && latestLocationPage == "weather") vm.hydrateSavedHostTown(town)
+                if (town != null && latestLocationPage == locationPage) {
+                    val last = FarmHostSetup.lastSharedWeatherTown(context)
+                    val accepted = vm.hydrateSavedHostTown(town, replaceOnHostChange = last != town)
+                    if (accepted) {
+                        FarmHostSetup.recordSharedWeatherTown(context, town)
+                        // Reuse only the same prior weather consent/public town while this weather page is visible.
+                        if (latestLocationPage == "weather" && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+                            vm.refreshSharedHostForecast(town)
+                    }
+                } else if (town == null && latestLocationPage == locationPage) {
+                    FarmHostSetup.recordSharedWeatherTown(context, null)
+                }
             }
         }
     }
@@ -224,11 +235,19 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
     }
     fun requestGps() {
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || gpsBusy || permissionPage != null) return
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-            fetchGpsLocation(locationPage)
-        } else if (permissionPage == null) {
-            permissionPage = locationPage
-            gpsPermLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        when (farmPermissionAction(granted, embeddedLaunch)) {
+            FarmPermissionAction.USE_GRANTED -> fetchGpsLocation(locationPage)
+            FarmPermissionAction.OPEN_SETTINGS -> {
+                // The host reviewed permission access during main setup. Do not re-prompt from a tool.
+                gpsFailure = FarmLocationPolicy.Failure.PERMISSION
+                if (!FarmHostSetup.openAppPermissionSettings(context))
+                    vm.showToast(if (en) "Open Ram Agro AI permissions in Android Settings." else "Android सेटिंग में Ram Agro AI की अनुमतियाँ खोलें।")
+            }
+            FarmPermissionAction.REQUEST_RUNTIME -> {
+                permissionPage = locationPage
+                gpsPermLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
         }
     }
 
@@ -407,7 +426,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
                                         FarmHostSetup.savedWeatherTownIdOnRequest(context)
                                     }
                                     if (latestLocationPage == "weather" && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                                        if (town != null && vm.selectSavedHostTown(town)) vm.refreshWeather(false, force = false)
+                                        if (town != null && vm.selectSavedHostTown(town)) vm.refreshSharedHostForecast(town)
                                         else vm.showToast(if (en) "No saved Home area matches a listed town. Choose one manually." else "सहेजे होम क्षेत्र का नगर नहीं मिला। सूची से नगर चुनें।")
                                     }
                                 }
@@ -429,6 +448,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
                                 navigate("report")
                             },
                             onShowToast = { vm.showToast(it) },
+                            permissionsInHostSettings = embeddedLaunch,
                             onVisionDraft = if (hostAskAvailable) ({ staged, prompt ->
                                 if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) false else runCatching {
                                     context.startActivity(farmAskHostIntent(context).apply {
@@ -473,6 +493,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
                             reports = reports,
                             plots = plots,
                             calcs = calcs,
+                            grainLogs = grainLogs,
                             tokens = tokens,
                             onOpenReport = { rep ->
                                 vm.openReport(rep)

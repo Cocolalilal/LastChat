@@ -5,6 +5,9 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
+import me.rerere.rikkahub.utils.nvidiaReplyIssue
+import me.rerere.rikkahub.utils.NvidiaReplyIssue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -642,7 +645,10 @@ class GenerationHandler(
         }
         val reviewedFarmSummary = latestUser?.parts?.filterIsInstance<UIMessagePart.Text>()
             ?.any { FarmAskDraftContract.containsReviewedLocalSummary(it.text) } == true
-        val restrictedReview = reviewedPhotoPrompt || reviewedFarmSummary
+        val implicitPhotoPrompt = model.isNvidiaAuto() && provider.isNvidiaNim() && latestUser?.parts?.let {
+            me.rerere.ai.provider.isNvidiaImplicitImageTurn(it)
+        } == true
+        val restrictedReview = reviewedPhotoPrompt || reviewedFarmSummary || implicitPhotoPrompt
         val providerImpl = providerManager.getProviderByType(provider)
 
         var messages: List<UIMessage> = messages
@@ -708,6 +714,7 @@ class GenerationHandler(
                 })
             }
 
+            try {
             generateInternal(
                 assistant = if (restrictedReview) assistant.copy(
                     systemPrompt = "", customHeaders = emptyList(), customBodies = emptyList(),
@@ -757,6 +764,41 @@ class GenerationHandler(
                 contextUsageSourceKey = contextUsageSourceKey,
                 contextBudgetScale = contextBudgetScale,
             )
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                val issue = failure.nvidiaReplyIssue()
+                val userIndex = messages.indexOfLast { it.role == MessageRole.USER }
+                val partial = messages.drop(userIndex + 1).any { it.role == MessageRole.ASSISTANT && it.toContentText().isNotBlank() }
+                // Never hide a real partial answer or replay a tool/action. A text-only model must not claim it saw the photo.
+                if (stepIndex != 0 || !model.isNvidiaAuto() || !provider.isNvidiaNim() || partial ||
+                    latestUser?.parts?.any { it is UIMessagePart.Image } != true || issue == null || issue == NvidiaReplyIssue.INTERRUPTED) throw failure
+                val typed = latestUser.parts.filterIsInstance<UIMessagePart.Text>().joinToString(" ") { it.text }.trim()
+                val hindi = typed.any { it in '\u0900'..'\u097f' }
+                val explanation = when (issue) {
+                    NvidiaReplyIssue.AUTH -> if (hindi) "NVIDIA API की अनुमति नहीं मिली।" else "NVIDIA API access was denied."
+                    NvidiaReplyIssue.LIMIT -> if (hindi) "NVIDIA सीमा पूरी हो गई।" else "The NVIDIA request limit was reached."
+                    else -> if (hindi) "फ़ोटो देखने वाला NVIDIA मॉडल समय पर उपलब्ध नहीं हुआ।" else "A compatible NVIDIA photo model could not reply."
+                }
+                val note = explanation + if (hindi) " मैंने फ़ोटो नहीं समझी है; पौधे का नाम, पत्ती का आकार, रंग और लक्षण लिखें, या फिर कोशिश करें।" else " I have not identified the photo. Tell me the plant name, leaf shape, colour and symptoms, or retry."
+                messages = messages.take(userIndex + 1) + UIMessage.assistant(note)
+                send(GenerationChunk.Messages(messages))
+                // Only explicitly typed descriptive text, never pixels/OCR/private history, may reach a text model.
+                if (!reviewedPhotoPrompt && typed.length in 20..1000 && issue != NvidiaReplyIssue.AUTH && issue != NvidiaReplyIssue.LIMIT) {
+                    val textOnly = withTimeoutOrNull(6_000L) {
+                        try {
+                            providerImpl.generateText(provider, listOf(UIMessage.user("No image is available. Answer only from the following user-provided text; state the uncertainty, never invent visual observations or diagnosis.\n" + typed)),
+                                TextGenerationParams(model = model, maxTokens = 256, tools = emptyList(), thinkingBudget = 0))
+                                .choices.flatMap { (it.message?.parts.orEmpty() + it.delta?.parts.orEmpty()) }.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+                        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+                    }
+                    if (!textOnly.isNullOrBlank()) {
+                        val last = messages.last()
+                        messages = messages.dropLast(1) + last.copy(parts = last.parts + UIMessagePart.Text("\n\n" + textOnly))
+                        send(GenerationChunk.Messages(messages))
+                    }
+                }
+                break
+            }
             currentCoroutineContext().ensureActive()
             messages = messages.visualTransforms(
                 transformers = outputTransformers,
@@ -774,6 +816,9 @@ class GenerationHandler(
             val toolCalls = messages.last().getToolCalls()
             // A model must not be able to invoke undeclared tools after reviewed photo/OCR.
             if (reviewedPhotoPrompt) FarmVisionContract.requireNoToolCalls(toolCalls.size)
+            else if (implicitPhotoPrompt) require(toolCalls.isEmpty()) {
+                "The image review returned an unsupported tool request. No external tool was used."
+            }
             else if (reviewedFarmSummary) require(toolCalls.isEmpty()) {
                 "The reviewed farm context returned an unsupported tool request. No external tool was used."
             }
@@ -795,6 +840,20 @@ class GenerationHandler(
                 if (stripped !== messages) {
                     messages = stripped
                     send(GenerationChunk.Messages(messages))
+                }
+                // The visual answer is already emitted. Only an explicitly disclosed new direct scan
+                // can trigger a bounded public-name reference; OCR and old attachments never do.
+                if (reviewedPhotoPrompt && latestUser?.parts?.filterIsInstance<UIMessagePart.Text>()
+                        ?.any { FarmVisionContract.wantsPublicReference(it.text) } == true &&
+                    latestUser.parts.filterIsInstance<UIMessagePart.Image>().any { FarmVisionOrigin.allowsPublicReference(context, it.url) }) {
+                    val last = messages.lastOrNull()
+                    val answer = last?.takeIf { it.role == MessageRole.ASSISTANT }?.toContentText().orEmpty()
+                    val hindi = latestUser.parts.filterIsInstance<UIMessagePart.Text>().any { part -> part.text.any { it in '\u0900'..'\u097f' } }
+                    val reference = FarmPublicReference.fromAnswer(answer, hindi)
+                    if (last != null && reference != null) {
+                        messages = messages.dropLast(1) + last.copy(parts = last.parts + UIMessagePart.Text(reference))
+                        send(GenerationChunk.Messages(messages))
+                    }
                 }
                 // no tool calls, break
                 break

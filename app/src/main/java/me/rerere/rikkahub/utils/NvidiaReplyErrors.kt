@@ -20,7 +20,7 @@ internal fun Throwable.nvidiaReplyIssue(): NvidiaReplyIssue? {
         NvidiaHealth.RATE_LIMITED -> NvidiaReplyIssue.LIMIT
         NvidiaHealth.UNAVAILABLE -> NvidiaReplyIssue.UNAVAILABLE
         else -> when {
-            detail.startsWith("No compatible NVIDIA model") || detail.startsWith("NVIDIA model listing could not be confirmed") ||
+            detail.startsWith("No compatible NVIDIA model") || detail.startsWith("NVIDIA Automatic: no compatible model") || detail.startsWith("No compatible NVIDIA chat model") || detail.startsWith("NVIDIA model listing could not be confirmed") ||
                 detail == "Model returned no usable response" || detail == "No NVIDIA model replied" -> NvidiaReplyIssue.UNAVAILABLE
             detail.startsWith("The connection was interrupted before the model replied.") ||
                 this is java.net.SocketTimeoutException || this is java.net.UnknownHostException ||

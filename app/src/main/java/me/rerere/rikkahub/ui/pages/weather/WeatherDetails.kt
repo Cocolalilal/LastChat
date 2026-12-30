@@ -70,7 +70,7 @@ private const val cropSource = "https://www.icar.gov.in/sites/default/files/Circ
             }
             else -> Unit
         }
-        state.place?.let { Heading(it.label) }
+        state.place?.let { Heading(displayWeatherPlace(it, locale.language)) }
         WeatherStatus(state,choose)
         if(data==null) {
             FilledTonalButton(onClick=choose){Text(stringResource(if(state.place==null) R.string.wx_choose else R.string.wx_change))}

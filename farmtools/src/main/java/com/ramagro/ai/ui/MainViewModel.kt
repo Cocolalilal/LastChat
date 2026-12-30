@@ -297,11 +297,16 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     /** Restore a saved Home area locally only if this independent native tool has no selected town.
      * Wait for real DataStore hydration before deciding, so default empty state cannot override a saved town.
      * Forecast network consent is separate and is not inferred here. */
-    suspend fun hydrateSavedHostTown(publicId: String) {
+    suspend fun hydrateSavedHostTown(publicId: String, replaceOnHostChange: Boolean = false): Boolean {
+        val before = _selectedTownIndex.value
         val stored = repo.prefs.prefsFlow.first()
-        if (_selectedTownIndex.value != null || stored.selectedForecastTownId.isNotBlank()) return
-        val index = FarmForecastCatalog.indexOfPublicId(publicId) ?: return
-        selectPublicTown(index, language = stored.lang)
+        val index = FarmForecastCatalog.indexOfPublicId(publicId) ?: return false
+        // Do not race an explicit user selection while initial preferences are hydrating.
+        if (_selectedTownIndex.value != before && _selectedTownIndex.value != null &&
+            _selectedTownIndex.value != FarmForecastCatalog.indexOfPublicId(stored.selectedForecastTownId)) return false
+        if (!replaceOnHostChange && (_selectedTownIndex.value != null || stored.selectedForecastTownId.isNotBlank())) return true
+        if (_selectedTownIndex.value != index) selectPublicTown(index, language = stored.lang)
+        return true
     }
 
     /** Explicit local reuse from the saved Home weather selection, never a new location acquisition. */
@@ -336,6 +341,22 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
         if (city != _forecastConsent.value || city != _selectedTownIndex.value) return
         val force = consentForce
         dismissForecast()
+        loadCityForecast(city, force)
+    }
+
+    /** Host had already selected this weather area. Its locally resolved public town is not private GPS.
+     * Never apply the host consent to another town the farmer selected separately.
+     */
+    fun refreshSharedHostForecast(hostPublicId: String) {
+        val city = _selectedTownIndex.value ?: return
+        val currentId = FarmForecastCatalog.at(city)?.publicId
+        if (!com.ramagro.ai.FarmSharedWeatherPolicy.canReuse(hostPublicId, currentId)) return
+        if (pendingWeather?.isActive == true) return
+        dismissForecast()
+        loadCityForecast(city, force = false)
+    }
+
+    private fun loadCityForecast(city: Int, force: Boolean) {
         pendingWeather?.cancel()
         val previous = _weather.value.takeIf { it.status == WeatherLoadStatus.READY }
         weatherBeforeRequest = previous
@@ -536,18 +557,9 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
         showToast(if (prefs.value.lang == "en") "Farm deleted" else "खेत हटाया गया")
     }
 
-    suspend fun addDiaryEntry(activity: String, note: String): Boolean = try {
-        val f = farms.value.firstOrNull()
-        check(repo.saveDiary(
-            DiaryEntity(
-                farmId = f?.id ?: 0,
-                crop = f?.crop ?: "गेहूँ",
-                activity = activity,
-                note = note.trim().ifBlank { activity },
-                date = GeoMath.todayIstDate(),
-                createdAt = repo.nowIso()
-            )
-        ) > 0)
+    suspend fun addDiaryEntry(farmId: Long?, activity: String, note: String): Boolean = try {
+        check(repo.saveDiaryForFarm(farmId, activity, note.trim().ifBlank { activity },
+            GeoMath.todayIstDate(), repo.nowIso()) > 0)
         showToast(if (prefs.value.lang == "en") "Diary entry saved" else "डायरी में दर्ज हो गया")
         true
     } catch (cancelled: CancellationException) { throw cancelled }
@@ -603,10 +615,15 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     }
 
     fun saveGrainLog(crop: String, bigha: Double, seedKg: Double, totalSeeds: Int) = viewModelScope.launch {
-        repo.saveGrainLog(
-            GrainLogEntity(crop = crop, areaBigha = bigha, seedKg = seedKg, totalSeeds = totalSeeds, createdAt = repo.nowIso())
-        )
-        showToast(if (prefs.value.lang == "en") "Seed calculation saved offline" else "दाना हिसाब ऑफ़लाइन सेव हुआ")
+        try {
+            check(repo.saveGrainLog(
+                GrainLogEntity(crop = crop, areaBigha = bigha, seedKg = seedKg, totalSeeds = totalSeeds, createdAt = repo.nowIso())
+            ) > 0)
+            showToast(if (prefs.value.lang == "en") "Seed calculation saved offline" else "दाना हिसाब ऑफ़लाइन सेव हुआ")
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) {
+            showToast(if (prefs.value.lang == "en") "Seed calculation not saved. Retry." else "बीज हिसाब सेव नहीं हुआ। फिर कोशिश करें।")
+        }
     }
 
     // Token

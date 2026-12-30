@@ -17,14 +17,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Chat
-import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -80,7 +75,8 @@ import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.components.ui.ToastAction
 
 
-// Sub-routes within assistant detail
+// Sub-routes within assistant detail. Old destinations stay registered only so
+// saved navigation/restored characters remain readable; the Lite home has three routes.
 private object AssistantDetailRoutes {
     const val HOME = "home"
     const val PROFILE = "profile"
@@ -378,12 +374,7 @@ fun AssistantDetailPage(
                     assistant = assistant,
                     onNavigateToProfile = { navController.navigate(AssistantDetailRoutes.PROFILE) },
                     onNavigateToModel = { navController.navigate(AssistantDetailRoutes.MODEL) },
-                    onNavigateToPrompts = { navController.navigate(AssistantDetailRoutes.PROMPTS) },
-                    onNavigateToContextManagement = { navController.navigate(AssistantDetailRoutes.CONTEXT_MANAGEMENT) },
-                    onNavigateToTools = { navController.navigate(AssistantDetailRoutes.TOOLS) },
                     onNavigateToMemory = { navController.navigate(AssistantDetailRoutes.MEMORY) },
-                    onNavigateToUI = { navController.navigate(AssistantDetailRoutes.UI) },
-                    onNavigateToAdvanced = { navController.navigate(AssistantDetailRoutes.ADVANCED) }
                 )
             }
 
@@ -403,7 +394,7 @@ fun AssistantDetailPage(
                     assistant = assistant,
                     providers = providers,
                     ttsProviders = settings.ttsProviders,
-                    onUpdate = { onUpdate(it) }
+                    onReplyStyleChanged = vm::updateReplyStyle
                 )
             }
 
@@ -546,12 +537,7 @@ private fun AssistantDetailHome(
     assistant: Assistant,
     onNavigateToProfile: () -> Unit,
     onNavigateToModel: () -> Unit,
-    onNavigateToPrompts: () -> Unit,
-    onNavigateToContextManagement: () -> Unit,
-    onNavigateToTools: () -> Unit,
     onNavigateToMemory: () -> Unit,
-    onNavigateToUI: () -> Unit,
-    onNavigateToAdvanced: () -> Unit
 ) {
     val useWideSettingsLayout = LocalSettingsWideLayout.current
     Column(
@@ -607,72 +593,43 @@ private fun AssistantDetailHome(
 
         Spacer(Modifier.height(8.dp))
 
-        // ═══════════════════════════════════════════════════════════════════
-        // NAVIGATION CARDS - Grouped properly
-        // ═══════════════════════════════════════════════════════════════════
-        SettingsGroup(title = stringResource(R.string.assistant_detail_group_configuration)) {
-            NavigationCard(
-                icon = Icons.Rounded.Person,
-                title = stringResource(R.string.assistant_detail_profile),
-                description = stringResource(R.string.assistant_detail_profile_desc),
-                onClick = onNavigateToProfile
-            )
-
-            NavigationCard(
-                icon = Icons.AutoMirrored.Rounded.Chat,
-                title = stringResource(R.string.assistant_page_tab_prompt),
-                description = stringResource(R.string.assistant_detail_prompts_desc),
-                onClick = onNavigateToPrompts
-            )
-
-            NavigationCard(
-                icon = Icons.Rounded.DataObject,
-                title = stringResource(R.string.context_management_title),
-                description = stringResource(R.string.context_management_desc),
-                onClick = onNavigateToContextManagement
-            )
-
-            NavigationCard(
-                icon = Icons.Rounded.Psychology,
-                title = stringResource(R.string.assistant_detail_models),
-                description = stringResource(R.string.assistant_detail_models_desc),
-                onClick = onNavigateToModel
-            )
-        }
-
-        SettingsGroup(title = stringResource(R.string.assistant_detail_group_capabilities)) {
-            NavigationCard(
-                icon = Icons.Rounded.Memory,
-                title = stringResource(R.string.assistant_page_tab_memory),
-                description = stringResource(R.string.assistant_detail_memory_desc),
-                onClick = onNavigateToMemory
-            )
-
-            NavigationCard(
-                icon = Icons.Rounded.Build,
-                title = stringResource(R.string.assistant_detail_tools_search),
-                description = stringResource(R.string.assistant_detail_tools_search_desc),
-                onClick = onNavigateToTools
-            )
-        }
-
-        SettingsGroup(title = stringResource(R.string.assistant_detail_group_other)) {
-            NavigationCard(
-                icon = Icons.Rounded.Palette,
-                title = stringResource(R.string.assistant_detail_ui_customization),
-                description = stringResource(R.string.assistant_detail_ui_customization_desc),
-                onClick = onNavigateToUI
-            )
-
-            NavigationCard(
-                icon = Icons.Rounded.Tune,
-                title = stringResource(R.string.assistant_detail_advanced),
-                description = stringResource(R.string.assistant_detail_advanced_desc),
-                onClick = onNavigateToAdvanced
-            )
-        }
-
+        AssistantDetailNavigationCards(
+            onNavigateToProfile = onNavigateToProfile,
+            onNavigateToModel = onNavigateToModel,
+            onNavigateToMemory = onNavigateToMemory,
+        )
         Spacer(Modifier.height(32.dp))
+    }
+}
+
+/** The only visible character-settings destinations. No data migration or feature grants. */
+@Composable
+internal fun AssistantDetailNavigationCards(
+    onNavigateToProfile: () -> Unit,
+    onNavigateToModel: () -> Unit,
+    onNavigateToMemory: () -> Unit,
+) {
+    SettingsGroup(title = stringResource(R.string.assistant_detail_group_configuration)) {
+        NavigationCard(
+            icon = Icons.Rounded.Person,
+            title = stringResource(R.string.assistant_detail_profile),
+            description = stringResource(R.string.assistant_detail_profile_desc),
+            onClick = onNavigateToProfile
+        )
+        NavigationCard(
+            icon = Icons.Rounded.Psychology,
+            title = stringResource(R.string.assistant_detail_models),
+            description = stringResource(R.string.assistant_detail_models_simple_desc),
+            onClick = onNavigateToModel
+        )
+    }
+    SettingsGroup(title = stringResource(R.string.assistant_detail_group_capabilities)) {
+        NavigationCard(
+            icon = Icons.Rounded.Memory,
+            title = stringResource(R.string.assistant_page_tab_memory),
+            description = stringResource(R.string.assistant_detail_memory_simple_desc),
+            onClick = onNavigateToMemory
+        )
     }
 }
 

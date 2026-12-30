@@ -28,6 +28,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,12 +44,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.ramagro.ai.FarmPublicMapConsent
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.phoneuse.PhoneAccessibilityPermissionCard
 import me.rerere.rikkahub.phoneuse.openPhoneAccessibilitySettings
@@ -93,6 +97,7 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier, firstLaun
         notificationsGranted && NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
     val phoneStatus = rememberPhonePermissionStatus()
+    val publicMapEnabled = remember(context, revision) { FarmPublicMapConsent.enabled(context) }
     val cameraGranted = remember(context, revision) { context.granted(Manifest.permission.CAMERA) }
     val locationGranted = remember(context, revision) {
         context.granted(Manifest.permission.ACCESS_COARSE_LOCATION) || context.granted(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -232,6 +237,25 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier, firstLaun
             // On first launch the full rationale is already visible on this card.
             onSetup = { if (firstLaunch) openNotificationAccess() else notificationDisclosure = true },
         )
+        // Public map network use is distinct from Android location permission or weather consent.
+        // It is explicitly opt-in here (or on Farm Map) and stays off until the user enables it.
+        Card(modifier = Modifier.fillMaxWidth(), shape = AppShapes.CardMedium,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.LocationOn, contentDescription = null)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(stringResource(R.string.device_permission_public_map), style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.device_permission_public_map_use), style = MaterialTheme.typography.bodyMedium)
+                }
+                Switch(checked = publicMapEnabled, onCheckedChange = { enabled ->
+                    FarmPublicMapConsent.setEnabled(context, enabled)
+                    revision++
+                }, modifier = Modifier.semantics {
+                    contentDescription = context.getString(R.string.device_permission_public_map)
+                })
+            }
+        }
         // First launch is a single scrollable list, not a series of permission-review pages.
         if (!firstLaunch && !guiding) {
             Button(

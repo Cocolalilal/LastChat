@@ -38,6 +38,8 @@ import me.rerere.ai.provider.OpenAICompatibilityMode
 import me.rerere.ai.provider.ProviderProxy
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.nvidiaReadOnlyPhoto
+import me.rerere.ai.provider.supportsNvidiaFastPhotoMode
 import me.rerere.ai.provider.safeNvidiaHistoryId
 import me.rerere.ai.provider.hasNvidiaContent
 import me.rerere.ai.util.ProviderStreamInterrupted
@@ -436,6 +438,8 @@ class ChatCompletionsAPI(
         require(!params.model.isNvidiaAuto()) { "NVIDIA Auto is a local routing choice, not an inference model ID." }
         val host = providerSetting.baseUrl.urlHostOrNull().orEmpty()
         val isVenice = me.rerere.ai.provider.providers.venice.VeniceEndpoint.matches(providerSetting.baseUrl)
+        val fastNvidiaPhoto = providerSetting.isNvidiaNim() && params.thinkingBudget == 0 &&
+            params.model.modelId.supportsNvidiaFastPhotoMode() && nvidiaReadOnlyPhoto(messages, params)
         return buildJsonObject {
             put("model", params.model.modelId)
             if (host == "openrouter.ai" && !params.sessionId.isNullOrBlank()) {
@@ -444,7 +448,7 @@ class ChatCompletionsAPI(
             if (providerSetting.shouldIncludePromptCacheKey(host) && !params.sessionId.isNullOrBlank()) {
                 put("prompt_cache_key", params.sessionId)
             }
-            val processedMessages = if (!isVenice &&
+            val processedMessages = if (!isVenice && !fastNvidiaPhoto &&
                 params.model.abilities.contains(ModelAbility.REASONING) &&
                 ReasoningLevel.fromBudgetTokens(params.thinkingBudget) == ReasoningLevel.OFF) {
                 // If reasoning is OFF but it's a reasoning model, inject an empty think tag as an assistant prefill
@@ -521,7 +525,15 @@ class ChatCompletionsAPI(
                 }
             }
 
-            if (params.model.abilities.contains(ModelAbility.REASONING)) {
+            if (fastNvidiaPhoto) {
+                // NVIDIA's Nano Omni model card supports this exact template control; Super VL's
+                // API reference documents reasoning_effort=none. No synthetic assistant prefill.
+                if (params.model.modelId.equals("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", true)) {
+                    put("chat_template_kwargs", buildJsonObject { put("enable_thinking", false) })
+                } else {
+                    put("reasoning_effort", "none")
+                }
+            } else if (params.model.abilities.contains(ModelAbility.REASONING)) {
                 val level = ReasoningLevel.fromBudgetTokens(params.thinkingBudget)
                 val catalogBodies = params.model.reasoningBehavior?.bodiesFor(level)
                     ?.takeIf { it.isNotEmpty() }

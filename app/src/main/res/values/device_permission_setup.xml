@@ -33,4 +33,6 @@
 
     <string name="device_permission_initial_weather_use">Optional: tap below to select your approximate weather area when Home opens, with up to three foreground attempts within 30 minutes if the first fails. Ram Agro AI rounds and saves your area on this phone and sends only that area to Open-Meteo for forecasts; the saved area refreshes while Home or Weather is open. No background tracking. You can skip, choose a town manually, or forget the area later.</string>
     <string name="device_permission_initial_weather_action">Use approximate location for weather</string>
+    <string name="device_permission_public_map">Online public map (optional)</string>
+    <string name="device_permission_public_map_use">Allow OpenStreetMap tiles in Farm Map. Only the public town/viewport is sent to OpenStreetMap to load the map. Private field GPS and measurements stay on this phone. Turn off anytime.</string>
 </resources>

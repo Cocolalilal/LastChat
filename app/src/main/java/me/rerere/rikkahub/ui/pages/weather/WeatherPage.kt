@@ -45,6 +45,8 @@ import java.time.format.FormatStyle
     // An unset place shows the real Choose location action. Never reopen a modal
     // automatically after a denial, timeout, cancellation, or entering Weather again.
     var forget by rememberSaveable { mutableStateOf(false) }
+    var rename by rememberSaveable { mutableStateOf(false) }
+    var villageLabel by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     val holder = rememberSaveableStateHolder()
     val go: (WeatherDetail, Int) -> Unit = { next, index ->
@@ -78,6 +80,11 @@ import java.time.format.FormatStyle
                         DropdownMenuItem(text={Text(stringResource(R.string.wx_refresh))},enabled=state.place!=null && !state.loading,
                             onClick={menu=false;vm.refresh()})
                         DropdownMenuItem(text={Text(stringResource(R.string.wx_source))},onClick={menu=false;go(WeatherDetail.Sources,0)})
+                        state.place?.takeIf { it.isApproximateWeatherArea() }?.let { place ->
+                            DropdownMenuItem(text={Text(stringResource(R.string.wx_rename_area))},onClick={
+                                menu=false; villageLabel=if(place.isGenericWeatherArea()) "" else place.name; rename=true
+                            })
+                        }
                         if (state.place!=null) DropdownMenuItem(text={Text(stringResource(R.string.wx_forget))},onClick={menu=false;forget=true})
                     }
                 }
@@ -98,6 +105,15 @@ import java.time.format.FormatStyle
         onDismiss = { city = false; vm.resetSearch() },
         onChoose = { place -> vm.choose(place); city = false },
     )
+    if (rename) AlertDialog(onDismissRequest={rename=false}, title={Text(stringResource(R.string.wx_rename_area))},
+        text={ Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.wx_rename_hint))
+            OutlinedTextField(villageLabel,{villageLabel=it.take(80)},singleLine=true,label={Text(stringResource(R.string.wx_village_label))})
+        }},
+        confirmButton={TextButton(enabled=villageLabel.isNotBlank() && villageLabel.none { it.isISOControl() },onClick={
+            state.place?.let { renamedWeatherArea(it,villageLabel) }?.let(vm::choose); rename=false
+        }){Text(stringResource(R.string.wx_save_area))}},
+        dismissButton={TextButton(onClick={rename=false}){Text(stringResource(R.string.wx_cancel))}})
     if (forget) AlertDialog(onDismissRequest={forget=false},title={Text(stringResource(R.string.wx_forget))},
         text={Text(stringResource(R.string.wx_forget_body))},
         confirmButton={TextButton(onClick={vm.forget();forget=false;detail=null}){Text(stringResource(R.string.wx_remove))}},

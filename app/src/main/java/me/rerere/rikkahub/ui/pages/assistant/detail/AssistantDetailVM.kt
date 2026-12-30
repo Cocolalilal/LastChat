@@ -26,6 +26,7 @@ import me.rerere.rikkahub.data.db.entity.ChatEpisodeEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.data.model.ReplyStyle
 import me.rerere.rikkahub.data.model.Tag
 import me.rerere.rikkahub.data.repository.AppStorageRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
@@ -284,6 +285,23 @@ class AssistantDetailVM(
             checkAvatarDelete(old = old, new = saved)
             checkBackgroundDelete(old = old, new = saved)
             appStorageRepository.deleteFilesIfUnreferenced(old.collectRemovedMediaRefs(new = saved))
+        }
+    }
+
+    /** Apply only the selected response style against the latest persisted character. */
+    fun updateReplyStyle(style: ReplyStyle) = updateCharacterCapability { it.copy(replyStyle = style) }
+
+    /** Existing active capabilities can be turned off from Profile without deleting history/configs. */
+    fun stopLegacyAutomaticMessages() = updateCharacterCapability { it.copy(enableSpontaneous = false) }
+
+    /** Revoke this character's active local/MCP tool assignments; global provider setup stays intact. */
+    fun disableLegacyToolAccess() = updateCharacterCapability {
+        it.copy(localTools = emptyList(), mcpServers = emptySet())
+    }
+
+    private fun updateCharacterCapability(transform: (Assistant) -> Assistant) {
+        settingsStore.enqueueUpdate { current ->
+            current.copy(assistants = current.assistants.map { if (it.id == assistantId) transform(it) else it })
         }
     }
 

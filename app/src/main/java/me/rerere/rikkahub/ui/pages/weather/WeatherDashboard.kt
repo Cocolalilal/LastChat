@@ -56,7 +56,7 @@ import java.util.Locale
                             Row(Modifier.heightIn(min=44.dp).padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically,
                                 horizontalArrangement=Arrangement.spacedBy(4.dp)){
                                 Icon(Icons.Rounded.LocationOn,null,Modifier.size(16.dp),tint=ink)
-                                Text(state.place?.let { listOf(it.name,it.region).filter(String::isNotBlank).distinct().joinToString(", ") }
+                                Text(state.place?.let { displayWeatherPlace(it, locale.language) }
                                     ?:stringResource(R.string.wx_choose),Modifier.weight(1f,fill=false),maxLines=2,overflow=TextOverflow.Ellipsis,
                                     style=MaterialTheme.typography.labelLarge,color=ink)
                                 Icon(Icons.Rounded.KeyboardArrowDown,null,Modifier.size(16.dp),tint=muted)

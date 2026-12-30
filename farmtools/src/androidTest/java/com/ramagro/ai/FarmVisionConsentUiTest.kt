@@ -37,7 +37,7 @@ class FarmVisionConsentUiTest {
             }
             val action = ui.onNodeWithTag("scanner_direct_ai_send")
             ui.onNodeWithTag("scanner_ai_disclosure").performScrollTo().assertIsDisplayed()
-                .assertTextEquals("AI scan sends the selected photo to NVIDIA (GPS/EXIF removed). Not a confirmed diagnosis.")
+                .assertTextEquals("AI scan sends the selected photo to NVIDIA (GPS/EXIF removed). Only a public plant name is checked with GBIF. Not a confirmed diagnosis.")
             ui.onNodeWithTag("farm_vision_consent").assertDoesNotExist()
             ui.onNodeWithText("AI photo review", substring = false).assertDoesNotExist()
             ui.runOnIdle { assertTrue(calls.isEmpty()) }

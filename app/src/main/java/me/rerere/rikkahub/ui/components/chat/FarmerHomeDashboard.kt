@@ -9,6 +9,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import me.rerere.rikkahub.ui.pages.weather.WeatherUseLocationDialog
+import me.rerere.rikkahub.ui.pages.weather.displayWeatherPlace
+import me.rerere.rikkahub.weather.WeatherOrigin
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Brush
@@ -86,7 +88,7 @@ internal fun FarmerHomeDashboard(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var weather by remember { mutableStateOf<WeatherSnapshot?>(null) }
-    var hasPlace by remember { mutableStateOf(false) }
+    var hasPlace by remember(context) { mutableStateOf(WeatherAndroid.repository(context).selectedPlace() != null) }
     var showLocationConsent by rememberSaveable { mutableStateOf(false) }
     var resumed by remember { mutableStateOf(false) }
     var initialLocating by remember { mutableStateOf(false) }
@@ -123,12 +125,12 @@ internal fun FarmerHomeDashboard(
                     if (place != previousPlace) { previousPlace = place; lastAttemptAt = -1L; weather = null }
                     hasPlace = place != null
                     if (hasPlace) initialLocationIssue = null
-                    val cached = withContext(Dispatchers.IO) { repository.recentHomeSnapshot() }
+                    val cached = withContext(Dispatchers.IO) { repository.cachedHomeSnapshot() }
                     val tick = SystemClock.elapsedRealtime()
                     weather = cached
-                    if (place != null && cached == null && (lastAttemptAt < 0L || tick - lastAttemptAt >= 300_000L)) {
+                    if (place != null && (cached == null || cached.origin == WeatherOrigin.OfflineCache) && (lastAttemptAt < 0L || tick - lastAttemptAt >= 300_000L)) {
                         lastAttemptAt = tick
-                        weather = withContext(Dispatchers.IO) { repository.refreshSelectedHome() }
+                        weather = withContext(Dispatchers.IO) { repository.refreshSelectedHome() } ?: cached
                     }
                     delay((60_000L - System.currentTimeMillis() % 60_000L).coerceAtLeast(100L))
                 }
@@ -201,8 +203,9 @@ internal fun FarmerHomeDashboard(
             HomeTile(Icons.Rounded.Folder, R.string.fh_records, R.string.fh_records_sub, Color(0xFFD1AEFF)) { onFarmEntry(FarmEntry.SavedRecords) },
         ), animationEnabled)
     }
-    if (showLocationConsent) {
+    if (showLocationConsent && !hasPlace) {
         WeatherUseLocationDialog(
+            startOnEntry = true,
             onBack = { showLocationConsent = false; onWeather() },
             onDismiss = { showLocationConsent = false },
             onChoose = { place ->
@@ -275,7 +278,7 @@ internal fun FarmerHomeDashboard(
                 Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(
                     listOf(MaterialTheme.colorScheme.surfaceContainer, Color(0xFF6DAB57).copy(alpha = .12f))
                 )).padding(start = 16.dp, top = 8.dp, end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
+                    verticalAlignment = Alignment.Bottom) {
                     Column(Modifier.weight(1f).padding(bottom = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         key(now / 60_000L) {
@@ -289,7 +292,7 @@ internal fun FarmerHomeDashboard(
                     }
                     GreetingMascot(animationEnabled, Modifier.width(130.dp).aspectRatio(344f / 280f))
                 }
-                HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
             // Weather has a distinct accessible tap target; tapping the mascot only replays its greeting.
             Column(Modifier.fillMaxWidth().testTag("home_weather_open")
@@ -311,9 +314,9 @@ internal fun FarmerHomeDashboard(
                         Column(Modifier.weight(1f)) {
                             Text("${snapshot.report.now.temperatureC.roundToInt()}°C · ${stringResource(condition.label())}",
                                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(snapshot.place.label, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            Text(displayWeatherPlace(snapshot.place, locale.language), maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(stringResource(R.string.fh_weather_updated, DateFormat.getTimeFormat(context).format(Date(snapshot.fetchedAtMs))),
+                            Text(stringResource(if (snapshot.origin == WeatherOrigin.OfflineCache) R.string.wx_saved_weather_time else R.string.fh_weather_updated, DateFormat.getTimeFormat(context).format(Date(snapshot.fetchedAtMs))),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                         }
                     } else {
@@ -359,6 +362,7 @@ internal fun FarmerHomeDashboard(
                 }
             }
             if (!hasPlace) {
+                Text(stringResource(R.string.wx_short_consent), Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = onUseLocation, modifier = Modifier.weight(1f).testTag("home_weather_use_location")) {

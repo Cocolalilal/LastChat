@@ -58,6 +58,11 @@ fun MyFarmsScreen(
 
     var diaryActivity by rememberSaveable { mutableStateOf("सिंचाई") }
     var diaryNote by rememberSaveable { mutableStateOf("") }
+    // null: no field choice yet; 0: explicitly general; otherwise actual saved field ID.
+    var diaryFarmId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var diaryFarmMenuOpen by remember { mutableStateOf(false) }
+    val chosenDiaryFarm = farms.firstOrNull { it.id == diaryFarmId }
+    val diaryTargetReady = diaryFarmId == 0L || chosenDiaryFarm != null || (diaryFarmId == null && farms.isEmpty())
     var activityMenuOpen by remember { mutableStateOf(false) }
     var deleteConfirmFarm by remember { mutableStateOf<FarmEntity?>(null) }
     var deleteConfirmDiary by remember { mutableStateOf<DiaryEntity?>(null) }
@@ -307,6 +312,43 @@ fun MyFarmsScreen(
                             color = c.text
                         )
                         Spacer(Modifier.height(10.dp))
+                        if (farms.isEmpty() && diaryFarmId == null) {
+                            Text(if (en) "General activity · no saved field" else "सामान्य काम · कोई खेत सहेजा नहीं है",
+                                color = c.text2, modifier = Modifier.testTag("diary_field_target"))
+                        } else {
+                            Box(Modifier.fillMaxWidth()) {
+                                val generalLabel = if (en) "General activity (no field)" else "सामान्य काम (बिना खेत)"
+                                OutlinedTextField(
+                                    value = chosenDiaryFarm?.let { "${it.name} · ${it.crop}" }
+                                        ?: if (diaryFarmId == 0L) generalLabel else "",
+                                    enabled = !savingDiary,
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    label = { Text(if (en) "Choose field" else "खेत चुनें") },
+                                    trailingIcon = {
+                                        IconButton(enabled = !savingDiary, onClick = { diaryFarmMenuOpen = true },
+                                            modifier = Modifier.testTag("diary_choose_field")) {
+                                            Icon(Icons.Default.ArrowDropDown, contentDescription = if (en) "Choose field" else "खेत चुनें")
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().testTag("diary_field_target"),
+                                )
+                                DropdownMenu(expanded = diaryFarmMenuOpen, onDismissRequest = { diaryFarmMenuOpen = false }) {
+                                    DropdownMenuItem(text = { Text(generalLabel) }, onClick = {
+                                        diaryFarmId = 0L
+                                        diaryFarmMenuOpen = false
+                                    })
+                                    farms.forEach { farm ->
+                                        DropdownMenuItem(text = { Text("${farm.name} · ${farm.crop}") }, onClick = {
+                                            diaryFarmId = farm.id
+                                            diaryFarmMenuOpen = false
+                                        })
+                                    }
+                                }
+                            }
+                            if (!diaryTargetReady) Text(if (en) "Choose the field or general activity before saving." else "सेव करने से पहले खेत या सामान्य काम चुनें।", color = c.text2)
+                        }
+                        Spacer(Modifier.height(8.dp))
                         Box(modifier = Modifier.fillMaxWidth()) {
                             OutlinedTextField(
                                 value = diaryActivity,
@@ -346,16 +388,17 @@ fun MyFarmsScreen(
                         Spacer(Modifier.height(10.dp))
                         PrimaryButton(
                             text = if (savingDiary) { if (en) "Saving…" else "सेव हो रहा है…" } else if (en) "Save Diary Entry" else "डायरी में जोड़ें",
-                            enabled = !saving,
+                            enabled = !saving && diaryTargetReady,
                             icon = Icons.Default.Save,
                             compact = true,
                             onClick = {
-                                if (!savingDiary) {
+                                if (!savingDiary && diaryTargetReady) {
                                     val activity = diaryActivity; val note = diaryNote
+                                    val selectedFarmId = chosenDiaryFarm?.id
                                     savingDiary = true; diarySaveFailed = false
                                     scope.launch {
                                         try {
-                                            if (vm.addDiaryEntry(activity, note)) diaryNote = ""
+                                            if (vm.addDiaryEntry(selectedFarmId, activity, note)) diaryNote = ""
                                             else diarySaveFailed = true
                                         } finally { savingDiary = false }
                                     }
@@ -399,7 +442,12 @@ fun MyFarmsScreen(
                                     Column {
                                         Text(entry.activity, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
                                         Text(entry.note, fontSize = 12.5.sp, color = c.text2)
-                                        Text("${entry.crop} · ${entry.date}", fontSize = 11.sp, color = c.textMuted)
+                                        val fieldName = farms.firstOrNull { it.id == entry.farmId }?.name
+                                        val identity = fieldName ?: if (entry.farmId == 0L) {
+                                            if (en) "General activity" else "सामान्य काम"
+                                        } else if (en) "Saved field removed" else "सहेजा खेत हट चुका है"
+                                        Text(listOf(identity, entry.crop, entry.date).filter { it.isNotBlank() }.joinToString(" · "),
+                                            fontSize = 11.sp, color = c.textMuted)
                                     }
                                 }
                                 IconButton(onClick = { deleteConfirmDiary = entry }) {

@@ -476,7 +476,9 @@ class ChatVM(
             content
         }
 
-        chatService.sendMessage(_conversationId, processedContent, answer, persistenceMode, userInitiated = true,
+        val visibleContent = if (answer) me.rerere.ai.provider.nvidiaImplicitImageComposerParts(
+            processedContent, context.resources.configuration.locales[0].language == "hi") else processedContent
+        chatService.sendMessage(_conversationId, visibleContent, answer, persistenceMode, userInitiated = true,
             originalComposerContent = content)
     }
 

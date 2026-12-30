@@ -118,4 +118,10 @@
     <string name="wx_uv_extreme">अत्यधिक</string>
     <string name="wx_data_time">%1$s की स्थिति</string>
     <string name="wx_view_details">विवरण देखें</string>
+    <string name="wx_short_consent">मौसम के लिए केवल अनुमानित इलाका Open-Meteo को भेजेंगे। आवाजाही ट्रैक नहीं होगी।</string>
+    <string name="wx_saved_weather_time">सहेजा मौसम · %1$s</string>
+    <string name="wx_rename_area">गाँव / इलाके का नाम बदलें</string>
+    <string name="wx_rename_hint">यह नाम केवल फ़ोन पर बदलेगा; मौसम का इलाका नहीं बदलेगा।</string>
+    <string name="wx_village_label">गाँव या इलाके का नाम</string>
+    <string name="wx_save_area">नाम सेव करें</string>
 </resources>

@@ -23,6 +23,9 @@ import me.rerere.ai.provider.isNvidiaSpecialist
 import me.rerere.ai.provider.isNvidiaAuto
 import me.rerere.ai.provider.isNvidiaNim
 import me.rerere.ai.provider.nvidiaCandidates
+import me.rerere.ai.provider.nvidiaAutoRequestMessages
+import me.rerere.ai.provider.nvidiaReadOnlyPhoto
+import me.rerere.ai.provider.supportsNvidiaFastPhotoMode
 import me.rerere.ai.provider.NvidiaModelHealth
 import me.rerere.ai.provider.NvidiaCatalogCache
 import me.rerere.ai.provider.canReuseNvidiaCatalog
@@ -456,13 +459,10 @@ class OpenAIProvider(
         }
         val healthRevision = NvidiaModelHealth.captureForRequest(providerSetting)
         flow {
-            val candidates = resolveNvidiaCandidates(providerSetting, messages, params, healthRevision)
-            // For a read-only photo request, reasoning is not a crop/OCR result. Keep it
-            // private to the attempt until real answer text arrives, allowing safe fallback
-            // from a reasoning-only response; never replay once answer content is emitted.
-            val photoAnswerRequired = params.tools.isEmpty() && params.builtInTools.isEmpty() &&
-                messages.any { message -> message.parts.any { it is me.rerere.ai.ui.UIMessagePart.Image } } &&
-                messages.none { message -> message.parts.any { it is me.rerere.ai.ui.UIMessagePart.ToolCall || it is me.rerere.ai.ui.UIMessagePart.ToolResult } }
+            val requestMessages = nvidiaAutoRequestMessages(messages)
+            val candidates = resolveNvidiaCandidates(providerSetting, requestMessages, params, healthRevision)
+            // An answer-producing photo pass must not spend the deadline on hidden reasoning.
+            val photoAnswerRequired = nvidiaReadOnlyPhoto(requestMessages, params)
             emitAll(nvidiaResponseStream(
                 candidates = candidates,
                 usable = { chunk: MessageChunk ->
@@ -488,7 +488,7 @@ class OpenAIProvider(
                 trace = { model -> me.rerere.ai.provider.NvidiaAttemptHistory.ledger.begin(providerSetting.id, model.modelId) },
             ) { model ->
                 requireCurrentNvidiaConnection(healthRevision, providerSetting)
-                chatCompletionsAPI.streamText(providerSetting, messages, params.forNvidiaModel(model)) {
+                chatCompletionsAPI.streamText(providerSetting, requestMessages, params.forNvidiaModel(model, photoAnswerRequired)) {
                     requireCurrentNvidiaConnection(healthRevision, providerSetting)
                 }
             })
@@ -534,9 +534,11 @@ class OpenAIProvider(
             "NVIDIA Auto analyzes photos and supported videos. Select a configured image generation provider to create pictures."
         }
         val healthRevision = NvidiaModelHealth.captureForRequest(providerSetting)
+        val requestMessages = nvidiaAutoRequestMessages(messages)
+        val photoAnswerRequired = nvidiaReadOnlyPhoto(requestMessages, params)
         raceNvidiaModels(
-            resolveNvidiaCandidates(providerSetting, messages, params, healthRevision),
-            nvidiaParallelism(messages, params),
+            resolveNvidiaCandidates(providerSetting, requestMessages, params, healthRevision),
+            nvidiaParallelism(requestMessages, params),
             onFailure = { model, status ->
                 NvidiaModelHealth.update(healthRevision, model.modelId, status)
                 if (status.invalidatesNvidiaCatalog()) nvidiaCatalogCache.invalidate(healthRevision)
@@ -545,7 +547,7 @@ class OpenAIProvider(
             trace = { model -> me.rerere.ai.provider.NvidiaAttemptHistory.ledger.begin(providerSetting.id, model.modelId) },
         ) { model ->
             requireCurrentNvidiaConnection(healthRevision, providerSetting)
-            chatCompletionsAPI.generateText(providerSetting, messages, params.forNvidiaModel(model)) {
+            chatCompletionsAPI.generateText(providerSetting, requestMessages, params.forNvidiaModel(model, photoAnswerRequired)) {
                 requireCurrentNvidiaConnection(healthRevision, providerSetting)
             }.also {
                 check(it.hasNvidiaContent()) { "Model returned no usable response" }
@@ -637,7 +639,8 @@ class OpenAIProvider(
                     it is me.rerere.ai.ui.UIMessagePart.ToolResult }
             }) 1 else 2
 
-    private fun TextGenerationParams.forNvidiaModel(candidate: Model): TextGenerationParams = copy(
+    private fun TextGenerationParams.forNvidiaModel(candidate: Model, fastPhoto: Boolean = false): TextGenerationParams = copy(
+        thinkingBudget = if (fastPhoto && candidate.modelId.supportsNvidiaFastPhotoMode()) 0 else thinkingBudget,
         // Automatic hosted routing is not a custom endpoint/body editor. Do not let
         // legacy model/assistant overrides replace messages or add private fields.
         model = candidate.copy(customHeaders = emptyList(), customBodies = emptyList()),

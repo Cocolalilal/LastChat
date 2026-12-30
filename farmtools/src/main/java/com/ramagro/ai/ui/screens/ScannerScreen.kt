@@ -1,10 +1,8 @@
 package com.ramagro.ai.ui.screens
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,6 +46,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
 import com.ramagro.ai.data.seed.AgriData
+import com.ramagro.ai.FarmHostSetup
+import com.ramagro.ai.FarmPermissionAction
+import com.ramagro.ai.farmPermissionAction
 import com.ramagro.ai.ui.components.*
 import com.ramagro.ai.ui.theme.AgroTheme
 import java.io.File
@@ -70,6 +71,7 @@ fun ScannerScreen(
     onShowToast: (String) -> Unit,
     onOpenReports: (() -> Unit)? = null,
     onVisionDraft: ((File, String) -> Boolean)? = null,
+    permissionsInHostSettings: Boolean = false,
 ) {
     val c = AgroTheme.colors
     val ctx = LocalContext.current
@@ -126,7 +128,7 @@ fun ScannerScreen(
             try {
                 val prepared = withContext(Dispatchers.IO) { com.ramagro.ai.prepareFarmVisionPhoto(ctx, selected) }
                 staged = prepared
-                val request = com.ramagro.ai.FarmVisionContract.visibleRequest(ocr, en)
+                val request = com.ramagro.ai.FarmVisionContract.visibleRequest(ocr, en, publicReference = !ocr)
                 if (dispatch(prepared, request)) { staged = null; visionDispatched = true }
                 else visionError = true
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -303,7 +305,7 @@ fun ScannerScreen(
                     onClick = { choosePhoto(aiPhoto) })
                 val actionLabel = when {
                     capturing -> t("सेव हो रहा है", "Saving photo")
-                    !hasCamera && asked -> t("अनुमति सेटिंग", "Camera settings")
+                    !hasCamera && farmPermissionAction(false, permissionsInHostSettings, asked) == FarmPermissionAction.OPEN_SETTINGS -> t("कैमरा सेटिंग", "Camera settings")
                     !hasCamera -> t("कैमरा खोलें", "Open camera")
                     loadFailed -> t("फिर कोशिश करें", "Retry camera")
                     else -> if (aiPhoto) t("AI स्कैन", "Scan with AI") else t("फ़ोटो लें", "Take photo")
@@ -312,12 +314,16 @@ fun ScannerScreen(
                     enabled = !capturing && !visionBusy && !visionDispatched && (!hasCamera || loadFailed || capture != null),
                     modifier = Modifier.weight(1f).testTag("scanner_capture_button"), onClick = {
                         when {
-                            !hasCamera && asked -> {
-                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", ctx.packageName, null))
-                                runCatching { ctx.startActivity(intent) }.onFailure { onShowToast(t("सेटिंग उपलब्ध नहीं", "Settings unavailable")) }
+                            !hasCamera -> {
+                                when (farmPermissionAction(false, permissionsInHostSettings, asked)) {
+                                    FarmPermissionAction.OPEN_SETTINGS -> {
+                                        if (!FarmHostSetup.openAppPermissionSettings(ctx))
+                                            onShowToast(t("Android सेटिंग में कैमरे की अनुमति दें।", "Open camera permissions in Android Settings."))
+                                    }
+                                    FarmPermissionAction.REQUEST_RUNTIME -> { asked = true; permission.launch(Manifest.permission.CAMERA) }
+                                    FarmPermissionAction.USE_GRANTED -> Unit
+                                }
                             }
-                            !hasCamera -> { asked = true; permission.launch(Manifest.permission.CAMERA) }
                             loadFailed -> bindAttempt++
                             else -> {
                                 val cap = capture ?: return@PrimaryButton

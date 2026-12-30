@@ -72,7 +72,12 @@ internal object WeatherAndroid {
 private class DeviceWeatherStore(private val prefs: SharedPreferences) : WeatherStore {
     override fun selected() = prefs.getString("selected", null)?.let { runCatching { WeatherJson.decodePlace(it) }.getOrNull() }
     override fun select(place: WeatherPlace) = synchronized(WeatherAndroid.lock) {
-        if (selected() != place) prefs.edit().clear().putString("selected", WeatherJson.encodePlace(place)).apply()
+        val prior = selected()
+        if (prior != place) {
+            val writer = prefs.edit()
+            if (!sameWeatherArea(prior, place)) writer.clear()
+            writer.putString("selected", WeatherJson.encodePlace(place)).apply()
+        }
     }
     override fun read(): StoredWeather? = synchronized(WeatherAndroid.lock) {
         val p = selected() ?: return@synchronized null

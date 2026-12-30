@@ -59,6 +59,8 @@ internal class WeatherVM(private val repository: WeatherRepository) : ViewModel(
         forecast.value = ForecastUi(place, prior, loading = true)
         fetch = viewModelScope.launch {
             try {
+                val cached = withContext(Dispatchers.IO) { repository.cachedHomeSnapshot() }
+                if (cached?.place == place) forecast.value = ForecastUi(place, cached, loading = true)
                 val actual = withContext(Dispatchers.IO) { repository.load(place, forceRefresh = force) }
                 forecast.value = ForecastUi(place, actual)
             } catch (e: CancellationException) { throw e }

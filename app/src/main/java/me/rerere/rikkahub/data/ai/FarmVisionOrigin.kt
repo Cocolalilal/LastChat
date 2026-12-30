@@ -34,6 +34,20 @@ internal object FarmVisionOrigin {
             .putBoolean(marker(file), true).commit()) { "Could not protect reviewed photo context" }
     }
 
+    // A separate marker is issued only by the new disclosed direct-scan action, not an old prompt.
+    suspend fun rememberPublicReference(context: Context, uri: Uri) = withContext(Dispatchers.IO) {
+        val file = ownedFile(context, uri.toString()) ?: error("Not an owned photo")
+        check(file.isFile)
+        check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("public_ref_" + marker(file), true).commit())
+    }
+
+    fun allowsPublicReference(context: Context, rawUri: String): Boolean {
+        val file = ownedFile(context, rawUri) ?: return false
+        return file.isFile && context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean("public_ref_" + marker(file), false)
+    }
+
     fun isReviewed(context: Context, rawUri: String): Boolean {
         val file = ownedFile(context, rawUri) ?: return false
         // Older imports already use this generated filename. Treat a collision

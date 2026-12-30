@@ -30,7 +30,8 @@ object FarmAskDraftContract {
         val summaryPrefixes = listOf(
             "Public town model forecast (", "Saved observation (", "Local farm summary:",
             "Local diary summary:", "Saved fertilizer calculation,", "Saved seed calculation,",
-            "Local saved record counts only:"
+            "Local saved record counts only:", "Selected saved/planned sowing date:",
+            "Selected public town for crop advice (not device GPS):"
         )
         return paragraphs.any { paragraph -> summaryPrefixes.any(paragraph::startsWith) }
     }

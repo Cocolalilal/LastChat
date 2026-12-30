@@ -188,4 +188,21 @@ class NvidiaAutoRoutingTest {
         assertTrue("minimaxai/minimax-m3.1-flash".supportsNvidiaVideo())
     }
 
+    @Test fun implicitPhotoHasVisibleLocalizedPromptAndTypedQuestionIsUntouched() {
+        val photo = UIMessagePart.Image("file:///fixture/photo.jpg")
+        val blank = listOf(UIMessagePart.Text(" "), photo)
+        assertEquals(listOf(UIMessagePart.Text("Analyze this image"), photo), nvidiaImplicitImageComposerParts(blank, false))
+        assertEquals(listOf(UIMessagePart.Text("इस तस्वीर की जाँच करो"), photo), nvidiaImplicitImageComposerParts(blank, true))
+        val typed = listOf(UIMessagePart.Text("What disease is this?"), photo)
+        assertFalse(isNvidiaImplicitImageTurn(typed))
+        assertEquals(typed, nvidiaImplicitImageComposerParts(typed, false))
+        val request = UIMessage(role = MessageRole.USER, parts = blank)
+        val previous = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Image("file:///private/old.jpg")))
+        val normalized = nvidiaAutoRequestMessages(listOf(previous, request))
+        assertEquals(1, normalized.size)
+        assertEquals(listOf(photo), normalized.single().parts.filterIsInstance<UIMessagePart.Image>())
+        assertTrue(normalized.single().parts.filterIsInstance<UIMessagePart.Text>().single().text.contains("Analyze the attached image"))
+        assertEquals(blank, request.parts)
+    }
+
 }

@@ -10,6 +10,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ramagro.ai.FarmForegroundLocation
 import com.ramagro.ai.FarmForecastCatalog
+import com.ramagro.ai.FarmPublicMapConsent
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.coroutineScope
@@ -124,14 +125,15 @@ fun LiveMapScreen(
     var polygonPoints by remember { mutableStateOf<List<GeoPoint>>(emptyList()) }
     var localAnchor by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var onlineOptIn by remember { mutableStateOf(false) }
+    var onlineOptIn by remember(context) { mutableStateOf(FarmPublicMapConsent.enabled(context)) }
     var tileRetry by remember { mutableIntStateOf(0) }
     val tileImages = remember { mutableStateMapOf<PublicMapTile, ImageBitmap>() }
     var tileLoading by remember { mutableStateOf(false) }
     // Online maps never reuse a private GPS/imported-map center or a measured boundary.
-    val onlineAvailable = PublicMapViewport.allowed(true, selectedTown != null, measureMode, localAnchor, polygonPoints.isNotEmpty())
+    val publicTown = selectedTown?.let(FarmForecastCatalog::at)
+    val onlineAvailable = PublicMapViewport.allowed(true, publicTown != null, measureMode, localAnchor, polygonPoints.isNotEmpty())
     val onlineActive = onlineOptIn && onlineAvailable && zoom <= PublicMapViewport.MAX_ZOOM
-    val visibleCenter = if (onlineActive) coords else center
+    val visibleCenter = if (onlineActive && publicTown != null) GeoPoint(publicTown.lat, publicTown.lng) else center
     val publicWorld = latLngToWorld(visibleCenter.lat, visibleCenter.lng, zoom)
     val tileLeft = publicWorld.first - mapSize.width / 2.0 - panOffset.x
     val tileTop = publicWorld.second - mapSize.height / 2.0 - panOffset.y
@@ -178,7 +180,21 @@ fun LiveMapScreen(
         if (!measureMode || !localAnchor) center = coords
         if (onlineOptIn) panOffset = Offset.Zero
     }
-    LaunchedEffect(onlineAvailable) { if (!onlineAvailable) onlineOptIn = false }
+    // The persisted opt-in is separate from a temporary private measurement mode.
+    // Do not erase it during hydration, a measurement, or while a town has not been chosen.
+    LaunchedEffect(onlineAvailable, onlineOptIn) {
+        if (onlineOptIn && onlineAvailable && zoom > PublicMapViewport.MAX_ZOOM) {
+            zoom = PublicMapViewport.MAX_ZOOM
+            panOffset = Offset.Zero
+        }
+    }
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) onlineOptIn = FarmPublicMapConsent.enabled(context)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(tileRequests, tileRetry, lifecycle) {
         // Cancel previous viewport requests on pan/zoom, screen exit or app background.
         tileImages.keys.toList().filterNot(tileRequests::contains).forEach { tileImages.remove(it) }
@@ -254,25 +270,35 @@ fun LiveMapScreen(
                 onSubmit = { if (!vm.searchLocation(searchQuery)) showRegionSheet = true }
             )
             Text(
-                if (en) "Online map shares only the public map viewport with OpenStreetMap. Field measurements stay offline."
-                else "ऑनलाइन नक्शे में केवल सार्वजनिक क्षेत्र OpenStreetMap को जाता है। खेत की माप ऑफ़लाइन रहती है।",
+                if (en) "Online map: public area only (OpenStreetMap). Private field measurements stay offline."
+                else "ऑनलाइन नक्शा: केवल सार्वजनिक इलाका (OpenStreetMap)। निजी खेत की माप ऑफ़लाइन।",
                 color = c.textMuted, fontSize = 11.sp
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item {
                     FilterChipPill(
-                        text = if (onlineActive) { if (en) "Online map on" else "ऑनलाइन चालू" } else { if (en) "Show online map" else "ऑनलाइन नक्शा" },
+                        text = when {
+                            onlineActive -> if (en) "Online map on" else "ऑनलाइन चालू"
+                            onlineOptIn && publicTown == null -> if (en) "Choose town for map" else "नक्शे के लिए नगर"
+                            else -> if (en) "Show online map" else "ऑनलाइन नक्शा"
+                        },
                         selected = onlineActive,
                         icon = Icons.Default.Map,
                         onClick = {
                             when {
-                                onlineOptIn -> onlineOptIn = false
-                                selectedTown == null -> showRegionSheet = true
-                                onlineAvailable -> {
-                                    center = coords
+                                onlineActive -> {
+                                    FarmPublicMapConsent.setEnabled(context, false)
+                                    onlineOptIn = false
+                                }
+                                measureMode || localAnchor || polygonPoints.isNotEmpty() -> vm.showToast(if (en) "Private field measurement stays offline." else "निजी खेत माप ऑफ़लाइन रहती है।")
+                                publicTown == null || onlineAvailable -> {
+                                    // The disclosure immediately above this button describes the public viewport.
+                                    FarmPublicMapConsent.setEnabled(context, true)
+                                    onlineOptIn = true
                                     panOffset = Offset.Zero
                                     zoom = zoom.coerceAtMost(PublicMapViewport.MAX_ZOOM)
-                                    onlineOptIn = true
+                                    if (publicTown == null) showRegionSheet = true
+                                    else center = GeoPoint(publicTown.lat, publicTown.lng)
                                 }
                                 else -> vm.showToast(if (en) "Finish the private measurement first; reopen the map for online viewing." else "निजी माप पहले पूरी करें; ऑनलाइन नक्शे के लिए पेज फिर खोलें।")
                             }
@@ -294,7 +320,7 @@ fun LiveMapScreen(
                         text = if (en) "Measure Plot" else "खेत नापें",
                         selected = measureMode,
                         icon = Icons.Default.Straighten,
-                        onClick = { onlineOptIn = false; measureMode = !measureMode }
+                        onClick = { measureMode = !measureMode }
                     )
                 }
                 item {
@@ -530,7 +556,7 @@ fun LiveMapScreen(
                             text = if (en) "Measure" else "नापें",
                             icon = Icons.Default.Straighten,
                             compact = true,
-                            onClick = { onlineOptIn = false; measureMode = true; zoom = max(zoom, 16) },
+                            onClick = { measureMode = true; zoom = max(zoom, 16) },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -662,7 +688,6 @@ fun LiveMapScreen(
                     if (parsed != null) {
                         savePlotName = parsed.first
                         if (parsed.second.isNotBlank()) savePlotCrop = parsed.second
-                        onlineOptIn = false
                         polygonPoints = parsed.third
                         center = parsed.third.first()
                         localAnchor = true

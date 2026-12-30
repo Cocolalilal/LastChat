@@ -55,6 +55,16 @@ internal class WeatherRepository(private val wire: WeatherTransport, private val
         catch (_: WeatherFailure) { null }
     }
 
+    /** Display an honestly labelled stored report immediately while the network refreshes. */
+    fun cachedHomeSnapshot(): WeatherSnapshot? {
+        val now = clock()
+        val place = store.selected() ?: return null
+        val entry = store.read()?.takeIf { it.place == place && it.receivedAt in (now - MAX_OFFLINE_MS)..now } ?: return null
+        val origin = if (now - entry.receivedAt <= FRESH_MS) WeatherOrigin.RecentCache else WeatherOrigin.OfflineCache
+        return try { WeatherSnapshot(place, WeatherJson.forecast(entry.body), entry.receivedAt, origin) }
+        catch (_: WeatherFailure) { null }
+    }
+
     /** Refresh only a previously selected public/coarse place, while the caller is in the foreground. */
     suspend fun refreshSelectedHome(): WeatherSnapshot? {
         val place = store.selected() ?: return null

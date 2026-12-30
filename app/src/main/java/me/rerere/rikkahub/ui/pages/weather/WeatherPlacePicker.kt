@@ -60,7 +60,7 @@ private object AndroidWeatherPickerHost : WeatherPickerHost {
     var query by rememberSaveable { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
     if (deviceMode) {
-        WeatherUseLocationDialog(onBack = { deviceMode = false }, onChoose = onChoose, device = device, host = host)
+        WeatherUseLocationDialog(onBack = { deviceMode = false }, onChoose = onChoose, device = device, host = host, startOnEntry = true)
         return
     }
     val submit: () -> Unit = {
@@ -72,6 +72,7 @@ private object AndroidWeatherPickerHost : WeatherPickerHost {
     host.Render(onDismiss = onDismiss, title = { Text(stringResource(R.string.wx_choose)) },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.wx_short_consent), style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { keyboard?.hide(); reset(); deviceMode = true }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Rounded.MyLocation, null)
                     Spacer(Modifier.width(8.dp))
@@ -99,6 +100,7 @@ private object AndroidWeatherPickerHost : WeatherPickerHost {
     onBack: () -> Unit, onChoose: (WeatherPlace) -> Unit,
     device: WeatherLocationSource? = null, host: WeatherPickerHost = AndroidWeatherPickerHost,
     onDismiss: () -> Unit = onBack,
+    startOnEntry: Boolean = false,
 ) {
     val context = LocalContext.current
     val source = device ?: remember(context) { AndroidWeatherLocation(context.applicationContext) }
@@ -109,6 +111,7 @@ private object AndroidWeatherPickerHost : WeatherPickerHost {
     var job by remember { mutableStateOf<Job?>(null) }
     var locating by remember { mutableStateOf(false) }
     var requesting by rememberSaveable { mutableStateOf(false) }
+    var autoStarted by rememberSaveable { mutableStateOf(false) }
     var issue by rememberSaveable { mutableStateOf<DeviceLocationIssue?>(null) }
     val start: () -> Unit = {
         if (job?.isActive != true && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
@@ -130,6 +133,19 @@ private object AndroidWeatherPickerHost : WeatherPickerHost {
             if (granted) start() else issue = DeviceLocationIssue.Permission
         }
     }
+    val begin: () -> Unit = {
+        if (source.hasPermission()) start() else {
+            issue = null
+            requesting = true
+            permission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+    }
+    LaunchedEffect(startOnEntry) {
+        if (startOnEntry && !autoStarted && !requesting) {
+            autoStarted = true
+            begin()
+        }
+    }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) job?.cancel()
@@ -142,7 +158,7 @@ private object AndroidWeatherPickerHost : WeatherPickerHost {
         title = { Text(stringResource(R.string.wx_use_location)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.wx_device_consent))
+                Text(stringResource(if (startOnEntry) R.string.wx_short_consent else R.string.wx_device_consent))
                 if (locating) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text(stringResource(R.string.wx_locating))
@@ -168,12 +184,12 @@ private object AndroidWeatherPickerHost : WeatherPickerHost {
                 }
             }
         },
-        confirm = { TextButton(enabled = !locating && !requesting, onClick = {
-            if (source.hasPermission()) start() else {
-                issue = null
-                requesting = true
-                permission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        confirm = {
+            if (!startOnEntry || (autoStarted && !locating && !requesting)) {
+                TextButton(enabled = !locating && !requesting, onClick = begin) {
+                    Text(stringResource(if (issue == null && !startOnEntry) R.string.wx_use_once else R.string.wx_retry))
+                }
             }
-        }) { Text(stringResource(if (issue == null) R.string.wx_use_once else R.string.wx_retry)) } },
+        },
         dismiss = { TextButton(onClick = onBack) { Text(stringResource(R.string.wx_enter_city)) } })
 }

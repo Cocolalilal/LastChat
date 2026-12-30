@@ -33,4 +33,6 @@
 
     <string name="device_permission_initial_weather_use">वैकल्पिक: नीचे टैप करने पर Home खुलते समय अनुमानित मौसम क्षेत्र चुना जाएगा। पहली कोशिश विफल हो तो 30 मिनट में अधिकतम तीन बार केवल खुले ऐप में प्रयास होगा। Ram Agro AI कम सटीक इलाका इस फ़ोन पर सहेजकर पूर्वानुमान के लिए सिर्फ़ वह इलाका Open-Meteo को भेजता है। Home या मौसम खुला होने पर सहेजे इलाके का मौसम अपडेट होगा। बैकग्राउंड ट्रैकिंग नहीं है। छोड़ सकते हैं, कस्बा खुद चुन सकते हैं या बाद में इलाका हटा सकते हैं।</string>
     <string name="device_permission_initial_weather_action">मौसम के लिए अनुमानित स्थान इस्तेमाल करें</string>
+    <string name="device_permission_public_map">ऑनलाइन सार्वजनिक नक्शा (वैकल्पिक)</string>
+    <string name="device_permission_public_map_use">खेत के नक्शे में OpenStreetMap दिखाएँ। नक्शा लोड करने के लिए सिर्फ़ सार्वजनिक कस्बे और दिखने वाले क्षेत्र की जानकारी OpenStreetMap को भेजी जाती है। खेत का निजी GPS और माप इसी फ़ोन में रहते हैं। कभी भी बंद करें।</string>
 </resources>

@@ -1,0 +1,11 @@
+<resources>
+    <string name="assistant_detail_models_simple_desc">ऑटोमेटिक AI सेटिंग और जवाब का तरीका</string>
+    <string name="assistant_detail_memory_simple_desc">सेव की गई यादें और पिछली चैट का संदर्भ</string>
+    <string name="assistant_detail_active_access">चालू चरित्र अनुमतियाँ</string>
+    <string name="assistant_detail_active_messages">ऑटोमेटिक संदेश चालू हैं</string>
+    <string name="assistant_detail_active_messages_desc">आगे के ऑटोमेटिक संदेश बंद करें। पुरानी चैट सेव रहेगी।</string>
+    <string name="assistant_detail_stop_messages">संदेश रोकें</string>
+    <string name="assistant_detail_active_tools">अतिरिक्त टूल की अनुमति चालू है</string>
+    <string name="assistant_detail_active_tools_desc">इस चरित्र के लोकल और MCP टूल बंद करें। प्रोवाइडर सेटिंग और रिकॉर्ड सुरक्षित रहेंगे।</string>
+    <string name="assistant_detail_disable_tools">अनुमति बंद करें</string>
+</resources>

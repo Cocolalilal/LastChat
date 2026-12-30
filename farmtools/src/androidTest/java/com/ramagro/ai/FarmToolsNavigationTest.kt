@@ -228,6 +228,8 @@ class FarmToolsNavigationTest {
     }
 
     @Test fun typedDiaryDirectEntryShowsDiaryForm() = assertTypedEntry(FarmEntry.FarmDiary) {
+        ui.onNodeWithTag("farm_diary_list").performScrollToNode(hasTestTag("diary_field_target"))
+        ui.onNodeWithTag("diary_field_target").assertIsDisplayed()
         ui.onNodeWithTag("farm_diary_list").performScrollToNode(hasTestTag("diary_note_input"))
         ui.onNodeWithTag("diary_note_input").assertIsDisplayed()
         ui.onNodeWithTag("farm_diary_list").performScrollToNode(hasTestTag("save_diary_button"))

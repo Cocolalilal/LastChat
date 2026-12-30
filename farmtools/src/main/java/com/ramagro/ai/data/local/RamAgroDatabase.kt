@@ -107,3 +107,22 @@ internal suspend fun RamAgroDatabase.insertPlotAndFarm(plot: PlotEntity, farm: F
         check(farmDao().insertFarm(farm) > 0)
     }
 }
+
+/** Use the explicitly selected existing field, read its real crop atomically, or save
+ * as a clearly unassigned general diary entry. Never guess the first farm or crop. */
+internal suspend fun RamAgroDatabase.insertDiaryForFarm(
+    farmId: Long?, activity: String, note: String, date: String, createdAt: String,
+): Long = withTransaction {
+    val farm = farmId?.let { id ->
+        require(id > 0)
+        requireNotNull(farmDao().findFarm(id)) { "Selected farm no longer exists" }
+    }
+    diaryDao().insertEntry(DiaryEntity(
+        farmId = farm?.id ?: 0L,
+        crop = farm?.crop.orEmpty(),
+        activity = activity,
+        note = note,
+        date = date,
+        createdAt = createdAt,
+    )).also { check(it > 0) }
+}

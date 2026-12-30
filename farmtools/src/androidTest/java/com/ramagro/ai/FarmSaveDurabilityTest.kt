@@ -27,13 +27,31 @@ class FarmSaveDurabilityTest {
             withDb { db ->
                 val farmId = db.farmDao().insertFarm(farm("manual"))
                 assertTrue(farmId > 0)
-                assertTrue(db.diaryDao().insertEntry(DiaryEntity(farmId = farmId, crop = "गेहूँ",
-                    activity = "Irrigation", note = "QA saved note", date = "2026-12-30", createdAt = "2026-12-30")) > 0)
-                db.insertPlotAndFarm(plot("pair-ok"), farm("pair-ok"))
+                db.insertPlotAndFarm(plot("pair-ok"), farm("pair-ok").copy(crop = "सरसों"))
+                // The first farm in DESC order is now the mustard field. Choose the
+                // original wheat field explicitly, not whatever happens to be first.
+                assertTrue(db.insertDiaryForFarm(farmId, "Irrigation", "QA saved note", "2026-12-30", "2026-12-30") > 0)
+                assertTrue(db.insertDiaryForFarm(null, "General note", "QA unassigned note", "2026-12-30", "2026-12-30") > 0)
+                assertTrue(db.grainLogDao().insertLog(GrainLogEntity(crop = "गेहूँ", areaBigha = 1.0,
+                    seedKg = 12.5, totalSeeds = 1234, createdAt = "2026-12-30")) > 0)
             }
             withDb { db ->
                 assertEquals(setOf("manual", "pair-ok"), db.farmDao().observeFarms().first().map { it.plotCode }.toSet())
-                assertEquals("QA saved note", db.diaryDao().observeDiary().first().single().note)
+                val entries = db.diaryDao().observeDiary().first()
+                val chosen = entries.single { it.note == "QA saved note" }
+                val manualFarm = db.farmDao().observeFarms().first().single { it.plotCode == "manual" }
+                assertEquals(manualFarm.id, chosen.farmId)
+                assertEquals("गेहूँ", chosen.crop)
+                val general = entries.single { it.note == "QA unassigned note" }
+                assertEquals(0L, general.farmId)
+                assertTrue(general.crop.isEmpty())
+                assertNotNull(runCatching {
+                    db.insertDiaryForFarm(Long.MAX_VALUE, "Missing", "must not save", "2026-12-30", "2026-12-30")
+                }.exceptionOrNull())
+                assertEquals(2, db.diaryDao().observeDiary().first().size)
+                val seed = db.grainLogDao().observeLogs().first().single()
+                assertEquals(1234, seed.totalSeeds)
+                assertEquals(12.5, seed.seedKg, 0.0)
                 assertEquals("pair-ok", db.plotDao().observePlots().first().single().plotCode)
                 db.openHelper.writableDatabase.execSQL(
                     "CREATE TRIGGER reject_test_pair BEFORE INSERT ON farms WHEN NEW.plotCode = 'pair-fail' BEGIN SELECT RAISE(ABORT, 'test failure'); END"
@@ -46,7 +64,8 @@ class FarmSaveDurabilityTest {
             withDb { db ->
                 assertEquals(2, db.farmDao().observeFarms().first().size)
                 assertEquals(1, db.plotDao().observePlots().first().size)
-                assertEquals(1, db.diaryDao().observeDiary().first().size)
+                assertEquals(2, db.diaryDao().observeDiary().first().size)
+                assertEquals(1, db.grainLogDao().observeLogs().first().size)
             }
         } finally {
             context.deleteDatabase(name)
