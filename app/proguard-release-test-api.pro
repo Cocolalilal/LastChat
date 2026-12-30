@@ -426,3 +426,38 @@
 -keep,allowoptimization class kotlinx.coroutines.flow.FlowKt { public java.lang.Object first(...); }
 -keep,allowoptimization class kotlinx.coroutines.flow.FlowKt__ReduceKt { public java.lang.Object first(...); }
 -keep,allowoptimization class kotlin.collections.CollectionsKt___CollectionsKt { public java.lang.Object single(...); }
+
+
+# Separate release instrumentation invokes this precise Koin overload after R8.
+-keep,allowoptimization,includedescriptorclasses class org.koin.core.scope.Scope {
+    java.lang.Object get(kotlin.reflect.KClass,org.koin.core.qualifier.Qualifier,kotlin.jvm.functions.Function0);
+}
+
+# The Lite ART test calls these real fail-closed compatibility entry points.
+# Preserve only the exercised signatures, not a native inference library.
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.LocalModelStore {
+    <init>(android.content.Context);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.InstalledLocalModel {
+    <init>(...);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.LiteRtRuntime {
+    <init>(android.content.Context,me.rerere.locallm.LocalModelStore);
+    java.lang.Object acquire(me.rerere.locallm.InstalledLocalModel,kotlin.coroutines.Continuation);
+    java.lang.Object unload(kotlin.coroutines.Continuation);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.LiteRtEmbedder {
+    <init>(android.content.Context);
+    java.lang.Object embed(me.rerere.locallm.InstalledLocalModel,java.util.List,kotlin.coroutines.Continuation);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.LiteRtCatalog {
+    <init>(android.content.Context);
+    java.lang.Object refresh(kotlin.coroutines.Continuation);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.LocalModelCatalog {
+    java.util.List getModels();
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.ModelInstall {
+    <init>(android.content.Context,kotlin.jvm.functions.Function0);
+    java.lang.Object downloadFromUrl(java.lang.String,kotlin.jvm.functions.Function1,kotlin.coroutines.Continuation);
+}

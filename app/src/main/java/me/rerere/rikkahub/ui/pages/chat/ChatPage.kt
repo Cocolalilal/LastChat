@@ -33,6 +33,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -3212,10 +3213,12 @@ private fun ChatToolbar(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxWidth()
     ) {
+        // Optional update promotion must never take width from the essential
+        // drawer, assistant selector, or the overflow menu on narrow phones.
+        val canShowUpdatePromotion = maxWidth >= 480.dp
         if (placement == ChatToolbarPlacement.Top && showTopFade) {
             ChatTopFadeOverlay(
                 fadeHeight = chatTopToolbarFadeHeight,
@@ -3296,7 +3299,7 @@ private fun ChatToolbar(
                 dismissedUpdateVersion != updateInfo?.version
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = showUpdatePill,
+                visible = showUpdatePill && canShowUpdatePromotion,
                 enter = fadeIn(animationSpec = tween(220)),
                 exit = fadeOut(animationSpec = tween(200)),
             ) {

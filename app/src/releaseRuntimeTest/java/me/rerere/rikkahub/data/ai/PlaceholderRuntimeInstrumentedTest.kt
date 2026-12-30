@@ -172,7 +172,7 @@ class PlaceholderRuntimeInstrumentedTest {
     @Test fun liteLocalInferenceAndVoiceEntryPointsFailClosedOnArt() = runBlocking {
         val file = java.io.File.createTempFile("lite-preserved-", ".litertlm", context.cacheDir)
         try {
-            file.writeText("preserved legacy model")
+            java.nio.file.Files.write(file.toPath(), "preserved legacy model".toByteArray(java.nio.charset.StandardCharsets.UTF_8))
             val model = me.rerere.locallm.InstalledLocalModel(
                 id = "smoke-legacy", displayName = "Legacy model", filePath = file.absolutePath,
                 commitHash = "legacy", sizeInBytes = file.length()
@@ -192,7 +192,7 @@ class PlaceholderRuntimeInstrumentedTest {
             val speech = me.rerere.asr.local.SherpaSttRuntime()
             val result = runCatching { speech.transcribe(voice, floatArrayOf(0f)) }
             assertTrue("Local speech must fail explicitly rather than transcribe or load JNI", result.exceptionOrNull() is IllegalStateException)
-            assertEquals("preserved legacy model", file.readText())
+            assertEquals("preserved legacy model", String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8))
             val permissions = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
                 .requestedPermissions.orEmpty()
             assertFalse("Lite must not request microphone access", Manifest.permission.RECORD_AUDIO in permissions)
