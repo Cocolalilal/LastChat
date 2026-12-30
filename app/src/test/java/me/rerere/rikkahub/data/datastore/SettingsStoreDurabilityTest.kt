@@ -43,7 +43,7 @@ class SettingsStoreDurabilityTest {
             context = context,
             scope = AppScope(),
             quickCache = QuickSettingsCache(context),
-            secretKeyManager = SecretKeyManager(SecureStore(context)),
+            secretKeyManager = SecretKeyManager(testSecureStore()),
         )
         runBlocking { withTimeout(20_000) { store.settingsFlow.first { !it.init } } }
     }

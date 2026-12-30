@@ -180,7 +180,12 @@ internal fun Settings.withOnboardingNvidiaKey(key: String): Settings {
     val updated = provider.copy(
         enabled = true,
         models = if (provider.models.any { it.isNvidiaAuto() }) provider.models else provider.models + automatic,
-        apiKeyPool = listOf(keyEntry) + provider.apiKeyPool,
+        // Direct Save is an explicit replacement, not a request to rotate accounts.
+        // Retain previous encrypted entries and IDs, but keep only the new key enabled;
+        // a sticky active-key selection must not continue using the old account.
+        // The provider copy also drops the transient hydrated pool; SettingsStore
+        // rehydrates enabled entries only after securely persisting the new key.
+        apiKeyPool = listOf(keyEntry) + provider.apiKeyPool.map { it.copy(enabled = false) },
     )
     return copy(
         setupCompleted = true,

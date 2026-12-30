@@ -625,8 +625,13 @@ class GenerationHandler(
             model.findProvider(settings.providers) ?: error("Provider not found")
         )
         val latestUser = messages.lastOrNull { it.role == MessageRole.USER }
-        val reviewedPhotoPrompt = latestUser?.parts?.filterIsInstance<UIMessagePart.Text>()
-            ?.any { FarmVisionContract.requiresDirectVision(it.text) } == true
+        val reviewedPhotoPrompt = latestUser?.parts?.any { part ->
+            when (part) {
+                is UIMessagePart.Text -> FarmVisionContract.requiresDirectVision(part.text)
+                is UIMessagePart.Image -> FarmVisionOrigin.isReviewed(context, part.url)
+                else -> false
+            }
+        } == true
         if (reviewedPhotoPrompt) {
             // Block before any OCR, context tools or provider calls; no diagnosis from a text-only substitute.
             FarmVisionContract.requireDirectVisionRoute(
@@ -761,11 +766,13 @@ class GenerationHandler(
                 assistant = assistant
             )
             messages = messages.recoverInlineAskUserToolCall(json)
+            val toolCalls = messages.last().getToolCalls()
+            // A model must not be able to invoke undeclared tools after reviewed photo/OCR.
+            if (reviewedPhotoPrompt) FarmVisionContract.requireNoToolCalls(toolCalls.size)
             send(GenerationChunk.Messages(messages))
 
-            val toolCalls = messages.last().getToolCalls()
             if (toolCalls.isEmpty()) {
-                if (!phoneUseRecoveryUsed && phoneUseNeedsCompletion(messages)) {
+                if (!reviewedPhotoPrompt && !phoneUseRecoveryUsed && phoneUseNeedsCompletion(messages)) {
                     phoneUseRecoveryUsed = true
                     phoneUseRecoveryRequested = true
                     // Retry an empty or premature final response once, without inventing a user message.
@@ -1895,7 +1902,7 @@ class GenerationHandler(
                 assistant.maxTokens
             },
             tools = buildResult.effectiveTools,
-            builtInTools = resolveActiveBuiltInTools(model, assistant),
+            builtInTools = if (reviewedPhotoOnly) emptySet() else resolveActiveBuiltInTools(model, assistant),
             thinkingBudget = assistant.thinkingBudget,
             sessionId = if (reviewedPhotoOnly) null else activeConversationId?.toString(),
             customHeaders = buildList {

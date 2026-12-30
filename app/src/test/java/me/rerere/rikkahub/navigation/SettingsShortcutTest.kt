@@ -42,9 +42,11 @@ class SettingsShortcutTest {
         assertEquals(SettingsShortcut.SEARCH, SettingsShortcuts.requested("/settings search providers"))
         assertNull(SettingsShortcuts.requested("/settingsish"))
     }
-    @Test fun backupLinkExplainsLocalEntryInsteadOfDirectRemoteAccess() {
+    @Test fun legacyBackupLinkIsConsumedLocallyWithoutAdvertisingRemoteAccess() {
         assertEquals(SettingsShortcut.BACKUP, SettingsShortcuts.requested("open backup settings"))
-        assertTrue(SettingsShortcuts.linkHint.contains("backup shortcut opens local Settings"))
+        assertTrue(SettingsShortcuts.consume(SettingsShortcut.BACKUP.url, null))
+        assertTrue(SettingsShortcuts.linkHint.contains("Legacy unavailable settings links remain on-device"))
+        assertFalse(SettingsShortcuts.linkHint.substringBefore(". Legacy").contains("backup"))
     }
     @Test fun ordinaryOrQuotedContentDoesNotSuggestOpeningSettings() {
         listOf("hii","my API key fails", "open YouTube", "never open model settings", "settings mat khol",

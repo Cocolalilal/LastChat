@@ -1,6 +1,7 @@
 package com.ramagro.ai
 
 import android.Manifest
+import android.content.Intent
 import android.graphics.Bitmap
 import androidx.core.content.ContextCompat
 import android.os.Build
@@ -8,6 +9,9 @@ import android.os.SystemClock
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.core.app.ActivityScenario
+import org.junit.FixMethodOrder
+import org.junit.runners.MethodSorters
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -18,6 +22,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** Uses visible controls only; zero network, camera or location permissions required. */
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class FarmToolsNavigationTest {
     @get:Rule val ui = createAndroidComposeRule<FarmToolsActivity>()
 
@@ -183,5 +188,38 @@ class FarmToolsNavigationTest {
             ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
             ui.onNodeWithTag("farm_route_services").assertExists()
         }
+    }
+
+    private fun assertTypedEntry(entry: FarmEntry, verifyContent: () -> Unit) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val permissions = listOf(Manifest.permission.CAMERA, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+        val before = permissions.map { ContextCompat.checkSelfPermission(context, it) }
+        val intent = Intent(context, FarmToolsActivity::class.java).putExtra(FarmEntry.EXTRA, entry.name)
+        ActivityScenario.launch<FarmToolsActivity>(intent).use { scenario ->
+            val route = hasTestTag("farm_route_${entry.route}")
+            val skip = hasTestTag("onboarding_skip_button")
+            ui.waitUntil(20_000) { ui.onAllNodes(route or skip).fetchSemanticsNodes().isNotEmpty() }
+            if (ui.onAllNodes(skip).fetchSemanticsNodes().isNotEmpty()) ui.onNode(skip).performClick()
+            ui.waitUntil(15_000) { ui.onAllNodes(route).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(route).assertIsDisplayed()
+            verifyContent()
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            ui.waitUntil(15_000) {
+                ui.onAllNodes(hasTestTag("farm_route_home")).fetchSemanticsNodes().isNotEmpty() && ui.onAllNodes(route).fetchSemanticsNodes().isEmpty()
+            }
+        }
+        org.junit.Assert.assertEquals(before, permissions.map { ContextCompat.checkSelfPermission(context, it) })
+    }
+
+    @Test fun typedCalendarDirectEntryShowsCalendar() = assertTypedEntry(FarmEntry.CropCalendar) {
+        ui.onNode(hasText("Crop Calendar", substring = false) or hasText("फसल कैलेंडर", substring = false)).assertIsDisplayed()
+        ui.onNode(hasText("Manage farms and sowing dates", substring = false) or hasText("खेत और बुवाई की तिथियाँ सँभालें", substring = false)).assertIsEnabled()
+    }
+
+    @Test fun typedDiaryDirectEntryShowsDiaryForm() = assertTypedEntry(FarmEntry.FarmDiary) {
+        ui.onNodeWithTag("farm_diary_list").performScrollToNode(hasTestTag("diary_note_input"))
+        ui.onNodeWithTag("diary_note_input").assertIsDisplayed()
+        ui.onNodeWithTag("farm_diary_list").performScrollToNode(hasTestTag("save_diary_button"))
+        ui.onNodeWithTag("save_diary_button").assertIsEnabled()
     }
 }

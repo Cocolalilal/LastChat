@@ -21,7 +21,7 @@ import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.ai.models.ModelMetadataResolver
 import me.rerere.rikkahub.data.datastore.QuickSettingsCache
 import me.rerere.rikkahub.data.datastore.SecretKeyManager
-import me.rerere.rikkahub.data.datastore.SecureStore
+import me.rerere.rikkahub.data.datastore.testSecureStore
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.ui.components.ai.ModelSelector
@@ -47,7 +47,7 @@ class AssistantModelPickerTest {
     @Test fun actualModelSelectorYieldsTheServiceOverlayToItsActivityOwnedSheet() {
         val context = compose.activity.applicationContext
         val scope = AppScope()
-        val store = SettingsStore(context, scope, QuickSettingsCache(context), SecretKeyManager(SecureStore(context)),
+        val store = SettingsStore(context, scope, QuickSettingsCache(context), SecretKeyManager(testSecureStore()),
             StandardTestDispatcher())
         val host = AssistantDialogHost()
         val parent = requireNotNull(ComponentDialog(compose.activity).window)

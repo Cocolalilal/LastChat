@@ -175,23 +175,38 @@ class NvidiaHostedEndpointTest {
         assertEquals("Bearer fixture-only", sent.headers["Authorization"])
     }
 
-    @Test fun autoDiscoversFreshModelAndNeverPostsVirtualIdOrStaleAuthorization() = runBlocking {
+    @Test fun autoDiscardsLegacyCustomMessagesAndHeadersWithoutMutatingSavedModel() = runBlocking {
         val http = RecordingClient()
-        val p = provider()
-        OpenAIProvider(http, media).generateText(p, messages,
-            TextGenerationParams(model = nvidiaAutoModel(),
-                customHeaders = listOf(CustomHeader("authorization", "Bearer stale-dummy"),
-                    CustomHeader("X-Test", "preserve")),
-                customBody = listOf(CustomBody("model", JsonPrimitive(NVIDIA_AUTO_MODEL_ID)))))
+        val saved = Model(
+            modelId = "real/fresh-model",
+            customHeaders = listOf(CustomHeader("X-Private", "legacy-header")),
+            customBodies = listOf(
+                CustomBody("messages", Json.parseToJsonElement("""[{"role":"user","content":"private-legacy-candidate"}]""")),
+                CustomBody("private_field", JsonPrimitive("private-legacy-body")),
+            ),
+        )
+        val p = provider().copy(models = provider().models + saved)
+        val autoParams = TextGenerationParams(model = nvidiaAutoModel(),
+            customHeaders = listOf(CustomHeader("authorization", "Bearer stale-dummy"),
+                CustomHeader("X-Test", "private-parent-header")),
+            customBody = listOf(CustomBody("model", JsonPrimitive(NVIDIA_AUTO_MODEL_ID)),
+                CustomBody("messages", Json.parseToJsonElement("""[{"role":"user","content":"private-legacy-parent"}]"""))))
+        OpenAIProvider(http, media).generateText(p, messages, autoParams)
         assertEquals(listOf("$base/models", "$base/chat/completions"), http.requests.map { it.url })
         val post = http.requests.last()
-        val body = Json.parseToJsonElement(post.body!!.decodeToString()).jsonObject
+        val raw = post.body!!.decodeToString()
+        val body = Json.parseToJsonElement(raw).jsonObject
         assertEquals("real/fresh-model", body.getValue("model").jsonPrimitive.content)
+        assertTrue(body.getValue("messages").toString().contains("Hello"))
+        assertFalse(raw.contains("private-legacy-"))
+        assertFalse(body.containsKey("private_field"))
         assertEquals(listOf("Bearer dummy-only"), post.headers.filterKeys {
             it.equals("Authorization", ignoreCase = true)
         }.values.toList())
-        assertEquals("preserve", post.headers["X-Test"])
-        assertTrue(p.models.any { it.modelId == "retired/old-model" }) // no settings mutation
+        assertFalse(post.headers.keys.any { it.equals("X-Test", true) || it.equals("X-Private", true) })
+        assertTrue(p.models.any { it.modelId == "retired/old-model" })
+        assertEquals(saved.customBodies, p.models.single { it.modelId == saved.modelId }.customBodies)
+        assertEquals(saved.customHeaders, p.models.single { it.modelId == saved.modelId }.customHeaders)
     }
 
     @Test fun explicitModelsUseHostedChatEndpointEvenForResponsesConfiguration() = runBlocking {

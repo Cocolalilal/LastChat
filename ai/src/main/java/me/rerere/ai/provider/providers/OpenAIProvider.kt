@@ -624,10 +624,12 @@ class OpenAIProvider(
             }) 1 else 2
 
     private fun TextGenerationParams.forNvidiaModel(candidate: Model): TextGenerationParams = copy(
-        model = candidate,
+        // Automatic hosted routing is not a custom endpoint/body editor. Do not let
+        // legacy model/assistant overrides replace messages or add private fields.
+        model = candidate.copy(customHeaders = emptyList(), customBodies = emptyList()),
         maxTokens = maxTokens?.let { candidate.maxOutputTokens?.let { limit -> minOf(limit, it) } ?: it },
-        customHeaders = customHeaders + candidate.customHeaders,
-        customBody = customBody + candidate.customBodies,
+        customHeaders = emptyList(),
+        customBody = emptyList(),
     )
 
     override suspend fun generateImage(

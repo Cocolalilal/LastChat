@@ -430,16 +430,21 @@ class SettingsStore(
         .map { settings ->
             // Perform one-time migration on first settings load
             if (!hasMigratedSecrets && !settings.init) {
-                hasMigratedSecrets = true
-                val migratedSettings = secretKeyManager.migrateSecretsFromSettings(settings)
-                if (migratedSettings != settings) {
-                    // Secrets were migrated - persist the cleared plaintext back to DataStore
-                    // We do this synchronously to ensure consistency
-                    scope.launch(Dispatchers.IO) {
-                        persistMigratedSettings(migratedSettings)
+                try {
+                    val migratedSettings = secretKeyManager.withDurableSecrets {
+                        secretKeyManager.migrateSecretsFromSettings(settings)
                     }
+                    hasMigratedSecrets = true
+                    if (migratedSettings != settings) {
+                        // Only clear legacy plaintext metadata after the secure batch was committed.
+                        scope.launch(Dispatchers.IO) { persistMigratedSettings(migratedSettings) }
+                    }
+                    migratedSettings.normalizeFontSettings()
+                } catch (_: SecureStorageException) {
+                    // Keep the original settings and existing encrypted credentials intact.
+                    Log.e(TAG, "Secure credential migration unavailable")
+                    settings.normalizeFontSettings()
                 }
-                migratedSettings.normalizeFontSettings()
             } else {
                 settings.normalizeFontSettings()
             }
@@ -476,8 +481,10 @@ class SettingsStore(
             runCatching {
                 settingsPipeline.collect { value ->
                     synchronized(editLock) {
-                        lastPersisted = value
-                        adoptPersistedIfFresh()
+                        if (lastPersisted == null || value.storeRevision >= lastPersisted!!.storeRevision) {
+                            lastPersisted = value
+                            adoptPersistedIfFresh()
+                        }
                     }
                 }
             }.onFailure { Log.e(TAG, "Error while collecting settings", it) }
@@ -502,8 +509,27 @@ class SettingsStore(
                         }
                     }
                 } catch (t: Throwable) {
-                    batch.forEach { it.result.completeExceptionally(t) }
-                    Log.e(TAG, "Queued settings write failed", t)
+                    // Fail all pending snapshots derived from the failed optimistic state. Otherwise an
+                    // unrelated queued edit could persist the failed key or setupCompleted later.
+                    val discarded = synchronized(editLock) {
+                        val rollback = lastPersisted ?: batch.firstNotNullOfOrNull { it.before }
+                        val affected = pendingEdits.toList()
+                        affected.forEach { edit ->
+                            edit.before = null
+                            edit.after = null
+                        }
+                        if (rollback != null) {
+                            lastWrittenRevision = rollback.storeRevision
+                            publishSettings(rollback)
+                        }
+                        affected
+                    }
+                    // Complete outside the lock, after observers see the rolled-back snapshot.
+                    // Don't serialize underlying settings exceptions, which may include credential values.
+                    val failure = if (t is SecureStorageException || t is kotlinx.coroutines.CancellationException) t
+                        else IllegalStateException("Settings could not be saved. Retry the operation.")
+                    (discarded + batch).distinct().forEach { it.result.completeExceptionally(failure) }
+                    Log.e(TAG, "Queued settings write failed")
                 } finally {
                     synchronized(editLock) {
                         pendingEdits.removeAll(batch.toSet())
@@ -671,23 +697,19 @@ class SettingsStore(
             .clearMissingModelReferences()
             .normalizeLiteAgricultureCapabilities()
 
-        // Handle explicit secret deletions (user cleared a field that had a value)
-        // This must be called BEFORE migration to remove deleted secrets from SecureStore
-        secretKeyManager.handleExplicitSecretDeletions(before, normalizedSettings)
-        
-        // Migrate secrets from plaintext to SecureStore if needed
-        val migratedSettings = secretKeyManager.migrateSecretsFromSettings(normalizedSettings)
-            .normalizeFontSettings()
+        // Stage every mutation in one encrypted transaction. Use the original normalized values
+        // to distinguish explicit deletion from migration clearing plaintext.
+        val migratedSettings = secretKeyManager.withDurableSecrets {
+            val migrated = secretKeyManager.migrateSecretsFromSettings(normalizedSettings)
+            secretKeyManager.handleExplicitSecretDeletions(before, normalizedSettings)
+            migrated
+        }.normalizeFontSettings()
 
         val revision = settings.storeRevision
         val saved = secretKeyManager.populateSecretsForExport(migratedSettings)
             .normalizeFontSettings()
             .normalizeTtsSettings()
             .copy(storeRevision = revision)
-        synchronized(editLock) {
-            // A save finishing after another tap only acknowledges its own revision.
-            if (settingsFlow.value.storeRevision == revision) publishSettings(saved)
-        }
         dataStore.edit { preferences ->
             preferences[STORE_REVISION] = revision
             preferences[DYNAMIC_COLOR] = normalizedSettings.dynamicColor
@@ -768,6 +790,11 @@ class SettingsStore(
             preferences[CHAT_STORAGE] = JsonInstant.encodeToString(normalizedSettings.chatStorage)
             preferences[TEXT_SELECTION_CONFIG] = JsonInstant.encodeToString(normalizedSettings.textSelectionConfig)
             preferences[ASSISTANT_OVERLAY_CONFIG] = JsonInstant.encodeToString(normalizedSettings.assistantOverlayConfig)
+        }
+        synchronized(editLock) {
+            // Only the successful DataStore commit acknowledges its own revision.
+            lastPersisted = saved
+            if (settingsFlow.value.storeRevision == revision) publishSettings(saved)
         }
         return saved
     }

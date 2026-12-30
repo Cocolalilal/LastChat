@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.nvidiaAutoModel
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV1Migration
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.utils.JsonInstant
@@ -62,7 +63,7 @@ class ProviderSettingsNormalizationTest {
     }
 
     @Test
-    fun `clearMissingModelReferences clears removed local model ids`() {
+    fun `clearMissingModelReferences uses only Automatic NVIDIA and disables embeddings`() {
         val chatModel = Model(
             id = Uuid.parse("22222222-2222-2222-2222-222222222222"),
             modelId = "remote-chat",
@@ -76,29 +77,36 @@ class ProviderSettingsNormalizationTest {
             type = ModelType.EMBEDDING,
         )
         val removedLocalModelId = Uuid.parse("44444444-4444-4444-4444-444444444444")
+        val automatic = nvidiaAutoModel()
+        val legacy = ProviderSetting.OpenAI(
+            id = Uuid.parse("55555555-5555-5555-5555-555555555555"),
+            baseUrl = "https://example.invalid/v1",
+            models = listOf(chatModel, embeddingModel),
+        )
+        val nvidia = ProviderSetting.OpenAI(
+            name = "NVIDIA NIM", baseUrl = "https://integrate.api.nvidia.com/v1",
+            models = listOf(automatic),
+        )
         val settings = Settings(
-            providers = listOf(
-                ProviderSetting.OpenAI(
-                    id = Uuid.parse("55555555-5555-5555-5555-555555555555"),
-                    models = listOf(chatModel, embeddingModel),
-                )
-            ),
+            providers = listOf(legacy, nvidia),
             chatModelId = removedLocalModelId,
             titleModelId = removedLocalModelId,
             translateModeId = removedLocalModelId,
             suggestionModelId = removedLocalModelId,
             embeddingModelId = removedLocalModelId,
-            favoriteModels = listOf(removedLocalModelId, chatModel.id),
+            favoriteModels = listOf(removedLocalModelId, chatModel.id, automatic.id),
         )
 
-        val normalized = settings.clearMissingModelReferences()
+        val normalized = settings.normalizeLiteNvidiaProviders().clearMissingModelReferences()
 
-        assertEquals(chatModel.id, normalized.chatModelId)
-        assertEquals(chatModel.id, normalized.titleModelId)
-        assertEquals(chatModel.id, normalized.translateModeId)
-        assertEquals(chatModel.id, normalized.suggestionModelId)
-        assertEquals(embeddingModel.id, normalized.embeddingModelId)
-        assertEquals(listOf(chatModel.id), normalized.favoriteModels)
+        assertEquals(automatic.id, normalized.chatModelId)
+        assertEquals(automatic.id, normalized.titleModelId)
+        assertEquals(automatic.id, normalized.translateModeId)
+        assertEquals(automatic.id, normalized.suggestionModelId)
+        assertEquals(DISABLED_MODEL_ID, normalized.embeddingModelId)
+        assertEquals(listOf(automatic.id), normalized.favoriteModels)
+        assertFalse(normalized.providers.single { it.id == legacy.id }.enabled)
+        assertEquals(legacy.models, normalized.providers.single { it.id == legacy.id }.models)
         assertTrue(normalized.providers.none { it.name == "On-device" })
     }
 

@@ -26,6 +26,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.transformers.promptPlaceholderResolver
 import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.SecureStore
 import me.rerere.rikkahub.data.model.AdditionalContext
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.ReplyStyle
@@ -49,6 +50,20 @@ import org.koin.mp.KoinPlatform.getKoin
 class PlaceholderRuntimeInstrumentedTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val display = DisplaySetting(userNickname = "Alex")
+
+    @Test fun secureSyntheticCredentialCommitsAndIsReadableByNewStoreOnArt() {
+        // Unique synthetic fixture only. Production Android Keystore and encrypted prefs;
+        // this never uses a user's credential, network or an inference endpoint.
+        val key = "ci_secure_store_" + java.util.UUID.randomUUID()
+        val synthetic = "ci-test-only-" + java.util.UUID.randomUUID()
+        try {
+            SecureStore(context).putSecret(key, synthetic)
+            assertEquals("A newly opened encrypted store must read the committed fixture", synthetic, SecureStore(context).getSecret(key))
+        } finally {
+            SecureStore(context).removeSecret(key)
+        }
+        assertNull("Synthetic fixture cleanup must persist", SecureStore(context).getSecret(key))
+    }
 
     @Test fun helperInitializesOnAndroidAndPreservesLiteralReplacementValues() {
         assertEquals("Mira / Alex / {{unknown}}", "{{CHAR}} / {user} / {{unknown}}".resolveTemplatePlaceholders {

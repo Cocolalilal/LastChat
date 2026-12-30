@@ -42,7 +42,7 @@ internal fun ProviderSetting.OpenAI.withCurrentNvidiaModels(
     val current = fresh.filter { it.modelId.isNotBlank() && it.isNvidiaTextCandidate() }
         .mapNotNull { discovered ->
             val saved = known[discovered.modelId.lowercase()]
-            if (saved == null) discovered
+            if (saved == null) discovered.copy(customHeaders = emptyList(), customBodies = emptyList())
             else if (saved.isNvidiaTextCandidate()) saved.copy(
                 modelId = discovered.modelId,
                 // The compact NVIDIA listing defaults to TOOL when no flag is available.
@@ -52,6 +52,10 @@ internal fun ProviderSetting.OpenAI.withCurrentNvidiaModels(
                 // Current discovery, including exact known VLM metadata, is authoritative. A saved
                 // or manually edited capability must not broaden where crop photos are sent.
                 inputModalities = discovered.inputModalities,
+                // Saved metadata may help selection, but never restore custom request overrides
+                // into Automatic hosted inference. The original provider records remain untouched.
+                customHeaders = emptyList(),
+                customBodies = emptyList(),
             )
             else null
         }.distinctBy { it.modelId }

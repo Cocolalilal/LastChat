@@ -28,5 +28,5 @@
     <string name="lite_setup_nvidia_label">NVIDIA API key</string>
     <string name="lite_setup_nvidia_save">Save key and continue</string>
     <string name="lite_setup_nvidia_skip">Set up later</string>
-    <string name="lite_setup_nvidia_save_error">Could not save. Check the key format and try again.</string>
+    <string name="lite_setup_nvidia_save_error">Could not save the key securely. Unlock your device, check the key format and available storage, then retry. Your previously saved credentials have not been automatically cleared.</string>
 </resources>

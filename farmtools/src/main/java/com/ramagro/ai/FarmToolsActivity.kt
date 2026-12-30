@@ -36,6 +36,7 @@ import kotlinx.coroutines.Job
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -121,6 +122,17 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
 
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // A forecast can expire while a farmer keeps this screen open. Re-label it
+    // without requesting network/location or running an observer in the background.
+    LaunchedEffect(lifecycle, weather.status, weather.cacheExpiresAtMillis, weather.isStale) {
+        if (weather.status == com.ramagro.ai.data.model.WeatherLoadStatus.READY &&
+            weather.cacheExpiresAtMillis > 0L && !weather.isStale) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                kotlinx.coroutines.delay((weather.cacheExpiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L))
+                vm.markForecastAge()
+            }
+        }
+    }
     val locationPage = if (prefs.onboarded) currentRoute else "onboarding"
     val latestLocationPage by rememberUpdatedState(locationPage)
     var locationJob by remember { mutableStateOf<Job?>(null) }

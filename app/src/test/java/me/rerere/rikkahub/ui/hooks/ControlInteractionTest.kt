@@ -54,7 +54,7 @@ class ControlInteractionTest {
 
     @Before fun setUp() {
         val context = RuntimeEnvironment.getApplication()
-        store = SettingsStore(context, appScope, QuickSettingsCache(context), SecretKeyManager(SecureStore(context)),
+        store = SettingsStore(context, appScope, QuickSettingsCache(context), SecretKeyManager(testSecureStore()),
             StandardTestDispatcher(scheduler))
         startKoin { modules(module {
             single<MessageTemplateCache> { object : MessageTemplateCache { override fun invalidateAll() {} } }

@@ -28,5 +28,5 @@
     <string name="lite_setup_nvidia_label">NVIDIA API key</string>
     <string name="lite_setup_nvidia_save">Key सेव करके आगे बढ़ें</string>
     <string name="lite_setup_nvidia_skip">बाद में सेटअप करें</string>
-    <string name="lite_setup_nvidia_save_error">सेव नहीं हुआ। Key का फ़ॉर्मेट जाँचकर फिर कोशिश करें।</string>
+    <string name="lite_setup_nvidia_save_error">Key सुरक्षित रूप से सेव नहीं हुई। फ़ोन अनलॉक करें, Key का फ़ॉर्मेट और खाली स्टोरेज जाँचें, फिर कोशिश करें। पुरानी सेव की हुई Keys अपने-आप नहीं मिटाई गई हैं।</string>
 </resources>

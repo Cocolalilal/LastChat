@@ -12,6 +12,9 @@ object FarmVisionContract {
     fun requiresDirectVision(text: String): Boolean =
         text.contains("Inspect only the attached photo and the selected fields below.") &&
             (text.contains("Crop photo assessment, not a confirmed diagnosis.") || text.contains("OCR task only."))
+    fun requireNoToolCalls(count: Int) {
+        require(count == 0) { "The photo review returned an unsupported tool request. No external tool was used." }
+    }
     fun requireDirectVisionRoute(hasPhoto: Boolean, automatic: Boolean, nvidia: Boolean) {
         require(hasPhoto) { "Reviewed crop photo is missing. Attach the photo again; no diagnosis was attempted." }
         require(automatic && nvidia) { "Crop photo review requires Automatic NVIDIA with a compatible vision deployment. No diagnosis was attempted." }

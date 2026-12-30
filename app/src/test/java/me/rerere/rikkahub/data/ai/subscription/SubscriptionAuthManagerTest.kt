@@ -26,7 +26,7 @@ class SubscriptionAuthManagerTest {
         "old-access", "old-refresh", subject = "account", scope = "chatgpt.tokens.use.direct", expiresAt = expiry)
 
     @Before fun setup() {
-        store = SecureStore(RuntimeEnvironment.getApplication())
+        store = testSecureStore()
         store.clearAll()
         secrets = SecretKeyManager(store)
         secrets.setSubscriptionSession(setting.id, JsonInstant.encodeToString(session()))
