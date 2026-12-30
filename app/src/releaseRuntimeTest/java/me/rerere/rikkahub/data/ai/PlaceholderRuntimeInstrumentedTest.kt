@@ -209,13 +209,15 @@ class PlaceholderRuntimeInstrumentedTest {
 
     @Test fun realProviderProtocolsCompleteAGenerationWithLiteralChatTags() = runBlocking {
         withTimeout(45_000) {
+            // Keep test-owned fixture types inside the instrumentation APK, not R8-pruned Kotlin tuple helpers.
+            data class ResponseFixture(val provider: ProviderSetting, val body: String)
             val responses = listOf(
-                ProviderSetting.OpenAI(apiKey = "device-smoke-key", baseUrl = "https://runtime-smoke.invalid/v1") to
-                    """{"id":"test","object":"chat.completion","model":"runtime-smoke","choices":[{"index":0,"message":{"role":"assistant","content":"device smoke ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":3,"total_tokens":4}}""",
-                ProviderSetting.Claude(apiKey = "device-smoke-key", baseUrl = "https://runtime-smoke.invalid/v1") to
-                    """{"id":"test","type":"message","role":"assistant","model":"runtime-smoke","content":[{"type":"text","text":"device smoke ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":3}}""",
-                ProviderSetting.Google(apiKey = "device-smoke-key", baseUrl = "https://runtime-smoke.invalid/v1beta") to
-                    """{"candidates":[{"content":{"role":"model","parts":[{"text":"device smoke ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":3,"totalTokenCount":4}}""",
+                ResponseFixture(ProviderSetting.OpenAI(apiKey = "device-smoke-key", baseUrl = "https://runtime-smoke.invalid/v1"),
+                    """{"id":"test","object":"chat.completion","model":"runtime-smoke","choices":[{"index":0,"message":{"role":"assistant","content":"device smoke ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":3,"total_tokens":4}}"""),
+                ResponseFixture(ProviderSetting.Claude(apiKey = "device-smoke-key", baseUrl = "https://runtime-smoke.invalid/v1"),
+                    """{"id":"test","type":"message","role":"assistant","model":"runtime-smoke","content":[{"type":"text","text":"device smoke ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":3}}"""),
+                ResponseFixture(ProviderSetting.Google(apiKey = "device-smoke-key", baseUrl = "https://runtime-smoke.invalid/v1beta"),
+                    """{"candidates":[{"content":{"role":"model","parts":[{"text":"device smoke ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":3,"totalTokenCount":4}}"""),
             )
             responses.forEach { (provider, response) ->
                 val streamResponse = when (provider) {

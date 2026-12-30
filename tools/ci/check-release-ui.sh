@@ -62,9 +62,12 @@ def find(root,p,labels):
         elif l=="@app_notices":
             if has("App notifications") and has("Current active Ram Agro AI notifications only (up to 100). Dismissed notifications are not retained here. Other apps are never read.") and has("No active app notifications.","Notifications are turned off in Android. Results may still be available in your chats or scheduled tasks.") and has("Notification settings"): return True
         elif l=="@farmer_home":
-            if has("Messages") and has("Scan Field / Ask AI") and has("Weather") and has("Farm Tools"): return True
+            if all(has(v) for v in ("Messages","Ram Agro AI","Weather","App notifications")) and has("Good Morning!","Good Afternoon!","Good Evening!","Good Night!"): return True
+        elif l=="@farmer_tools":
+            if all(has(v) for v in ("Messages","App notifications","Scan Field / Ask AI","Farm Tools")): return True
         elif l=="@home":
-            if has("Messages") and has("Scan Field / Ask AI") and has("Weather","Farm Tools"): return True
+            # Persistent toolbar identity on compact screens where actual farm tiles are offscreen.
+            if all(has(v) for v in ("Messages","App notifications","More Options")) and not has("Search chats and messages"): return True
             if has("Temporary Chat","Make Normal Chat","New Message") or (has("Messages") and has("Chat Model")): return True
         elif l=="@drawer":
             if has("Search chats and messages") and all(has(t) for t in ("Weather","Farm Tools")): return True
@@ -195,7 +198,11 @@ if cmd=="self-test":
     root_drawer=fixture("Search chats and messages","Weather","Farm Tools")
     assert find(root_settings,p,["@settings_root"])
     assert not find(fixture("Settings","Providers"),p,["@settings_root"])
-    assert find(fixture("Messages","Scan Field / Ask AI","Weather","Farm Tools"),p,["@farmer_home"])
+    assert find(fixture("Messages","Ram Agro AI","Good Morning!","Weather","App notifications"),p,["@farmer_home"])
+    assert find(fixture("Messages","App notifications","Scan Field / Ask AI","Farm Tools"),p,["@farmer_tools"])
+    assert not find(fixture("Messages","App notifications","Farm Tools"),p,["@farmer_tools"])
+    assert not find(fixture("Messages","Ram Agro AI","Weather","App notifications"),p,["@farmer_home"])
+    assert find(fixture("Messages","App notifications","More Options"),p,["@home"])
     assert not find(root_home,p,["@farmer_home"])
     assert find(root_home,p,["@home"]) and not find(fixture("Messages"),p,["@home"])
     assert find(root_drawer,p,["@drawer"]) and not find(root_drawer,p,["@home"])
@@ -565,7 +572,17 @@ if expect @lite_permissions; then
 else
   die onboarding-permissions "Fresh install must expose optional Android permission review before model setup"
 fi
-show home-chat @farmer_home || die home-chat "Combined farming home greeting, weather and crop scanner were not verified"
+show home-chat @farmer_home || die home-chat "Combined branded farming greeting and weather were not verified"
+capture_named_scroll_section home-scanner-tools @farmer_tools @home || die home-scanner-tools "Real scanner and farm tools must both appear after scrolling on this same Home"
+# Restore Home's actual top without opening or transmitting anything.
+for home_up in 1 2 3 4 5; do
+  if expect @farmer_home; then break; fi
+  expect @home || die home-scroll "Lost Home while restoring top"
+  home_point=$(ui scroll "$LAST" "$app") || die home-scroll "Home not scrollable"
+  read -r home_a home_b home_c home_d <<< "$home_point"
+  ad shell input swipe "$home_c" "$home_d" "$home_a" "$home_b" 350 >/dev/null || die home-scroll "Cannot scroll back to greeting"
+done
+expect @farmer_home || die home-scroll "Top greeting/Weather not restored"
 tap_from @home "App notifications" && show app-notifications @app_notices || die app-notifications "Home must expose active app-owned alerts without reading device messages"
 back_expect @home || die app-notifications-return "Could not return from app alerts"
 # New chats expose the overflow as well. Record the actual menu now so a later
