@@ -646,8 +646,26 @@ for row in "Weather"; do
   fi
   if ! tap_here "$row"; then die "$row" "Drawer entry not uniquely actionable"; fi
   if [[ "$row" == Weather ]]; then
-    # An unset area now opens the explicit location/manual picker immediately.
-    show weather-location @weather_picker || die weather-picker "First weather visit did not offer location choices"
+    # First launch attempts an opted-in area in the foreground. A real saved area
+    # or an actionable no-fix fallback is acceptable on this no-GPS emulator.
+    # Never expect a modal to reappear without a user tap.
+    show weather-home-initial @weather_home || die weather-home-initial "First visit did not show the forecast dashboard"
+    if ui find "$LAST" "$app" @weather_picker; then
+      die weather-auto-modal "Weather opened a location dialog without a location-action tap"
+    fi
+    if ui find "$LAST" "$app" "Choose a location"; then
+      ui find "$LAST" "$app" "Choose a town or village for a local forecast." ||
+        die weather-no-fix "Unresolved weather location has no visible fallback hint"
+      tap_here "Choose a location" && show weather-location @weather_picker ||
+        die weather-picker "Explicit fallback button did not open the location choices"
+      record weather-first-visit PASS "No automatic fix available on emulator; explicit location fallback opened on tap, never a repeated modal"
+    else
+      tap_here "Weather options" && expect "Remove saved location" ||
+        die weather-saved-area "Weather displayed no choose action, but a real saved-area state could not be verified"
+      tap_here "Change location" && show weather-location @weather_picker ||
+        die weather-picker "Saved-location change action did not open the location choices"
+      record weather-first-visit PASS "Verified accessible saved-area removal control; location picker opened only through explicit Change location"
+    fi
     tap_here "Use my location" && show weather-device-consent @weather_device_consent ||
       die weather-device-consent "One-shot approximate location disclosure was not verified"
     tap_here "Enter a town instead" && expect @weather_picker ||
