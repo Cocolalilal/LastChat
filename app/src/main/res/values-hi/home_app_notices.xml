@@ -1,0 +1,9 @@
+<resources>
+    <string name="home_app_notices">ऐप की सूचनाएँ</string>
+    <string name="home_app_notices_explanation">सिर्फ़ Ram Agro AI की अभी सक्रिय सूचनाएँ (अधिकतम 100)। हटाई गई सूचनाएँ यहाँ सहेजी नहीं जातीं। दूसरे ऐप की सूचनाएँ नहीं पढ़ी जातीं।</string>
+    <string name="home_app_notices_disabled">Android में सूचनाएँ बंद हैं। नतीजे चैट या शेड्यूल किए गए कामों में मिल सकते हैं।</string>
+    <string name="home_app_notices_error">सक्रिय ऐप सूचनाएँ नहीं मिल सकीं। फिर से देखें।</string>
+    <string name="home_app_notices_empty">कोई सक्रिय ऐप सूचना नहीं है।</string>
+    <string name="home_app_notices_settings">सूचना सेटिंग</string>
+    <string name="home_app_notices_refresh">फिर से देखें</string>
+</resources>

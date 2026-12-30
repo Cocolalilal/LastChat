@@ -149,7 +149,7 @@ fun SettingAndroidIntegrationPage(
     Scaffold(
         topBar = {
             OneUITopAppBar(
-                title = stringResource(R.string.setting_android_integration),
+                title = stringResource(R.string.device_permission_title),
                 scrollBehavior = scrollBehavior,
                 navigationIcon = { BackButton() }
             )

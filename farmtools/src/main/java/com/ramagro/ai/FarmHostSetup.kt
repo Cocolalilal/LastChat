@@ -1,0 +1,33 @@
+package com.ramagro.ai
+
+import android.content.Context
+import android.content.res.Configuration
+import java.util.Locale
+
+/** Non-sensitive shared language selection; no permission grant or network consent is inferred. */
+object FarmHostSetup {
+    const val EMBEDDED_EXTRA = "com.ramagro.ai.extra.EMBEDDED_HOST_SETUP"
+    private const val PREFS = "lastchat_first_launch"
+    private const val LANGUAGE = "language"
+
+    fun validLanguage(value: String?): String? = value?.takeIf { it == "hi" || it == "en" }
+    fun shouldShowFarmOnboarding(embedded: Boolean, onboarded: Boolean): Boolean = !embedded && !onboarded
+    fun initialFarmLanguage(embedded: Boolean, onboarded: Boolean, selected: String?, saved: String): String =
+        if (embedded && !onboarded) validLanguage(selected) ?: saved else saved
+
+    fun language(context: Context): String? =
+        validLanguage(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(LANGUAGE, null))
+
+    fun saveLanguage(context: Context, code: String): Boolean {
+        require(validLanguage(code) != null)
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(LANGUAGE, code).commit()
+    }
+
+    // The host selects its own resource locale, not the phone's system language.
+    fun localizedContext(base: Context): Context {
+        val code = language(base) ?: return base
+        val config = Configuration(base.resources.configuration)
+        config.setLocale(Locale.forLanguageTag(code))
+        return base.createConfigurationContext(config)
+    }
+}

@@ -15,7 +15,7 @@ EXACT = "Farm question: " + QUESTION
 # Exhaustive, non-communicating navigation only. No Send, login, provider, permission, URL, or Generate taps.
 ALLOWED = {
     "Messages", "Farm Tools", "English", "Skip", "छोड़ें", "All farm tools", "सभी औज़ार",
-    "Ask in LastChat", "LastChat में पूछें", "Review exact text", "पूरा पाठ देखें",
+    "Ask in Ram Agro AI", "Ram Agro AI में पूछें", "Review exact text", "पूरा पाठ देखें",
     "Open chat draft", "चैट ड्राफ्ट खोलें", "Generical", "Default Character",
 }
 
@@ -84,7 +84,7 @@ def has_question(root):
 def draft_in_composer(root):
     # A genuine unsent editable composer, not a chat bubble or assistant answer.
     field = edit_node(root)
-    if field is None or EXACT not in field.get("text", ""):
+    if contains(root, "Share with character") or field is None or EXACT not in field.get("text", ""):
         return False
     if any(QUESTION in v for n in root.iter("node") if n is not field and local(n)
            and n.get("class") != "android.widget.EditText" for v in values(n)):
@@ -94,14 +94,14 @@ def draft_in_composer(root):
 
 def self_test():
     xml = f'''<hierarchy><node package="{APP}" bounds="[0,0][320,640]">
-       <node package="{APP}" bounds="[10,100][300,160]" clickable="true"><node package="{APP}" text="Ask in LastChat, Review selected local context and prepare a draft" bounds="[20,105][295,155]"/></node>
+       <node package="{APP}" bounds="[10,100][300,160]" clickable="true"><node package="{APP}" text="Ask in Ram Agro AI, Review selected local context and prepare a draft" bounds="[20,105][295,155]"/></node>
        <node package="{APP}" text="Review exact text" bounds="[50,300][280,350]" clickable="true" enabled="true"/>
        <node package="{APP}" text="Send" bounds="[230,500][310,560]" clickable="true"/>
        <node package="{APP}" class="android.widget.EditText" text="{EXACT}" bounds="[12,400][300,500]"/>
        <node package="com.android.systemui" text="{QUESTION}" bounds="[0,0][100,30]"/>
        </node></hierarchy>'''
     root = ET.fromstring(xml)
-    assert target(root, ("Ask in LastChat",)) == (157,130)
+    assert target(root, ("Ask in Ram Agro AI",)) == (157,130)
     assert target(root, ("Review exact text",)) == (165,325)
     assert draft_in_composer(root)
     try:
@@ -202,12 +202,11 @@ if adb("shell","getprop","ro.kernel.qemu") != "1" or adb("shell","getprop","ro.b
 try:
     click(ROUTE,("Messages",))
     click(ROUTE,("Farm Tools",),lambda r: contains(r,"Weather") and contains(r,"Search chats and messages"))
-    # Earlier passive smoke backed out of onboarding without configuring anything.
-    # Here choose English and skip setup; never click GPS, Continue or any permission action.
-    click(FARM,("English",),lambda r: contains(r,"Choose Your Language") or contains(r,"अपनी भाषा चुनें"))
-    click(FARM,("Skip","छोड़ें"),lambda r: contains(r,"Choose Your Language") or contains(r,"अपनी भाषा चुनें"))
+    # Main-host first-launch language and permissions have already been reviewed.
+    # Embedded Farm Tools must open the real home directly, without duplicate onboarding.
+    wait(FARM,lambda r: contains(r,"Back to chat") and contains(r,"All farm tools") and not contains(r,"Choose Your Language"),"Duplicate farm onboarding or missing native home")
     click(FARM,("All farm tools","सभी औज़ार"))
-    click(FARM,("Ask in LastChat","LastChat में पूछें"),lambda r: contains(r,"Find a tool") or contains(r,"औज़ार खोजें"))
+    click(FARM,("Ask in Ram Agro AI","Ram Agro AI में पूछें"),lambda r: contains(r,"Find a tool") or contains(r,"औज़ार खोजें"))
     r = wait(FARM,lambda r: edit_node(r) is not None and (contains(r,"Farm question") or contains(r,"खेती का सवाल")),"Farm question editor missing")
     x,y,X,Y=bounds(edit_node(r)); adb("shell","input","tap",str((x+X)//2),str((y+Y)//2))
     adb("shell","input","text",QUESTION)
@@ -219,11 +218,8 @@ try:
     preview=lambda r: contains(r,EXACT) and (contains(r,"Destination:") or contains(r,"गंतव्य:")) and target(r,("Open chat draft","चैट ड्राफ्ट खोलें")) is not None
     capture(FARM,preview,"01-exact-reviewed-text")
     click(FARM,("Open chat draft","चैट ड्राफ्ट खोलें"),preview)
-    chooser=lambda r: contains(r,"Share with character") and contains(r,EXACT)
-    capture(ROUTE,chooser,"02-host-assistant-chooser")
-    click(ROUTE,("Generical","Default Character"),chooser)
-    capture(ROUTE,draft_in_composer,"03-unsent-editable-composer")
-    (out/"result.txt").write_text("PASS: Real host Farm AI question reviewed exactly, opened existing assistant chooser, became editable unsent LastChat draft. No Send, provider setup, API key, GPS permission or remote request was performed.\n",encoding="utf-8")
+    capture(ROUTE,draft_in_composer,"02-unsent-editable-main-composer")
+    (out/"result.txt").write_text("PASS: Real host Farm AI question reviewed exactly and opened directly as editable unsent main Ram Agro AI draft. No character chooser, Send, provider setup, API key, GPS permission or remote request was performed.\n",encoding="utf-8")
     print((out/"result.txt").read_text())
 finally:
     adb("shell","rm","-f",remote)

@@ -7,7 +7,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import me.rerere.rikkahub.ui.motion.LocalMotionPolicy
+import me.rerere.rikkahub.ui.context.LocalChatAnimationsEnabled
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -137,18 +145,71 @@ internal fun uvBand(uv: Double): Int = when (uv.roundToInt()) {
         }
     }
 }
+/** Current actual instant; pauses when not foreground. No network or model requests. */
+@Composable internal fun rememberDaylightNow(): Long {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                now = System.currentTimeMillis()
+                delay((60_000L - now % 60_000L).coerceAtLeast(100L))
+            }
+        }
+    }
+    return now
+}
+
+/** Decorative rays animate in place. The solar centre never departs from the measured daylight fraction. */
 @Composable internal fun DaylightArc(fraction: Float?, modifier: Modifier) {
     val tint = muted
-    Canvas(modifier) {
-        val w=size.width; val h=size.height; val r=3.dp.toPx()
-        if (w < 2*r || h <= 2*r) return@Canvas
-        val y=h-r
-        val arc=Path().apply { moveTo(r,y); quadraticTo(w/2,-h*.42f,w-r,y) }
-        drawPath(arc,tint,style=Stroke(1.2.dp.toPx(), pathEffect=PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(),3.dp.toPx()))))
-        drawCircle(tint,r,Offset(r,y));drawCircle(tint,r,Offset(w-r,y))
-        fraction?.let { f ->
-            val x=r+(w-2*r)*f; val top=(1-f)*(1-f)*y+2*(1-f)*f*(-h*.42f)+f*f*y
-            drawCircle(Color(0xffffc734),4.5.dp.toPx(),Offset(x,top))
+    val position = fraction?.takeIf { it.isFinite() && it in 0f..1f }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val motion = LocalChatAnimationsEnabled.current && !LocalMotionPolicy.current.reduceMotion &&
+        android.animation.ValueAnimator.areAnimatorsEnabled()
+    val pulse = remember { Animatable(0f) }
+    LaunchedEffect(position, lifecycle, motion) {
+        pulse.snapTo(0f)
+        if (motion && position != null) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            pulse.snapTo(0f)
+            pulse.animateTo(1f, tween(650))
+            pulse.animateTo(0f, tween(900))
         }
+    }
+    Canvas(modifier) {
+        val w = size.width; val h = size.height
+        val margin = minOf(10.dp.toPx(), h * .31f, w * .20f)
+        if (w <= 2 * margin || h <= 2 * margin) return@Canvas
+        val y = h - margin
+        val controlY = 2 * margin - y
+        val arc = Path().apply { moveTo(margin,y); quadraticTo(w/2,controlY,w-margin,y) }
+        drawPath(arc,tint.copy(alpha=.7f),style=Stroke(1.3.dp.toPx(),
+            pathEffect=PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(),3.dp.toPx()))))
+        position?.let { f ->
+            val x = margin + (w - 2 * margin) * f
+            val top = (1-f)*(1-f)*y + 2*(1-f)*f*controlY + f*f*y
+            // Draw elapsed portion with the same quadratic geometry; only the true fraction is lit.
+            val elapsed = Path().apply {
+                moveTo(margin,y)
+                quadraticTo(margin+(w/2-margin)*f, y+(controlY-y)*f, x, top)
+            }
+            drawPath(elapsed,Color(0xffffba3c).copy(alpha=.9f),style=Stroke(1.8.dp.toPx(), cap=StrokeCap.Round))
+            val centre = Offset(x,top)
+            val radius = margin * .48f
+            val rayStart = margin * .62f
+            val rayEnd = margin * (.80f + .12f * pulse.value)
+            drawCircle(Color(0xffffbd28).copy(alpha=.13f+.08f*pulse.value),margin*.95f,centre)
+            for (i in 0 until 8) {
+                val angle=i*Math.PI/4
+                val dx=cos(angle).toFloat();val dy=sin(angle).toFloat()
+                drawLine(Color(0xffffcc46),centre+Offset(dx*rayStart,dy*rayStart),
+                    centre+Offset(dx*rayEnd,dy*rayEnd),1.2.dp.toPx(),StrokeCap.Round)
+            }
+            drawCircle(Brush.linearGradient(listOf(Color(0xffffe98c),Color(0xffffad16)),
+                centre-Offset(radius,radius),centre+Offset(radius,radius)),radius,centre)
+        }
+        val endpoint = minOf(2.dp.toPx(),margin*.2f)
+        if (position != 0f) drawCircle(tint,endpoint,Offset(margin,y))
+        if (position != 1f) drawCircle(tint,endpoint,Offset(w-margin,y))
     }
 }

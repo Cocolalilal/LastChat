@@ -25,6 +25,7 @@ class AgriRepository(
     val plotsFlow: Flow<List<PlotEntity>> = db.plotDao().observePlots()
     val tokensFlow: Flow<List<TokenEntity>> = db.tokenDao().observeTokens()
     val calculationsFlow: Flow<List<CalculationEntity>> = db.calculationDao().observeCalculations()
+    val grainLogsFlow: Flow<List<GrainLogEntity>> = db.grainLogDao().observeLogs()
     val notificationsFlow: Flow<List<NotificationEntity>> = db.notificationDao().observeNotifications()
     val unreadCountFlow: Flow<Int> = db.notificationDao().observeUnreadCount()
     val chatsFlow: Flow<List<ChatEntity>> = db.chatDao().observeChats()

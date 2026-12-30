@@ -52,6 +52,10 @@ internal suspend fun locateForWeather(
             }
             if (reply == null) { timedOut = true; continue }
             val (lat, lon) = reply.coordinates ?: continue
+            // Recheck after the asynchronous fix: revoked permission or a disabled provider
+            // must not let a stale callback become a saved/sent area.
+            if (!source.hasPermission()) return failure(DeviceLocationIssue.Permission)
+            if (!source.isEnabled()) return failure(DeviceLocationIssue.Disabled)
             val area = approximateWeatherPlace(lat, lon, label) ?: continue
             return DeviceLocationResult.Area(area)
         }
@@ -65,3 +69,7 @@ internal suspend fun locateForWeather(
     catch (_: SecurityException) { failure(DeviceLocationIssue.Permission) }
     catch (_: RuntimeException) { failure(DeviceLocationIssue.Unavailable) }
 }
+
+/** Only use a monotonic fix at most two minutes old; never accept a future/unknown timestamp. */
+internal fun isFreshWeatherLocation(fixNanos: Long, nowNanos: Long): Boolean =
+    fixNanos > 0L && nowNanos >= fixNanos && nowNanos - fixNanos <= 120_000_000_000L

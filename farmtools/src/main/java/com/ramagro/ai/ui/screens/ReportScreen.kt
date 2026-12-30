@@ -69,7 +69,7 @@ fun ReportScreen(
                 right = {
                     IconButton(
                         onClick = {
-                            val txt = "LastChat Farm Tools\n${t("फ़सल", "Crop")}: ${report.crop}\n$displayTitle\n$speechText"
+                            val txt = "Ram Agro AI Farm Tools\n${t("फ़सल", "Crop")}: ${report.crop}\n$displayTitle\n$speechText"
                             IntentHelper.shareWhatsApp(ctx, txt)
                         }
                     ) {

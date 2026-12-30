@@ -56,14 +56,14 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     val calculations: StateFlow<List<CalculationEntity>> = repo.calculationsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val grainLogs: StateFlow<List<GrainLogEntity>> = repo.grainLogsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val notifications: StateFlow<List<NotificationEntity>> = repo.notificationsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val unreadCount: StateFlow<Int> = repo.unreadCountFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
-
-    val chats: StateFlow<List<ChatEntity>> = repo.chatsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _coords = MutableStateFlow(GeoPoint(0.0, 0.0)) // neutral sketch origin only; never a selected place
     private val _selectedTownIndex = MutableStateFlow<Int?>(null)
@@ -149,7 +149,6 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     var mapStartMeasure: Boolean = false
     var calcInitialArea: Double = 1.0
     var tokenPrefill: TokenPrefill? = null
-    var initialGptQuestion: String = ""
     var initialArticleId: String? = null
     var radarPrefillCrop: String = ""
     var radarPrefillSymptoms: String = ""
@@ -203,6 +202,9 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { repo.prefs.setThemeMode(mode) }
     fun saveFarmerName(name: String) = viewModelScope.launch { repo.prefs.setFarmerName(name.trim()) }
     fun completeOnboarding() = viewModelScope.launch { repo.prefs.setOnboarded(true) }
+    fun completeEmbeddedSetup(hostLanguage: String?) = viewModelScope.launch {
+        repo.prefs.completeEmbeddedSetup(hostLanguage)
+    }
 
     fun setBighaConfig(type: String, customSqm: Double = prefs.value.customBighaSqm) {
         viewModelScope.launch { repo.prefs.setBighaConfig(type, customSqm) }
@@ -426,7 +428,7 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
         }
         _speakingId.value = id
         tts.speak(text, prefs.value.lang, unavailable = {
-            showToast(if (prefs.value.lang == "en") "Voice is unavailable in LastChat Lite." else "LastChat Lite में आवाज़ उपलब्ध नहीं है।")
+            showToast(if (prefs.value.lang == "en") "Voice is unavailable in Ram Agro AI." else "Ram Agro AI में आवाज़ उपलब्ध नहीं है।")
         }) {
             _speakingId.value = null
         }
@@ -600,33 +602,6 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
                 else p
             } }
         }
-    }
-
-    // AgriGPT Offline FAQ
-    fun askAgriFaq(question: String) {
-        val q = question.trim()
-        if (q.isBlank()) return
-        viewModelScope.launch {
-            repo.addChatMessage("user", q)
-            val matches = repo.searchOfflineFaq(q)
-            val en = prefs.value.lang == "en"
-            val replyText = if (matches.isNotEmpty()) {
-                matches.joinToString("\n\n") { "${it.crop} — ${it.topic}\n${it.answer}" }
-            } else {
-                if (en) {
-                    "No entry in the offline reference matched this question.\n• Call Kisan Call Centre (toll-free 1800-180-1551).\n• Or use Crop Scanner to inspect leaf symptoms."
-                } else {
-                    "इस प्रश्न का ऑफ़लाइन उत्तर ज्ञानकोश में नहीं मिला।\n• Kisan Call Centre टोल-फ़्री 1800-180-1551 पर कॉल करें।\n• या फ़सल स्कैनर से पत्ती की जाँच करें।"
-                }
-            }
-            val src = if (matches.isNotEmpty()) "ऐप का ऑफ़लाइन संदर्भ" else "KCC मार्गदर्शन"
-            repo.addChatMessage("assistant", replyText, src)
-        }
-    }
-
-    fun clearChats() = viewModelScope.launch {
-        repo.clearChats()
-        showToast(if (prefs.value.lang == "en") "Started new chat" else "नई चैट शुरू हुई")
     }
 
     fun markAllNotificationsRead() = viewModelScope.launch { repo.markAllNotificationsRead() }

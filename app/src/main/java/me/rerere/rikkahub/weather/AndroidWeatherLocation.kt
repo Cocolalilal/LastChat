@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.os.Build
 import android.os.CancellationSignal
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -33,6 +34,13 @@ internal class AndroidWeatherLocation(private val app: Context) : WeatherLocatio
     @SuppressLint("MissingPermission") // Checked at dispatch and again by the OS; revocation is handled.
     override suspend fun fix(provider: String): Pair<Double, Double>? {
         val lm = manager ?: return null
+        if (!hasPermission()) return null
+        // On a newly granted/previously opted-in foreground request, a very recent coarse provider
+        // fix is usable without waiting for a fresh network fix. Never use old travel history.
+        val latest = lm.getLastKnownLocation(provider)
+        if (latest != null && isFreshWeatherLocation(latest.elapsedRealtimeNanos, SystemClock.elapsedRealtimeNanos())) {
+            return latest.latitude to latest.longitude
+        }
         return suspendCancellableCoroutine { cont ->
             val signal = CancellationSignal()
             cont.invokeOnCancellation { signal.cancel() }

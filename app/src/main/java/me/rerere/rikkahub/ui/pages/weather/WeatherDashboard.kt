@@ -41,6 +41,7 @@ import java.util.Locale
     choose:()->Unit, refresh:()->Unit, open:(WeatherDetail,Int)->Unit,
 ) {
     val data=state.snapshot?.report
+    val daylight = homeDaylight(data, rememberDaylightNow())
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=12.dp),
         verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Column(Modifier.padding(start=9.dp,top=5.dp,bottom=1.dp)) {
@@ -101,12 +102,11 @@ import java.util.Locale
                     } }
                 }
                 HorizontalDivider(color=border)
-                val day=data?.days?.firstOrNull { it.date==data.now.time.toLocalDate() }
                 Row(Modifier.fillMaxWidth().clickable(role=Role.Button){open(WeatherDetail.Sun,0)}.heightIn(min=52.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                    Column { Hint(stringResource(R.string.wx_rise));Text(timeLabel(day?.sunrise,locale,use24),color=ink,style=MaterialTheme.typography.titleSmall) }
-                    DaylightArc(daylightPosition(data?.now?.time,day?.sunrise,day?.sunset),Modifier.weight(1f).height(30.dp))
-                    Column(horizontalAlignment=Alignment.End) { Hint(stringResource(R.string.wx_set));Text(timeLabel(day?.sunset,locale,use24),color=ink,style=MaterialTheme.typography.titleSmall) }
+                    Column { Hint(stringResource(R.string.wx_rise));Text(timeLabel(daylight.sunrise,locale,use24),color=ink,style=MaterialTheme.typography.titleSmall) }
+                    DaylightArc(daylight.position,Modifier.weight(1f).height(30.dp))
+                    Column(horizontalAlignment=Alignment.End) { Hint(stringResource(R.string.wx_set));Text(timeLabel(daylight.sunset,locale,use24),color=ink,style=MaterialTheme.typography.titleSmall) }
                 }
                 WeatherStatus(state,choose,refresh)
             }

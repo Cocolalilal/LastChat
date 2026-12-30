@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="background_reply_channel">चालू चैट जवाब</string>
-    <string name="background_reply_title">LastChat जवाब दे रहा है</string>
+    <string name="background_reply_title">Ram Agro AI जवाब दे रहा है</string>
     <string name="background_reply_count">चालू जवाब: %1$d</string>
     <string name="background_reply_stop">जवाब रोकें</string>
     <string name="background_reply_setting">ऐप छोटा करने पर जवाब जारी रखें</string>
@@ -14,5 +14,5 @@
     <string name="background_reply_status_disabled">बंद। ऐप जवाब के लिए बैकग्राउंड सुरक्षा नहीं माँगेगा।</string>
     <string name="background_reply_status_blocked">सुरक्षा बंद है: ऐप या चालू चैट जवाब के नोटिफिकेशन बंद हैं। Android नोटिफिकेशन सेटिंग खोलने के लिए टैप करें।</string>
     <string name="background_reply_status_ready">खुले ऐप में शुरू किए जवाबों के लिए तैयार। Android लंबे काम को फिर भी रोक सकता है।</string>
-    <string name="background_reply_status_settings_unavailable">Android सेटिंग में LastChat के नोटिफिकेशन खोलें और चालू चैट जवाब चालू करें।</string>
+    <string name="background_reply_status_settings_unavailable">Android सेटिंग में Ram Agro AI के नोटिफिकेशन खोलें और चालू चैट जवाब चालू करें।</string>
 </resources>

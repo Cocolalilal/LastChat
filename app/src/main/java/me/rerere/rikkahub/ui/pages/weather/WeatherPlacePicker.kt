@@ -95,8 +95,10 @@ private object AndroidWeatherPickerHost : WeatherPickerHost {
         dismiss = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.wx_cancel)) } })
 }
 
-@Composable private fun WeatherUseLocationDialog(
-    onBack: () -> Unit, onChoose: (WeatherPlace) -> Unit, device: WeatherLocationSource?, host: WeatherPickerHost,
+@Composable internal fun WeatherUseLocationDialog(
+    onBack: () -> Unit, onChoose: (WeatherPlace) -> Unit,
+    device: WeatherLocationSource? = null, host: WeatherPickerHost = AndroidWeatherPickerHost,
+    onDismiss: () -> Unit = onBack,
 ) {
     val context = LocalContext.current
     val source = device ?: remember(context) { AndroidWeatherLocation(context.applicationContext) }
@@ -136,7 +138,7 @@ private object AndroidWeatherPickerHost : WeatherPickerHost {
         onDispose { lifecycle.removeObserver(observer); job?.cancel() }
     }
 
-    host.Render(onDismiss = onBack, icon = { Icon(Icons.Rounded.MyLocation, null) },
+    host.Render(onDismiss = onDismiss, icon = { Icon(Icons.Rounded.MyLocation, null) },
         title = { Text(stringResource(R.string.wx_use_location)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {

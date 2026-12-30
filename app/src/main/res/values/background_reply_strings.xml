@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="background_reply_channel">Active chat replies</string>
-    <string name="background_reply_title">LastChat is replying</string>
+    <string name="background_reply_title">Ram Agro AI is replying</string>
     <string name="background_reply_count">Active replies: %1$d</string>
     <string name="background_reply_stop">Stop replies</string>
     <string name="background_reply_setting">Keep replies running when minimized</string>
@@ -14,5 +14,5 @@
     <string name="background_reply_status_disabled">Off. The app will not request background reply protection.</string>
     <string name="background_reply_status_blocked">Not protected: notifications or the Active chat replies channel are off. Tap to open Android notification settings.</string>
     <string name="background_reply_status_ready">Ready for replies you start with the app open. Android may still interrupt long-running work.</string>
-    <string name="background_reply_status_settings_unavailable">In Android Settings, open LastChat notifications and enable Active chat replies.</string>
+    <string name="background_reply_status_settings_unavailable">In Android Settings, open Ram Agro AI notifications and enable Active chat replies.</string>
 </resources>

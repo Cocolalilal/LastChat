@@ -42,6 +42,17 @@ import java.time.format.FormatStyle
     var dayIndex by rememberSaveable { mutableIntStateOf(0) }
     var hours by rememberSaveable { mutableIntStateOf(12) }
     var city by rememberSaveable { mutableStateOf(false) }
+    var initialPickerOffered by rememberSaveable { mutableStateOf(false) }
+    // No selected area: offer explicit location/manual search immediately, once per visit.
+    LaunchedEffect(state.place, state.loading) {
+        if (!initialPickerOffered && !state.loading) {
+            initialPickerOffered = true
+            if (state.place == null) {
+                vm.resetSearch()
+                city = true
+            }
+        }
+    }
     var forget by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val holder = rememberSaveableStateHolder()
@@ -62,7 +73,9 @@ import java.time.format.FormatStyle
             colors = TopAppBarDefaults.topAppBarColors(containerColor = paper),
             navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.wx_back), tint = ink) } },
             title = { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (detail == null) WeatherGlyph(WeatherKind.PartlyCloudy, true, Modifier.size(26.dp))
+                if (detail == null) WeatherGlyph(
+                    state.snapshot?.report?.now?.condition ?: WeatherKind.Unknown,
+                    state.snapshot?.report?.now?.isDay, Modifier.size(26.dp))
                 Text(stringResource(detail?.label() ?: R.string.wx_title), color=ink,
                     style=MaterialTheme.typography.titleMedium, fontWeight=FontWeight.Bold)
             } },
@@ -96,7 +109,7 @@ import java.time.format.FormatStyle
     )
     if (forget) AlertDialog(onDismissRequest={forget=false},title={Text(stringResource(R.string.wx_forget))},
         text={Text(stringResource(R.string.wx_forget_body))},
-        confirmButton={TextButton(onClick={vm.forget();forget=false;detail=null}){Text(stringResource(R.string.wx_remove))}},
+        confirmButton={TextButton(onClick={initialPickerOffered=true;vm.forget();forget=false;detail=null}){Text(stringResource(R.string.wx_remove))}},
         dismissButton={TextButton(onClick={forget=false}){Text(stringResource(R.string.wx_cancel))}})
 }
 

@@ -3,6 +3,9 @@ package me.rerere.rikkahub.ui.pages.onboarding
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.ramagro.ai.FarmHostSetup
+import me.rerere.rikkahub.utils.getActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -96,6 +99,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -132,7 +136,11 @@ fun OnboardingPage(vm: OnboardingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val navController = LocalNavController.current
     val haptics = rememberPremiumHaptics(enabled = settings.displaySetting.enableUIHaptics)
-    var page by remember { mutableStateOf(SetupPage.Intro) }
+    val context = LocalContext.current
+    var page by rememberSaveable {
+        mutableStateOf(if (FarmHostSetup.language(context) == null) SetupPage.Language else SetupPage.Permissions)
+    }
+    var languageError by remember { mutableStateOf(false) }
     // Secret stays in memory only until the user explicitly saves or leaves setup.
     var apiKey by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
@@ -147,8 +155,8 @@ fun OnboardingPage(vm: OnboardingVM = koinViewModel()) {
 
     BackHandler(enabled = true) {
         if (!saving) when (page) {
-            SetupPage.Intro -> Unit
-            SetupPage.Permissions -> page = SetupPage.Intro
+            SetupPage.Language -> Unit
+            SetupPage.Permissions -> page = SetupPage.Language
             SetupPage.NvidiaKey -> {
                 apiKey = ""
                 saveError = false
@@ -168,15 +176,39 @@ fun OnboardingPage(vm: OnboardingVM = koinViewModel()) {
             label = "setup_page"
         ) { currentPage ->
             when (currentPage) {
-                SetupPage.Intro -> IntroPage(
-                    onSkip = { vm.skipSetup(::finishToChat) },
-                    onNext = { haptics.perform(HapticPattern.Pop); page = SetupPage.Permissions },
-                )
+                SetupPage.Language -> Column(
+                    modifier = Modifier.fillMaxSize().navigationBarsPadding().padding(SetupEdgePadding),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(36.dp))
+                    Text("अपनी भाषा चुनें", style = MaterialTheme.typography.headlineMedium,
+                        textAlign = TextAlign.Center)
+                    Text("Choose your language", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(24.dp))
+                    listOf("hi" to "हिंदी", "en" to "English").forEach { (code, label) ->
+                        Button(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            shape = AppShapes.ButtonRounded,
+                            onClick = {
+                                languageError = !FarmHostSetup.saveLanguage(context, code)
+                                if (!languageError) {
+                                    haptics.perform(HapticPattern.Pop)
+                                    page = SetupPage.Permissions
+                                    context.getActivity()?.recreate()
+                                }
+                            },
+                        ) { Text(label) }
+                    }
+                    if (languageError) Text("भाषा नहीं सहेजी गई / Could not save language",
+                        color = MaterialTheme.colorScheme.error)
+                }
                 SetupPage.Permissions -> Column(
                     Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = SetupEdgePadding),
                 ) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 24.dp)) {
-                        DevicePermissionSetupPanel()
+                        DevicePermissionSetupPanel(firstLaunch = true)
                     }
                     Button(
                         onClick = { page = SetupPage.NvidiaKey },
@@ -293,7 +325,7 @@ private fun IntroPage(
                     }
             )
             Text(
-                text = "Let’s get you set\nup on LastChat!",
+                text = "Let’s get you set\nup on Ram Agro AI!",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 lineHeight = MaterialTheme.typography.headlineSmall.lineHeight,
@@ -395,7 +427,7 @@ private fun ProviderOverviewPage(
                 .padding(top = 160.dp),
         ) {
             Text(
-                text = "Here are some of the\nproviders you can access\nthrough LastChat:",
+                text = "Here are some of the\nproviders you can access\nthrough Ram Agro AI:",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 lineHeight = MaterialTheme.typography.titleLarge.lineHeight,
@@ -797,7 +829,7 @@ private fun SuccessPage(
     onDone: () -> Unit,
 ) {
     val message = if (guided) {
-        "You’re ready to chat.\n\nWe set up a basic setup with free models so you can start using LastChat without having to pay anything."
+        "You’re ready to chat.\n\nWe set up a basic setup with free models so you can start using Ram Agro AI without having to pay anything."
     } else {
         "You’re ready to chat.\n\nYou can tune the rest whenever you feel like it."
     }
@@ -1377,7 +1409,7 @@ private fun setupCardColor(): Color {
     return MaterialTheme.colorScheme.surfaceContainerLow
 }
 
-private enum class SetupPage { Intro, Permissions, NvidiaKey }
+private enum class SetupPage { Language, Permissions, NvidiaKey }
 
 @Composable
 private fun CustomProviderKeyPage(

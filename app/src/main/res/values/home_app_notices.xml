@@ -1,0 +1,9 @@
+<resources>
+    <string name="home_app_notices">App notifications</string>
+    <string name="home_app_notices_explanation">Current active Ram Agro AI notifications only (up to 100). Dismissed notifications are not retained here. Other apps are never read.</string>
+    <string name="home_app_notices_disabled">Notifications are turned off in Android. Results may still be available in your chats or scheduled tasks.</string>
+    <string name="home_app_notices_error">Could not read active app notifications. Try refresh.</string>
+    <string name="home_app_notices_empty">No active app notifications.</string>
+    <string name="home_app_notices_settings">Notification settings</string>
+    <string name="home_app_notices_refresh">Refresh</string>
+</resources>

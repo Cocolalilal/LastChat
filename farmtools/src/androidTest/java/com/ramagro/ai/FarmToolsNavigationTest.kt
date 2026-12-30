@@ -162,6 +162,14 @@ class FarmToolsNavigationTest {
             ui.onNode(entry).performClick()
             ui.onNodeWithTag("farm_route_$target").assertExists()
             screenshot(target, directoryBeforeRoute)
+            if (target == "agrigpt") {
+                // The compatibility route now opens a static reference library, never the old chat.
+                ui.onNodeWithTag("farm_reference_list").assertIsDisplayed()
+                ui.onNodeWithTag("farm_reference_list").performScrollToNode(hasTestTag("farm_reference_card_crop_0"))
+                ui.onNodeWithTag("farm_reference_card_crop_0").assertExists()
+                ui.onNodeWithTag("gpt_input_field").assertDoesNotExist()
+                ui.onNodeWithTag("gpt_send_button").assertDoesNotExist()
+            }
             if (target == "weather") {
                 // Exercise real public-town selection and its separate consent. Never send a live request in CI.
                 ui.onNodeWithTag("weather_page_list").performScrollToNode(hasTestTag("weather_use_gps"))
@@ -190,7 +198,7 @@ class FarmToolsNavigationTest {
         }
     }
 
-    private fun assertTypedEntry(entry: FarmEntry, verifyContent: () -> Unit) {
+    private fun assertTypedEntry(entry: FarmEntry, scannerHeaderBack: Boolean = false, verifyContent: () -> Unit) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val permissions = listOf(Manifest.permission.CAMERA, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
         val before = permissions.map { ContextCompat.checkSelfPermission(context, it) }
@@ -203,10 +211,13 @@ class FarmToolsNavigationTest {
             ui.waitUntil(15_000) { ui.onAllNodes(route).fetchSemanticsNodes().isNotEmpty() }
             ui.onNode(route).assertIsDisplayed()
             verifyContent()
-            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-            ui.waitUntil(15_000) {
-                ui.onAllNodes(hasTestTag("farm_route_home")).fetchSemanticsNodes().isNotEmpty() && ui.onAllNodes(route).fetchSemanticsNodes().isEmpty()
-            }
+            if (scannerHeaderBack) ui.onNodeWithTag("scanner_back_button").assertIsDisplayed().performClick()
+            else scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            // The directly launched Farm Activity exits to its caller, instead of substituting
+            // its internal Home for the actual LastChat Home. The prior test Activity then resumes.
+            ui.waitUntil(15_000) { scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED }
+            org.junit.Assert.assertEquals(androidx.lifecycle.Lifecycle.State.DESTROYED, scenario.state)
+            ui.onAllNodes(route).assertCountEquals(0)
         }
         org.junit.Assert.assertEquals(before, permissions.map { ContextCompat.checkSelfPermission(context, it) })
     }
@@ -222,4 +233,9 @@ class FarmToolsNavigationTest {
         ui.onNodeWithTag("farm_diary_list").performScrollToNode(hasTestTag("save_diary_button"))
         ui.onNodeWithTag("save_diary_button").assertIsEnabled()
     }
+
+    @Test fun typedScannerDirectEntryHeaderBackReturnsToHost() =
+        assertTypedEntry(FarmEntry.CropObservation, scannerHeaderBack = true) {
+            ui.onNodeWithTag("scanner_back_button").assertIsDisplayed()
+        }
 }

@@ -24,7 +24,7 @@
     <string name="fh_calendar">Crop Calendar</string>
     <string name="fh_calendar_sub">Sowing dates &amp; crop age</string>
     <string name="fh_irrigation">Rainfall &amp; Irrigation</string>
-    <string name="fh_irrigation_sub">Forecast &amp; water planning</string>
+    <string name="fh_irrigation_sub">Choose public town &amp; plan water</string>
     <string name="fh_fertilizer">Fertilizer Calculator</string>
     <string name="fh_fertilizer_sub">Nutrient calculations</string>
     <string name="fh_seed">Seed &amp; Water</string>
@@ -36,11 +36,14 @@
     <string name="fh_schemes">Govt Schemes</string>
     <string name="fh_schemes_sub">Official scheme links</string>
     <string name="fh_advice">AI Crop Advice</string>
-    <string name="fh_advice_sub">Guidance &amp; AI question review</string>
+    <string name="fh_advice_sub">Ask in your AI chat</string>
     <string name="fh_records">Saved Records</string>
     <string name="fh_records_sub">View saved farm data</string>
     <string name="fh_mascot">Replay farmer greeting</string>
     <string name="fh_humidity">Humidity</string>
     <string name="fh_wind">Wind</string>
     <string name="fh_rain">Precip.</string>
+    <string name="fh_check_app_updates">Check app updates</string>
+    <string name="fh_update_open_failed">Could not open the release page. Try again in your browser.</string>
+    <string name="fh_crop_advice_prompt">Help me with my crop:</string>
 </resources>

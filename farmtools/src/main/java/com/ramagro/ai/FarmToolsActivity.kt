@@ -64,18 +64,26 @@ class FarmToolsActivity : ComponentActivity() {
         setContent {
             val prefs by viewModel.prefs.collectAsStateWithLifecycle()
             RamAgroTheme(themeMode = prefs.themeMode) {
-                RamAgroAppRoot(vm = viewModel, onExit = ::finish, initialRoute = FarmChatDestination.fromRoute(intent.getStringExtra(FarmChatDestination.EXTRA_ROUTE))?.route ?: FarmEntry.parse(intent.getStringExtra(FarmEntry.EXTRA)).route)
+                RamAgroAppRoot(vm = viewModel, onExit = ::finish,
+                    initialRoute = FarmChatDestination.fromRoute(intent.getStringExtra(FarmChatDestination.EXTRA_ROUTE))?.route ?: FarmEntry.parse(intent.getStringExtra(FarmEntry.EXTRA)).route,
+                    embeddedLaunch = intent.getBooleanExtra(FarmHostSetup.EMBEDDED_EXTRA, false))
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: String) {
+private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: String, embeddedLaunch: Boolean) {
     val context = LocalContext.current
     val c = AgroTheme.colors
     val prefs by vm.prefs.collectAsStateWithLifecycle()
-    val lang = prefs.lang
+    val hostLanguage = remember(context) { FarmHostSetup.language(context) }
+    LaunchedEffect(embeddedLaunch, prefs.onboarded) {
+        if (embeddedLaunch && !prefs.onboarded) vm.completeEmbeddedSetup(hostLanguage)
+    }
+    val onboarded = !FarmHostSetup.shouldShowFarmOnboarding(embeddedLaunch, prefs.onboarded)
+    val lang = FarmHostSetup.initialFarmLanguage(embeddedLaunch, prefs.onboarded, hostLanguage, prefs.lang)
     val en = lang == "en"
 
     val farms by vm.farms.collectAsStateWithLifecycle()
@@ -84,7 +92,10 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
     val plots by vm.plots.collectAsStateWithLifecycle()
     val tokens by vm.tokens.collectAsStateWithLifecycle()
     val calcs by vm.calculations.collectAsStateWithLifecycle()
+    val grainLogs by vm.grainLogs.collectAsStateWithLifecycle()
     val locationName by vm.locationName.collectAsStateWithLifecycle()
+    val selectedCalendarTown by vm.selectedTownIndex.collectAsStateWithLifecycle()
+    val publicCalendarTown = selectedCalendarTown?.let { FarmForecastCatalog.at(it) }?.let { FarmForecastCatalog.label(it, lang) }
     val weather by vm.weather.collectAsStateWithLifecycle()
     val radarReports by vm.radarReports.collectAsStateWithLifecycle()
     val unreadCount by vm.unreadCount.collectAsStateWithLifecycle()
@@ -94,17 +105,24 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
     val toast by vm.toast.collectAsStateWithLifecycle()
     val hostAskAvailable = remember(context) { hasFarmAskHost(context) }
     var showFarmAsk by remember { mutableStateOf(false) }
-    val askCallback: (() -> Unit)? = if (hostAskAvailable) ({ showFarmAsk = true }) else null
+    var farmAskQuestion by remember { mutableStateOf("") }
+    var farmAskCalendarSummary by remember { mutableStateOf<String?>(null) }
+    var addFarmRequested by remember { mutableStateOf(false) }
+    val askWithQuestion: ((String) -> Unit)? = if (hostAskAvailable) ({ question -> farmAskQuestion = question; farmAskCalendarSummary = null; showFarmAsk = true }) else null
+    val askCallback: (() -> Unit)? = askWithQuestion?.let { ask -> { ask("") } }
 
     val backStack = rememberSaveable(saver = listSaver<SnapshotStateList<String>, String>(
         save = { it.toList().takeLast(64) },
         restore = { mutableStateListOf<String>().apply { addAll(FarmDestinations.restore(it)) } }
     )) { mutableStateListOf<String>().apply { addAll(FarmDestinations.restore(listOf(initialRoute))) } }
     val currentRoute = backStack.lastOrNull() ?: "home"
+    var directHostEntry by rememberSaveable { mutableStateOf(initialRoute in FarmDestinations.pages && initialRoute != "home") }
 
     fun navigate(route: String) {
         if (route !in FarmDestinations.pages) return
         if (route == "home") {
+            // A deliberate tap of the native Farm Home starts its own navigation path.
+            directHostEntry = false
             backStack.clear()
             backStack.add("home")
         } else if (currentRoute != route) {
@@ -113,10 +131,10 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
     }
 
     fun goBack() {
-        if (backStack.size > 1) {
-            backStack.removeAt(backStack.lastIndex)
-        } else {
-            backStack[0] = "home"
+        when (FarmDestinations.backAction(backStack, directHostEntry)) {
+            FarmBackAction.ExitHost -> onExit()
+            FarmBackAction.Pop -> backStack.removeAt(backStack.lastIndex)
+            FarmBackAction.Home -> { backStack.clear(); backStack.add("home") }
         }
     }
 
@@ -133,7 +151,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
             }
         }
     }
-    val locationPage = if (prefs.onboarded) currentRoute else "onboarding"
+    val locationPage = if (onboarded) currentRoute else "onboarding"
     val latestLocationPage by rememberUpdatedState(locationPage)
     var locationJob by remember { mutableStateOf<Job?>(null) }
     var permissionPage by remember { mutableStateOf<String?>(null) }
@@ -203,7 +221,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
         }
     }
 
-    if (!prefs.onboarded) {
+    if (!onboarded) {
         Surface(modifier = Modifier.fillMaxSize(), color = c.bg) {
             Box(modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars)) {
                 OnboardingScreen(
@@ -219,7 +237,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
     }
 
     // Handle Android back button for sub-screens
-    BackHandler(enabled = currentRoute != "home") {
+    BackHandler(enabled = currentRoute != "home" && !WindowInsets.isImeVisible) {
         goBack()
     }
 
@@ -242,37 +260,56 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
             observation = FarmAskDraft.observationSummary(activeReport ?: reports.firstOrNull()),
             farms = FarmAskDraft.farmsSummary(farms),
             diary = FarmAskDraft.diarySummary(diary),
+            initialQuestion = farmAskQuestion,
+            pageSummary = when (currentRoute) {
+                "calendar" -> farmAskCalendarSummary
+                "calculator" -> FarmAskDraft.calculationSummary(calcs.firstOrNull())
+                "graincalc" -> FarmAskDraft.seedSummary(grainLogs.firstOrNull())
+                "reports" -> FarmAskDraft.recordsSummary(reports.size, plots.size, calcs.size, grainLogs.size, tokens.size)
+                else -> null
+            },
+            regionSummary = publicCalendarTown?.takeIf { currentRoute == "calendar" }?.let { "Selected public town for crop advice (not device GPS): $it." },
             onDismiss = { showFarmAsk = false },
             onOpenDraft = { exact ->
                 if (FarmAskDraftContract.validDraft(exact) && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                     runCatching { context.startActivity(farmAskHostIntent(context).putExtra(FarmAskDraftContract.EXTRA_TEXT, exact)) }
                         .onSuccess { showFarmAsk = false; onExit() }
-                        .onFailure { vm.showToast(if (en) "LastChat draft could not open. Retry." else "LastChat ड्राफ्ट नहीं खुला। दोबारा प्रयास करें।") }
+                        .onFailure { vm.showToast(if (en) "Ram Agro AI draft could not open. Retry." else "Ram Agro AI ड्राफ्ट नहीं खुला। दोबारा प्रयास करें।") }
                 }
             })
     }
 
-    val showBottomBar = currentRoute != "scanner"
+    // Keep fields and save actions above the IME. No footer while typing.
+    val showBottomBar = currentRoute != "scanner" && !WindowInsets.isImeVisible
     // Only animate the new content; the previous route (including its camera) leaves immediately.
     val enter = remember(currentRoute) { Animatable(0f) }
     LaunchedEffect(enter) { enter.animateTo(1f, tween(170)) }
 
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = c.bg,
         contentWindowInsets = WindowInsets.statusBars,
         bottomBar = {
             if (showBottomBar) {
-                BottomNavigationBar(
-                    currentRoute = currentRoute,
-                    lang = lang,
-                    onNavigate = { navigate(it) },
-                    onScan = {
-                        vm.scanMode = "disease"
-                        vm.scanInitialImage = ""
-                        navigate("scanner")
+                Column(Modifier.fillMaxWidth()) {
+                    val question = FarmPageAsk.question(currentRoute, en)
+                    if (currentRoute in FarmPageAsk.footerRoutes && question != null && askWithQuestion != null) {
+                        OutlinedButton(onClick = { askWithQuestion(question) },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("farm_page_ask_ai_$currentRoute")) {
+                            Text(if (en) "Ask Ram Agro AI" else "Ram Agro AI से पूछें")
+                        }
                     }
-                )
+                    BottomNavigationBar(
+                        currentRoute = currentRoute,
+                        lang = lang,
+                        onNavigate = { navigate(it) },
+                        onScan = {
+                            vm.scanMode = "disease"
+                            vm.scanInitialImage = ""
+                            navigate("scanner")
+                        }
+                    )
+                }
             }
         }
     ) { innerPadding ->
@@ -321,8 +358,8 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
                             },
                             onOpenMandi = { IntentHelper.openUrl(context, "https://enam.gov.in/dashboard/agmarknet") },
                             onOpenGpt = { q ->
-                                vm.initialGptQuestion = q
-                                navigate("agrigpt")
+                                if (askWithQuestion != null) askWithQuestion(q.take(FarmAskDraftContract.MAX_QUESTION_LENGTH))
+                                else navigate("agrigpt")
                             },
                             onOpenArticle = { id ->
                                 vm.initialArticleId = id
@@ -364,6 +401,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
                                         action = FarmVisionContract.ACTION
                                         putExtra(FarmAskDraftContract.EXTRA_TEXT, prompt)
                                         putExtra(FarmVisionContract.EXTRA_PHOTO, android.net.Uri.fromFile(staged).toString())
+                                        putExtra(FarmVisionContract.EXTRA_CONFIRMED_SEND, FarmVisionContract.isShortRequest(prompt))
                                     })
                                     onExit()
                                     true
@@ -378,8 +416,8 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
                             onBack = { goBack() },
                             onSave = { vm.saveReport(it) },
                             onAskGpt = { q ->
-                                vm.initialGptQuestion = q
-                                navigate("agrigpt")
+                                if (askWithQuestion != null) askWithQuestion(requireNotNull(FarmPageAsk.question("report", en)))
+                                else navigate("agrigpt")
                             },
                             onScanAgain = { mode ->
                                 vm.scanMode = mode
@@ -410,7 +448,14 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
                         )
 
                         "calendar" -> FarmCalendarScreen(
-                            farms = farms, lang = lang, onBack = { goBack() }, onManage = { navigate("farms") }
+                            farms = farms, lang = lang, onBack = { goBack() }, onManage = { navigate("farms") },
+                            onAdd = { addFarmRequested = true; navigate("farms") },
+                            onAskAi = askWithQuestion?.let { ask -> { summary ->
+                                ask(if (en) "Help plan crop work for my sowing date and region." else "मेरी बुवाई तिथि और क्षेत्र के अनुसार खेती का काम समझाइए।")
+                                farmAskCalendarSummary = summary
+                            } },
+                            publicTown = publicCalendarTown,
+                            onChooseTown = { navigate("weather") }
                         )
 
                         "farms", "diary" -> MyFarmsScreen(
@@ -418,6 +463,8 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
                             lang = lang,
                             onBack = { goBack() },
                             startOnDiary = currentRoute == "diary",
+                            startWithAddFarm = addFarmRequested,
+                            onInitialAddFormConsumed = { addFarmRequested = false },
                             onOpenMapMeasure = {
                                 vm.mapStartMeasure = true
                                 navigate("map")
@@ -494,15 +541,13 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
                             onBack = { goBack() }
                         )
 
-                        "agrigpt" -> AgriGptScreen(
-                            vm = vm,
+                        "agrigpt" -> FarmReferencesScreen(
                             lang = lang,
-                            initialQuestion = vm.initialGptQuestion,
                             onBack = { goBack() },
-                            onAskAi = askCallback
+                            onAskAi = askWithQuestion
                         )
 
-                        "schemes" -> SchemesScreen(vm = vm, lang = lang, onBack = { goBack() })
+                        "schemes" -> SchemesScreen(vm = vm, lang = lang, onBack = { goBack() }, onAskAi = askWithQuestion)
                         "articles" -> ArticlesScreen(
                             vm = vm,
                             lang = lang,

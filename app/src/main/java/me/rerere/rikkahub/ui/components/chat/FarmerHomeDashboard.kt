@@ -4,6 +4,11 @@ import android.animation.ValueAnimator
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.widget.ImageView
+import android.view.View
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import me.rerere.rikkahub.ui.pages.weather.WeatherUseLocationDialog
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Brush
@@ -21,6 +26,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,6 +64,9 @@ import me.rerere.rikkahub.ui.context.LocalChatAnimationsEnabled
 import me.rerere.rikkahub.ui.pages.weather.WeatherGlyph
 import me.rerere.rikkahub.ui.pages.weather.label
 import me.rerere.rikkahub.weather.WeatherAndroid
+import me.rerere.rikkahub.weather.AndroidWeatherLocation
+import me.rerere.rikkahub.weather.DeviceLocationResult
+import me.rerere.rikkahub.weather.locateForWeather
 import me.rerere.rikkahub.weather.WeatherKind
 import me.rerere.rikkahub.weather.WeatherSnapshot
 import me.rerere.rikkahub.weather.WeatherPlace
@@ -68,14 +78,18 @@ import kotlin.math.roundToInt
 @Composable
 internal fun FarmerHomeDashboard(
     assistant: Assistant, headerStyle: NewChatHeaderStyle,
-    onWeather: () -> Unit, onFarmEntry: (FarmEntry) -> Unit, modifier: Modifier = Modifier,
+    onWeather: () -> Unit, onFarmEntry: (FarmEntry) -> Unit, onCropAdvice: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var weather by remember { mutableStateOf<WeatherSnapshot?>(null) }
     var hasPlace by remember { mutableStateOf(false) }
+    var showLocationConsent by rememberSaveable { mutableStateOf(false) }
     var resumed by remember { mutableStateOf(false) }
+    var initialLocating by remember { mutableStateOf(false) }
+    val areaLabel = stringResource(R.string.wx_current_area)
     // The place picker disclosed foreground forecasts for the chosen area. No new GPS reads,
     // location tracking or background transport. Retry failed refreshes at most once per 5 minutes.
     var previousPlace by remember { mutableStateOf<WeatherPlace?>(null) }
@@ -84,6 +98,20 @@ internal fun FarmerHomeDashboard(
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             resumed = true
             try {
+                val source = AndroidWeatherLocation(context.applicationContext)
+                val claimed = withContext(Dispatchers.IO) {
+                    WeatherAndroid.claimInitialLocation(context, source.hasPermission())
+                }
+                if (claimed) {
+                    initialLocating = true
+                    try {
+                        val result = locateForWeather(source, areaLabel)
+                        if (result is DeviceLocationResult.Area &&
+                            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && source.hasPermission()) {
+                            WeatherAndroid.chooseInitialLocation(context, result.place)
+                        }
+                    } finally { initialLocating = false }
+                }
                 while (true) {
                     now = System.currentTimeMillis()
                     val repository = WeatherAndroid.repository(context)
@@ -102,17 +130,30 @@ internal fun FarmerHomeDashboard(
             } finally { resumed = false }
         }
     }
-    val animationEnabled = LocalChatAnimationsEnabled.current && resumed && ValueAnimator.areAnimatorsEnabled()
+    val animationEnabled = LocalChatAnimationsEnabled.current && resumed && ValueAnimator.areAnimatorsEnabled() &&
+        !me.rerere.rikkahub.ui.motion.LocalMotionPolicy.current.reduceMotion
 
     Column(
         modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        if (initialLocating) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text(stringResource(R.string.wx_locating), style = MaterialTheme.typography.bodySmall)
+        }
         HomeWeatherCard(
-            assistant, headerStyle, weather, hasPlace, now, animationEnabled, onWeather
+            assistant, headerStyle, weather, hasPlace, now, animationEnabled, onWeather,
+            onUseLocation = { showLocationConsent = true }
         )
         val scanColor = if (MaterialTheme.colorScheme.surface.luminance() < .5f) Color(0xFF99E77F) else Color(0xFF357638)
-        Surface(onClick = { onFarmEntry(FarmEntry.CropObservation) }, modifier = Modifier.fillMaxWidth(),
+        val scanInteraction = remember { MutableInteractionSource() }
+        val scanPressed by scanInteraction.collectIsPressedAsState()
+        val scanScale by animateFloatAsState(if (animationEnabled && scanPressed) .975f else 1f,
+            animationSpec = tween(if (animationEnabled) 130 else 0), label = "scan-touch")
+        Surface(onClick = { onFarmEntry(FarmEntry.CropObservation) },
+            interactionSource = scanInteraction,
+            modifier = Modifier.fillMaxWidth().graphicsLayer { scaleX = scanScale; scaleY = scanScale },
             shape = RoundedCornerShape(18.dp), color = scanColor.copy(alpha = .08f),
             border = BorderStroke(1.dp, scanColor.copy(alpha = .7f))) {
             Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically,
@@ -136,9 +177,22 @@ internal fun FarmerHomeDashboard(
             HomeTile(Icons.Rounded.BugReport, R.string.fh_pest, R.string.fh_pest_sub, Color(0xFFF0A3AC)) { onFarmEntry(FarmEntry.PestObservation) },
             HomeTile(Icons.Rounded.EditNote, R.string.fh_diary, R.string.fh_diary_sub, Color(0xFFD5B8F5)) { onFarmEntry(FarmEntry.FarmDiary) },
             HomeTile(Icons.Rounded.AccountBalance, R.string.fh_schemes, R.string.fh_schemes_sub, Color(0xFF8FBCFB)) { onFarmEntry(FarmEntry.GovtSchemes) },
-            HomeTile(Icons.Rounded.Eco, R.string.fh_advice, R.string.fh_advice_sub, Color(0xFF92D78D)) { onFarmEntry(FarmEntry.CropAdvice) },
+            HomeTile(Icons.Rounded.Eco, R.string.fh_advice, R.string.fh_advice_sub, Color(0xFF92D78D), onCropAdvice),
             HomeTile(Icons.Rounded.Folder, R.string.fh_records, R.string.fh_records_sub, Color(0xFFD1AEFF)) { onFarmEntry(FarmEntry.SavedRecords) },
-        ))
+        ), animationEnabled)
+    }
+    if (showLocationConsent) {
+        WeatherUseLocationDialog(
+            onBack = { showLocationConsent = false; onWeather() },
+            onDismiss = { showLocationConsent = false },
+            onChoose = { place ->
+                // The consent dialog rounds the one-shot device fix before saving or networking.
+                WeatherAndroid.repository(context).choose(place)
+                showLocationConsent = false
+                hasPlace = true
+                onWeather()
+            }
+        )
     }
 }
 
@@ -157,25 +211,37 @@ internal fun FarmerHomeDashboard(
             drawable.repeatCount = 0
             onDispose { drawable.stop() }
         }
-        AndroidView(factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER } },
-            modifier = modifier.clickable(role = Role.Button, onClickLabel = label) { replay++ },
-            update = { view ->
-                if (view.drawable !== drawable) {
-                    (view.drawable as? AnimatedImageDrawable)?.stop()
-                    view.setImageDrawable(drawable)
-                    drawable.repeatCount = 0
-                    drawable.start()
-                }
-            })
+        Box(modifier) {
+            AndroidView(factory = { ImageView(it).apply {
+                scaleType = ImageView.ScaleType.FIT_END
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                imageTintList = null
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                isClickable = false
+            } }, modifier = Modifier.matchParentSize(),
+                update = { view ->
+                    if (view.drawable !== drawable) {
+                        (view.drawable as? AnimatedImageDrawable)?.stop()
+                        view.setImageDrawable(drawable)
+                        drawable.repeatCount = 0
+                        drawable.start()
+                    }
+                })
+            // The Compose overlay owns the tap (not the embedded native View) and announces replay.
+            Box(Modifier.matchParentSize().testTag("home_farmer_replay")
+                .semantics { contentDescription = label }
+                .clickable(role = Role.Button, onClickLabel = label) { replay++ })
+        }
     } else {
-        Image(painterResource(R.drawable.farmer_greeting_still), label, modifier)
+        Image(painterResource(R.drawable.farmer_greeting_still), label, modifier,
+            alignment = Alignment.BottomEnd, contentScale = androidx.compose.ui.layout.ContentScale.Fit)
     }
 }
 
 /** One framed hero: greeting/mascot and the weather panel share one surface, not nested cards. */
 @Composable private fun HomeWeatherCard(
     assistant: Assistant, headerStyle: NewChatHeaderStyle, snapshot: WeatherSnapshot?, hasPlace: Boolean,
-    now: Long, animationEnabled: Boolean, onWeather: () -> Unit
+    now: Long, animationEnabled: Boolean, onWeather: () -> Unit, onUseLocation: () -> Unit
 ) {
     val context = LocalContext.current
     val locale = ConfigurationCompat.getLocales(LocalConfiguration.current)[0] ?: Locale.getDefault()
@@ -201,7 +267,7 @@ internal fun FarmerHomeDashboard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium)
                     }
-                    GreetingMascot(animationEnabled, Modifier.width(130.dp).height(110.dp))
+                    GreetingMascot(animationEnabled, Modifier.width(130.dp).aspectRatio(344f / 280f))
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
             }
@@ -272,21 +338,38 @@ internal fun FarmerHomeDashboard(
                     }
                 }
             }
+            if (!hasPlace) {
+                Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = onUseLocation, modifier = Modifier.weight(1f).testTag("home_weather_use_location")) {
+                        Icon(Icons.Rounded.MyLocation, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(stringResource(R.string.wx_use_location))
+                    }
+                    TextButton(onClick = onWeather, modifier = Modifier.weight(1f).testTag("home_weather_manual_location")) {
+                        Text(stringResource(R.string.wx_enter_city))
+                    }
+                }
+            }
         }
     }
 }
 
 private data class HomeTile(val icon: ImageVector, val title: Int, val subtitle: Int, val color: Color, val action: () -> Unit)
 
-@Composable private fun HomeTileGrid(tiles: List<HomeTile>) {
+@Composable private fun HomeTileGrid(tiles: List<HomeTile>, animationEnabled: Boolean) {
     tiles.chunked(2).forEach { pair ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             pair.forEach { tile ->
+                val interaction = remember { MutableInteractionSource() }
+                val pressed by interaction.collectIsPressedAsState()
+                val scale by animateFloatAsState(if (animationEnabled && pressed) .97f else 1f,
+                    animationSpec = tween(if (animationEnabled) 130 else 0), label = "farm-tool-touch")
                 Surface(
-                    onClick = tile.action, shape = RoundedCornerShape(18.dp),
+                    onClick = tile.action, interactionSource = interaction, shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.weight(1f).heightIn(min = 76.dp)
+                    modifier = Modifier.weight(1f).heightIn(min = 76.dp).graphicsLayer { scaleX = scale; scaleY = scale }
                 ) {
                     Row(Modifier.padding(9.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically) {

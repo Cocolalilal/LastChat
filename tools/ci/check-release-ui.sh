@@ -37,10 +37,10 @@ def find(root,p,labels):
     vals=[v for e in root.iter("node") if local(e,p)
           for v in (e.get("text",""),e.get("content-desc","")) if v]
     phone_card=(has("@permission_row") and any(
-        re.search(r"LastChat Phone Control[^\w]*(?:Off|On)\b",v) for v in vals))
+        re.search(r"Ram Agro AI Phone Control[^\w]*(?:Off|On)\b",v) for v in vals))
     for l in labels:
         if l=="@settings_root":
-            rows=("Advanced Settings","Characters","Add-ons","Default Models","Providers","Plugins","Web Access","Android Integration","Workspace","Data Management","Chat Storage","About")
+            rows=("Advanced Settings","Characters","Add-ons","Default Models","Providers","Plugins","Web Access","Permissions","Workspace","Data Management","Chat Storage","About")
             if has("Settings","General Settings","Models & Services","Data Settings") and (sum(has(v) for v in rows)>=2 or (phone_card and has("Settings"))): return True
         elif l=="@phone_card":
             if phone_card: return True
@@ -58,7 +58,9 @@ def find(root,p,labels):
         elif l=="@style_menu":
             if all(has(t) for t in ("Concise","Detailed","Model default")): return True
         elif l=="@integration":
-            if has("Android Integration") and not has("Settings") and (phone_card or has("Try It","Digital Assistant")): return True
+            if has("Permissions") and not has("Settings") and (phone_card or has("Try It","Digital Assistant")): return True
+        elif l=="@app_notices":
+            if has("App notifications") and has("Current active Ram Agro AI notifications only (up to 100). Dismissed notifications are not retained here. Other apps are never read.") and has("No active app notifications.","Notifications are turned off in Android. Results may still be available in your chats or scheduled tasks.") and has("Notification settings"): return True
         elif l=="@farmer_home":
             if has("Messages") and has("Scan Field / Ask AI") and has("Weather") and has("Farm Tools"): return True
         elif l=="@home":
@@ -69,9 +71,13 @@ def find(root,p,labels):
         elif l=="@farm_sidebar":
             if has("Search chats and messages") and all(has(t) for t in ("Weather","Farm Tools")): return True
         elif l=="@farm_onboarding":
-            if has("LastChat") and has("Choose Your Language","अपनी भाषा चुनें") and has("Skip","छोड़ें","Continue","आगे बढ़ें"): return True
+            if has("Ram Agro AI") and has("Choose Your Language","अपनी भाषा चुनें") and has("Skip","छोड़ें","Continue","आगे बढ़ें"): return True
+        elif l=="@lite_language":
+            if has("Ram Agro AI") and has("Choose your language") and has("English") and has("हिंदी"): return True
+        elif l=="@farm_embedded_home":
+            if has("Back to chat","चैट पर वापस") and any(v=="All farm tools" or v.startswith(("All farm tools\n","All farm tools, ")) for v in vals) and not has("Choose Your Language","Skip","छोड़ें"): return True
         elif l=="@weather_home":
-            if has("Weather & Farm Tools") and has("Weather options") and has("LastChat Weather","Hourly Forecast","4-Day Forecast","Farm Tools","Next 12 hours","Next 24 hours","Forecast at a glance"): return True
+            if has("Weather & Farm Tools") and has("Weather options") and has("Ram Agro AI Weather","Hourly Forecast","4-Day Forecast","Farm Tools","Next 12 hours","Next 24 hours","Forecast at a glance"): return True
         elif l=="@weather_picker":
             if has("Choose a location") and has("Town or village") and has("Search places") and has("Cancel"): return True
         elif l=="@weather_device_consent":
@@ -87,11 +93,21 @@ def find(root,p,labels):
         elif l=="@ai_power":
             if has("AI Power") and has("Choose speed or deeper reasoning. Available modes depend on your AI model and provider; Max may be slower.","This model does not expose adjustable reasoning power.","Choose a chat model first."): return True
         elif l=="@lite_permissions":
-            if has("Permissions") and has("Continue with selected permissions") and has("Notifications","Camera","Approximate location"): return True
+            if has("Continue with selected permissions") and has("Permissions","@permission_row","Notifications","Camera","Approximate location","Read device notifications"): return True
+        elif l=="@first_accessibility":
+            if has("Continue with selected permissions") and has("@permission_row"): return True
+        elif l=="@first_notifications":
+            if has("Continue with selected permissions") and has("Notifications"): return True
+        elif l=="@first_camera":
+            if has("Continue with selected permissions") and has("Camera"): return True
+        elif l=="@first_location":
+            if has("Continue with selected permissions") and has("Approximate location"): return True
         elif l=="@lite_setup_key":
             if has("Connect NVIDIA NIM") and has("NVIDIA API key") and has("Set up later"): return True
         elif l=="@lite_models":
-            if has("Automatic · NVIDIA") and has("AI Power") and has("Automatic image and video creation"): return True
+            if has("Default Models") and has("Automatic · NVIDIA") and has("AI Power"): return True
+        elif l=="@lite_media":
+            if has("Default Models") and has("Automatic image and video creation") and has("Not allowed"): return True
         elif l=="@lite_provider":
             if has("NVIDIA NIM") and has("Automatic · NVIDIA") and has("Manage key and connection diagnostics"): return True
         elif l=="@background_replies":
@@ -185,16 +201,20 @@ if cmd=="self-test":
     assert find(root_drawer,p,["@drawer"]) and not find(root_drawer,p,["@home"])
     assert find(fixture("Search chats and messages","Weather","Farm Tools"),p,["@farm_sidebar"])
     assert not find(fixture("Search chats and messages","Weather"),p,["@farm_sidebar"])
-    assert not find(fixture("LastChat Weather","Farm Tools"),p,["@farm_sidebar"])
-    assert find(fixture("LastChat","Choose Your Language","Skip"),p,["@farm_onboarding"])
-    assert find(fixture("LastChat","अपनी भाषा चुनें","छोड़ें"),p,["@farm_onboarding"])
-    assert not find(fixture("LastChat","Choose Your Language"),p,["@farm_onboarding"])
+    assert not find(fixture("Ram Agro AI Weather","Farm Tools"),p,["@farm_sidebar"])
+    assert find(fixture("Ram Agro AI","Choose Your Language","Skip"),p,["@farm_onboarding"])
+    assert find(fixture("Ram Agro AI","अपनी भाषा चुनें","छोड़ें"),p,["@farm_onboarding"])
+    assert not find(fixture("Ram Agro AI","Choose Your Language"),p,["@farm_onboarding"])
+    assert find(fixture("Ram Agro AI","Choose your language","English","हिंदी"),p,["@lite_language"])
+    assert not find(fixture("Ram Agro AI","Choose your language","English"),p,["@lite_language"])
+    assert find(fixture("Back to chat","All farm tools"),p,["@farm_embedded_home"])
+    assert not find(fixture("Back to chat","All farm tools","Choose Your Language"),p,["@farm_embedded_home"])
     assert signature(root_settings,p)!=signature(root_home,p)
     assert signature(root_drawer,p)==signature(fixture("Search chats and messages","Weather","Farm Tools"),p)
     assert find(fixture("Weather & Farm Tools","Weather options","Farm Tools"),p,["@weather_home"])
-    assert not find(fixture("LastChat Weather","Hourly Forecast"),p,["@weather_home"])
+    assert not find(fixture("Ram Agro AI Weather","Hourly Forecast"),p,["@weather_home"])
     assert find(fixture("Use my location","Use once","Enter a town instead",
-                "LastChat rounds the coordinates before sending them to Open-Meteo."),p,["@weather_device_consent"])
+                "Ram Agro AI rounds the coordinates before sending them to Open-Meteo."),p,["@weather_device_consent"])
     assert not find(fixture("Use my location","Town or village","Search places","Cancel"),p,["@weather_device_consent"])
     assert find(fixture("Choose a location","Search places","Town or village","Cancel"),p,["@weather_picker"])
     assert not find(fixture("Choose a location","Cancel"),p,["@weather_picker"])
@@ -208,9 +228,17 @@ if cmd=="self-test":
     assert not find(fixture("AI Power","Scheduled tasks","Live voice"),p,["@chat_options"])
     assert find(fixture("Permissions","Notifications","Continue with selected permissions"),p,["@lite_permissions"])
     assert not find(fixture("Permissions","Notifications"),p,["@lite_permissions"])
+    assert find(fixture("Permissions","Accessibility permission","Continue with selected permissions"),p,["@first_accessibility"])
+    assert not find(fixture("Accessibility permission"),p,["@first_accessibility"])
+    assert find(fixture("Notifications","Continue with selected permissions"),p,["@first_notifications"])
+    assert find(fixture("Camera","Continue with selected permissions"),p,["@first_camera"])
+    assert find(fixture("Approximate location","Continue with selected permissions"),p,["@first_location"])
+    assert not find(fixture("Camera","Permissions"),p,["@first_camera"])
     assert find(fixture("Connect NVIDIA NIM","NVIDIA API key","Set up later"),p,["@lite_setup_key"])
-    assert find(fixture("Automatic · NVIDIA","AI Power","Automatic image and video creation"),p,["@lite_models"])
-    assert not find(fixture("AI Power","Automatic image and video creation"),p,["@lite_models"])
+    assert find(fixture("Default Models","Automatic · NVIDIA","AI Power"),p,["@lite_models"])
+    assert not find(fixture("Default Models","AI Power","Automatic image and video creation"),p,["@lite_models"])
+    assert find(fixture("Default Models","Automatic image and video creation","Not allowed"),p,["@lite_media"])
+    assert not find(fixture("Default Models","Automatic image and video creation","Allowed for this NVIDIA account"),p,["@lite_media"])
     assert find(fixture("NVIDIA NIM","Automatic · NVIDIA","Manage key and connection diagnostics"),p,["@lite_provider"])
     assert find(fixture("AI Power","Choose a chat model first."),p,["@ai_power"])
     assert not find(fixture("AI Power"),p,["@ai_power"])
@@ -219,15 +247,17 @@ if cmd=="self-test":
     assert find(fixture(bg_title,bg_desc),p,["@background_replies"])
     assert find(fixture(bg_title+"\n"+bg_desc),p,["@background_replies"])
     assert not find(fixture(bg_title),p,["@background_replies"])
-    card=fixture("Accessibility permission","LastChat Phone Control · Off")
+    card=fixture("Accessibility permission","Ram Agro AI Phone Control · Off")
     assert find(card,p,["@phone_card"])
     assert not find(fixture("Accessibility permission","Not connected"),p,["@phone_card"])
-    assert find(fixture("Accessibility permission\nDescription","LastChat Phone Control · Off"),p,["@phone_card"])
+    assert find(fixture("Accessibility permission\nDescription","Ram Agro AI Phone Control · Off"),p,["@phone_card"])
     assert not find(card,p,["@phone_disclosure"])
     assert find(fixture("Accessibility permission","Open accessibility settings","Cancel"),p,["@phone_disclosure"])
-    assert find(fixture("Settings","Accessibility permission","LastChat Phone Control · Off"),p,["@settings_root"])
-    assert not find(fixture("Settings","Accessibility permission","LastChat Phone Control · Off"),p,["@integration"])
-    assert find(fixture("Android Integration","Accessibility permission","LastChat Phone Control · Off"),p,["@integration"])
+    assert find(fixture("Settings","Accessibility permission","Ram Agro AI Phone Control · Off"),p,["@settings_root"])
+    assert not find(fixture("Settings","Accessibility permission","Ram Agro AI Phone Control · Off"),p,["@integration"])
+    assert find(fixture("Permissions","Accessibility permission","Ram Agro AI Phone Control · Off"),p,["@integration"])
+    assert find(fixture("App notifications","Current active Ram Agro AI notifications only (up to 100). Dismissed notifications are not retained here. Other apps are never read.","No active app notifications.","Notification settings"),p,["@app_notices"])
+    assert not find(fixture("App notifications"),p,["@app_notices"])
     assert find(fixture("Characters","Generical"),p,["@characters"])
     assert find(fixture("Export","Prompt\nSystem prompts, quick messages, presets"),p,["@character_home"])
     assert find(fixture("Generical","Add intro to this character"),p,["@prompt_page"])
@@ -363,8 +393,8 @@ tap_here() {
   # Exhaustive allow-list of passive navigation. Never allow Connect, Generate,
   # Send, Test, grants, purchases, logins, entering API credentials or external links.
   case "$l" in
-    "Skip intro"|"Permissions"|"Continue with selected permissions"|"Set up later"|"Manage key and connection diagnostics"|"Messages"|"Settings"|"Providers"|"NVIDIA NIM"|"@history_count"|"More Options"|"AI Power"|"Cancel"|\
-    "Advanced Settings"|"Characters"|"Add-ons"|"Default Models"|"Plugins"|"Web Access"|"Android Integration"|\
+    "English"|"Skip intro"|"Permissions"|"Continue with selected permissions"|"Set up later"|"Manage key and connection diagnostics"|"Messages"|"Settings"|"Providers"|"NVIDIA NIM"|"@history_count"|"More Options"|"AI Power"|"Cancel"|"App notifications"|\
+    "Advanced Settings"|"Characters"|"Add-ons"|"Default Models"|"Plugins"|"Web Access"|"Permissions"|\
     "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine"|"Weather"|"Farm Tools"|"Choose a location"|"Use my location"|"Enter a town instead"|"Next 12 hours"|"Next 24 hours"|"@permission_row"|"Generical"|"@prompt_row"|"@style_anchor") ;;
     *) return 1;;
   esac
@@ -393,6 +423,22 @@ seek_tap() {
     else ad shell input swipe "$a" "$b" "$c" "$d" 350 >/dev/null || return 1; fi
     observe && ui find "$LAST" "$app" "$section" || return 1
     if tap_here "$l"; then return 0; fi
+  done
+  return 1
+}
+capture_named_scroll_section() {
+  local name="$1" marker="$2" section="${3:-@lite_permissions}" dir p a b c d
+  expect "$section" || return 1
+  if show "$name" "$marker"; then return 0; fi
+  # Keep the permission buttons untouched. Scroll only the permission list
+  # and prove the actual named card exists on this same first-launch page.
+  for dir in down down down down down up up up up up; do
+    p=$(ui scroll "$LAST" "$app") || return 1
+    read -r a b c d <<< "$p"
+    if [[ "$dir" == up ]]; then ad shell input swipe "$c" "$d" "$a" "$b" 350 >/dev/null || return 1
+    else ad shell input swipe "$a" "$b" "$c" "$d" 350 >/dev/null || return 1; fi
+    observe && ui find "$LAST" "$app" "$section" || return 1
+    if show "$name" "$marker"; then return 0; fi
   done
   return 1
 }
@@ -498,13 +544,21 @@ providers() {
 
 # The source cold-start screenshot may precede onboarding. Name it from the
 # observed page instead of reporting a home picture as an onboarding picture.
-expect "Skip intro" @lite_permissions @home || die cold-start "No foreground onboarding/chat UI"
-if ui find "$LAST" "$app" "Skip intro"; then
-  show onboarding "Skip intro" || die onboarding "No stable onboarding capture"
-  tap_here "Permissions" || die onboarding-permissions "Permission review entry not uniquely actionable"
+expect @lite_language @lite_permissions || die cold-start "No foreground setup language or permission UI"
+if ui find "$LAST" "$app" @lite_language; then
+  show onboarding @lite_language || die onboarding "No stable unified language capture"
+  tap_here "English" || die onboarding-language "English choice not uniquely actionable"
 fi
 if expect @lite_permissions; then
   show first-launch-permissions @lite_permissions || die onboarding-permissions "First-launch review unavailable"
+  capture_named_scroll_section setup-accessibility @first_accessibility ||
+    die setup-accessibility "First-launch Accessibility option missing"
+  capture_named_scroll_section setup-notifications @first_notifications ||
+    die setup-notifications "First-launch notifications option missing"
+  capture_named_scroll_section setup-camera @first_camera ||
+    die setup-camera "First-launch camera option missing"
+  capture_named_scroll_section setup-location @first_location ||
+    die setup-location "First-launch approximate location option missing"
   tap_here "Continue with selected permissions" && show first-launch-nvidia @lite_setup_key ||
     die onboarding-nvidia "NVIDIA direct-save screen missing"
   tap_here "Set up later" || die onboarding-later "Could not continue without API key"
@@ -512,6 +566,8 @@ else
   die onboarding-permissions "Fresh install must expose optional Android permission review before model setup"
 fi
 show home-chat @farmer_home || die home-chat "Combined farming home greeting, weather and crop scanner were not verified"
+tap_from @home "App notifications" && show app-notifications @app_notices || die app-notifications "Home must expose active app-owned alerts without reading device messages"
+back_expect @home || die app-notifications-return "Could not return from app alerts"
 # New chats expose the overflow as well. Record the actual menu now so a later
 # optional settings page cannot consume the entire evidence budget.
 tap_from @home "More Options" && show chat-options @chat_options ||
@@ -530,9 +586,11 @@ capture_phone_permission @settings_root
 settings_page advanced-settings "Advanced Settings" "Theme Settings" "Color Mode" "UI Customization"
 seek_tap @settings_root "Default Models" && show automatic-models @lite_models ||
   die automatic-models "Single Automatic NVIDIA route and global power not verified"
+capture_named_scroll_section automatic-media @lite_media "Default Models" ||
+  die automatic-media "Separate consent-off media card missing after scrolling the same Default Models page"
 back_expect @settings_root || die automatic-models-return "Could not return to Settings"
 providers
-settings_page android-integration "Android Integration" @integration
+settings_page android-integration "Permissions" @integration
 settings_page chat-storage "Chat Storage" "App storage" "Memory embeddings"
 settings_page about "About" "Source Code" "Architecture" "Device"
 back_expect @home @drawer || die settings-return "Cannot safely return to the original chat or drawer"
@@ -551,9 +609,9 @@ farm_host_entry() {
     die farm-host-sidebar "Weather and Farm Tools were not both verified in the original drawer"
   tap_here "Farm Tools" || die farm-host-tap "Farm Tools drawer row was not uniquely actionable"
   expected_activity="com.ramagro.ai.FarmToolsActivity"
-  show farm-tools-entry @farm_onboarding ||
-    die farm-host-entry "Drawer did not foreground the native Farm Tools onboarding Activity"
-  # Capture named screens and exact component names; do not proceed with setup.
+  show farm-tools-entry @farm_embedded_home ||
+    die farm-host-entry "Drawer did not foreground the already-configured native Farm home"
+  # Capture named screens and exact component names, without duplicate setup.
   ad shell dumpsys activity activities > "$out/farm-entry-activities.txt" 2>&1 &&
     ui foreground "$out/farm-entry-activities.txt" "$app" "$expected_activity" ||
     die farm-host-entry "Native Farm Tools component not resumed"
@@ -561,7 +619,7 @@ farm_host_entry() {
   expected_activity="me.rerere.rikkahub.RouteActivity"
   show farm-tools-return @home @drawer ||
     die farm-host-return "Back did not return to original LastChat Activity"
-  record farm-host-route PASS "Original drawer opened FarmToolsActivity and Back resumed RouteActivity; no setup/permission/location action"
+  record farm-host-route PASS "Original drawer opened embedded FarmToolsActivity directly, no duplicate onboarding; Back resumed RouteActivity; no permission/location action"
 }
 if [[ "$flavor" == stable ]]; then farm_host_entry; fi
 
@@ -571,15 +629,13 @@ for row in "Weather"; do
   fi
   if ! tap_here "$row"; then die "$row" "Drawer entry not uniquely actionable"; fi
   if [[ "$row" == Weather ]]; then
-    show weather-home @weather_home || die weather-home "Selected native Weather page did not appear"
-    if tap_here "Choose a location" && show weather-location @weather_picker; then
-      # Consent page only: never touch Use once or request the Android location permission.
-      tap_here "Use my location" && show weather-device-consent @weather_device_consent ||
-        die weather-device-consent "One-shot approximate location disclosure was not verified"
-      tap_here "Enter a town instead" && expect @weather_picker ||
-        die weather-device-back "Manual town search did not return from disclosure"
-      tap_here Cancel && expect @weather_home || die weather-picker-back "Could not return from location picker"
-    else die weather-picker "Location picker was not verified (no search or live API access attempted)"; fi
+    # An unset area now opens the explicit location/manual picker immediately.
+    show weather-location @weather_picker || die weather-picker "First weather visit did not offer location choices"
+    tap_here "Use my location" && show weather-device-consent @weather_device_consent ||
+      die weather-device-consent "One-shot approximate location disclosure was not verified"
+    tap_here "Enter a town instead" && expect @weather_picker ||
+      die weather-device-back "Manual town search did not return from disclosure"
+    tap_here Cancel && show weather-home @weather_home || die weather-picker-back "Could not return to native forecast without location consent"
     seek_tap @weather_home "Next 12 hours" && expect "Next 24 hours" && tap_here "Next 24 hours" &&
       show weather-hour-range "Next 24 hours" || die weather-range "12/24 hour selector did not change"
   fi
@@ -597,5 +653,5 @@ if [[ "$flavor" == stable ]]; then
   # Last test: allow the unsent draft to remain open for evidence; never send it or configure a model.
   python3 tools/ci/check-farm-ai-draft.py "$serial" "$app" "$out/farm-ai-draft" ||
     die farm-ai-draft "Host Farm review did not produce the real editable unsent chat draft"
-  record farm-ai-draft PASS "Farm reviewed exact question, opened host assistant chooser and populated editable unsent composer"
+  record farm-ai-draft PASS "Farm reviewed exact question and opened the existing main Ram Agro AI editable unsent chat composer directly; no character chooser"
 fi

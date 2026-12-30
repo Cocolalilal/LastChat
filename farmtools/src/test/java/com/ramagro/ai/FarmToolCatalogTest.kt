@@ -10,7 +10,7 @@ class FarmToolCatalogTest {
     @Test fun workingRoutesAreUniqueAndRetiredExamplesNotDiscoverable() {
         val routes = FarmToolCatalog.items.map { it.route }
         assertEquals(routes.size, routes.toSet().size)
-        assertEquals(setOf("weather", "scanner", "radar", "map", "farms", "reports", "community",
+        assertEquals(setOf("weather", "calendar", "diary", "scanner", "radar", "map", "farms", "reports", "community",
             "calculator", "graincalc", "token", "natural", "agrigpt", "schemes", "articles",
             "notifications", "profile"), routes.toSet())
         assertFalse(routes.contains("bazaar"))
@@ -28,6 +28,8 @@ class FarmToolCatalogTest {
         assertTrue(FarmToolCatalog.search("बीघा पानी").any { it.route == "graincalc" })
         assertTrue(FarmToolCatalog.search("फ़सल अवलोकन").any { it.route == "scanner" })
         assertTrue(FarmToolCatalog.search("QR slip").any { it.route == "token" })
+        assertTrue(FarmToolCatalog.search("crop calendar").any { it.route == "calendar" })
+        assertTrue(FarmToolCatalog.search("खेती डायरी").any { it.route == "diary" })
     }
 
     @Test fun emptyAndUnknownSearchDoesNotInventResults() {

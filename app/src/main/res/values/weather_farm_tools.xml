@@ -2,7 +2,7 @@
 <resources>
     <string name="wx_drawer">Weather</string>
     <string name="wx_title">Weather &amp; Farm Tools</string>
-    <string name="wx_brand">LastChat Weather</string>
+    <string name="wx_brand">Ram Agro AI Weather</string>
     <string name="wx_tagline">Smart weather for smarter farming</string>
     <string name="wx_choose">Choose a location</string>
     <string name="wx_change">Change location</string>
@@ -17,7 +17,7 @@
     <string name="wx_use_once">Use once</string>
     <string name="wx_enter_city">Enter a town instead</string>
     <string name="wx_current_area">Current location</string>
-    <string name="wx_device_consent">Use your approximate location once for weather? LastChat rounds the coordinates before saving the area on this phone and sending it to Open-Meteo for forecasts. Forecasts refresh for the saved area while Home or Weather is open. Your movements are not tracked. Tap again after traveling, or remove the saved location from the weather menu.</string>
+    <string name="wx_device_consent">Use your approximate location once for weather? Ram Agro AI rounds the coordinates before saving the area on this phone and sending it to Open-Meteo for forecasts. Forecasts refresh for the saved area while Home or Weather is open. Your movements are not tracked. Tap again after traveling, or remove the saved location from the weather menu.</string>
     <string name="wx_locating">Finding your approximate location…</string>
     <string name="wx_permission_missing">Location access is off. You can allow approximate location in app settings, or enter a town instead.</string>
     <string name="wx_location_off">Device location is off. Turn it on and retry, or enter a town.</string>

@@ -268,6 +268,10 @@ fun MinimalChatInput(
     applyBottomInsets: Boolean = true,
     horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
     onInputFocusChanged: (Boolean) -> Unit = {},
+    heldTextDraftCount: Int = 0,
+    onHoldTextDraft: (() -> Unit)? = null,
+    onRestoreTextDraft: (() -> Unit)? = null,
+    onClearHeldTextDrafts: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val toaster = LocalToaster.current
@@ -275,6 +279,18 @@ fun MinimalChatInput(
         settings.resolveConversationContext(conversation)
     }
     val assistant = conversationContext.assistant
+    var confirmClearHeldDrafts by remember(conversation.id) { mutableStateOf(false) }
+    if (confirmClearHeldDrafts && onClearHeldTextDrafts != null) {
+        AlertDialog(onDismissRequest = { confirmClearHeldDrafts = false },
+            title = { Text(stringResource(R.string.held_draft_clear_title)) },
+            text = { Text(stringResource(R.string.held_draft_clear_explanation)) },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = {
+                onClearHeldTextDrafts(); confirmClearHeldDrafts = false
+            }) { Text(stringResource(R.string.held_draft_clear)) } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClearHeldDrafts = false }) {
+                Text(stringResource(R.string.cancel))
+            } })
+    }
     var showContextManagement by remember(conversation.id) { mutableStateOf(false) }
     val currentChatModel = conversationContext.chatModel
     val haptics = rememberPremiumHaptics(enabled = settings.displaySetting.enableUIHaptics)
@@ -658,6 +674,33 @@ fun MinimalChatInput(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val holdableText = (state.getContents().singleOrNull() as? UIMessagePart.Text)?.text
+                ?.takeIf { it.isNotBlank() && state.pendingAttachments.isEmpty() }
+            if (!isQuestionnaireActive && !isToolApprovalActive && onHoldTextDraft != null &&
+                (heldTextDraftCount > 0 || (state.loading && !state.isEditing() && holdableText != null))) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(stringResource(R.string.held_draft_status, heldTextDraftCount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (state.loading && !state.isEditing() && holdableText != null) {
+                            androidx.compose.material3.TextButton(onClick = onHoldTextDraft) {
+                                Text(stringResource(R.string.held_draft_hold))
+                            }
+                        }
+                        if (heldTextDraftCount > 0 && onRestoreTextDraft != null && !state.loading) {
+                            androidx.compose.material3.TextButton(enabled = state.isEmpty() && !state.isEditing() && state.pendingAttachments.isEmpty(),
+                                onClick = onRestoreTextDraft) { Text(stringResource(R.string.held_draft_restore)) }
+                        }
+                        if (heldTextDraftCount > 0 && onClearHeldTextDrafts != null) {
+                            androidx.compose.material3.TextButton(onClick = { confirmClearHeldDrafts = true }) {
+                                Text(stringResource(R.string.held_draft_clear))
+                            }
+                        }
+                    }
+                }
+            }
+
             val showSuggestions = !isQuestionnaireActive && !isToolApprovalActive && chatSuggestions.isNotEmpty()
             val showScrollToBottom = !isQuestionnaireActive && !isToolApprovalActive && showScrollToBottomButton
 

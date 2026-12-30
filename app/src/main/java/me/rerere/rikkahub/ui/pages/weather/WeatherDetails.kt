@@ -155,12 +155,13 @@ private const val cropSource = "https://www.icar.gov.in/sites/default/files/Circ
                 }
             }
             WeatherDetail.Sun -> {
+                val daylight = homeDaylight(data, rememberDaylightNow())
                 Hint(stringResource(R.string.wx_sun_note))
                 if(days.isEmpty()) Hint(stringResource(R.string.wx_missing_data))
                 for(d in days){
                     WxCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                            Heading(d.date.format(tf)); DaylightArc(daylightPosition(now.time,d.sunrise,d.sunset),Modifier.fillMaxWidth().height(40.dp))
+                            Heading(d.date.format(tf)); DaylightArc(daylight.position.takeIf { d.sunrise != null && d.sunrise == daylight.sunrise && d.sunset == daylight.sunset },Modifier.fillMaxWidth().height(40.dp))
                             PairLine(R.string.wx_rise,timeLabel(d.sunrise,locale,use24));PairLine(R.string.wx_set,timeLabel(d.sunset,locale,use24))
                             val rise=d.sunrise;val set=d.sunset
                             if(rise!=null && set!=null && set>rise){

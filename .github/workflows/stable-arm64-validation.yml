@@ -136,7 +136,7 @@ jobs:
                       android.testBuildType = 'release'
                       // Legacy window tests require debug-only lab Activities. The release
                       // instrumentation APK contains the backend ART regression suite.
-                      android.sourceSets.androidTest.java.setSrcDirs(['src/releaseRuntimeTest/java', 'src/androidTest/java/me/rerere/rikkahub/service/scheduling'])
+                      android.sourceSets.androidTest.java.setSrcDirs(['src/releaseRuntimeTest/java', 'src/androidTest/java/me/rerere/rikkahub/service/scheduling', 'src/androidTest/java/me/rerere/rikkahub/data/ai'])
                       android.defaultConfig.ndk.abiFilters.clear()
                       android.splits.abi.reset()
                       android.splits.abi.include('arm64-v8a', 'x86_64')
@@ -177,14 +177,14 @@ jobs:
             :local-llm:testDebugUnitTest \
             :tts:testDebugUnitTest \
             :app:testStableDebugUnitTest \
-            --tests '*GenerationHandlerSkillToolTest' --tests '*AdditionalContextTest' --tests '*AiPowerBudgetPresetsTest' --tests '*LivePhoneInboxTest' --tests '*LiveVoicePolicyTest' --tests '*ChatFeatureAccessTest' --tests '*ProviderConnectionCheckTest' --tests '*BackgroundReplyPolicyTest' --tests '*WeatherPresentationTest' --tests 'me.rerere.rikkahub.weather.*' --tests '*UserTaskRulesTest' --tests '*UserTaskToolTest' --tests '*ScheduledMessageWorkSpecTest' --tests '*ScheduledTasksScreenMotionTest' --tests '*NvidiaAutomaticSetupTest' --tests '*CanvaMcpRegressionTest' --tests '*McpConnectionPresetsTest' --tests '*SettingMcpConfigTest' --tests '*McpOAuthDiscoveryTest' --tests '*DevicePermissionSetupStateTest' --tests '*NvidiaDirectOnboardingTest' --tests '*AccountProviderSetupTest' --tests '*ProviderSettingsNormalizationTest' --tests '*TechnicalToolHistoryTest' --tests '*DocumentAsPromptTransformerTest' --tests '*NvidiaProbeRunnerTest' --tests '*NvidiaProbeFailureTest' --tests '*PhoneAutoNextTest' --tests '*RecurringTaskRulesTest' --tests '*ImageRoutePolicyTest' --tests '*ConfiguredImageGenerationTest' --tests '*AutomaticChatMediaTest' --tests '*MediaCreationIntentTest' --tests '*GeneratedImagePayloadTest' --tests '*WebSecurityPolicyTest' --tests '*WebApiHelpersTest' --tests '*CredentialRedirectGuardTest' \
-            --tests '*SettingsStoreDurabilityTest' --tests '*SettingsImmediateStateTest' --tests '*DurableSecretStoreTest' --tests '*SettingsMergeTest' --tests '*AddonAssignmentTest' \
+            --tests '*GenerationHandlerSkillToolTest' --tests '*AdditionalContextTest' --tests '*AiPowerBudgetPresetsTest' --tests '*LivePhoneInboxTest' --tests '*LiveVoicePolicyTest' --tests '*ChatFeatureAccessTest' --tests '*ProviderConnectionCheckTest' --tests '*BackgroundReplyPolicyTest' --tests '*WeatherPresentationTest' --tests 'me.rerere.rikkahub.weather.*' --tests '*UserTaskRulesTest' --tests '*UserTaskToolTest' --tests '*ScheduledMessageWorkSpecTest' --tests '*ScheduledTasksScreenMotionTest' --tests '*NvidiaAutomaticSetupTest' --tests '*CanvaMcpRegressionTest' --tests '*McpConnectionPresetsTest' --tests '*SettingMcpConfigTest' --tests '*McpOAuthDiscoveryTest' --tests '*DevicePermissionSetupStateTest' --tests '*NvidiaDirectOnboardingTest' --tests '*AccountProviderSetupTest' --tests '*ProviderSettingsNormalizationTest' --tests '*TechnicalToolHistoryTest' --tests '*DocumentAsPromptTransformerTest' --tests '*ShareIntentResolverTest' --tests '*NvidiaProbeRunnerTest' --tests '*NvidiaProbeFailureTest' --tests '*PhoneAutoNextTest' --tests '*RecurringTaskRulesTest' --tests '*ImageRoutePolicyTest' --tests '*ConfiguredImageGenerationTest' --tests '*NoVisionImageRoutingTest' --tests '*AutomaticChatMediaTest' --tests '*MediaCreationIntentTest' --tests '*GeneratedImagePayloadTest' --tests '*WebSecurityPolicyTest' --tests '*WebApiHelpersTest' --tests '*CredentialRedirectGuardTest' \
+            --tests '*SettingsStoreDurabilityTest' --tests '*SettingsImmediateStateTest' --tests '*HeldTextDraftsTest' --tests '*DurableSecretStoreTest' --tests '*SettingsMergeTest' --tests '*AddonAssignmentTest' \
             --tests '*SkillExportImportTest' --tests '*PhoneUseContinuationTest' --tests '*PhoneUseToolTest' \
             --tests '*AvatarSerializationTest' --tests '*StartupDependenciesTest' \
             --tests '*AddonComposerUiTest' --tests '*QuestionnaireMotionTest' \
             --tests '*PromptPlaceholdersTest' --tests '*PromptHistoryBoundaryTest' \
             --tests '*AssistantInitialMessagesTest' --tests '*ChatGenerationTransformersTest' \
-            --tests '*WeatherDashboardInteractionTest' --tests '*HomeDaylightTest' --tests '*AddonPagerLayoutTest' --tests '*OneUITopAppBarTest' \
+            --tests '*WeatherDashboardInteractionTest' --tests '*HomeDaylightTest' --tests '*FarmerHomeActionAuditTest' --tests '*AddonPagerLayoutTest' --tests '*OneUITopAppBarTest' \
             --tests '*SkillEditPersistenceTest' --tests '*PromptEditorBehaviorTest' \
             --tests '*LocalSpeechModelSettingsSyncTest' \
             --tests '*WidgetReliabilityTest' --tests '*WidgetAvatarRendererTest' \
@@ -223,6 +223,10 @@ jobs:
           badging = subprocess.check_output([str(tools / "aapt"), "dump", "badging", str(apk)], text=True)
           if not re.search(r"package: name='lastchat\.rikkafork\.cocolal' versionCode='50' versionName='1\.4\.16-lite'", badging):
               raise SystemExit("Unexpected package, APK version or variant")
+          if "application-label:'Ram Agro AI'" not in badging:
+              raise SystemExit("Unexpected stable launcher application label")
+          if not re.search(r"^application-icon-\d+:'[^']+'$", badging, re.M):
+              raise SystemExit("No density launcher icon recorded in APK badging")
           permissions = subprocess.check_output([str(tools / "aapt"), "dump", "permissions", str(apk)], text=True)
           if "android.permission.RECORD_AUDIO" in permissions:
               raise SystemExit("Unexpected audio recording permission in Lite APK")
@@ -236,6 +240,7 @@ jobs:
           signer = subprocess.check_output([str(tools / "apksigner"), "verify", "--print-certs", str(apk)], text=True)
           provenance = {"commit": os.environ["GITHUB_SHA"], "apk": apk.name, "bytes": size,
                         "sha256": digest.hexdigest(), "version": "1.4.16-lite", "version_code": 50,
+                        "app_label": "Ram Agro AI",
                         "native_libs": libs}
           Path("apk-provenance/manifest.json").write_text(json.dumps(provenance, indent=2) + "\n")
           Path("apk-provenance/badging.txt").write_text(badging)

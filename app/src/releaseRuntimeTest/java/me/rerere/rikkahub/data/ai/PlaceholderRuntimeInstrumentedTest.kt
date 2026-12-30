@@ -195,7 +195,7 @@ class PlaceholderRuntimeInstrumentedTest {
             assertEquals("preserved legacy model", String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8))
             val permissions = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
                 .requestedPermissions.orEmpty()
-            assertFalse("Lite must not request microphone access", Manifest.permission.RECORD_AUDIO in permissions)
+            assertFalse("Lite must not request microphone access", java.util.Arrays.asList(*permissions).contains(Manifest.permission.RECORD_AUDIO))
             val transport = RecordingHttpClient("", "")
             val manager = ProviderManager(transport, TextOnlyMediaEncoder, TextOnlyJwtSigner, nvidiaOnly = true)
             val obsolete = listOf(ProviderSetting.OpenAI(baseUrl = "https://example.invalid/v1"),

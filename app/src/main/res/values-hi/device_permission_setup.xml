@@ -1,4 +1,5 @@
 <resources>
+    <string name="device_permission_first_launch_explanation">सभी वैकल्पिक Android अनुमतियाँ एक ही जगह हैं। अपनी ज़रूरत के अनुसार कैमरा, मौसम के लिए अनुमानित स्थान, अलर्ट की सूचनाएँ और फ़ोन कंट्रोल के स्पष्ट कामों के लिए Accessibility चुनें। सूचनाएँ पढ़ने की अलग अनुमति निजी संदेश दिखा सकती है; केवल उस टूल की ज़रूरत पर चुनें। कोई भी अनुमति छोड़ें या बाद में सेटिंग्स में लौटें। स्क्रीन शेयरिंग पर Android की अलग पुष्टि होगी।</string>
     <string name="device_permission_title">अनुमतियाँ</string>
     <string name="device_permission_explanation">काम की सूचनाओं, कैमरा, अनुमानित स्थान, सूचनाएँ पढ़ने और फ़ोन कंट्रोल के लिए वैकल्पिक अनुमतियाँ। हर अनुमति अलग से चुनें। कोई भी छोड़ें या बाद में सेटिंग → Android Integration में लौटें। सामान्य चैट और मॉडल सेटअप के लिए ये ज़रूरी नहीं हैं। स्क्रीन शेयरिंग के वक्त Android की अलग पुष्टि चाहिए।</string>
     <string name="device_permission_continue">चुनी गई अनुमतियों के साथ आगे बढ़ें</string>
@@ -14,14 +15,14 @@
     <string name="device_permission_skip_step">यह चरण छोड़ें</string>
     <string name="device_permission_end_review">सेटअप रोकें</string>
     <string name="device_permission_review_done">समीक्षा पूरी। ऊपर वास्तविक स्थिति देखें। जो अनुमतियाँ बंद हैं, वे नहीं दी गई हैं।</string>
-    <string name="device_permission_open_failed">Android सेटिंग नहीं खुली। Android सेटिंग → ऐप्स → LastChat में अनुमतियाँ देखें।</string>
+    <string name="device_permission_open_failed">Android सेटिंग नहीं खुली। Android सेटिंग → ऐप्स → Ram Agro AI में अनुमतियाँ देखें।</string>
     <string name="device_permission_email_note">ईमेल के काम फ़ोन कंट्रोल के ज़रिए इंस्टॉल किए गए ईमेल ऐप में होते हैं। खुद साइन इन करें, ड्राफ़्ट जाँचें और भेजने की अनुमति दें। इससे Gmail खाता कनेक्ट नहीं होता और उसके डेटा की अनुमति नहीं मिलती।</string>
     <string name="device_permission_camera">कैमरा</string>
     <string name="device_permission_camera_use">जब आप कैमरा चुनें, तब फ़ोटो लेने के लिए।</string>
     <string name="device_permission_location">अनुमानित स्थान</string>
     <string name="device_permission_location_use">आपके कहने पर स्थानीय मौसम और पास का कस्बा खोजने के लिए। बैकग्राउंड में स्थान की अनुमति नहीं माँगी जाती।</string>
     <string name="device_permission_notification_access">फ़ोन की सूचनाएँ पढ़ना</string>
-    <string name="device_permission_notification_access_use">यह सूचनाएँ पाने की अनुमति से अलग और वैकल्पिक है। सूचना टूल इस्तेमाल करने पर अन्य ऐप के निजी संदेश LastChat और चुने गए AI मॉडल को दिख सकते हैं। केवल ज़रूरत होने पर अनुमति दें।</string>
+    <string name="device_permission_notification_access_use">यह सूचनाएँ पाने की अनुमति से अलग और वैकल्पिक है। सूचना टूल इस्तेमाल करने पर अन्य ऐप के निजी संदेश Ram Agro AI और चुने गए AI मॉडल को दिख सकते हैं। केवल ज़रूरत होने पर अनुमति दें।</string>
     <string name="device_permission_manage_settings">अनुमति बंद है। सेटिंग → Android Integration में बदलें।</string>
     <string name="lite_setup_nvidia_title">NVIDIA NIM कनेक्ट करें</string>
     <string name="lite_setup_nvidia_explanation">NVIDIA API key इस फ़ोन में सेव करें। सेव करने के लिए कनेक्शन टेस्ट ज़रूरी नहीं है। इस्तेमाल करते समय ऐप उपलब्ध मॉडल खोजता है; सेव होने से key की पुष्टि नहीं होती और मुफ़्त सेवा की गारंटी नहीं होती।</string>
@@ -29,4 +30,7 @@
     <string name="lite_setup_nvidia_save">Key सेव करके आगे बढ़ें</string>
     <string name="lite_setup_nvidia_skip">बाद में सेटअप करें</string>
     <string name="lite_setup_nvidia_save_error">Key सुरक्षित रूप से सेव नहीं हुई। फ़ोन अनलॉक करें, Key का फ़ॉर्मेट और खाली स्टोरेज जाँचें, फिर कोशिश करें। पुरानी सेव की हुई Keys अपने-आप नहीं मिटाई गई हैं।</string>
+
+    <string name="device_permission_initial_weather_use">वैकल्पिक: नीचे टैप करने पर Home खुलते समय एक बार अनुमानित स्थान इस्तेमाल होगा। Ram Agro AI कम सटीक इलाका इस फ़ोन पर सहेजकर पूर्वानुमान के लिए सिर्फ़ वह इलाका Open-Meteo को भेजता है। Home या मौसम खुला होने पर सहेजे इलाके का मौसम अपडेट होगा। बैकग्राउंड ट्रैकिंग नहीं है। छोड़ सकते हैं, कस्बा खुद चुन सकते हैं या बाद में इलाका हटा सकते हैं।</string>
+    <string name="device_permission_initial_weather_action">मौसम के लिए अनुमानित स्थान इस्तेमाल करें</string>
 </resources>

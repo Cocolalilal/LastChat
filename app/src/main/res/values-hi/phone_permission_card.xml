@@ -1,5 +1,5 @@
 <resources>
-    <string name="phone_use_accessibility_label">LastChat फ़ोन कंट्रोल</string>
+    <string name="phone_use_accessibility_label">Ram Agro AI फ़ोन कंट्रोल</string>
     <string name="phone_permission_title">सुलभता की अनुमति (Accessibility)</string>
     <string name="phone_permission_service_status">%1$s · %2$s</string>
     <string name="phone_permission_off">बंद</string>
@@ -11,13 +11,13 @@
     <string name="phone_permission_find_service">Android की Accessibility सेटिंग में इंस्टॉल किए गए ऐप या डाउनलोड की गई सेवाओं के अंदर “%1$s” देखें। अनुमति आप खुद चालू करते हैं; ऐप इसे चालू नहीं कर सकता।</string>
     <string name="phone_permission_character_requirement">चैट में इस्तेमाल के लिए अपने कैरेक्टर के Tools में Phone use भी चालू करें। सामान्य चैट और API की जाँच के लिए यह अनुमति नहीं चाहिए।</string>
     <string name="phone_permission_older_android">फ़ोन कंट्रोल के लिए Android 11 या बाद का संस्करण चाहिए। पुराने Android पर यह सेवा सूची में नहीं दिखती। बाकी चैट सुविधाओं के लिए इसकी ज़रूरत नहीं है।</string>
-    <string name="phone_permission_manual_path">Android सेटिंग → Accessibility खोलकर LastChat फ़ोन कंट्रोल ढूँढें।</string>
+    <string name="phone_permission_manual_path">Android सेटिंग → Accessibility खोलकर Ram Agro AI फ़ोन कंट्रोल ढूँढें।</string>
     <string name="phone_settings_nvidia">NVIDIA NIM</string>
     <string name="phone_settings_open_named">खोलें: %1$s</string>
     <string name="phone_settings_wifi">Android वाई-फ़ाई सेटिंग</string>
     <string name="phone_settings_bluetooth">Android ब्लूटूथ सेटिंग</string>
-    <string name="phone_settings_notifications">LastChat सूचनाएँ</string>
-    <string name="phone_settings_app_info">LastChat ऐप की जानकारी</string>
+    <string name="phone_settings_notifications">Ram Agro AI सूचनाएँ</string>
+    <string name="phone_settings_app_info">Ram Agro AI ऐप की जानकारी</string>
     <string name="phone_settings_unavailable">इस डिवाइस पर यह सेटिंग उपलब्ध नहीं है।</string>
     <string name="phone_settings_backup_entry">सेटिंग (Data Management चुनें)</string>
 </resources>

@@ -7,7 +7,16 @@ internal object FarmDestinations {
         "schemes", "articles", "profile", "notifications", "search", "services", "calendar", "diary")
     fun restore(saved: List<String>): List<String> =
         listOf("home") + saved.filter { it in pages && it != "home" }.takeLast(63)
+
+    /** Direct host launches exit the Farm activity when its initial native page is popped. */
+    fun backAction(stack: List<String>, directHostEntry: Boolean): FarmBackAction = when {
+        stack.size <= 1 -> FarmBackAction.Home
+        directHostEntry && stack.size == 2 && stack.first() == "home" -> FarmBackAction.ExitHost
+        else -> FarmBackAction.Pop
+    }
 }
+
+internal enum class FarmBackAction { Home, ExitHost, Pop }
 
 /** Explicit internal launch targets shared by host Home and the non-exported Farm activity. */
 enum class FarmEntry(val route: String) {

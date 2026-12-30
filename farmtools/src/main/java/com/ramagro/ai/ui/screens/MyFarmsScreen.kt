@@ -35,7 +35,9 @@ fun MyFarmsScreen(
     onBack: () -> Unit,
     onOpenMapMeasure: () -> Unit,
     onOpenCalculatorWithArea: (Double) -> Unit,
-    startOnDiary: Boolean = false
+    startOnDiary: Boolean = false,
+    startWithAddFarm: Boolean = false,
+    onInitialAddFormConsumed: () -> Unit = {}
 ) {
     val c = AgroTheme.colors
     val en = lang == "en"
@@ -43,7 +45,8 @@ fun MyFarmsScreen(
     val diary by vm.diary.collectAsState()
 
     var tab by remember(startOnDiary) { mutableIntStateOf(if (startOnDiary) 1 else 0) } // 0 = farms, 1 = diary
-    var showAddFarm by remember { mutableStateOf(false) }
+    var showAddFarm by remember(startOnDiary) { mutableStateOf(!startOnDiary && startWithAddFarm) }
+    LaunchedEffect(startWithAddFarm) { if (startWithAddFarm) onInitialAddFormConsumed() }
     var farmName by remember { mutableStateOf("") }
     var farmCrop by remember { mutableStateOf("गेहूँ") }
     var farmBigha by remember { mutableStateOf("2") }

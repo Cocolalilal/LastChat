@@ -17,7 +17,7 @@ class FarmVisionOriginTest {
         val ordinary = File.createTempFile("ordinary-fixture-", ".jpg", upload)
         val external = File.createTempFile("origin-fixture-", ".jpg", context.cacheDir)
         try {
-            photo.writeText("fixture")
+            java.nio.file.Files.write(photo.toPath(), "fixture".toByteArray(java.nio.charset.StandardCharsets.UTF_8))
             val uri = Uri.fromFile(photo)
             assertFalse(FarmVisionOrigin.isReviewed(context, uri.toString()))
             FarmVisionOrigin.remember(context, uri)

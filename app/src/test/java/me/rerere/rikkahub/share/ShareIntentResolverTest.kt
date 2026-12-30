@@ -2,9 +2,29 @@ package me.rerere.rikkahub.share
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class ShareIntentResolverTest {
+    @Test
+    fun `only reviewed local text can bypass the generic chooser`() {
+        val reviewed = ResolvedSharePayload(
+            text = "Farm question: मेरी फसल में क्या समस्या है?",
+            mimeType = "text/plain",
+            reviewedFarmTextDraft = true,
+        )
+        assertTrue(reviewed.canOpenReviewedFarmTextDirectly())
+        assertFalse(reviewed.copy(reviewedFarmTextDraft = false).canOpenReviewedFarmTextDirectly())
+        assertFalse(reviewed.copy(requiresFarmVision = true).canOpenReviewedFarmTextDirectly())
+        assertFalse(reviewed.copy(text = " ").canOpenReviewedFarmTextDirectly())
+        assertFalse(reviewed.copy(text = "x".repeat(3601)).canOpenReviewedFarmTextDirectly())
+        assertFalse(reviewed.copy(mimeType = "image/jpeg").canOpenReviewedFarmTextDirectly())
+        assertFalse(reviewed.copy(attachments = listOf(ShareAttachment("file:///private/test", "test", "image/jpeg")))
+            .canOpenReviewedFarmTextDirectly())
+        assertEquals("Farm question: मेरी फसल में क्या समस्या है?", reviewed.text)
+    }
+
     @Test
     fun `buildRawSharePayload keeps text-only shares intact`() {
         val payload = buildRawSharePayload(

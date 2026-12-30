@@ -1,7 +1,9 @@
 package me.rerere.rikkahub
 
 import me.rerere.ai.provider.isNvidiaNim
+import android.content.Context
 import android.content.Intent
+import com.ramagro.ai.FarmHostSetup
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -125,6 +127,7 @@ import me.rerere.rikkahub.ui.activity.QuickAskContinuationData
 import me.rerere.rikkahub.ui.activity.readQuickAskContinuationData
 import me.rerere.rikkahub.ui.activity.seedQuickAskChat
 import me.rerere.rikkahub.utils.navigateToChatPage
+import me.rerere.rikkahub.utils.base64Encode
 import org.koin.android.ext.android.inject
 import me.rerere.rikkahub.utils.fileSizeToString
 import kotlin.uuid.Uuid
@@ -305,6 +308,10 @@ private fun me.rerere.rikkahub.data.datastore.ConsumedSpontaneousEventRecord.toR
 }
 
 class RouteActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(FarmHostSetup.localizedContext(newBase))
+    }
+
     private val highlighter by inject<Highlighter>()
     private val settingsStore by inject<SettingsStore>()
     private val spontaneousMessagingStateStore by inject<SpontaneousMessagingStateStore>()
@@ -495,6 +502,12 @@ class RouteActivity : ComponentActivity() {
         LaunchedEffect(navBackStack, shareData) {
             val currentShareData = shareData ?: return@LaunchedEffect
             pendingShareIntent = null
+            if (currentShareData.canOpenReviewedFarmTextDirectly()) {
+                // A dedicated fresh main-chat composer, with the exact reviewed text only.
+                // Merely navigating never calls sendMessage or changes the selected assistant.
+                navigateToChatPage(navController = navBackStack, initText = currentShareData.text.base64Encode())
+                return@LaunchedEffect
+            }
             runCatching {
                 navBackStack.navigate(
                     Screen.ShareHandler(

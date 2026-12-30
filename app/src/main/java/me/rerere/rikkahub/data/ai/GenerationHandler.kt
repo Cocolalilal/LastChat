@@ -24,6 +24,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import com.ramagro.ai.FarmVisionContract
+import com.ramagro.ai.FarmAskDraftContract
 import me.rerere.ai.provider.isNvidiaAuto
 import me.rerere.ai.provider.isNvidiaNim
 import me.rerere.ai.core.MessageRole
@@ -639,6 +640,9 @@ class GenerationHandler(
                 automatic = model.isNvidiaAuto(), nvidia = provider.isNvidiaNim(),
             )
         }
+        val reviewedFarmSummary = latestUser?.parts?.filterIsInstance<UIMessagePart.Text>()
+            ?.any { FarmAskDraftContract.containsReviewedLocalSummary(it.text) } == true
+        val restrictedReview = reviewedPhotoPrompt || reviewedFarmSummary
         val providerImpl = providerManager.getProviderByType(provider)
 
         var messages: List<UIMessage> = messages
@@ -705,17 +709,18 @@ class GenerationHandler(
             }
 
             generateInternal(
-                assistant = if (reviewedPhotoPrompt) assistant.copy(
+                assistant = if (restrictedReview) assistant.copy(
                     systemPrompt = "", customHeaders = emptyList(), customBodies = emptyList(),
                     presetMessages = emptyList(), enableMemory = false, enableMemorySearchTool = false,
                     enableMemoryConsolidation = false, enabledLorebookIds = emptySet(),
                     enabledSkillIds = emptySet(), enableAutomaticSkillInvocation = false,
                     workspaceId = null, localTools = emptyList(), mcpServers = emptySet(),
+                    learningMode = false, enableTimeAwareness = false, replyStyle = me.rerere.rikkahub.data.model.ReplyStyle.MODEL_DEFAULT,
                 ) else assistant,
-                settings = if (reviewedPhotoPrompt) settings.copy(skills = emptyList(), lorebooks = emptyList(),
+                settings = if (restrictedReview) settings.copy(skills = emptyList(), lorebooks = emptyList(),
                     additionalContexts = emptyList(), modes = emptyList()) else settings,
                 messages = messages,
-                reviewedPhotoOnly = reviewedPhotoPrompt,
+                reviewedContextOnly = restrictedReview,
                 onUpdateMessages = {
                     messages = it
                     send(
@@ -730,15 +735,15 @@ class GenerationHandler(
                         )
                     )
                 },
-                transformers = if (reviewedPhotoPrompt) inputTransformers.filterNot {
+                transformers = if (restrictedReview) inputTransformers.filterNot {
                     it is me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformer ||
                         it is me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
                 } else inputTransformers,
-                model = if (reviewedPhotoPrompt) model.copy(customHeaders = emptyList(), customBodies = emptyList()) else model,
+                model = if (restrictedReview) model.copy(customHeaders = emptyList(), customBodies = emptyList()) else model,
                 providerImpl = providerImpl,
                 provider = provider,
-                tools = if (reviewedPhotoPrompt) emptyList() else toolsInternal,
-                memories = if (reviewedPhotoPrompt) emptyList() else memories ?: emptyList(),
+                tools = if (restrictedReview) emptyList() else toolsInternal,
+                memories = if (restrictedReview) emptyList() else memories ?: emptyList(),
                 truncateIndex = truncateIndex,
                 stream = assistant.streamOutput,
                 conversationEnabledModeIds = enabledModeIds,
@@ -769,10 +774,13 @@ class GenerationHandler(
             val toolCalls = messages.last().getToolCalls()
             // A model must not be able to invoke undeclared tools after reviewed photo/OCR.
             if (reviewedPhotoPrompt) FarmVisionContract.requireNoToolCalls(toolCalls.size)
+            else if (reviewedFarmSummary) require(toolCalls.isEmpty()) {
+                "The reviewed farm context returned an unsupported tool request. No external tool was used."
+            }
             send(GenerationChunk.Messages(messages))
 
             if (toolCalls.isEmpty()) {
-                if (!reviewedPhotoPrompt && !phoneUseRecoveryUsed && phoneUseNeedsCompletion(messages)) {
+                if (!restrictedReview && !phoneUseRecoveryUsed && phoneUseNeedsCompletion(messages)) {
                     phoneUseRecoveryUsed = true
                     phoneUseRecoveryRequested = true
                     // Retry an empty or premature final response once, without inventing a user message.
@@ -1798,7 +1806,7 @@ class GenerationHandler(
         assistant: Assistant,
         settings: Settings,
         messages: List<UIMessage>,
-        reviewedPhotoOnly: Boolean = false,
+        reviewedContextOnly: Boolean = false,
         onUpdateMessages: suspend (List<UIMessage>) -> Unit,
         transformers: List<MessageTransformer>,
         model: Model,
@@ -1822,18 +1830,25 @@ class GenerationHandler(
         val buildResult = buildMessages(
             assistant = assistant,
             settings = settings,
-            messages = if (reviewedPhotoOnly) listOf(messages.last { it.role == MessageRole.USER }) else messages,
+            messages = if (reviewedContextOnly) listOf(messages.last { it.role == MessageRole.USER }.let { requested ->
+                // Keep the actual user bubble short; only the transient provider request gets safety/OCR instructions.
+                requested.copy(parts = requested.parts.map { part ->
+                    if (part is UIMessagePart.Text) {
+                        FarmVisionContract.transportPromptFor(part.text)?.let { part.copy(text = it) } ?: part
+                    } else part
+                })
+            }) else messages,
             model = model,
             tools = tools,
             memories = memories,
-            truncateIndex = if (reviewedPhotoOnly) -1 else truncateIndex,
-            conversationEnabledModeIds = if (reviewedPhotoOnly) emptySet() else conversationEnabledModeIds,
-            turnScopedEnabledModeIds = if (reviewedPhotoOnly) emptySet() else turnScopedEnabledModeIds,
-            conversationEnabledLorebookIds = if (reviewedPhotoOnly) emptySet() else conversationEnabledLorebookIds,
-            conversationEnabledAdditionalContextIds = if (reviewedPhotoOnly) emptySet() else conversationEnabledAdditionalContextIds,
-            activeConversationId = if (reviewedPhotoOnly) null else activeConversationId,
-            contextSummary = if (reviewedPhotoOnly) null else contextSummary,
-            contextSummaryUpToIndex = if (reviewedPhotoOnly) -1 else contextSummaryUpToIndex,
+            truncateIndex = if (reviewedContextOnly) -1 else truncateIndex,
+            conversationEnabledModeIds = if (reviewedContextOnly) emptySet() else conversationEnabledModeIds,
+            turnScopedEnabledModeIds = if (reviewedContextOnly) emptySet() else turnScopedEnabledModeIds,
+            conversationEnabledLorebookIds = if (reviewedContextOnly) emptySet() else conversationEnabledLorebookIds,
+            conversationEnabledAdditionalContextIds = if (reviewedContextOnly) emptySet() else conversationEnabledAdditionalContextIds,
+            activeConversationId = if (reviewedContextOnly) null else activeConversationId,
+            contextSummary = if (reviewedContextOnly) null else contextSummary,
+            contextSummaryUpToIndex = if (reviewedContextOnly) -1 else contextSummaryUpToIndex,
             contextUsageSourceKey = contextUsageSourceKey,
             contextBudgetScale = contextBudgetScale,
         )
@@ -1902,9 +1917,9 @@ class GenerationHandler(
                 assistant.maxTokens
             },
             tools = buildResult.effectiveTools,
-            builtInTools = if (reviewedPhotoOnly) emptySet() else resolveActiveBuiltInTools(model, assistant),
+            builtInTools = if (reviewedContextOnly) emptySet() else resolveActiveBuiltInTools(model, assistant),
             thinkingBudget = assistant.thinkingBudget,
-            sessionId = if (reviewedPhotoOnly) null else activeConversationId?.toString(),
+            sessionId = if (reviewedContextOnly) null else activeConversationId?.toString(),
             customHeaders = buildList {
                 addAll(assistant.customHeaders)
                 addAll(model.customHeaders)

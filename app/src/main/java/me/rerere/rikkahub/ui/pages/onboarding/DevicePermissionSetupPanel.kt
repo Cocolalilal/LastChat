@@ -2,6 +2,8 @@ package me.rerere.rikkahub.ui.pages.onboarding
 
 import android.Manifest
 import android.content.Context
+import android.content.ComponentName
+import me.rerere.rikkahub.service.AssistantNotificationListener
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -53,6 +55,7 @@ import me.rerere.rikkahub.phoneuse.openPhoneAccessibilitySettings
 import me.rerere.rikkahub.phoneuse.rememberPhonePermissionStatus
 import me.rerere.rikkahub.ui.theme.AppShapes
 import me.rerere.rikkahub.utils.PermissionChecker
+import me.rerere.rikkahub.weather.WeatherAndroid
 
 private fun Context.granted(permission: String): Boolean =
     ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
@@ -71,7 +74,7 @@ private fun openPermissionSettings(context: Context, notifications: Boolean) {
 
 /** No effect here requests a permission. Every request originates in an explicit user click. */
 @Composable
-internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
+internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier, firstLaunch: Boolean = false) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var revision by remember { mutableIntStateOf(0) }
@@ -95,7 +98,27 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
         context.granted(Manifest.permission.ACCESS_COARSE_LOCATION) || context.granted(Manifest.permission.ACCESS_FINE_LOCATION)
     }
     val notificationAccessGranted = remember(context, revision) { PermissionChecker.hasNotificationListenerAccess(context) }
+    val notificationReaderSupported = remember(context) {
+        runCatching {
+            context.packageManager.getServiceInfo(ComponentName(context, AssistantNotificationListener::class.java), 0).enabled
+        }.getOrDefault(false)
+    }
+    val availableFirstLaunch = firstLaunchPermissionOptions(
+        phoneSupported = phoneStatus != me.rerere.rikkahub.phoneuse.PhonePermissionStatus.UNSUPPORTED,
+        notificationReaderSupported = notificationReaderSupported || notificationAccessGranted,
+    )
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { revision++ }
+    // Dedicated coarse result prevents any camera/notification grant from arming weather.
+    var weatherRequestPending by rememberSaveable { mutableStateOf(false) }
+    var weatherOptedIn by rememberSaveable { mutableStateOf(false) }
+    val weatherLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (weatherRequestPending && firstLaunch && granted) {
+            WeatherAndroid.allowInitialLocation(context)
+            weatherOptedIn = true
+        }
+        weatherRequestPending = false
+        revision++
+    }
 
     var notificationsAttempted by rememberSaveable { mutableStateOf(false) }
     var cameraAttempted by rememberSaveable { mutableStateOf(false) }
@@ -105,8 +128,8 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
     var reviewedNames by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var phoneDisclosure by rememberSaveable { mutableStateOf(false) }
     val reviewed = DeviceSetupPermission.entries.filter { it.name in reviewedNames }.toSet()
-    val next = nextDeviceSetupPermission(notificationsEnabled, phoneStatus, reviewed, cameraGranted, locationGranted, notificationAccessGranted)
-    val allPending = nextDeviceSetupPermission(notificationsEnabled, phoneStatus, emptySet(), cameraGranted, locationGranted, notificationAccessGranted)
+    val next = nextDeviceSetupPermission(notificationsEnabled, phoneStatus, reviewed, cameraGranted, locationGranted, notificationAccessGranted, includeAdvanced = !firstLaunch)
+    val allPending = nextDeviceSetupPermission(notificationsEnabled, phoneStatus, emptySet(), cameraGranted, locationGranted, notificationAccessGranted, includeAdvanced = !firstLaunch)
     fun markReviewed(step: DeviceSetupPermission) {
         if (guiding && step.name !in reviewedNames) reviewedNames = ArrayList(reviewedNames + step.name)
     }
@@ -133,7 +156,22 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
         markReviewed(DeviceSetupPermission.CAMERA)
     }
     fun setupLocation() {
-        if (requestLocation) {
+        if (firstLaunch) {
+            if (context.granted(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                WeatherAndroid.allowInitialLocation(context)
+                weatherOptedIn = true
+            } else if (requestLocation) {
+                locationAttempted = true
+                weatherRequestPending = true
+                runCatching { weatherLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION) }.onFailure {
+                    weatherRequestPending = false
+                    openPermissionSettings(context, notifications = false)
+                }
+            } else {
+                // Settings grants alone do not imply weather consent: return and tap again.
+                openPermissionSettings(context, notifications = false)
+            }
+        } else if (requestLocation) {
             locationAttempted = true
             runCatching { launcher.launch(Manifest.permission.ACCESS_COARSE_LOCATION) }.onFailure {
                 openPermissionSettings(context, notifications = false)
@@ -142,16 +180,26 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
         markReviewed(DeviceSetupPermission.LOCATION)
     }
 
+    fun openNotificationAccess() {
+        markReviewed(DeviceSetupPermission.NOTIFICATION_ACCESS)
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { Toast.makeText(context, R.string.device_permission_open_failed, Toast.LENGTH_LONG).show() }
+    }
+
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.device_permission_title), style = MaterialTheme.typography.headlineSmall)
-        Text(stringResource(R.string.device_permission_explanation), style = MaterialTheme.typography.bodyMedium)
-        PhoneAccessibilityPermissionCard()
+        Text(stringResource(if (firstLaunch) R.string.device_permission_first_launch_explanation else R.string.device_permission_explanation), style = MaterialTheme.typography.bodyMedium)
+        // All supported permissions appear together; accessibility has its own clear rationale.
+        if (!firstLaunch || DeviceSetupPermission.PHONE_CONTROL in availableFirstLaunch)
+            PhoneAccessibilityPermissionCard(inlineDisclosure = firstLaunch)
         DevicePermissionCard(
             icon = Icons.Rounded.Notifications,
             title = stringResource(R.string.device_permission_notifications),
             description = stringResource(R.string.device_permission_notifications_use),
             granted = notificationsEnabled,
             request = requestNotifications,
+            showGrantedSettings = true,
             onSetup = ::setupNotifications,
         )
         DevicePermissionCard(
@@ -160,32 +208,39 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
             description = stringResource(R.string.device_permission_camera_use),
             granted = cameraGranted,
             request = requestCamera,
+            showGrantedSettings = true,
             onSetup = ::setupCamera,
         )
         DevicePermissionCard(
             icon = Icons.Rounded.LocationOn,
             title = stringResource(R.string.device_permission_location),
-            description = stringResource(R.string.device_permission_location_use),
+            description = stringResource(if (firstLaunch) R.string.device_permission_initial_weather_use else R.string.device_permission_location_use),
             granted = locationGranted,
             request = requestLocation,
+            showGrantedSettings = !firstLaunch || !weatherOptedIn,
+            actionLabel = if (firstLaunch) stringResource(if (locationGranted || requestLocation)
+                R.string.device_permission_initial_weather_action else R.string.device_permission_settings) else null,
             onSetup = ::setupLocation,
         )
-        DevicePermissionCard(
+        if (!firstLaunch || DeviceSetupPermission.NOTIFICATION_ACCESS in availableFirstLaunch) DevicePermissionCard(
             icon = Icons.Rounded.Notifications,
             title = stringResource(R.string.device_permission_notification_access),
             description = stringResource(R.string.device_permission_notification_access_use),
             granted = notificationAccessGranted,
             request = false,
-            onSetup = { notificationDisclosure = true },
+            // Private notification reading remains an individual, explicitly chosen optional access.
+            // On first launch the full rationale is already visible on this card.
+            onSetup = { if (firstLaunch) openNotificationAccess() else notificationDisclosure = true },
         )
-        if (!guiding) {
+        // First launch is a single scrollable list, not a series of permission-review pages.
+        if (!firstLaunch && !guiding) {
             Button(
                 enabled = allPending != null,
                 onClick = { guiding = true; reviewedNames = arrayListOf() },
                 modifier = Modifier.fillMaxWidth(),
                 shape = AppShapes.ButtonRounded,
             ) { Text(stringResource(R.string.device_permission_setup_all)) }
-        } else {
+        } else if (!firstLaunch) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = AppShapes.CardMedium,
@@ -231,7 +286,7 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
                 }
             }
         }
-        Text(stringResource(R.string.device_permission_email_note), style = MaterialTheme.typography.bodySmall)
+        if (!firstLaunch) Text(stringResource(R.string.device_permission_email_note), style = MaterialTheme.typography.bodySmall)
     }
 
     if (notificationDisclosure) AlertDialog(
@@ -241,10 +296,7 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
         confirmButton = {
             TextButton(onClick = {
                 notificationDisclosure = false
-                markReviewed(DeviceSetupPermission.NOTIFICATION_ACCESS)
-                runCatching {
-                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }.onFailure { Toast.makeText(context, R.string.device_permission_open_failed, Toast.LENGTH_LONG).show() }
+                openNotificationAccess()
             }) { Text(stringResource(R.string.device_permission_settings)) }
         },
         dismissButton = {
@@ -289,6 +341,8 @@ private fun DevicePermissionCard(
     description: String,
     granted: Boolean,
     request: Boolean,
+    showGrantedSettings: Boolean = true,
+    actionLabel: String? = null,
     onSetup: () -> Unit,
 ) {
     Card(
@@ -305,8 +359,8 @@ private fun DevicePermissionCard(
                 Text(stringResource(if (granted) R.string.device_permission_enabled else R.string.device_permission_off),
                     style = MaterialTheme.typography.labelLarge)
                 Text(description, style = MaterialTheme.typography.bodyMedium)
-                TextButton(onClick = onSetup, modifier = Modifier.align(Alignment.End)) {
-                    Text(stringResource(if (granted || !request) R.string.device_permission_settings else R.string.device_permission_request))
+                if (!granted || showGrantedSettings) TextButton(onClick = onSetup, modifier = Modifier.align(Alignment.End)) {
+                    Text(actionLabel ?: stringResource(if (granted || !request) R.string.device_permission_settings else R.string.device_permission_request))
                 }
             }
         }

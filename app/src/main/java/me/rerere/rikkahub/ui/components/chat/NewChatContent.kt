@@ -68,8 +68,10 @@ fun NewChatContent(
     val learnPrompt = stringResource(R.string.new_chat_template_learn_prompt) + " "
 
     if (onWeather != null && onFarmEntry != null) {
+        // This is a local draft in the existing chat, not a second AI or a network request.
+        val cropAdvicePrompt = stringResource(R.string.fh_crop_advice_prompt) + " "
         FarmerHomeDashboard(assistant = assistant, headerStyle = headerStyle, onWeather = onWeather,
-            onFarmEntry = onFarmEntry, modifier = modifier)
+            onFarmEntry = onFarmEntry, onCropAdvice = { onTemplateClick(cropAdvicePrompt) }, modifier = modifier)
         return
     }
 

@@ -33,7 +33,6 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -120,6 +119,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -137,7 +137,6 @@ import me.rerere.rikkahub.data.datastore.getEffectiveDisplaySetting
 import me.rerere.rikkahub.ui.components.chat.NewChatContent
 import me.rerere.rikkahub.ui.components.nav.LastChatMenuButton
 
-import me.rerere.rikkahub.ui.components.ui.UpdateDialog
 import me.rerere.rikkahub.ui.components.ui.ToastType
 import me.rerere.rikkahub.ui.components.ui.Tooltip
 import kotlinx.coroutines.Job
@@ -167,7 +166,6 @@ import me.rerere.ai.ui.currentVersionMessages
 import kotlin.math.roundToInt
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.layout.onGloballyPositioned
-import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
@@ -1314,6 +1312,7 @@ private fun ChatPageContent(
 ) {
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
+    val heldTextDraftCount by vm.heldTextDraftCount.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val modelRequiredMessage = context.getString(R.string.chat_model_required)
     // The picker fallback previews exactly the user's selection locally; never attach it to chat.
@@ -2088,6 +2087,20 @@ private fun ChatPageContent(
                     )
                 } else {
                     MinimalChatInput(
+                        heldTextDraftCount = heldTextDraftCount,
+                        onHoldTextDraft = {
+                            val text = (inputState.getContents().singleOrNull() as? UIMessagePart.Text)?.text
+                            if (text != null && !inputState.isEditing() && inputState.pendingAttachments.isEmpty()) {
+                                if (vm.holdTextDraft(text)) inputState.clearInput()
+                                else toaster.show(context.getString(R.string.held_draft_limit), type = ToastType.Error)
+                            }
+                        },
+                        onRestoreTextDraft = {
+                            if (loadingJob == null && inputState.isEmpty() && !inputState.isEditing() && inputState.pendingAttachments.isEmpty()) {
+                                vm.restoreOldestHeldTextDraft()?.let { inputState.setMessageText(it) }
+                            }
+                        },
+                        onClearHeldTextDrafts = vm::clearHeldTextDrafts,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .avatarTarget(AvatarStage.Target.Composer)
@@ -3028,9 +3041,23 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatToolbarNewChatLayer(
             modifier = Modifier.size(topPillSize),
             contentAlignment = Alignment.Center
         ) {
-            me.rerere.rikkahub.ui.components.ui.UIAvatar(
+            val avatar = currentAssistant.avatar
+            if (avatar == me.rerere.rikkahub.data.model.Avatar.Animated.defaultGenerical() ||
+                avatar == me.rerere.rikkahub.data.model.Avatar.Dummy) {
+                // Replace only the stock blue mark on Home; user-defined assistant images and
+                // stored avatar data remain intact. The existing assistant picker still opens.
+                IconButton(onClick = onOpenAssistantPicker, enabled = enabled,
+                    modifier = Modifier.size(topPillSize)) {
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(R.drawable.about_logo),
+                        contentDescription = stringResource(R.string.app_name) + " · " + currentAssistant.name,
+                        modifier = Modifier.size(32.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                    )
+                }
+            } else me.rerere.rikkahub.ui.components.ui.UIAvatar(
                 name = currentAssistant.name.ifBlank { "Character" },
-                value = currentAssistant.avatar,
+                value = avatar,
                 modifier = Modifier.size(30.dp),
                 loading = isGenerating,
                 onClick = if (enabled) onOpenAssistantPicker else null
@@ -3092,62 +3119,6 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatToolbarInChatLayer(
 
 
 @Composable
-fun UpdatePill(
-    bigScreen: Boolean,
-    height: Dp,
-    onDismiss: () -> Unit,
-    onClick: () -> Unit
-) {
-    val haptics = me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics()
-    val containerColor = MaterialTheme.colorScheme.primaryContainer
-    val contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-    val pillShape = RoundedCornerShape(999.dp)
-
-    Surface(
-        onClick = {
-            haptics.perform(me.rerere.rikkahub.ui.hooks.HapticPattern.Pop)
-            onClick()
-        },
-        shape = pillShape,
-        color = blurredContainerColor(containerColor),
-        contentColor = contentColor,
-        border = lastChatSoftEdgeBorder(containerColor),
-        modifier = Modifier
-            .height(height)
-            .lastChatBlurEffect(containerColor, pillShape)
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 16.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = if (bigScreen) stringResource(R.string.update_available) else "New Update",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = contentColor
-            )
-            
-            Spacer(Modifier.width(8.dp))
-            
-            IconButton(
-                onClick = {
-                    haptics.perform(me.rerere.rikkahub.ui.hooks.HapticPattern.Pop)
-                    onDismiss()
-                },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    Icons.Rounded.Close,
-                    contentDescription = "Dismiss",
-                    modifier = Modifier.size(16.dp),
-                    tint = contentColor
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun ChatToolbar(
     placement: ChatToolbarPlacement,
     settings: Settings,
@@ -3179,6 +3150,7 @@ private fun ChatToolbar(
     val topPillSize = AppSize.ChromePill
     // State for assistant picker - must be at function level for proper recomposition
     var showAssistantPicker by remember { mutableStateOf(false) }
+    var showAppNotices by remember { mutableStateOf(false) }
     val isEmpty = !conversation.messageNodes.any { it.role == me.rerere.ai.core.MessageRole.USER }
     val rawActionMode = run {
         val hasPresetMessages = currentAssistant.presetMessages.isNotEmpty() || currentAssistant.alternateGreetings.isNotEmpty()
@@ -3213,12 +3185,9 @@ private fun ChatToolbar(
         }
     }
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier.fillMaxWidth()
     ) {
-        // Optional update promotion must never take width from the essential
-        // drawer, assistant selector, or the overflow menu on narrow phones.
-        val canShowUpdatePromotion = maxWidth >= 480.dp
         if (placement == ChatToolbarPlacement.Top && showTopFade) {
             ChatTopFadeOverlay(
                 fadeHeight = chatTopToolbarFadeHeight,
@@ -3260,7 +3229,20 @@ private fun ChatToolbar(
             }
 
             val compressionStatus by vm.contextCompressionStatus.collectAsStateWithLifecycle()
-            ContextMeterAnchor(
+            if (isEmpty && !isTemporaryChat && !previewMode) {
+                // Home needs actual app alerts, not a promotional update badge. Reuse the
+                // context-meter slot to preserve 320dp toolbar width and chat controls.
+                Surface(shape = buttonShape, color = blurredContainerColor(topContainerColor),
+                    border = topContainerBorder, modifier = Modifier.padding(start = if (bigScreen) 0.dp else 8.dp)
+                        .size(topPillSize)) {
+                    ChatToolbarIconButton(
+                        icon = androidx.compose.material.icons.Icons.Rounded.Notifications,
+                        contentDescription = stringResource(R.string.home_app_notices),
+                        size = topPillSize,
+                        onClick = { showAppNotices = true },
+                    )
+                }
+            } else ContextMeterAnchor(
                 usage = contextUsage,
                 status = compressionStatus,
                 onClick = onContextMeterClick,
@@ -3269,69 +3251,6 @@ private fun ChatToolbar(
 
             Spacer(Modifier.weight(1f))
             
-            val isForcedCheck by vm.isForcedCheck.collectAsStateWithLifecycle()
-            val context = LocalContext.current
-            var showUpdateDialog by remember { mutableStateOf(false) }
-            var dismissedUpdateVersion by remember { mutableStateOf<String?>(null) }
-            val currentVersion = remember { me.rerere.rikkahub.utils.Version(BuildConfig.VERSION_NAME) }
-            val isNewChat = isEmpty
-            val shouldObserveUpdates = (settings.displaySetting.checkForUpdates || isForcedCheck) &&
-                isNewChat
-
-            // Always collect update state so AnimatedVisibility can fade out gracefully
-            // even when shouldObserveUpdates becomes false mid-session.
-            val updateState by vm.updateState.collectAsStateWithLifecycle()
-            @Suppress("UNCHECKED_CAST")
-            val updateInfo = ((updateState as? me.rerere.rikkahub.utils.UiState.Success<*>)?.data as? me.rerere.rikkahub.utils.UpdateInfo)
-            val latestVersion = remember(updateInfo) {
-                updateInfo?.let { me.rerere.rikkahub.utils.Version(it.version) }
-            }
-            val isNewer = latestVersion != null && latestVersion > currentVersion
-            val isIgnored = remember(updateInfo, isForcedCheck) {
-                if (updateInfo != null)
-                    vm.updateChecker.isUpdateIgnored(context, updateInfo.version, forceCheck = isForcedCheck)
-                else true
-            }
-            val showUpdatePill = shouldObserveUpdates &&
-                updateInfo != null &&
-                (isNewer || isForcedCheck) &&
-                !isIgnored &&
-                dismissedUpdateVersion != updateInfo?.version
-
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showUpdatePill && canShowUpdatePromotion,
-                enter = fadeIn(animationSpec = tween(220)),
-                exit = fadeOut(animationSpec = tween(200)),
-            ) {
-                UpdatePill(
-                    bigScreen = bigScreen,
-                    height = topPillSize,
-                    onDismiss = { dismissedUpdateVersion = updateInfo?.version },
-                    onClick = { showUpdateDialog = true }
-                )
-            }
-
-            if (showUpdateDialog && updateInfo != null) {
-                UpdateDialog(
-                    info = updateInfo,
-                    updateChecker = vm.updateChecker,
-                    onDismiss = {
-                        showUpdateDialog = false
-                    },
-                    onLater = {
-                        showUpdateDialog = false
-                        dismissedUpdateVersion = updateInfo.version
-                    },
-                    onIgnore = {
-                        vm.updateChecker.ignoreUpdate(context, updateInfo.version)
-                        vm.updateChecker.clearForcedCheck()
-                        showUpdateDialog = false
-                    }
-                )
-            }
-
-            Spacer(Modifier.weight(1f))
-
             ChatToolbarActionPill(
                 actionState = displayedActionState,
                 currentAssistant = currentAssistant,
@@ -3349,6 +3268,8 @@ private fun ChatToolbar(
         }
     }
     
+    if (showAppNotices) AppNoticesDialog(onDismiss = { showAppNotices = false })
+
     // Assistant picker sheet - outside TopAppBar for proper state handling
     if (showAssistantPicker) {
         me.rerere.rikkahub.ui.components.ai.AssistantPickerSheet(

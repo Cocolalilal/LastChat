@@ -29,4 +29,12 @@ class FarmDestinationsTest {
         assertEquals(listOf("home"), FarmDestinations.restore(emptyList()))
         assertEquals(64, FarmDestinations.restore(List(120){"farms"}).size)
     }
+    @Test fun directHostCardsReturnToHostWhileNestedPagesAndFarmDirectoryKeepBackHistory() {
+        assertEquals(FarmBackAction.ExitHost, FarmDestinations.backAction(listOf("home", "calendar"), true))
+        assertEquals(FarmBackAction.ExitHost, FarmDestinations.backAction(listOf("home", "diary"), true))
+        assertEquals(FarmBackAction.Pop, FarmDestinations.backAction(listOf("home", "calendar", "farms"), true))
+        assertEquals(FarmBackAction.Pop, FarmDestinations.backAction(listOf("home", "calendar"), false))
+        assertEquals(FarmBackAction.Home, FarmDestinations.backAction(listOf("home"), false))
+    }
+
 }

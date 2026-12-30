@@ -596,7 +596,7 @@
   <string name="setting_page_search_title">مقدمي البحث</string>
   <string name="setting_page_share">يشارك</string>
   <string name="setting_page_share_desc">مشاركة هذا التطبيق مع الأصدقاء</string>
-  <string name="setting_page_share_text">LastChat - مساعد الذكاء الاصطناعي مفتوح المصدر\n\nموقع الويب: https://rikka-ai.com/</string>
+  <string name="setting_page_share_text">Ram Agro AI - مساعد الذكاء الاصطناعي مفتوح المصدر\n\nموقع الويب: https://rikka-ai.com/</string>
   <string name="setting_page_theme_setting">إعدادات الموضوع</string>
   <string name="setting_page_theme_type_high_contrast">التباين العالي</string>
   <string name="setting_page_theme_type_medium_contrast">التباين المتوسط</string>
@@ -723,8 +723,8 @@
   <string name="setting_tts_page_model_description">نموذج تحويل النص إلى كلام للاستخدام</string>
   <string name="setting_tts_page_model_placeholder_gemini">الجوزاء-2.5-فلاش-معاينة-TTS</string>
   <string name="setting_page_web_server">الوصول إلى الويب</string>
-  <string name="setting_page_web_server_desc">استخدم LastChat على شبكتك</string>
-  <string name="setting_page_web_server_hero_title">LastChat في المتصفح</string>
+  <string name="setting_page_web_server_desc">استخدم Ram Agro AI على شبكتك</string>
+  <string name="setting_page_web_server_hero_title">Ram Agro AI في المتصفح</string>
   <string name="setting_page_web_server_hero_desc">قم بتشغيل خادم ويب محلي لتصفح المحادثات وإرسال الرسائل من الأجهزة الموجودة على نفس الشبكة.</string>
   <string name="setting_page_web_server_status_idle">الخادم غير متصل</string>
   <string name="setting_page_web_server_status_starting">جارٍ بدء الخادم المحلي...</string>
@@ -754,7 +754,7 @@
   <string name="setting_page_web_server_error">خطأ في خادم الويب</string>
   <string name="notification_channel_web_server">خادم الويب</string>
   <string name="notification_channel_spontaneous">تحديثات المساعد</string>
-  <string name="notification_web_server_title">خادم الويب LastChat</string>
+  <string name="notification_web_server_title">خادم الويب Ram Agro AI</string>
   <string name="notification_web_server_starting">جارٍ بدء الوصول إلى المتصفح المحلي…</string>
   <string name="notification_web_server_stopping">جارٍ إيقاف الوصول إلى المتصفح المحلي...</string>
   <string name="notification_web_server_running">الوصول إلى المتصفح المحلي قيد التشغيل</string>
@@ -1028,7 +1028,7 @@
   <string name="export_format_lastchat">الدردشة الأخيرة (كاملة)</string>
   <string name="export_format_sillytavern">حانة سخيفة</string>
   <string name="export_format_tavern">الحانة (متوافقة)</string>
-  <string name="text_selection_menu_label">اسأل LastChat</string>
+  <string name="text_selection_menu_label">اسأل Ram Agro AI</string>
   <string name="text_selection_translate">يترجم</string>
   <string name="text_selection_explain">يشرح</string>
   <string name="text_selection_summarize">تلخيص</string>
@@ -1052,8 +1052,8 @@
   <string name="text_selection_action_cannot_delete">لا يمكن حذف هذا الإجراء</string>
   <string name="reset">إعادة ضبط</string>
   <string name="text_selection_try_it">جربه</string>
-  <string name="text_selection_setup_instructions">حدد النص في أي مكان على جهازك، وابحث عن \"LastChat\" في شريط الأدوات الذي يظهر، ثم اضغط عليه لاستخدام هذه الميزات.</string>
-  <string name="text_selection_demo_text">هذا نص نموذجي يمكنك اختياره! حاول الضغط لفترة طويلة لتحديد هذه الكلمات، ثم ابحث عن \"LastChat\" في شريط أدوات التحديد. إذا لم تشاهده\'، فقد تحتاج إلى النقر على القائمة الكاملة (⋮) للعثور عليه.</string>
+  <string name="text_selection_setup_instructions">حدد النص في أي مكان على جهازك، وابحث عن \"Ram Agro AI\" في شريط الأدوات الذي يظهر، ثم اضغط عليه لاستخدام هذه الميزات.</string>
+  <string name="text_selection_demo_text">هذا نص نموذجي يمكنك اختياره! حاول الضغط لفترة طويلة لتحديد هذه الكلمات، ثم ابحث عن \"Ram Agro AI\" في شريط أدوات التحديد. إذا لم تشاهده\'، فقد تحتاج إلى النقر على القائمة الكاملة (⋮) للعثور عليه.</string>
   <string name="text_selection_demo_hint">👆 اضغط لفترة طويلة على النص أعلاه لمحاولة تحديده</string>
   <string name="greeting_early_morning">صعود وتألق!</string>
   <string name="greeting_lunch_time">وقت الغداء!</string>
@@ -1131,7 +1131,7 @@
     <string name="context_refresh_error_unknown">خطأ غير معروف</string>
     <string name="update_download_failed">فشل تنزيل التحديث</string>
     <string name="placeholder_location">الموقع</string>
-    <string name="placeholder_location_unavailable">[الموقع غير متاح - امنح إذن الموقع من الإعدادات &gt; التطبيقات &gt; LastChat]</string>
+    <string name="placeholder_location_unavailable">[الموقع غير متاح - امنح إذن الموقع من الإعدادات &gt; التطبيقات &gt; Ram Agro AI]</string>
     <string name="setting_provider_page_probe_capabilities">Probe API capabilities</string>
     <string name="setting_provider_page_probe_capabilities_loading">Probing API capabilities...</string>
     <string name="setting_provider_page_probe_capabilities_progress">Checking this exact model with the provider API</string>

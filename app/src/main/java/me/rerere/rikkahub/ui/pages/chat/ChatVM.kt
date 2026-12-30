@@ -128,6 +128,13 @@ class ChatVM(
             .getGenerationJobStateFlow(_conversationId)
             .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
+    val heldTextDraftCount: StateFlow<Int> = chatService.heldTextDraftCount(_conversationId)
+        .stateIn(viewModelScope, SharingStarted.Lazily, 0)
+
+    fun holdTextDraft(text: String): Boolean = chatService.holdTextDraft(_conversationId, text)
+    fun restoreOldestHeldTextDraft(): String? = chatService.takeOldestHeldTextDraft(_conversationId)
+    fun clearHeldTextDrafts() = chatService.clearHeldTextDrafts(_conversationId)
+
     val conversationPersistenceMode: StateFlow<ChatPersistenceMode> =
         chatService
             .getConversationPersistenceModeFlow(_conversationId)

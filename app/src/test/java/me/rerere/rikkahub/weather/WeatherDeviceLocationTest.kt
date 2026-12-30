@@ -106,4 +106,27 @@ class WeatherDeviceLocationTest {
         assertEquals(listOf("fused"), src.reads)
         assertFalse(delivered)
     }
+    @Test fun cachedFixOnlyWhenRecentAndMonotonic() {
+        val now = 500_000_000_000L
+        assertTrue(isFreshWeatherLocation(now, now))
+        assertTrue(isFreshWeatherLocation(now - 120_000_000_000L, now))
+        assertFalse(isFreshWeatherLocation(now - 120_000_000_001L, now))
+        assertFalse(isFreshWeatherLocation(0L, now))
+        assertFalse(isFreshWeatherLocation(now + 1, now))
+    }
+
+    @Test fun revocationDuringFixDiscardsTheLocation() = runBlocking {
+        val source = object : WeatherLocationSource {
+            private var granted = true
+            override fun hasPermission() = granted
+            override fun isEnabled() = true
+            override fun providers() = listOf("network")
+            override suspend fun fix(provider: String): Pair<Double, Double> {
+                granted = false
+                return 26.887654 to 75.802345
+            }
+        }
+        assertEquals(failure(DeviceLocationIssue.Permission), locateForWeather(source, "Location"))
+    }
+
 }

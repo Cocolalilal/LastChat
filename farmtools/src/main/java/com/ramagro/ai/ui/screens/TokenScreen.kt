@@ -264,7 +264,7 @@ fun TokenScreen(
                                         onClick = {
                                             IntentHelper.shareWhatsApp(
                                                 context,
-                                                "LastChat स्थानीय पर्ची (बुकिंग नहीं): ${tok.tokenCode}\nफ़सल: ${tok.crop}\nखाद: ${tok.fertilizerName} × ${tok.bags}\nकेंद्र: ${tok.dealerName}"
+                                                "Ram Agro AI स्थानीय पर्ची (बुकिंग नहीं): ${tok.tokenCode}\nफ़सल: ${tok.crop}\nखाद: ${tok.fertilizerName} × ${tok.bags}\nकेंद्र: ${tok.dealerName}"
                                             )
                                         },
                                         modifier = Modifier.weight(1f)

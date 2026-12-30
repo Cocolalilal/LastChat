@@ -39,6 +39,8 @@ import com.ramagro.ai.ui.theme.AgroTheme
 
 internal fun farmToolIcon(route: String): ImageVector = when (route) {
     "weather" -> Icons.Rounded.WbSunny
+    "calendar" -> Icons.Rounded.DateRange
+    "diary" -> Icons.Rounded.EditNote
     "scanner" -> Icons.Rounded.DocumentScanner
     "radar" -> Icons.Rounded.Radar
     "map" -> Icons.Rounded.Map
@@ -241,7 +243,7 @@ internal fun FarmProfileContent(vm: MainViewModel, lang: String, onNavigate: (St
             }
         }
         if (onAskAi != null) item("ask_ai") {
-            FarmActionRow(t("Ask in LastChat", "LastChat में पूछें"), t("Review selected local context before preparing a chat draft", "चैट का मसौदा बनाने से पहले चुनी जानकारी जाँचें"),
+            FarmActionRow(t("Ask in Ram Agro AI", "Ram Agro AI में पूछें"), t("Review selected local context before preparing a chat draft", "चैट का मसौदा बनाने से पहले चुनी जानकारी जाँचें"),
                 Icons.Rounded.Chat, onAskAi, Modifier.testTag("profile_ask_ai"))
         }
         item("tools") {

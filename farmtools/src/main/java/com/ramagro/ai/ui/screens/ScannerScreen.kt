@@ -98,7 +98,8 @@ fun ScannerScreen(
     var bindAttempt by remember { mutableIntStateOf(0) }
     var capturing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    var visionReview by remember { mutableStateOf(false) }
+    var visionReview by remember { mutableStateOf(onVisionDraft != null && photo.isNotBlank()) }
+    var offlineExpanded by rememberSaveable { mutableStateOf(onVisionDraft == null) }
     var visionBusy by remember { mutableStateOf(false) }
     var visionError by remember { mutableStateOf(false) }
     var transferFailed by rememberSaveable(photo) { mutableStateOf(false) }
@@ -109,7 +110,10 @@ fun ScannerScreen(
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { hasCamera = it }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) {
-        if (it != null) { photo = it.toString(); review = true }
+        if (it != null) {
+            photo = it.toString(); review = true
+            if (onVisionDraft != null) { offlineExpanded = false; visionReview = true; visionError = false }
+        }
     }
     DisposableEffect(owner, ctx) {
         val observer = LifecycleEventObserver { _, event ->
@@ -135,8 +139,8 @@ fun ScannerScreen(
             FarmChromeButton(Icons.Rounded.HelpOutline, t("फ़ोटो लेने के सुझाव", "Photo tips"), { showTips = true })
         }
 
-        // Matches the main app’s clean hierarchy and grouped controls. No category is hidden.
-        Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Automatic vision is the main scanner path. Manual categories belong only to the optional offline guide.
+        if (offlineExpanded || onVisionDraft == null) Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(t("क्या देख रहे हैं?", "What are you inspecting?"), style = MaterialTheme.typography.titleMedium, color = c.text)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -211,7 +215,7 @@ fun ScannerScreen(
                 }
                 else -> PreviewNotice(
                     if (review) t("बिना फ़ोटो के गाइड", "Photo-free guide") else t("अपनी फ़सल को फ़्रेम में लाएँ", "Frame your crop"),
-                    if (review) t("नीचे फ़सल और हिस्सा चुनें।", "Select the crop and part below.")
+                    if (review) t("AI से फ़ोटो जाँचें या ऑफ़लाइन गाइड खोलें।", "Analyze with AI or open the offline guide.")
                     else t("कैमरा खोलें या गैलरी से एक फ़ोटो चुनें।", "Open the camera or choose a gallery photo.")
                 )
             }
@@ -284,6 +288,7 @@ fun ScannerScreen(
                                             override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                                                 capturing = false
                                                 photo = Uri.fromFile(file).toString(); review = true
+                                                if (onVisionDraft != null) { offlineExpanded = false; visionReview = true; visionError = false }
                                             }
                                             override fun onError(exception: ImageCaptureException) {
                                                 file.delete(); capturing = false
@@ -296,7 +301,7 @@ fun ScannerScreen(
                         }
                     })
             }
-            Surface(onClick = { photo = ""; review = true }, enabled = !capturing,
+            Surface(onClick = { photo = ""; review = true; offlineExpanded = true }, enabled = !capturing,
                 color = c.surface2, shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("scanner_no_photo")) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
@@ -308,13 +313,26 @@ fun ScannerScreen(
                 }
             }
         } else {
-            TextButton(onClick = { if (hasCamera) { photo = ""; review = false } else picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = !saving) {
+            TextButton(onClick = { if (hasCamera) { photo = ""; review = false; offlineExpanded = onVisionDraft == null } else picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = !saving) {
                 Icon(Icons.Rounded.Replay, null); Spacer(Modifier.width(6.dp))
                 Text(t("दूसरी फ़ोटो लें या चुनें", "Take or choose another photo"), color = c.primary)
             }
         }
 
-        RaCard {
+        if (review && onVisionDraft != null && photo.isNotBlank() && com.ramagro.ai.localFarmPhoto(photo) != null) {
+            RaCard {
+                Text(t("Automatic · NVIDIA", "Automatic · NVIDIA"), color = c.primary, style = MaterialTheme.typography.titleMedium)
+                Text(t("फ़ोटो देखकर AI खुद तय करेगा कि क्या दिख रहा है। फ़सल या रोग पहले चुनना ज़रूरी नहीं।",
+                    "AI inspects what is visible. No crop or disease selection is required."),
+                    color = c.text2, style = MaterialTheme.typography.bodyMedium)
+                PrimaryButton(text = t("AI फ़ोटो जाँच / OCR", "AI photo review / OCR"), icon = Icons.Rounded.Search,
+                    enabled = !saving && !visionBusy, onClick = { visionReview = true; visionError = false })
+                TextButton(onClick = { offlineExpanded = !offlineExpanded }, enabled = !saving && !visionBusy) {
+                    Text(if (offlineExpanded) t("ऑफ़लाइन गाइड छिपाएँ", "Hide offline guide") else t("ऑफ़लाइन गाइड (वैकल्पिक)", "Offline guide (optional)"))
+                }
+            }
+        }
+        if (offlineExpanded || onVisionDraft == null || (review && photo.isBlank())) RaCard {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Rounded.MenuBook, null, tint = c.text2, modifier = Modifier.size(24.dp))
                 Text(t("ऑफ़लाइन लक्षण गाइड", "Offline symptom guide"), style = MaterialTheme.typography.titleMedium,
@@ -353,11 +371,6 @@ fun ScannerScreen(
                         "Could not save this observation. Retry, or remove the photo."),
                         color = c.error, style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { photo = "" }) { Text(t("फ़ोटो हटाएँ", "Continue without photo")) }
-                }
-                if (onVisionDraft != null && photo.isNotBlank() && com.ramagro.ai.localFarmPhoto(photo) != null) {
-                    Button(onClick = { visionReview = true; visionError = false }, enabled = !saving && !visionBusy) {
-                        Text(t("AI फ़ोटो जाँच / OCR", "AI photo review / OCR"))
-                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 PrimaryButton(text = if (saving) t("खुल रहा है…", "Opening…") else t("लक्षण गाइड खोलें", "Open symptom guide"),

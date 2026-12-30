@@ -174,7 +174,7 @@ fun AllServicesScreen(
                     Icons.Rounded.Search, { onNavigate("search") }, Modifier.testTag("farm_open_search"))
             }
             if (onAskAi != null) item("ask_ai") {
-                FarmActionRow(if (en) "Ask in LastChat" else "LastChat में पूछें",
+                FarmActionRow(if (en) "Ask in Ram Agro AI" else "Ram Agro AI में पूछें",
                     if (en) "Review selected local context and prepare a draft" else "चुनी जानकारी जाँचकर चैट का मसौदा बनाएँ",
                     Icons.Rounded.Chat, onAskAi, Modifier.testTag("farm_ask_ai"))
             }

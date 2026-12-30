@@ -72,4 +72,39 @@ class DevicePermissionSetupStateTest {
             nextDeviceSetupPermission(false, PhonePermissionStatus.OFF,
                 cameraGranted = false, locationGranted = false, notificationAccessGranted = false))
     }
+    @Test fun optionalBasicOnlyGuidedReviewExcludesAdvancedAccess() {
+        assertEquals(DeviceSetupPermission.CAMERA,
+            nextDeviceSetupPermission(true, PhonePermissionStatus.OFF, cameraGranted = false,
+                locationGranted = false, notificationAccessGranted = false, includeAdvanced = false))
+        assertEquals(DeviceSetupPermission.LOCATION,
+            nextDeviceSetupPermission(true, PhonePermissionStatus.OFF, cameraGranted = true,
+                locationGranted = false, notificationAccessGranted = false, includeAdvanced = false))
+        assertNull(nextDeviceSetupPermission(true, PhonePermissionStatus.OFF, cameraGranted = true,
+            locationGranted = true, notificationAccessGranted = false, includeAdvanced = false))
+    }
+
+    @Test fun basicOnlyReviewSkipsAlreadyGrantedAndSkippedPermissions() {
+        assertNull(nextDeviceSetupPermission(false, PhonePermissionStatus.OFF,
+            reviewed = setOf(DeviceSetupPermission.NOTIFICATIONS, DeviceSetupPermission.LOCATION),
+            cameraGranted = true, locationGranted = false, notificationAccessGranted = false,
+            includeAdvanced = false))
+        assertEquals(DeviceSetupPermission.PHONE_CONTROL,
+            nextDeviceSetupPermission(true, PhonePermissionStatus.OFF, includeAdvanced = true))
+    }
+
+    @Test fun singleFirstLaunchPageListsAllSupportedSeparateOptions() {
+        assertEquals(DeviceSetupPermission.entries.toSet(), firstLaunchPermissionOptions(true, true))
+        assertEquals(setOf(DeviceSetupPermission.NOTIFICATIONS, DeviceSetupPermission.CAMERA, DeviceSetupPermission.LOCATION),
+            firstLaunchPermissionOptions(false, false))
+        assertTrue(DeviceSetupPermission.PHONE_CONTROL in firstLaunchPermissionOptions(true, false))
+        assertFalse(DeviceSetupPermission.NOTIFICATION_ACCESS in firstLaunchPermissionOptions(true, false))
+        assertTrue(DeviceSetupPermission.NOTIFICATION_ACCESS in firstLaunchPermissionOptions(false, true))
+    }
+
+    @Test fun preGrantedPermissionsNeverTriggerRuntimeRequest() {
+        assertFalse(shouldRequestDevicePermission(true, true, false))
+        assertFalse(shouldRequestDevicePermission(true, false, true))
+        assertTrue(shouldRequestDevicePermission(true, false, false))
+    }
+
 }

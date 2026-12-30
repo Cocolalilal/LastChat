@@ -120,7 +120,7 @@ fun OnboardingScreen(
                         Icon(Icons.Default.Eco, contentDescription = null, tint = c.btnDarkFg, modifier = Modifier.size(20.dp))
                     }
                 }
-                Text("LastChat", style = MaterialTheme.typography.titleLarge, color = c.text)
+                Text("Ram Agro AI", style = MaterialTheme.typography.titleLarge, color = c.text)
             }
         }
 
@@ -267,7 +267,7 @@ private fun FarmPermissionReview(lang: String) {
         runCatching {
             context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
         }.onFailure {
-            Toast.makeText(context, if (english) "Open LastChat permissions in Android Settings." else "Android सेटिंग में LastChat की अनुमतियाँ देखें।", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, if (english) "Open Ram Agro AI permissions in Android Settings." else "Android सेटिंग में Ram Agro AI की अनुमतियाँ देखें।", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -321,7 +321,7 @@ private fun FarmPermissionReview(lang: String) {
             }
         }
         Text(
-            if (english) "You can continue without either permission. Other LastChat permissions are in Settings → Android Integration."
+            if (english) "You can continue without either permission. Other Ram Agro AI permissions are in Settings → Android Integration."
             else "दोनों अनुमतियाँ दिए बिना आगे बढ़ सकते हैं। अन्य अनुमतियाँ सेटिंग → Android Integration में हैं।",
             style = MaterialTheme.typography.bodySmall, color = c.text2,
         )

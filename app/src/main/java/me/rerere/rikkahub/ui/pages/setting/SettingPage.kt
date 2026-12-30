@@ -154,7 +154,7 @@ fun SettingPage(
 
 
                     SettingGroupItem(
-                        title = stringResource(R.string.setting_android_integration),
+                        title = stringResource(R.string.device_permission_title),
                         icon = { Icon(Icons.Rounded.PhoneAndroid, null, modifier = Modifier.size(20.dp)) },
                         contentPadding = mainSettingItemPadding,
                         onClick = { navController.navigate(Screen.SettingAndroidIntegration) }

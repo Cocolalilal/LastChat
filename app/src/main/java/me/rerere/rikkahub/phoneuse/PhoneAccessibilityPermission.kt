@@ -74,7 +74,7 @@ internal fun rememberPhonePermissionStatus(): PhonePermissionStatus {
 
 /** Visible even before a character has the Phone use tool. No permission is granted by tapping this card. */
 @Composable
-internal fun PhoneAccessibilityPermissionCard(modifier: Modifier = Modifier) {
+internal fun PhoneAccessibilityPermissionCard(modifier: Modifier = Modifier, inlineDisclosure: Boolean = false) {
     val context = LocalContext.current
     val permissionStatus = rememberPhonePermissionStatus()
     val supported = permissionStatus != PhonePermissionStatus.UNSUPPORTED
@@ -100,7 +100,13 @@ internal fun PhoneAccessibilityPermissionCard(modifier: Modifier = Modifier) {
         PhonePermissionStatus.OFF -> R.string.phone_permission_off
     })
     Card(
-        onClick = { disclosure = true },
+        enabled = supported || !inlineDisclosure,
+        onClick = {
+            // The first-launch card already displays the full disclosure in place.
+            // A user tap opens the real Android panel; no permission is granted here.
+            if (inlineDisclosure && supported) openPhoneAccessibilitySettings(context)
+            else disclosure = true
+        },
         modifier = modifier.fillMaxWidth(),
         shape = AppShapes.CardMedium,
         colors = CardDefaults.cardColors(containerColor = container, contentColor = foreground),
@@ -113,6 +119,14 @@ internal fun PhoneAccessibilityPermissionCard(modifier: Modifier = Modifier) {
                 Text(stringResource(R.string.phone_permission_service_status,
                     stringResource(R.string.phone_use_accessibility_label), status),
                     style = MaterialTheme.typography.bodyMedium)
+                if (inlineDisclosure) {
+                    Text(stringResource(if (supported) R.string.phone_permission_disclosure
+                        else R.string.phone_permission_older_android), style = MaterialTheme.typography.bodySmall)
+                    if (supported) {
+                        Text(stringResource(R.string.phone_permission_character_requirement), style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(R.string.phone_permission_open), style = MaterialTheme.typography.labelLarge)
+                    }
+                }
             }
         }
     }

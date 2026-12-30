@@ -461,3 +461,17 @@
     <init>(android.content.Context,kotlin.jvm.functions.Function0);
     java.lang.Object downloadFromUrl(java.lang.String,kotlin.jvm.functions.Function1,kotlin.coroutines.Continuation);
 }
+
+
+# Actual reviewed-origin and dispatch guard ART checks in the separate test APK.
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.data.ai.FarmVisionOrigin {
+    me.rerere.rikkahub.data.ai.FarmVisionOrigin INSTANCE;
+    boolean isReviewed(android.content.Context,java.lang.String);
+    java.lang.Object remember(android.content.Context,android.net.Uri,kotlin.coroutines.Continuation);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.ui.activity.FarmAskHostActivityKt {
+    me.rerere.rikkahub.data.model.Assistant resolveConfirmedFarmPhotoAssistant(me.rerere.rikkahub.data.datastore.Settings);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.ai.provider.NvidiaAutoRoutingKt {
+    me.rerere.ai.provider.Model nvidiaAutoModel();
+}

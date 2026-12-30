@@ -692,6 +692,24 @@ class ChatService(
     // 存储每个对话的生成任务状态
     private val persistenceLocks = ConversationWriteLocks()
     private val generationTasks = ConversationGenerationJobs(appScope)
+    private val heldTextDrafts = HeldTextDrafts()
+
+    internal fun heldTextDraftCount(id: Uuid): Flow<Int> = heldTextDrafts.drafts.map { it[id].orEmpty().size }
+
+    internal fun holdTextDraft(id: Uuid, text: String): Boolean {
+        if (conversationDeletionLedger.isTombstoned(id) || !heldTextDrafts.offer(id, text)) return false
+        if (conversationDeletionLedger.isTombstoned(id)) {
+            heldTextDrafts.clear(id)
+            return false
+        }
+        return true
+    }
+
+    internal fun takeOldestHeldTextDraft(id: Uuid): String? =
+        if (conversationDeletionLedger.isTombstoned(id)) null else heldTextDrafts.takeOldest(id)
+
+    internal fun clearHeldTextDrafts(id: Uuid) = heldTextDrafts.clear(id)
+
     private val generationJobs = generationTasks.jobs
     internal val backgroundReplies = BackgroundReplyRegistry()
     private val interruptedReplies = openInterruptedReplyLedger(context)
@@ -2724,6 +2742,7 @@ class ChatService(
         cancelContextCompression(conversationId)
         conversationDeletionLedger.cancelJob(conversationId)?.cancel()
         conversationDeletionLedger.tombstone(conversationId)
+        heldTextDrafts.clear(conversationId)
         dismissInterruptedReply(conversationId)
         conversationDeletionLedger.expireUndoWindow(conversationId)
         stopGeneration(conversationId)
@@ -2735,6 +2754,7 @@ class ChatService(
         cancelContextCompression(conversation.id)
         conversationDeletionLedger.cancelJob(conversation.id)?.cancel()
         conversationDeletionLedger.tombstone(conversation.id)
+        heldTextDrafts.clear(conversation.id)
         dismissInterruptedReply(conversation.id)
         stopGeneration(conversation.id)
 

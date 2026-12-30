@@ -24,7 +24,7 @@
     <string name="fh_calendar">फसल कैलेंडर</string>
     <string name="fh_calendar_sub">बुवाई तिथि और फसल की उम्र</string>
     <string name="fh_irrigation">वर्षा व सिंचाई</string>
-    <string name="fh_irrigation_sub">पूर्वानुमान और जल योजना</string>
+    <string name="fh_irrigation_sub">सार्वजनिक नगर चुनें और सिंचाई योजना बनाएं</string>
     <string name="fh_fertilizer">खाद कैलकुलेटर</string>
     <string name="fh_fertilizer_sub">पोषक तत्व गणना</string>
     <string name="fh_seed">बीज और पानी</string>
@@ -36,11 +36,14 @@
     <string name="fh_schemes">सरकारी योजनाएँ</string>
     <string name="fh_schemes_sub">आधिकारिक योजना लिंक</string>
     <string name="fh_advice">AI फसल सलाह</string>
-    <string name="fh_advice_sub">मार्गदर्शन और AI प्रश्न की समीक्षा</string>
+    <string name="fh_advice_sub">अपने AI चैट में पूछें</string>
     <string name="fh_records">सहेजे गए रिकॉर्ड</string>
     <string name="fh_records_sub">खेती के रिकॉर्ड देखें</string>
     <string name="fh_mascot">किसान का अभिवादन दोबारा चलाएँ</string>
     <string name="fh_humidity">नमी</string>
     <string name="fh_wind">हवा</string>
     <string name="fh_rain">वर्षा</string>
+    <string name="fh_check_app_updates">ऐप अपडेट जाँचें</string>
+    <string name="fh_update_open_failed">रिलीज़ पेज नहीं खुला। ब्राउज़र में फिर कोशिश करें।</string>
+    <string name="fh_crop_advice_prompt">मेरी फसल के बारे में सलाह दें:</string>
 </resources>

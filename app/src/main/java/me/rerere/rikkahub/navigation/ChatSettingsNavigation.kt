@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import com.ramagro.ai.FarmChatDestination
 import com.ramagro.ai.FarmToolsActivity
+import com.ramagro.ai.FarmHostSetup
 import androidx.compose.ui.platform.LocalContext
 import android.net.Uri
 import android.provider.Settings as AndroidSettings
@@ -35,7 +36,8 @@ internal fun rememberChatSettingsUriHandler(): UriHandler {
                 if (farm != null) {
                     // User tap only; no preview/overlay dispatch and no automatic operation.
                     if (open != null) context.startActivity(Intent(context, FarmToolsActivity::class.java)
-                        .putExtra(FarmChatDestination.EXTRA_ROUTE, farm.route))
+                        .putExtra(FarmChatDestination.EXTRA_ROUTE, farm.route)
+                        .putExtra(FarmHostSetup.EMBEDDED_EXTRA, true))
                     return
                 }
                 if (!SettingsShortcuts.consume(uri, open)) delegate.openUri(uri)

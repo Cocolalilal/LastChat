@@ -472,7 +472,7 @@
   <string name="setting_page_search_title">検索サービス</string>
   <string name="setting_page_share">共有</string>
   <string name="setting_page_share_desc">このアプリを友達と共有</string>
-  <string name="setting_page_share_text">LastChat - オープンソースAndroid AIアシスタント\n\nウェブサイト: https://rikka-ai.com/</string>
+  <string name="setting_page_share_text">Ram Agro AI - オープンソースAndroid AIアシスタント\n\nウェブサイト: https://rikka-ai.com/</string>
   <string name="setting_page_theme_setting">テーマ設定</string>
   <string name="setting_page_theme_type_high_contrast">高コントラスト</string>
   <string name="setting_page_theme_type_medium_contrast">中コントラスト</string>
@@ -706,7 +706,7 @@
     <string name="context_refresh_error_unknown">不明なエラー</string>
     <string name="update_download_failed">更新のダウンロードに失敗しました</string>
     <string name="placeholder_location">位置</string>
-    <string name="placeholder_location_unavailable">[位置情報を利用できません - 設定 &gt; アプリ &gt; LastChat で位置情報の権限を許可してください]</string>
+    <string name="placeholder_location_unavailable">[位置情報を利用できません - 設定 &gt; アプリ &gt; Ram Agro AI で位置情報の権限を許可してください]</string>
     <string name="chat_drawer_imagine">想像</string>
     <string name="clipboard_write_failed">テキストをクリップボードに書き込めませんでした</string>
     <string name="open_url_failed">URL を開けませんでした: %1$s</string>
