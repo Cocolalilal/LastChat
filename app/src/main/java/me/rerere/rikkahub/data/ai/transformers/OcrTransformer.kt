@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.ai.transformers
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.serializer
@@ -11,6 +12,10 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.provider.ModelType
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.isNvidiaTextCandidate
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
@@ -55,10 +60,21 @@ internal fun buildImageOcrPrompt(content: String): String {
     """.trimIndent()
 }
 
-internal fun isOcrConfigured(settings: Settings): Boolean {
-    val model = settings.findModelById(settings.ocrModelId) ?: return false
-    return model.findProvider(settings.providers) != null
+/** Never send an OCR image to a text-only model or an unrelated provider. */
+internal fun resolveOcrModel(settings: Settings): Model? {
+    fun eligible(model: Model): Boolean = model.type == ModelType.CHAT &&
+        Modality.IMAGE in model.inputModalities &&
+        model.providerOverwrite == null &&
+        (model.isNvidiaAuto() || model.isNvidiaTextCandidate()) &&
+        model.findProvider(settings.providers)?.let { it.enabled && it.isNvidiaNim() } == true
+    val configured = settings.findModelById(settings.ocrModelId)
+    return configured?.takeIf(::eligible) ?: settings.providers
+        .filter { it.enabled && it.isNvidiaNim() }
+        .flatMap { it.models }
+        .firstOrNull { it.isNvidiaAuto() && eligible(it) }
 }
+
+internal fun isOcrConfigured(settings: Settings): Boolean = resolveOcrModel(settings) != null
 
 internal fun shouldSilentlyPreloadImageForOcrFallback(
     model: Model,
@@ -155,7 +171,7 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
     ): OcrExecutionResult {
         try {
             cache.get(part.url)?.let { cachedResult ->
-                Log.i(TAG, "performOcr: Using cached result for ${part.url}")
+                Log.i(TAG, "performOcr: Using cached result")
                 return OcrExecutionResult(
                     promptText = cachedResult,
                     status = OcrStatus.CACHE_HIT,
@@ -163,7 +179,7 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
             }
 
             val settings = get<SettingsStore>().settingsFlow.value
-            val model = settings.findModelById(settings.ocrModelId) ?: return OcrExecutionResult(
+            val model = resolveOcrModel(settings) ?: return OcrExecutionResult(
                 promptText = null,
                 status = OcrStatus.UNAVAILABLE,
             )
@@ -184,15 +200,14 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
                 ),
                 params = settings.buildOcrGenerationParams(model),
             )
-            val content = result.choices[0].message?.toText()?.trim().orEmpty()
+            val content = result.choices.firstOrNull()?.message?.toText()?.trim().orEmpty()
             if (content.isBlank()) {
-                Log.w(TAG, "performOcr: OCR returned blank content for ${part.url}")
+                Log.w(TAG, "performOcr: OCR returned blank content")
                 return OcrExecutionResult(
                     promptText = null,
                     status = OcrStatus.FAILED,
                 )
             }
-            Log.i(TAG, "performOcr: $content")
             val ocrResult = buildImageOcrPrompt(content)
 
             cache.put(part.url, ocrResult)
@@ -200,8 +215,10 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
                 promptText = ocrResult,
                 status = OcrStatus.SUCCESS,
             )
-        } catch (throwable: Throwable) {
-            Log.w(TAG, "performOcr: OCR failed for ${part.url}", throwable)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Log.w(TAG, "performOcr: OCR failed")
             return OcrExecutionResult(
                 promptText = null,
                 status = OcrStatus.FAILED,

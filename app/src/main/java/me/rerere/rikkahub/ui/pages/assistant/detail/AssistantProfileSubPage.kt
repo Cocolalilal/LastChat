@@ -166,6 +166,14 @@ fun AssistantProfileSubPage(
             }
         }
 
+        // Existing opt-ins must remain easy to revoke even when their legacy setup pages
+        // are no longer on the Lite menu. Nothing is enabled/reset here automatically.
+        ExistingCharacterAccessControls(
+            assistant = assistant,
+            onStopAutomaticMessages = vm::stopLegacyAutomaticMessages,
+            onDisableToolAccess = vm::disableLegacyToolAccess,
+        )
+
         // ═══════════════════════════════════════════════════════════════════
         // APPEARANCE GROUP
         // ═══════════════════════════════════════════════════════════════════
@@ -201,6 +209,41 @@ fun AssistantProfileSubPage(
                 onDimChange = { dim ->
                     onUpdate(assistant.copy(backgroundDim = dim))
                 }
+            )
+        }
+    }
+}
+
+/** Only show already-active legacy capabilities, with explicit off actions. */
+@Composable
+internal fun ExistingCharacterAccessControls(
+    assistant: Assistant,
+    onStopAutomaticMessages: () -> Unit,
+    onDisableToolAccess: () -> Unit,
+) {
+    val hasTools = assistant.localTools.isNotEmpty() || assistant.mcpServers.isNotEmpty()
+    if (!assistant.enableSpontaneous && !hasTools) return
+    SettingsGroup(title = stringResource(R.string.assistant_detail_active_access)) {
+        if (assistant.enableSpontaneous) {
+            SettingGroupItem(
+                title = stringResource(R.string.assistant_detail_active_messages),
+                subtitle = stringResource(R.string.assistant_detail_active_messages_desc),
+                trailing = {
+                    TextButton(onClick = onStopAutomaticMessages) {
+                        Text(stringResource(R.string.assistant_detail_stop_messages))
+                    }
+                },
+            )
+        }
+        if (hasTools) {
+            SettingGroupItem(
+                title = stringResource(R.string.assistant_detail_active_tools),
+                subtitle = stringResource(R.string.assistant_detail_active_tools_desc),
+                trailing = {
+                    TextButton(onClick = onDisableToolAccess) {
+                        Text(stringResource(R.string.assistant_detail_disable_tools))
+                    }
+                },
             )
         }
     }

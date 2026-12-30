@@ -3,6 +3,8 @@ package me.rerere.ai.provider.providers.openai
 import me.rerere.ai.util.toProviderError
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import java.io.IOException
 import kotlinx.coroutines.channels.awaitClose
 import me.rerere.common.platform.PlatformLog
 import kotlinx.coroutines.flow.Flow
@@ -31,9 +33,21 @@ import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.explicitEffortOrNull
 import me.rerere.ai.provider.OpenAICompatibilityMode
 import me.rerere.ai.provider.ProviderProxy
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.nvidiaReadOnlyPhoto
+import me.rerere.ai.provider.supportsNvidiaFastPhotoMode
+import me.rerere.ai.provider.safeNvidiaHistoryId
+import me.rerere.ai.provider.hasNvidiaContent
+import me.rerere.ai.util.ProviderStreamInterrupted
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.nvidiaHostedBaseUrl
+import me.rerere.ai.provider.openAiChatCompletionsUrl
+import me.rerere.ai.provider.supportsNvidiaVideo
+import me.rerere.ai.provider.supportsNvidiaOmniAudio
 import me.rerere.ai.provider.selectProviderKey
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.registry.ModelRegistry
@@ -88,7 +102,15 @@ class ChatCompletionsAPI(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
+    ): MessageChunk = generateText(providerSetting, messages, params, null)
+
+    internal suspend fun generateText(
+        providerSetting: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        requestGuard: (() -> Unit)?,
     ): MessageChunk = withContext(me.rerere.ai.util.providerIoDispatcher) {
+        requestGuard?.invoke()
         val requestBody =
             buildChatCompletionRequest(
                 messages = messages,
@@ -96,19 +118,20 @@ class ChatCompletionsAPI(
                 providerSetting = providerSetting
             )
 
-        val encodedRequestBody = json.encodeToString(requestBody)
+        val encodedRequestBody = json.encodeToString(requestBody).encodeToByteArray()
 
-        PlatformLog.i(TAG, "generateText: $encodedRequestBody")
+        PlatformLog.i(TAG, "generateText: ${encodedRequestBody.size} encoded bytes")
 
         withProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
+            requestGuard?.invoke()
             val response = httpClient.execute(
                 PlatformHttpRequest(
                     method = "POST",
-                    url = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}",
+                    url = providerSetting.openAiChatCompletionsUrl(),
                     headers = params.customHeaders.toHeaderMap()
                         .withReferHeaders(providerSetting.baseUrl, params.sessionId)
                         .withAuthAndJson(selectedKey.value),
-                    body = encodedRequestBody.encodeToByteArray(),
+                    body = encodedRequestBody,
                     mediaType = "application/json",
                     proxy = providerSetting.proxy.toPlatformProxy()
                 )
@@ -119,11 +142,16 @@ class ChatCompletionsAPI(
                     key = selectedKey,
                     providerSetting = providerSetting,
                     statusCode = response.statusCode,
-                    errorBody = errorBody,
+                    errorBody = if (providerSetting.nvidiaHostedBaseUrl() != null) null else errorBody,
                 )
+                if (response.statusCode in setOf(404, 410) && providerSetting.nvidiaHostedBaseUrl() != null) {
+                    throw me.rerere.ai.provider.NvidiaDeploymentNotFound(providerSetting.id, response.statusCode, params.model.modelId)
+                }
                 throw KeyRequestException(
                     statusCode = response.statusCode,
-                    message = "Failed to get response: ${response.statusCode} $errorBody",
+                    message = if (providerSetting.nvidiaHostedBaseUrl() != null)
+                        nvidiaInferenceFailure(response.statusCode, params.model.modelId)
+                    else "Failed to get response: ${response.statusCode} $errorBody",
                 )
             }
             keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
@@ -158,7 +186,8 @@ class ChatCompletionsAPI(
                         finishReason = finishReason
                     )
                 ),
-                usage = usage
+                usage = usage,
+                nvidiaReportedUsage = me.rerere.ai.provider.nvidiaReportedUsage(bodyJson["usage"] as? JsonObject),
             )
         }
     }
@@ -167,91 +196,149 @@ class ChatCompletionsAPI(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): Flow<MessageChunk> {
-        return streamWithProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
-            streamTextWithKey(providerSetting, messages, params, selectedKey)
+    ): Flow<MessageChunk> = streamText(providerSetting, messages, params, null)
+
+    internal fun streamText(
+        providerSetting: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        requestGuard: (() -> Unit)?,
+    ): Flow<MessageChunk> =
+        streamWithProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
+            requestGuard?.invoke()
+            streamTextWithKey(providerSetting, messages, params, selectedKey, requestGuard)
         }
-    }
 
     private fun streamTextWithKey(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
         selectedKey: PooledKey,
+        requestGuard: (() -> Unit)?,
     ): Flow<MessageChunk> = callbackFlow {
+        requestGuard?.invoke()
         val requestBody = buildChatCompletionRequest(
             messages = messages,
             params = params,
             providerSetting = providerSetting,
             stream = true,
         )
-        val encodedRequestBody = json.encodeToString(requestBody)
+        val encodedRequestBody = json.encodeToString(requestBody).encodeToByteArray()
         val request = PlatformHttpRequest(
             method = "POST",
-            url = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}",
+            url = providerSetting.openAiChatCompletionsUrl(),
             headers = params.customHeaders.toHeaderMap()
                 .withReferHeaders(providerSetting.baseUrl, params.sessionId)
                 .withAuthAndJson(selectedKey.value),
-            body = encodedRequestBody.encodeToByteArray(),
+            body = encodedRequestBody,
             mediaType = "application/json",
             proxy = providerSetting.proxy.toPlatformProxy()
         )
 
-        PlatformLog.i(TAG, "streamText: $encodedRequestBody")
+        PlatformLog.i(TAG, "streamText: ${encodedRequestBody.size} encoded bytes")
 
+        val hosted = providerSetting.nvidiaHostedBaseUrl() != null
         var hasEmittedChunk = false
+        var hasUsableOutput = false
+        var completed = false
         val job = launch {
-            httpClient.streamEvents(request).collect { event ->
-                when (event) {
-                    is PlatformServerEvent.Open -> Unit
-                    PlatformServerEvent.Closed -> {
-                        if (hasEmittedChunk) {
-                            keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
-                        }
-                        close()
-                    }
-                    is PlatformServerEvent.Failure -> {
-                        val statusCode = event.statusCode ?: 0
-                        val cause = parseStreamFailure(event)
-                        if (statusCode != 0) {
-                            keyRoulette.reportHttpStatusFailure(
-                                key = selectedKey,
-                                providerSetting = providerSetting,
-                                statusCode = statusCode,
-                                errorBody = event.body ?: event.message,
-                            )
-                            close(
-                                KeyRequestException(
-                                    statusCode = statusCode,
-                                    message = cause.message ?: "Stream failed #$statusCode",
-                                    cause = cause,
-                                )
-                            )
-                        } else {
-                            close(cause)
-                        }
-                    }
-                    is PlatformServerEvent.Event -> {
-                        if (event.event == "error") {
-                            close(me.rerere.ai.util.providerHttpError(null, event.data))
-                            return@collect
-                        }
-                        if (event.data == "[DONE]") {
-                            keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
-                            close()
-                            return@collect
-                        }
-                        PlatformLog.d(TAG, "onEvent: ${event.data}")
-                        try {
-                            parseStreamData(event.data).forEach { chunk ->
-                                hasEmittedChunk = true
-                                send(chunk)
+            try {
+                requestGuard?.invoke()
+                httpClient.streamEvents(request).collect { event ->
+                    when (event) {
+                        is PlatformServerEvent.Open -> Unit
+                        PlatformServerEvent.Closed -> {
+                            // Hosted streams need a finish marker: a clean socket EOF can still
+                            // truncate a reply. Do not execute partial tool calls on such a close.
+                            if (hosted && (!completed || !hasUsableOutput)) {
+                                close(ProviderStreamInterrupted(hasUsableOutput))
+                                return@collect
                             }
-                        } catch (e: Throwable) {
-                            close(e)
+                            if (hasEmittedChunk) {
+                                keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
+                            }
+                            close()
+                        }
+                        is PlatformServerEvent.Failure -> {
+                            val statusCode = event.statusCode ?: 0
+                            if (statusCode in 200..299 || (hosted && statusCode == 0)) {
+                                // The HTTP handshake succeeded (or no response arrived); failure
+                                // is in the transport stream, not an HTTP rejection. Do not report
+                                // a false key failure, leak the remote body or replay emitted output.
+                                close(ProviderStreamInterrupted(hasUsableOutput))
+                                return@collect
+                            }
+                            val cause = parseStreamFailure(event)
+                            if (statusCode != 0) {
+                                keyRoulette.reportHttpStatusFailure(
+                                    key = selectedKey,
+                                    providerSetting = providerSetting,
+                                    statusCode = statusCode,
+                                    errorBody = if (providerSetting.nvidiaHostedBaseUrl() != null) null else event.body ?: event.message,
+                                )
+                                close(
+                                    if (statusCode in setOf(404, 410) && providerSetting.nvidiaHostedBaseUrl() != null)
+                                        me.rerere.ai.provider.NvidiaDeploymentNotFound(providerSetting.id, statusCode, params.model.modelId)
+                                    else KeyRequestException(
+                                        statusCode = statusCode,
+                                        message = if (providerSetting.nvidiaHostedBaseUrl() != null)
+                                            nvidiaInferenceFailure(statusCode, params.model.modelId)
+                                        else cause.message ?: "Stream failed #$statusCode",
+                                        cause = if (providerSetting.nvidiaHostedBaseUrl() != null) null else cause,
+                                    )
+                                )
+                            } else {
+                                close(cause)
+                            }
+                        }
+                        is PlatformServerEvent.Event -> {
+                            if (event.event == "error") {
+                                close(me.rerere.ai.util.providerHttpError(null, event.data))
+                                return@collect
+                            }
+                            if (event.data == "[DONE]") {
+                                completed = true
+                                if (hosted && !hasUsableOutput) {
+                                    close(ProviderStreamInterrupted(false))
+                                    return@collect
+                                }
+                                keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
+                                close()
+                                return@collect
+                            }
+                            try {
+                                parseStreamData(event.data).forEach { chunk ->
+                                    hasEmittedChunk = true
+                                    hasUsableOutput = hasUsableOutput || chunk.hasNvidiaContent() ||
+                                        chunk.choices.any { choice ->
+                                            (choice.delta?.parts.orEmpty() + choice.message?.parts.orEmpty()).any {
+                                                it is UIMessagePart.Reasoning || it is UIMessagePart.Thinking
+                                            }
+                                        }
+                                    completed = completed || chunk.choices.any { choice ->
+                                        choice.finishReason in setOf("stop", "length", "tool_calls", "function_call", "content_filter")
+                                    }
+                                    send(chunk)
+                                }
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (e: Throwable) {
+                                close(e)
+                            }
                         }
                     }
                 }
+                // Some platform adapters end the flow without delivering a Closed event.
+                // Explicitly close the callbackFlow instead of leaving a hung request.
+                if (hosted && (!completed || !hasUsableOutput)) close(ProviderStreamInterrupted(hasUsableOutput)) else close()
+            } catch (cancel: CancellationException) {
+                // A revision guard may cancel this child while the callbackFlow is
+                // otherwise alive. Close it so no stale request waits indefinitely.
+                close(cancel)
+                throw cancel
+            } catch (_: IOException) {
+                // close(cause) preserves already buffered chunks, unlike cancel(cause).
+                close(ProviderStreamInterrupted(hasUsableOutput))
             }
         }
 
@@ -316,9 +403,19 @@ class ChatCompletionsAPI(
                     id = id,
                     model = model,
                     choices = choiceList,
-                    usage = usage
+                    usage = usage,
+                    nvidiaReportedUsage = me.rerere.ai.provider.nvidiaReportedUsage(jsonObject["usage"] as? JsonObject),
                 )
             }
+    }
+
+    private fun nvidiaInferenceFailure(code: Int, model: String): String {
+        val detail = when (code) {
+            401, 403 -> "Check your saved key and account access."
+            402, 429 -> "Check the account's credit or rate limit."
+            else -> "See the NVIDIA connection test for this model."
+        }
+        return "NVIDIA model '${safeNvidiaHistoryId(model)}' returned HTTP $code at /v1/chat/completions. $detail"
     }
 
     private fun parseStreamFailure(event: PlatformServerEvent.Failure): Throwable = event.toProviderError()
@@ -338,8 +435,11 @@ class ChatCompletionsAPI(
         providerSetting: ProviderSetting.OpenAI,
         stream: Boolean = false,
     ): JsonObject {
+        require(!params.model.isNvidiaAuto()) { "NVIDIA Auto is a local routing choice, not an inference model ID." }
         val host = providerSetting.baseUrl.urlHostOrNull().orEmpty()
         val isVenice = me.rerere.ai.provider.providers.venice.VeniceEndpoint.matches(providerSetting.baseUrl)
+        val fastNvidiaPhoto = providerSetting.isNvidiaNim() && params.thinkingBudget == 0 &&
+            params.model.modelId.supportsNvidiaFastPhotoMode() && nvidiaReadOnlyPhoto(messages, params)
         return buildJsonObject {
             put("model", params.model.modelId)
             if (host == "openrouter.ai" && !params.sessionId.isNullOrBlank()) {
@@ -348,7 +448,7 @@ class ChatCompletionsAPI(
             if (providerSetting.shouldIncludePromptCacheKey(host) && !params.sessionId.isNullOrBlank()) {
                 put("prompt_cache_key", params.sessionId)
             }
-            val processedMessages = if (!isVenice &&
+            val processedMessages = if (!isVenice && !fastNvidiaPhoto &&
                 params.model.abilities.contains(ModelAbility.REASONING) &&
                 ReasoningLevel.fromBudgetTokens(params.thinkingBudget) == ReasoningLevel.OFF) {
                 // If reasoning is OFF but it's a reasoning model, inject an empty think tag as an assistant prefill
@@ -425,7 +525,15 @@ class ChatCompletionsAPI(
                 }
             }
 
-            if (params.model.abilities.contains(ModelAbility.REASONING)) {
+            if (fastNvidiaPhoto) {
+                // NVIDIA's Nano Omni model card supports this exact template control; Super VL's
+                // API reference documents reasoning_effort=none. No synthetic assistant prefill.
+                if (params.model.modelId.equals("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", true)) {
+                    put("chat_template_kwargs", buildJsonObject { put("enable_thinking", false) })
+                } else {
+                    put("reasoning_effort", "none")
+                }
+            } else if (params.model.abilities.contains(ModelAbility.REASONING)) {
                 val level = ReasoningLevel.fromBudgetTokens(params.thinkingBudget)
                 val catalogBodies = params.model.reasoningBehavior?.bodiesFor(level)
                     ?.takeIf { it.isNotEmpty() }
@@ -505,7 +613,7 @@ class ChatCompletionsAPI(
                         // OpenAI 官方
                         // 支持 "none", "low", "medium", "high", "max"
                         if (level != ReasoningLevel.AUTO && level != ReasoningLevel.OFF) {
-                            put("reasoning_effort", level.effort)
+                            params.model.reasoningConfig.explicitEffortOrNull(level)?.let { put("reasoning_effort", it) }
                         } else if (level == ReasoningLevel.OFF) {
                             // Suppress reasoning mode on local fast-tier LLMs (e.g. LM Studio, vLLM, Ollama)
                             // This acts as a Jinja template override for models like Qwen 3.5
@@ -539,7 +647,14 @@ class ChatCompletionsAPI(
                     }
                 }
             }
-        }.mergeCustomBody(params.customBody)
+        }.mergeCustomBody(params.customBody).let { body ->
+            // Custom JSON from a previous Auto configuration must not replace the
+            // concrete hosted model selected by the router with an obsolete alias.
+            if (providerSetting.nvidiaHostedBaseUrl() == null) body else buildJsonObject {
+                body.forEach { (name, value) -> put(name, value) }
+                put("model", params.model.modelId)
+            }
+        }
     }
 
     private fun isModelAllowTemperature(model: Model): Boolean {
@@ -554,6 +669,15 @@ class ChatCompletionsAPI(
         modelId: String,
         promptCachePolicy: PromptCachePolicy
     ) = buildJsonArray {
+        val payloadBudget = mediaEncoder.maxInlineRequestChars()
+        var retainedMediaChars = 0L
+        fun admitMedia(value: String): String {
+            if (!(value.startsWith("https:") || value.startsWith("http:"))) {
+                require(value.length.toLong() <= payloadBudget - retainedMediaChars) { "Combined media exceeds the safe inline payload for this device. Send fewer or smaller excerpts; the originals remain attached." }
+                retainedMediaChars += value.length
+            }
+            return value
+        }
         val shouldReplayDeepSeekReasoning = providerSetting.shouldReplayReasoningContent(host, modelId)
         val uploadableMessages = messages.filter { it.isValidToUpload() }
         val cacheBreakpointIndices = uploadableMessages.cacheBreakpointIndices(promptCachePolicy)
@@ -600,9 +724,9 @@ class ChatCompletionsAPI(
                         activeImages.forEachIndexed { imgIdx, img ->
                             mediaEncoder.encodeImage(img.url).onSuccess { base64Url ->
                                 provenanceLines.add(me.rerere.ai.ui.buildToolImageProvenanceText(result, imgIdx + 1, img))
-                                encodedImages.add(base64Url)
+                                encodedImages.add(admitMedia(base64Url))
                             }.onFailure {
-                                PlatformLog.w(TAG, "encode tool image failed: ${img.sourceUrl ?: img.title}")
+                                PlatformLog.w(TAG, "Tool image unavailable")
                             }
                         }
                     }
@@ -642,7 +766,10 @@ class ChatCompletionsAPI(
 
                     // content
                     val shouldCacheMessage = index in cacheBreakpointIndices
-                    if (message.parts.isOnlyTextPart() && !shouldCacheMessage) {
+                    val supportsNvidiaVideo = providerSetting.isNvidiaNim() && modelId.supportsNvidiaVideo()
+                    val hasVideo = message.parts.any { it is UIMessagePart.Video ||
+                        it is UIMessagePart.Document && it.mime.startsWith("video/") }
+                    if (message.parts.isOnlyTextPart() && !shouldCacheMessage && !(supportsNvidiaVideo && hasVideo)) {
                         // 如果只是纯文本，直接赋值给content
                         put(
                             "content",
@@ -651,7 +778,9 @@ class ChatCompletionsAPI(
                     } else {
                         // 否则，使用parts构建
                         val uploadableParts = message.parts
-                            .filter { it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Audio }
+                            .filter { it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Audio ||
+                                supportsNvidiaVideo && (it is UIMessagePart.Video ||
+                                    it is UIMessagePart.Document && it.mime.startsWith("video/")) }
                         val cacheableTextPartIndex = if (shouldCacheMessage) {
                             uploadableParts.indexOfLast { part ->
                                 part is UIMessagePart.Text && part.text.isNotBlank()
@@ -674,36 +803,43 @@ class ChatCompletionsAPI(
 
                                     is UIMessagePart.Image -> {
                                         add(buildJsonObject {
-                                            mediaEncoder.encodeImage(part.url).onSuccess {
-                                                put("type", "image_url")
-                                                put("image_url", buildJsonObject {
-                                                    put("url", it)
-                                                })
-                                            }.onFailure {
-                                                it.printStackTrace()
-                                                println("encode image failed: ${part.url}")
+                                            val encoded = admitMedia(mediaEncoder.encodeImage(part.url).getOrThrow())
+                                            put("type", "image_url")
+                                            put("image_url", buildJsonObject { put("url", encoded) })
+                                        })
+                                    }
 
-                                                put("type", "text")
-                                                put("text", "")
-                                            }
+                                    is UIMessagePart.Video, is UIMessagePart.Document -> {
+                                        val url = when (part) {
+                                            is UIMessagePart.Video -> part.url
+                                            is UIMessagePart.Document -> part.url
+                                            else -> error("Expected video")
+                                        }
+                                        val encoded = admitMedia(mediaEncoder.encodeVideo(url).getOrThrow())
+                                        add(buildJsonObject {
+                                            put("type", "video_url")
+                                            put("video_url", buildJsonObject { put("url", encoded) })
                                         })
                                     }
 
                                     is UIMessagePart.Audio -> {
                                         add(buildJsonObject {
+                                            if (providerSetting.isNvidiaNim() && modelId.supportsNvidiaOmniAudio()) {
+                                                put("type", "audio_url")
+                                                put("audio_url", buildJsonObject {
+                                                    put("url", admitMedia(mediaEncoder.encodeAudio(part.url).getOrThrow()))
+                                                })
+                                                return@buildJsonObject
+                                            }
                                             mediaEncoder.encodeAudio(part.url, withPrefix = false).onSuccess { base64Data ->
                                                 val format = if (part.url.endsWith(".wav") || part.url.startsWith("data:audio/wav")) "wav" else "mp3"
                                                 put("type", "input_audio")
                                                 put("input_audio", buildJsonObject {
-                                                    put("data", base64Data)
+                                                    put("data", admitMedia(base64Data))
                                                     put("format", format)
                                                 })
                                             }.onFailure {
-                                                it.printStackTrace()
-                                                println("encode audio failed: ${part.url}")
-
-                                                put("type", "text")
-                                                put("text", "")
+                                                throw it
                                             }
                                         })
                                     }
@@ -716,7 +852,7 @@ class ChatCompletionsAPI(
                                     else -> {
                                         PlatformLog.w(
                                             TAG,
-                                            "buildMessages: message part not supported: $part"
+                                            "Unsupported message part omitted"
                                         )
                                         // DO NOTHING
                                     }
@@ -1039,7 +1175,10 @@ private fun List<CustomHeader>.toHeaderMap(): Map<String, String> {
 }
 
 private fun Map<String, String>.withAuthAndJson(apiKey: String): Map<String, String> {
-    return this + mapOf(
+    return filterKeys {
+        !it.equals("Authorization", ignoreCase = true) &&
+            !it.equals("Content-Type", ignoreCase = true)
+    } + mapOf(
         "Authorization" to "Bearer $apiKey",
         "Content-Type" to "application/json"
     )
@@ -1051,7 +1190,6 @@ private fun Map<String, String>.withReferHeaders(
 ): Map<String, String> {
     val host = baseUrl.urlHostOrNull()?.lowercase()
     var headers = when (host) {
-        "aihubmix.com" -> this + ("APP-Code" to "DKHA9468")
         "openrouter.ai" -> this + mapOf(
             "X-Title" to "LastChat",
             "HTTP-Referer" to "https://github.com/Cocolalilal/LastChat"

@@ -39,6 +39,10 @@ class ConservativeSpeechEndpointDetector(
     }
 
     companion object {
+        fun forConversation() = ConservativeSpeechEndpointDetector(
+            speechAmplitude = 0.18f, minSpeechMs = 180L, stopSilenceMs = 1_100L,
+        )
+
         const val DEFAULT_SPEECH_AMPLITUDE = 0.24f
         const val DEFAULT_MIN_SPEECH_MS = 1_200L
         const val DEFAULT_STOP_SILENCE_MS = 3_200L

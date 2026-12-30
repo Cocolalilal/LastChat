@@ -4,13 +4,43 @@ on:
   workflow_dispatch:
     inputs:
       existing_run_id:
-        description: 'Run startup checks on an existing successful build without rebuilding'
+        description: 'Leave blank to build a NEW APK. Only enter a full successful Actions run ID to reuse artifacts.'
         required: false
         default: ''
         type: string
+  pull_request:
+    branches: [LastChat, feature/rohit-assistant-upgrade]
+    paths:
+      - '.github/workflows/stable-arm64-validation.yml'
+      - 'app/**'
+      - 'ai/**'
+      - 'shared/**'
+      - 'common/**'
+      - 'document/**'
+      - 'tools/ci/**'
+      - 'speech/**'
+      - 'tts/**'
+      - 'web-ui/**'
+      - 'gradle/**'
+      - '**/*.gradle.kts'
   push:
-    branches: [LastChat_dev]
-    paths: [.github/workflows/stable-arm64-validation.yml]
+    branches: [LastChat, codex/lastchat-1.4.15-reliability, codex/lastchat-agriculture-lite-1.4.16]
+    paths:
+      - '.github/workflows/stable-arm64-validation.yml'
+      - '.github/workflows/farmtools-validation.yml'
+      - 'app/**'
+      - 'ai/**'
+      - 'farmtools/**'
+      - 'local-llm/**'
+      - 'shared/**'
+      - 'common/**'
+      - 'document/**'
+      - 'tools/ci/**'
+      - 'speech/**'
+      - 'tts/**'
+      - 'web-ui/**'
+      - 'gradle/**'
+      - '**/*.gradle.kts'
 
 permissions:
   contents: read
@@ -25,16 +55,34 @@ jobs:
       - id: mode
         env:
           INPUT_RUN_ID: ${{ inputs.existing_run_id }}
+          GH_TOKEN: ${{ github.token }}
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           python3 - <<'PYMODE'
-          import os, re
+          import json, os, re, subprocess
           run_id = os.environ.get('INPUT_RUN_ID', '').strip()
           match = re.search(r'\[reuse-build:(\d+)\]', os.environ.get('COMMIT_MESSAGE', ''))
           if not run_id and match:
               run_id = match.group(1)
-          if run_id and not run_id.isdigit():
-              raise SystemExit('existing_run_id must be a GitHub Actions run ID')
+          if run_id:
+              try:
+                  if not run_id.isdigit():
+                      raise ValueError('not a numeric run ID')
+                  repo = os.environ['GITHUB_REPOSITORY']
+                  run = json.loads(subprocess.check_output(
+                      ['gh', 'api', f'repos/{repo}/actions/runs/{run_id}'],
+                      stderr=subprocess.DEVNULL,
+                  ))
+                  artifacts = json.loads(subprocess.check_output(
+                      ['gh', 'api', f'repos/{repo}/actions/runs/{run_id}/artifacts'],
+                      stderr=subprocess.DEVNULL,
+                  ))
+                  names = {a['name'] for a in artifacts.get('artifacts', []) if not a.get('expired')}
+                  if run.get('conclusion') != 'success' or not {'stable-x86-startup', 'stable-backend-tests'}.issubset(names):
+                      raise ValueError('missing successful startup artifacts')
+              except (ValueError, KeyError, subprocess.CalledProcessError):
+                  print('::warning::Existing run is not reusable. Building fresh stable APK instead.')
+                  run_id = ''
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'existing_run_id={run_id}\n')
           PYMODE
@@ -88,7 +136,7 @@ jobs:
                       android.testBuildType = 'release'
                       // Legacy window tests require debug-only lab Activities. The release
                       // instrumentation APK contains the backend ART regression suite.
-                      android.sourceSets.androidTest.java.setSrcDirs(['src/releaseRuntimeTest/java'])
+                      android.sourceSets.androidTest.java.setSrcDirs(['src/releaseRuntimeTest/java', 'src/androidTest/java/me/rerere/rikkahub/service/scheduling', 'src/androidTest/java/me/rerere/rikkahub/data/ai'])
                       android.defaultConfig.ndk.abiFilters.clear()
                       android.splits.abi.reset()
                       android.splits.abi.include('arm64-v8a', 'x86_64')
@@ -108,28 +156,39 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y qemu-user
           curl --fail --location --retry 3 https://dl-cdn.alpinelinux.org/alpine/v3.19/releases/armv7/alpine-minirootfs-3.19.9-armv7.tar.gz -o "$RUNNER_TEMP/alpine-armv7.tar.gz"
+      - name: Regenerate bundled widget loading avatar
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testStableDebugUnitTest --rerun --no-build-cache --tests '*WidgetAvatarPreviewTest.renderHandpickedWidgetOptions' \
+            -Dlastchat.renderDir="$RUNNER_TEMP/widget-preview" --no-parallel --max-workers=2 \
+            -Pkotlin.compiler.execution.strategy=in-process '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8'
+          test -s "$RUNNER_TEMP/widget-preview/widget_generical_calm.png"
+          cp "$RUNNER_TEMP/widget-preview/widget_generical_calm.png" app/src/main/res/drawable-nodpi/widget_generical_still.png
       - name: Run feature and persistence regression tests
         env:
           LASTCHAT_ARMHF_ARCHIVE: ${{ runner.temp }}/alpine-armv7.tar.gz
           LASTCHAT_QEMU_ARM: /usr/bin/qemu-arm
         run: |
           chmod +x gradlew
-          ./gradlew :workspace:testDebugUnitTest --tests '*Rootfs*Test' \
-            :speech:testDebugUnitTest --tests '*SherpaCatalogTest' \
+          ./gradlew --no-build-cache :ai:testDebugUnitTest --tests '*NvidiaAutoRoutingTest' --tests '*NvidiaHealthRevisionTest' --tests '*NvidiaCatalogCacheTest' --tests '*ProviderMultimodalToolSerializationTest' --tests '*AiPowerEffortTest' --tests '*OpenAIReasoningRequestTest' --tests '*NvidiaResponseStreamTest' --tests '*NvidiaHostedEndpointTest' --tests '*NvidiaKeyInputTest' --tests '*NvidiaAttemptHistoryTest' --tests '*ApiKeyResolutionTest' \
+            :common:testDebugUnitTest --tests '*StagedAttachmentTest' \
+            :workspace:testDebugUnitTest --tests '*Rootfs*Test' \
+            :speech:testDebugUnitTest --tests '*SherpaCatalogTest' --tests '*ConservativeSpeechEndpointDetectorTest' --tests '*DisabledASRControllerTest' --tests '*LiteVoiceDisabledTest' \
+            :local-llm:testDebugUnitTest \
             :tts:testDebugUnitTest \
             :app:testStableDebugUnitTest \
-            --tests '*GenerationHandlerSkillToolTest' --tests '*AdditionalContextTest' \
-            --tests '*SettingsStoreDurabilityTest' --tests '*SettingsMergeTest' --tests '*AddonAssignmentTest' \
-            --tests '*SkillExportImportTest' --tests '*PhoneUseContinuationTest' \
+            --tests '*GenerationHandlerSkillToolTest' --tests '*AdditionalContextTest' --tests '*AiPowerBudgetPresetsTest' --tests '*LivePhoneInboxTest' --tests '*LiveVoicePolicyTest' --tests '*ChatFeatureAccessTest' --tests '*ProviderConnectionCheckTest' --tests '*BackgroundReplyPolicyTest' --tests '*WeatherPresentationTest' --tests 'me.rerere.rikkahub.weather.*' --tests '*UserTaskRulesTest' --tests '*UserTaskToolTest' --tests '*ScheduledMessageWorkSpecTest' --tests '*ScheduledTasksScreenMotionTest' --tests '*NvidiaAutomaticSetupTest' --tests '*CanvaMcpRegressionTest' --tests '*McpConnectionPresetsTest' --tests '*SettingMcpConfigTest' --tests '*McpOAuthDiscoveryTest' --tests '*DevicePermissionSetupStateTest' --tests '*NvidiaDirectOnboardingTest' --tests '*AccountProviderSetupTest' --tests '*ProviderSettingsNormalizationTest' --tests '*TechnicalToolHistoryTest' --tests '*DocumentAsPromptTransformerTest' --tests '*ShareIntentResolverTest' --tests '*NvidiaProbeRunnerTest' --tests '*NvidiaProbeFailureTest' --tests '*NvidiaReplyErrorsTest' --tests '*FarmPublicReferenceTest' --tests '*ResponsiveTableWidthsTest' --tests '*MarkdownTableResponsiveUiTest' --tests '*PhoneAutoNextTest' --tests '*RecurringTaskRulesTest' --tests '*ImageRoutePolicyTest' --tests '*ConfiguredImageGenerationTest' --tests '*NoVisionImageRoutingTest' --tests '*AutomaticChatMediaTest' --tests '*MediaCreationIntentTest' --tests '*GeneratedImagePayloadTest' --tests '*WebSecurityPolicyTest' --tests '*WebApiHelpersTest' --tests '*CredentialRedirectGuardTest' \
+            --tests '*SettingsStoreDurabilityTest' --tests '*SettingsImmediateStateTest' --tests '*HeldTextDraftsTest' --tests '*DurableSecretStoreTest' --tests '*SettingsMergeTest' --tests '*AddonAssignmentTest' \
+            --tests '*SkillExportImportTest' --tests '*PhoneUseContinuationTest' --tests '*PhoneUseToolTest' \
             --tests '*AvatarSerializationTest' --tests '*StartupDependenciesTest' \
             --tests '*AddonComposerUiTest' --tests '*QuestionnaireMotionTest' \
             --tests '*PromptPlaceholdersTest' --tests '*PromptHistoryBoundaryTest' \
             --tests '*AssistantInitialMessagesTest' --tests '*ChatGenerationTransformersTest' \
-            --tests '*AddonPagerLayoutTest' --tests '*OneUITopAppBarTest' \
+            --tests '*WeatherDashboardInteractionTest' --tests '*HomeDaylightTest' --tests '*FarmerHomeActionAuditTest' --tests '*AddonPagerLayoutTest' --tests '*OneUITopAppBarTest' \
             --tests '*SkillEditPersistenceTest' --tests '*PromptEditorBehaviorTest' \
-            --tests '*LocalSpeechModelSettingsSyncTest' --tests '*LocalSttInstallTest' \
+            --tests '*LocalSpeechModelSettingsSyncTest' \
             --tests '*WidgetReliabilityTest' --tests '*WidgetAvatarRendererTest' \
-            --tests '*Tts*Test' --tests '*MarkdownMathParsingTest' --tests '*ContextUsageMenuTest' \
+            --tests '*Tts*Test' --tests '*DirectAppCommandTest' --tests '*ForegroundAppLauncherTest' --tests '*SettingsShortcutTest' --tests '*PhonePermissionStatusTest' --tests '*ReplyStyleTest' --tests '*AssistantReplyStyleUiTest' --tests '*MarkdownMathParsingTest' --tests '*ContextUsageMenuTest' \
             --tests '*GrokBlinkRenderTest' --tests '*GrokEyeRoundingTest' --tests '*EyeStyleLerpTest' \
             --tests '*AnimatedAvatarContinuityTest' --tests '*ParallelTiltTest' \
             --tests '*SkillActivationResumeTest' --tests '*LorebookEntryEditorTest' \
@@ -141,6 +200,58 @@ jobs:
           ./gradlew -I ci-stable.init.gradle :app:assembleStableRelease :app:assembleStableReleaseAndroidTest -Plastchat.releaseRuntimeTests=true \
             --no-parallel --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process \
             '-Dorg.gradle.jvmargs=-Xmx5g -Dfile.encoding=UTF-8'
+      - name: Verify ARM64 deliverable size, package, signature and digest
+        run: |
+          mkdir -p apk-provenance
+          python3 - <<'PYAPK'
+          from pathlib import Path
+          import hashlib, json, os, re, subprocess, zipfile
+          files = list(Path("app/build/outputs/apk").rglob("*stable-arm64-v8a-release.apk"))
+          if len(files) != 1:
+              raise SystemExit(f"Expected exactly one ARM64 stable APK; got {len(files)}")
+          apk = files[0]
+          size = apk.stat().st_size
+          print(f"ARM64 APK bytes: {size} ({size / 1_000_000:.2f} MB)")
+          digest = hashlib.sha256()
+          with apk.open("rb") as stream:
+              for chunk in iter(lambda: stream.read(1 << 20), b""):
+                  digest.update(chunk)
+          print("APK SHA256:", digest.hexdigest())
+          if size > 110_000_000:
+              raise SystemExit("ARM64 APK exceeds the requested 110 MB maximum")
+          tools = Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0"
+          badging = subprocess.check_output([str(tools / "aapt"), "dump", "badging", str(apk)], text=True)
+          if not re.search(r"package: name='lastchat\.rikkafork\.cocolal' versionCode='50' versionName='1\.4\.16-lite'", badging):
+              raise SystemExit("Unexpected package, APK version or variant")
+          if "application-label:'Ram Agro AI'" not in badging:
+              raise SystemExit("Unexpected stable launcher application label")
+          if not re.search(r"^application-icon-\d+:'[^']+'$", badging, re.M):
+              raise SystemExit("No density launcher icon recorded in APK badging")
+          permissions = subprocess.check_output([str(tools / "aapt"), "dump", "permissions", str(apk)], text=True)
+          if "android.permission.RECORD_AUDIO" in permissions:
+              raise SystemExit("Unexpected audio recording permission in Lite APK")
+          with zipfile.ZipFile(apk) as archive:
+              libs = [name for name in archive.namelist() if name.startswith("lib/") and name.endswith(".so")]
+              forbidden = [name for name in libs if re.search(r"(?:litertlm|mupdf|onnxruntime|sherpa|pdfium)", name, re.I)]
+              if forbidden:
+                  raise SystemExit(f"Lite still contains removed native engines: {forbidden}")
+              if not libs or any(not name.startswith("lib/arm64-v8a/") for name in libs):
+                  raise SystemExit("Expected ARM64-only native libraries")
+          signer = subprocess.check_output([str(tools / "apksigner"), "verify", "--print-certs", str(apk)], text=True)
+          provenance = {"commit": os.environ["GITHUB_SHA"], "apk": apk.name, "bytes": size,
+                        "sha256": digest.hexdigest(), "version": "1.4.16-lite", "version_code": 50,
+                        "app_label": "Ram Agro AI",
+                        "native_libs": libs}
+          Path("apk-provenance/manifest.json").write_text(json.dumps(provenance, indent=2) + "\n")
+          Path("apk-provenance/badging.txt").write_text(badging)
+          Path("apk-provenance/permissions.txt").write_text(permissions)
+          Path("apk-provenance/signer.txt").write_text(signer)
+          PYAPK
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stable-arm64-provenance
+          path: apk-provenance/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: stable-arm64-release
@@ -169,6 +280,7 @@ jobs:
           path: |
             app/build/reports/tests/
             app/build/test-results/
+            ai/build/test-results/
             workspace/build/test-results/
             speech/build/test-results/
             tts/build/test-results/
@@ -194,7 +306,11 @@ jobs:
           run-id: ${{ needs.mode.outputs.existing_run_id || github.run_id }}
           github-token: ${{ github.token }}
       - run: sudo chmod a+rw /dev/kvm
-      - name: Verify stable release startup and Android backend
+      - name: Validate real Android UI smoke script
+        run: |
+          bash -n tools/ci/check-release-ui.sh
+          bash tools/ci/check-release-ui.sh --self-test
+      - name: Verify stable release startup, Android backend and UI evidence
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -204,7 +320,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
             bash tools/ci/check-release-startup.sh startup-apk stable
-            bash tools/ci/check-release-backend.sh backend-test-apk
+            bash -c 'backend_rc=0; bash tools/ci/check-release-backend.sh backend-test-apk || backend_rc=$?; ui_rc=0; bash tools/ci/check-release-ui.sh stable startup-smoke-logs/ui || ui_rc=$?; test "$backend_rc" -eq 0 && test "$ui_rc" -eq 0'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

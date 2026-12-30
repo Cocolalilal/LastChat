@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,6 +38,7 @@ import me.rerere.rikkahub.ui.components.ui.HapticSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,8 +50,12 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.service.BackgroundReplyAvailability
+import me.rerere.rikkahub.service.ChatReplyForegroundService
+import me.rerere.rikkahub.service.backgroundReplyAvailability
 import me.rerere.rikkahub.data.datastore.LongTextPasteMode
 import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.data.datastore.TtsAutoplayMode
@@ -65,6 +71,7 @@ import me.rerere.rikkahub.ui.components.ui.permission.PermissionNotification
 import me.rerere.rikkahub.ui.components.ui.permission.rememberPermissionState
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.HapticPattern
+import me.rerere.rikkahub.ui.hooks.rememberAppLifecycleState
 import me.rerere.rikkahub.ui.hooks.rememberAmoledDarkMode
 import me.rerere.rikkahub.ui.hooks.rememberColorMode
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
@@ -325,37 +332,7 @@ fun SettingDisplayPage(vm: SettingVM = koinViewModel()) {
 //                )
 //            }
 
-            // Advanced Settings (RP Optimizations)
-            item {
-                val navController = me.rerere.rikkahub.ui.context.LocalNavController.current
-                SettingsGroup(
-                    title = stringResource(R.string.setting_display_advanced)
-                ) {
-                    SettingGroupItem(
-                        title = "TTS Autoplay",
-                        subtitle = "Read assistant replies automatically",
-                        trailing = {
-                            HapticSwitch(
-                                checked = settings.ttsAutoplayMode != TtsAutoplayMode.OFF,
-                                onCheckedChange = { enabled ->
-                                    vm.updateSettings { settings -> settings.copy(
-                                            ttsAutoplayMode = if (enabled) {
-                                                TtsAutoplayMode.WHILE_GENERATING
-                                            } else {
-                                                TtsAutoplayMode.OFF
-                                            }
-                                        ) }
-                                }
-                            )
-                        }
-                    )
-                    SettingGroupItem(
-                        title = stringResource(R.string.setting_rp_optimizations_title),
-                        subtitle = stringResource(R.string.setting_display_rp_optimizations_desc),
-                        onClick = { navController.navigate(me.rerere.rikkahub.Screen.SettingRpOptimizations) }
-                    )
-                }
-            }
+
         }
     }
 }

@@ -247,7 +247,7 @@ class GoogleProvider(
             )
             if (response.statusCode in 200..299) {
                 val body = response.body.decodeToString()
-                PlatformLog.d(TAG, "listModels: $body")
+                PlatformLog.d(TAG, "listModels: response received")
                 val bodyObject = json.parseToJsonElement(body).jsonObject
                 val models = bodyObject["models"]?.jsonArray ?: return@withContext emptyList()
 
@@ -437,7 +437,7 @@ class GoogleProvider(
             proxy = providerSetting.proxy.toPlatformProxy()
         )
 
-        PlatformLog.i(TAG, "streamText: $encodedRequestBody")
+        PlatformLog.i(TAG, "streamText: ${encodedRequestBody.length} request characters")
 
         var hasEmittedChunk = false
         val job = launch {
@@ -476,7 +476,7 @@ class GoogleProvider(
                             close(me.rerere.ai.util.providerHttpError(null, event.data))
                             return@collect
                         }
-                        PlatformLog.i(TAG, "onEvent: ${event.data}")
+                        PlatformLog.i(TAG, "onEvent: ${event.data.length} characters")
                         runCatching {
                             parseStreamChunk(event.data, params.model.modelId)?.let {
                                 hasEmittedChunk = true
@@ -638,7 +638,7 @@ class GoogleProvider(
         } ?: emptyList()
 
         val groundingMetadata = message["groundingMetadata"]?.jsonObject
-        PlatformLog.i(TAG, "parseMessage: $groundingMetadata")
+        PlatformLog.i(TAG, "parseMessage: grounding metadata received")
         val annotations = parseSearchGroundingMetadata(groundingMetadata)
 
         return UIMessage(
@@ -660,7 +660,7 @@ class GoogleProvider(
                 url = uri
             )
         }
-        PlatformLog.i(TAG, "parseSearchGroundingMetadata: $chunks")
+        PlatformLog.i(TAG, "parseSearchGroundingMetadata: chunks received")
         return chunks
     }
 
@@ -1005,8 +1005,8 @@ class GoogleProvider(
                 }
             )
 
-            PlatformLog.d(TAG, "createEmbedding: url=$url")
-            PlatformLog.d(TAG, "createEmbedding: requestBody=${json.encodeToString(requestBody)}")
+            PlatformLog.d(TAG, "createEmbedding: requesting model endpoint")
+            PlatformLog.d(TAG, "createEmbedding: request prepared")
 
             val encodedRequestBody = json.encodeToString(requestBody)
             val response = platformHttpClient.execute(
@@ -1026,7 +1026,7 @@ class GoogleProvider(
             val bodyStr = response.body.decodeToString()
             
             PlatformLog.d(TAG, "createEmbedding: responseCode=${response.statusCode}")
-            PlatformLog.d(TAG, "createEmbedding: responseBody=$bodyStr")
+            PlatformLog.d(TAG, "createEmbedding: ${bodyStr.length} response characters")
             
             if (response.statusCode !in 200..299) {
                 error("Failed to create embedding: ${response.statusCode} $bodyStr")
@@ -1067,7 +1067,7 @@ class GoogleProvider(
                 }
             )
 
-            PlatformLog.d(TAG, "createEmbedding batch: url=$url")
+            PlatformLog.d(TAG, "createEmbedding batch: requesting model endpoint")
 
             val encodedRequestBody = json.encodeToString(requestBody)
             val response = platformHttpClient.execute(
@@ -1152,7 +1152,6 @@ private fun Map<String, String>.withReferHeaders(
 ): Map<String, String> {
     val host = baseUrl.urlHostOrNull()?.lowercase()
     var headers = when (host) {
-        "aihubmix.com" -> this + ("APP-Code" to "DKHA9468")
         "openrouter.ai" -> this + mapOf(
             "X-Title" to "LastChat",
             "HTTP-Referer" to "https://github.com/Cocolalilal/LastChat"

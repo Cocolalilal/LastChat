@@ -36,7 +36,18 @@ internal class ConversationGenerationJobs(private val scope: CoroutineScope) {
 
     fun get(id: Uuid): Job? = jobs.value[id]
 
-    fun launch(id: Uuid, onCompletion: () -> Unit = {}, block: suspend () -> Unit): Job {
+    fun launch(id: Uuid, onCompletion: () -> Unit = {}, onSettled: (Throwable?, Boolean) -> Unit = { _, _ -> },
+        onStarted: (Job) -> Unit = {}, block: suspend () -> Unit): Job =
+        checkNotNull(start(id, false, onCompletion, onSettled, onStarted, block))
+
+    /** Enqueueing a user follow-up must never replace a newer stream or its final flush. */
+    fun launchIfIdle(id: Uuid, onCompletion: () -> Unit = {}, onSettled: (Throwable?, Boolean) -> Unit = { _, _ -> },
+        onStarted: (Job) -> Unit = {}, block: suspend () -> Unit): Boolean =
+        start(id, true, onCompletion, onSettled, onStarted, block) != null
+
+    private fun start(id: Uuid, onlyIfIdle: Boolean, onCompletion: () -> Unit,
+        onSettled: (Throwable?, Boolean) -> Unit, onStarted: (Job) -> Unit,
+        block: suspend () -> Unit): Job? {
         val lane = retainLane(id)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             lane.mutex.withLock {
@@ -45,22 +56,35 @@ internal class ConversationGenerationJobs(private val scope: CoroutineScope) {
             }
         }
         val previous = synchronized(lock) {
+            // A conversation edit/mutation also holds a lane reference even with no Job.
+            // Auto-next must not enqueue behind an unrelated edit of the verified reply.
+            if (onlyIfIdle && (lane.jobs.isNotEmpty() || lane.references != 1)) return@synchronized null
             val previous = lane.jobs.toList()
             lane.jobs += job
             mutableJobs.value = mutableJobs.value + (id to job)
             previous
         }
-        job.invokeOnCompletion {
-            synchronized(lock) {
+        if (previous == null) {
+            job.cancel()
+            releaseLane(id, lane)
+            return null
+        }
+        job.invokeOnCompletion { cause ->
+            val latest = synchronized(lock) {
+                val wasLatest = lane.jobs.lastOrNull() === job
                 // A cancelled predecessor must never clear its replacement's loading state.
                 lane.jobs.remove(job)
                 mutableJobs.value = lane.jobs.lastOrNull()?.let { mutableJobs.value + (id to it) }
                     ?: (mutableJobs.value - id)
+                wasLatest
             }
             releaseLane(id, lane)
             onCompletion()
+            onSettled(cause, latest)
         }
         previous.forEach { it.cancel() }
+        // Register the accepted job before it executes; failed optional protection must not suppress generation.
+        runCatching { onStarted(job) }
         job.start()
         return job
     }

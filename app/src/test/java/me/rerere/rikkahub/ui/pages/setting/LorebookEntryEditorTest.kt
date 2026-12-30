@@ -28,7 +28,7 @@ import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.QuickSettingsCache
 import me.rerere.rikkahub.data.datastore.SecretKeyManager
-import me.rerere.rikkahub.data.datastore.SecureStore
+import me.rerere.rikkahub.data.datastore.testSecureStore
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.InjectionPosition
@@ -78,7 +78,7 @@ class LorebookEntryEditorTest {
     @Before fun setUp() {
         val context = compose.activity.applicationContext
         val store = SettingsStore(context, appScope, QuickSettingsCache(context),
-            SecretKeyManager(SecureStore(context)), StandardTestDispatcher())
+            SecretKeyManager(testSecureStore()), StandardTestDispatcher())
         startKoin { modules(module { single { store } }) }
     }
 

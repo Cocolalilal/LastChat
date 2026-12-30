@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -356,21 +357,6 @@ fun AssistantOverlayScreen(
         inputState.clearInput()
     }
 
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) stt.start(::applySttTranscript)
-    }
-    LaunchedEffect(Unit) {
-        if (autoStartListening && config.autoStartStt) {
-            val granted = ContextCompat.checkSelfPermission(
-                context, Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (granted) stt.start(::applySttTranscript)
-            else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
     LaunchedEffect(compactPhone, panelCompactSettled, inputHidden, conversationId) {
         if (compactPhone && !returnPose && panelCompactSettled && inputHidden) {
             if (sttState.isRecording) stt.stop()
@@ -524,6 +510,8 @@ fun AssistantOverlayScreen(
                         phoneTask = currentPhoneTask,
                         onPausePhone = { phoneManager.togglePause() },
                         onStopPhone = { phoneManager.cancelAndReturn(); viewModel.stopGeneration() },
+                        onTaskInbox = currentPhoneTask?.takeIf { it.running || it.inboxOpen || it.hasInboxDraft || it.followUps.entries.isNotEmpty() }
+                            ?.let { task -> { phoneManager.showTaskInbox(task.conversationId, !task.inboxOpen) } },
                         messages = transcript,
                         activityState = activityState,
                         isGenerating = isGenerating,
@@ -543,7 +531,17 @@ fun AssistantOverlayScreen(
                         },
                     )
 
-                    AssistantInputReveal(visible = !compactPhone, onHidden = { inputHidden = it }) {
+                    if (currentPhoneTask?.inboxOpen == true) {
+                        me.rerere.rikkahub.phoneuse.PhoneTaskInboxPanel(
+                            currentPhoneTask, phoneManager,
+                            transcript.lastOrNull { it.role == MessageRole.USER }?.toContentText().orEmpty(),
+                            transcript.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.toContentText().orEmpty(),
+                            { text -> viewModel.trySendPhoneFollowUp(currentPhoneTask.conversationId, text) },
+                            viewModel::stopGeneration,
+                        )
+                    }
+                    AssistantInputReveal(visible = !compactPhone && currentPhoneTask?.inboxOpen != true,
+                        onHidden = { inputHidden = it }) {
                         Column {
                             Spacer(Modifier.height(6.dp))
 
@@ -610,10 +608,6 @@ fun AssistantOverlayScreen(
                     AssistantStartingBar(assistant, sttState.isRecording,
                         personalizedAvatar = !lastChatBehind,
                         horizontalPadding = if (floatingContent) 0.dp else 16.dp) {
-                        if (sttState.isRecording) stt.stop()
-                        else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                            PackageManager.PERMISSION_GRANTED) stt.start(::applySttTranscript)
-                        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 }
             }
@@ -661,10 +655,6 @@ internal fun AssistantStartingBar(
             Text(assistant.name, Modifier.weight(1f).padding(horizontal = 12.dp),
                 style = MaterialTheme.typography.labelLarge, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            androidx.compose.material3.IconButton(onClick = onToggleMicrophone) {
-                Icon(if (recording) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                    if (recording) "Stop listening" else "Start listening")
-            }
         }
     }
 }
@@ -689,6 +679,7 @@ internal fun TranscriptPanel(
     openDescription: String = stringResource(R.string.assistant_overlay_open_in_app),
     modifier: Modifier = Modifier,
     onCompactSettled: (Boolean) -> Unit = {},
+    onTaskInbox: (() -> Unit)? = null,
 ) {
     androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
         val density = LocalDensity.current
@@ -922,6 +913,11 @@ internal fun TranscriptPanel(
                                 } else CompactActivityPill(state = activityState)
                             }
                         }
+                        if (onTaskInbox != null) {
+                            androidx.compose.material3.IconButton(onClick = onTaskInbox, modifier = Modifier.size(40.dp)) {
+                                Icon(Icons.Rounded.ChatBubbleOutline, stringResource(R.string.phone_inbox_title))
+                            }
+                        }
                         val operating = phoneTask != null && (compact || phoneTask.running)
                         AnimatedVisibility(
                             visible = operating && (compact || phoneTask?.action != "reply"),
@@ -1053,11 +1049,6 @@ private fun AssistantActionsRow(
         if (showRegenerate) {
             ActionIcon(Icons.Rounded.Refresh, stringResource(R.string.regenerate), onRegenerate)
         }
-        ActionIcon(
-            if (isSpeaking) Icons.Rounded.StopCircle else Icons.AutoMirrored.Rounded.VolumeUp,
-            stringResource(R.string.tts),
-            onToggleTts,
-        )
     }
 }
 

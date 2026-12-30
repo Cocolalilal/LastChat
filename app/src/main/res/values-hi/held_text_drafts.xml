@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="held_draft_status">रुके ड्राफ्ट: %1$d · भेजे नहीं गए · सिर्फ़ इस सेशन में</string>
+    <string name="held_draft_hold">ड्राफ्ट रखें</string>
+    <string name="held_draft_restore">अगला खोलें</string>
+    <string name="held_draft_clear">ड्राफ्ट हटाएँ</string>
+    <string name="held_draft_clear_title">रुके ड्राफ्ट हटाएँ?</string>
+    <string name="held_draft_clear_explanation">इस चैट में केवल रुके हुए अनभेजे ड्राफ्ट हटेंगे। अभी चल रहा जवाब जारी रहेगा।</string>
+    <string name="held_draft_limit">ड्राफ्ट सीमा पूरी (5 प्रति चैट, एक में 4,000 अक्षर)। आपका लिखा पाठ सुरक्षित है।</string>
+</resources>

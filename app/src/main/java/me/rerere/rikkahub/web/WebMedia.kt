@@ -38,10 +38,15 @@ fun Uri.isAllowedWebMediaUri(context: Context): Boolean {
     return when (scheme?.lowercase()) {
         "file" -> runCatching {
             val file = toFile().canonicalFile
-            file.isInside(context.filesDir) || file.isInside(context.cacheDir)
+            WebSecurityPolicy.isAllowedMediaFile(context.filesDir, file)
         }.getOrDefault(false)
 
-        "content" -> !authority.isNullOrBlank()
+        "content" -> runCatching {
+            val parts = pathSegments
+            authority == "${context.packageName}.fileprovider" && parts.firstOrNull() == "upload" &&
+                parts.size >= 3 && WebSecurityPolicy.isAllowedMediaFile(
+                    context.filesDir, context.filesDir.resolve(parts.drop(1).joinToString("/")))
+        }.getOrDefault(false)
 
         "android.resource" -> {
             val authorityValue = authority ?: return false
@@ -61,7 +66,7 @@ fun openAllowedWebMedia(context: Context, uri: Uri): WebMediaContent? {
             val mimeType = guessWebMediaMimeTypeFromName(file.name)
                 ?.let { ContentType.parse(it) }
                 ?: ContentType.Application.OctetStream
-            if (!file.exists()) return null
+            if (!file.isFile) return null
             WebMediaContent(
                 inputStream = file.inputStream(),
                 contentType = mimeType,

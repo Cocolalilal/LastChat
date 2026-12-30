@@ -5,6 +5,9 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
+import me.rerere.rikkahub.utils.nvidiaReplyIssue
+import me.rerere.rikkahub.utils.NvidiaReplyIssue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -23,6 +26,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
+import com.ramagro.ai.FarmVisionContract
+import com.ramagro.ai.FarmAskDraftContract
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.isNvidiaNim
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.ai.core.ToolApprovalMode
@@ -616,11 +623,32 @@ class GenerationHandler(
         // prompt always point to a real package.
         settings.skills.forEach { skill ->
             runCatching { SkillExportImport.ensureManagedSkillPackage(context, skill) }
-                .onFailure { Log.w(TAG, "Could not sync skill package ${skill.name}", it) }
+                .onFailure { Log.w(TAG, "Could not sync skill package") }
         }
         val provider = secretKeyManager.populateProviderSecrets(
             model.findProvider(settings.providers) ?: error("Provider not found")
         )
+        val latestUser = messages.lastOrNull { it.role == MessageRole.USER }
+        val reviewedPhotoPrompt = latestUser?.parts?.any { part ->
+            when (part) {
+                is UIMessagePart.Text -> FarmVisionContract.requiresDirectVision(part.text)
+                is UIMessagePart.Image -> FarmVisionOrigin.isReviewed(context, part.url)
+                else -> false
+            }
+        } == true
+        if (reviewedPhotoPrompt) {
+            // Block before any OCR, context tools or provider calls; no diagnosis from a text-only substitute.
+            FarmVisionContract.requireDirectVisionRoute(
+                hasPhoto = latestUser?.parts?.any { it is UIMessagePart.Image } == true,
+                automatic = model.isNvidiaAuto(), nvidia = provider.isNvidiaNim(),
+            )
+        }
+        val reviewedFarmSummary = latestUser?.parts?.filterIsInstance<UIMessagePart.Text>()
+            ?.any { FarmAskDraftContract.containsReviewedLocalSummary(it.text) } == true
+        val implicitPhotoPrompt = model.isNvidiaAuto() && provider.isNvidiaNim() && latestUser?.parts?.let {
+            me.rerere.ai.provider.isNvidiaImplicitImageTurn(it)
+        } == true
+        val restrictedReview = reviewedPhotoPrompt || reviewedFarmSummary || implicitPhotoPrompt
         val providerImpl = providerManager.getProviderByType(provider)
 
         var messages: List<UIMessage> = messages
@@ -637,7 +665,7 @@ class GenerationHandler(
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
 
             val toolsInternal = buildList {
-                Log.i(TAG, "generateInternal: build tools($assistant)")
+                Log.i(TAG, "generateInternal: prepare tools")
                 // Add memory tools if memory is enabled for this assistant
                 if (assistant.enableMemory) {
                     buildMemoryTools(
@@ -686,10 +714,20 @@ class GenerationHandler(
                 })
             }
 
+            try {
             generateInternal(
-                assistant = assistant,
-                settings = settings,
+                assistant = if (restrictedReview) assistant.copy(
+                    systemPrompt = "", customHeaders = emptyList(), customBodies = emptyList(),
+                    presetMessages = emptyList(), enableMemory = false, enableMemorySearchTool = false,
+                    enableMemoryConsolidation = false, enabledLorebookIds = emptySet(),
+                    enabledSkillIds = emptySet(), enableAutomaticSkillInvocation = false,
+                    workspaceId = null, localTools = emptyList(), mcpServers = emptySet(),
+                    learningMode = false, enableTimeAwareness = false, replyStyle = me.rerere.rikkahub.data.model.ReplyStyle.MODEL_DEFAULT,
+                ) else assistant,
+                settings = if (restrictedReview) settings.copy(skills = emptyList(), lorebooks = emptyList(),
+                    additionalContexts = emptyList(), modes = emptyList()) else settings,
                 messages = messages,
+                reviewedContextOnly = restrictedReview,
                 onUpdateMessages = {
                     messages = it
                     send(
@@ -704,12 +742,15 @@ class GenerationHandler(
                         )
                     )
                 },
-                transformers = inputTransformers,
-                model = model,
+                transformers = if (restrictedReview) inputTransformers.filterNot {
+                    it is me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformer ||
+                        it is me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
+                } else inputTransformers,
+                model = if (restrictedReview) model.copy(customHeaders = emptyList(), customBodies = emptyList()) else model,
                 providerImpl = providerImpl,
                 provider = provider,
-                tools = toolsInternal,
-                memories = memories ?: emptyList(),
+                tools = if (restrictedReview) emptyList() else toolsInternal,
+                memories = if (restrictedReview) emptyList() else memories ?: emptyList(),
                 truncateIndex = truncateIndex,
                 stream = assistant.streamOutput,
                 conversationEnabledModeIds = enabledModeIds,
@@ -723,6 +764,41 @@ class GenerationHandler(
                 contextUsageSourceKey = contextUsageSourceKey,
                 contextBudgetScale = contextBudgetScale,
             )
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                val issue = failure.nvidiaReplyIssue()
+                val userIndex = messages.indexOfLast { it.role == MessageRole.USER }
+                val partial = messages.drop(userIndex + 1).any { it.role == MessageRole.ASSISTANT && it.toContentText().isNotBlank() }
+                // Never hide a real partial answer or replay a tool/action. A text-only model must not claim it saw the photo.
+                if (stepIndex != 0 || !model.isNvidiaAuto() || !provider.isNvidiaNim() || partial ||
+                    latestUser?.parts?.any { it is UIMessagePart.Image } != true || issue == null || issue == NvidiaReplyIssue.INTERRUPTED) throw failure
+                val typed = latestUser.parts.filterIsInstance<UIMessagePart.Text>().joinToString(" ") { it.text }.trim()
+                val hindi = typed.any { it in '\u0900'..'\u097f' }
+                val explanation = when (issue) {
+                    NvidiaReplyIssue.AUTH -> if (hindi) "NVIDIA API की अनुमति नहीं मिली।" else "NVIDIA API access was denied."
+                    NvidiaReplyIssue.LIMIT -> if (hindi) "NVIDIA सीमा पूरी हो गई।" else "The NVIDIA request limit was reached."
+                    else -> if (hindi) "फ़ोटो देखने वाला NVIDIA मॉडल समय पर उपलब्ध नहीं हुआ।" else "A compatible NVIDIA photo model could not reply."
+                }
+                val note = explanation + if (hindi) " मैंने फ़ोटो नहीं समझी है; पौधे का नाम, पत्ती का आकार, रंग और लक्षण लिखें, या फिर कोशिश करें।" else " I have not identified the photo. Tell me the plant name, leaf shape, colour and symptoms, or retry."
+                messages = messages.take(userIndex + 1) + UIMessage.assistant(note)
+                send(GenerationChunk.Messages(messages))
+                // Only explicitly typed descriptive text, never pixels/OCR/private history, may reach a text model.
+                if (!reviewedPhotoPrompt && typed.length in 20..1000 && issue != NvidiaReplyIssue.AUTH && issue != NvidiaReplyIssue.LIMIT) {
+                    val textOnly = withTimeoutOrNull(6_000L) {
+                        try {
+                            providerImpl.generateText(provider, listOf(UIMessage.user("No image is available. Answer only from the following user-provided text; state the uncertainty, never invent visual observations or diagnosis.\n" + typed)),
+                                TextGenerationParams(model = model, maxTokens = 256, tools = emptyList(), thinkingBudget = 0))
+                                .choices.flatMap { (it.message?.parts.orEmpty() + it.delta?.parts.orEmpty()) }.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+                        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+                    }
+                    if (!textOnly.isNullOrBlank()) {
+                        val last = messages.last()
+                        messages = messages.dropLast(1) + last.copy(parts = last.parts + UIMessagePart.Text("\n\n" + textOnly))
+                        send(GenerationChunk.Messages(messages))
+                    }
+                }
+                break
+            }
             currentCoroutineContext().ensureActive()
             messages = messages.visualTransforms(
                 transformers = outputTransformers,
@@ -737,11 +813,19 @@ class GenerationHandler(
                 assistant = assistant
             )
             messages = messages.recoverInlineAskUserToolCall(json)
+            val toolCalls = messages.last().getToolCalls()
+            // A model must not be able to invoke undeclared tools after reviewed photo/OCR.
+            if (reviewedPhotoPrompt) FarmVisionContract.requireNoToolCalls(toolCalls.size)
+            else if (implicitPhotoPrompt) require(toolCalls.isEmpty()) {
+                "The image review returned an unsupported tool request. No external tool was used."
+            }
+            else if (reviewedFarmSummary) require(toolCalls.isEmpty()) {
+                "The reviewed farm context returned an unsupported tool request. No external tool was used."
+            }
             send(GenerationChunk.Messages(messages))
 
-            val toolCalls = messages.last().getToolCalls()
             if (toolCalls.isEmpty()) {
-                if (!phoneUseRecoveryUsed && phoneUseNeedsCompletion(messages)) {
+                if (!restrictedReview && !phoneUseRecoveryUsed && phoneUseNeedsCompletion(messages)) {
                     phoneUseRecoveryUsed = true
                     phoneUseRecoveryRequested = true
                     // Retry an empty or premature final response once, without inventing a user message.
@@ -757,6 +841,20 @@ class GenerationHandler(
                     messages = stripped
                     send(GenerationChunk.Messages(messages))
                 }
+                // The visual answer is already emitted. Only an explicitly disclosed new direct scan
+                // can trigger a bounded public-name reference; OCR and old attachments never do.
+                if (reviewedPhotoPrompt && latestUser?.parts?.filterIsInstance<UIMessagePart.Text>()
+                        ?.any { FarmVisionContract.wantsPublicReference(it.text) } == true &&
+                    latestUser.parts.filterIsInstance<UIMessagePart.Image>().any { FarmVisionOrigin.allowsPublicReference(context, it.url) }) {
+                    val last = messages.lastOrNull()
+                    val answer = last?.takeIf { it.role == MessageRole.ASSISTANT }?.toContentText().orEmpty()
+                    val hindi = latestUser.parts.filterIsInstance<UIMessagePart.Text>().any { part -> part.text.any { it in '\u0900'..'\u097f' } }
+                    val reference = FarmPublicReference.fromAnswer(answer, hindi)
+                    if (last != null && reference != null) {
+                        messages = messages.dropLast(1) + last.copy(parts = last.parts + UIMessagePart.Text(reference))
+                        send(GenerationChunk.Messages(messages))
+                    }
+                }
                 // no tool calls, break
                 break
             }
@@ -770,12 +868,19 @@ class GenerationHandler(
                         ?: error("Tool ${toolCall.toolName} not found")
                     val args = parseToolCallArguments(toolCall.arguments)
                     if (tool.approvalMode == ToolApprovalMode.RequiresApproval) {
+                        currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
                         pendingToolCallIds += toolCall.toolCallId
                         return@runCatching
                     }
-                    Log.i(TAG, "generateText: executing tool ${tool.name} with args: $args")
-                    val result = tool.execute(args)
+                    Log.i(TAG, "generateText: executing a selected tool")
+                    val result = TechnicalToolHistory.track(tool.name) { tool.execute(args) }
                     currentCoroutineContext().ensureActive()
+                    if (result is JsonObject) {
+                        val failure = result["error"]?.let { it != kotlinx.serialization.json.JsonNull } == true ||
+                            (result["isError"] as? JsonPrimitive)?.contentOrNull == "true" ||
+                            (result["success"] as? JsonPrimitive)?.contentOrNull == "false"
+                        if (failure) currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
+                    }
                     results += UIMessagePart.ToolResult(
                         toolName = toolCall.toolName,
                         toolCallId = toolCall.toolCallId,
@@ -784,8 +889,9 @@ class GenerationHandler(
                         metadata = toolCall.metadata
                     )
                 }.onFailure {
+                    currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
                     if (it is CancellationException) throw it
-                    Log.e(TAG, "Tool execution failed: ${toolCall.toolName}", it)
+                    Log.e(TAG, "Tool execution failed")
                     results += UIMessagePart.ToolResult(
                         toolName = toolCall.toolName,
                         toolCallId = toolCall.toolCallId,
@@ -872,7 +978,7 @@ class GenerationHandler(
         contextBudgetScale: Double = 1.0,
     ): BuildMessagesResult {
         val resolvePrompt = promptPlaceholderResolver(context, settings, assistant, model)
-        val resolvedSystemPrompt = resolvePrompt(assistant.systemPrompt)
+        val resolvedSystemPrompt = assistant.replyStyle.applyTo(resolvePrompt(assistant.systemPrompt))
         val resolvedLearningPrompt = if (assistant.learningMode) {
             resolvePrompt(settings.learningModePrompt.ifEmpty { DEFAULT_LEARNING_MODE_PROMPT })
         } else ""
@@ -938,7 +1044,7 @@ class GenerationHandler(
                                 }
                                 regex.containsMatchIn(searchText)
                             } catch (e: Exception) {
-                                Log.w(TAG, "Invalid regex in lorebook entry: $keyword", e)
+                                Log.w(TAG, "Invalid regex in lorebook entry")
                                 false
                             }
                         } else {
@@ -954,7 +1060,7 @@ class GenerationHandler(
                 LorebookActivationType.RAG -> {
                     // RAG activation uses embedding similarity
                     if (entry.embedding == null || entry.embedding.isEmpty()) {
-                        Log.d(TAG, "RAG entry '${entry.name}' has no embedding, skipping")
+                        Log.d(TAG, "RAG entry has no embedding, skipping")
                         null
                     } else if (queryEmbedding == null) {
                         Log.d(TAG, "No query embedding available for RAG matching")
@@ -970,7 +1076,7 @@ class GenerationHandler(
                             } catch (e: Exception) {
                                 similarity.toString().take(4)
                             }
-                            Log.d(TAG, "RAG entry '${entry.name}' activated with similarity $similarity")
+                            Log.d(TAG, "RAG entry matched")
                             "RAG Match ($scoreStr)"
                         } else null
                     }
@@ -1109,6 +1215,16 @@ class GenerationHandler(
             baseSystemPromptBuilder.appendLine()
         }
         
+        // Native farm page links, not model-executed tools; no local records are attached here.
+        baseSystemPromptBuilder.appendLine(com.ramagro.ai.FarmChatDestination.replyGuidance)
+
+        // Expose read-only, user-tapped app destinations for settings questions without adding tool schemas.
+        val settingsQuery = (messages.lastOrNull { it.role == MessageRole.USER }
+            ?.parts?.singleOrNull() as? UIMessagePart.Text)?.text
+        if (settingsQuery != null && me.rerere.rikkahub.navigation.SettingsShortcuts.requested(settingsQuery) != null) {
+            baseSystemPromptBuilder.appendLine(me.rerere.rikkahub.navigation.SettingsShortcuts.linkHint)
+        }
+
         // Original system prompt  
         if (resolvedSystemPrompt.isNotBlank()) {
             baseSystemPromptBuilder.append(resolvedSystemPrompt)
@@ -1749,6 +1865,7 @@ class GenerationHandler(
         assistant: Assistant,
         settings: Settings,
         messages: List<UIMessage>,
+        reviewedContextOnly: Boolean = false,
         onUpdateMessages: suspend (List<UIMessage>) -> Unit,
         transformers: List<MessageTransformer>,
         model: Model,
@@ -1772,18 +1889,25 @@ class GenerationHandler(
         val buildResult = buildMessages(
             assistant = assistant,
             settings = settings,
-            messages = messages,
+            messages = if (reviewedContextOnly) listOf(messages.last { it.role == MessageRole.USER }.let { requested ->
+                // Keep the actual user bubble short; only the transient provider request gets safety/OCR instructions.
+                requested.copy(parts = requested.parts.map { part ->
+                    if (part is UIMessagePart.Text) {
+                        FarmVisionContract.transportPromptFor(part.text)?.let { part.copy(text = it) } ?: part
+                    } else part
+                })
+            }) else messages,
             model = model,
             tools = tools,
             memories = memories,
-            truncateIndex = truncateIndex,
-            conversationEnabledModeIds = conversationEnabledModeIds,
-            turnScopedEnabledModeIds = turnScopedEnabledModeIds,
-            conversationEnabledLorebookIds = conversationEnabledLorebookIds,
-            conversationEnabledAdditionalContextIds = conversationEnabledAdditionalContextIds,
-            activeConversationId = activeConversationId,
-            contextSummary = contextSummary,
-            contextSummaryUpToIndex = contextSummaryUpToIndex,
+            truncateIndex = if (reviewedContextOnly) -1 else truncateIndex,
+            conversationEnabledModeIds = if (reviewedContextOnly) emptySet() else conversationEnabledModeIds,
+            turnScopedEnabledModeIds = if (reviewedContextOnly) emptySet() else turnScopedEnabledModeIds,
+            conversationEnabledLorebookIds = if (reviewedContextOnly) emptySet() else conversationEnabledLorebookIds,
+            conversationEnabledAdditionalContextIds = if (reviewedContextOnly) emptySet() else conversationEnabledAdditionalContextIds,
+            activeConversationId = if (reviewedContextOnly) null else activeConversationId,
+            contextSummary = if (reviewedContextOnly) null else contextSummary,
+            contextSummaryUpToIndex = if (reviewedContextOnly) -1 else contextSummaryUpToIndex,
             contextUsageSourceKey = contextUsageSourceKey,
             contextBudgetScale = contextBudgetScale,
         )
@@ -1852,9 +1976,9 @@ class GenerationHandler(
                 assistant.maxTokens
             },
             tools = buildResult.effectiveTools,
-            builtInTools = resolveActiveBuiltInTools(model, assistant),
+            builtInTools = if (reviewedContextOnly) emptySet() else resolveActiveBuiltInTools(model, assistant),
             thinkingBudget = assistant.thinkingBudget,
-            sessionId = activeConversationId?.toString(),
+            sessionId = if (reviewedContextOnly) null else activeConversationId?.toString(),
             customHeaders = buildList {
                 addAll(assistant.customHeaders)
                 addAll(model.customHeaders)
@@ -2305,7 +2429,7 @@ class GenerationHandler(
      */
     private fun parseToolCallArguments(arguments: String): JsonElement {
         return parseJsonElementWithRecovery(arguments, json) ?: run {
-            Log.w(TAG, "Failed to parse tool arguments after recovery: ${arguments.take(200)}")
+            Log.w(TAG, "Failed to parse tool arguments after recovery")
             error("Invalid tool arguments")
         }
     }

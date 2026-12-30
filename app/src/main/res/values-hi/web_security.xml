@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="web_security_password_required">वेब एक्सेस के लिए पासवर्ड ज़रूरी है। नीचे पासवर्ड सेट करें और केवल भरोसेमंद स्थानीय नेटवर्क इस्तेमाल करें।</string>
+</resources>

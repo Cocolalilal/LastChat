@@ -29,6 +29,54 @@ class SettingsMergeTest {
         assertEquals("x1", merged.translatePrompt)
     }
 
+    @Test fun mediaOptInDoesNotTransferToReplacementOrReturnToOldKey() {
+        val account = me.rerere.ai.provider.ProviderSetting.OpenAI(
+            baseUrl = "https://integrate.api.nvidia.com/v1", apiKey = "fixture-a",
+        )
+        val other = me.rerere.ai.provider.ProviderSetting.OpenAI(
+            baseUrl = "https://other.example/v1", apiKey = "fixture-other",
+        )
+        val before = Settings(providers = listOf(account, other), nvidiaMediaAccountId = account.id,
+            imageGenerationAutoRouting = true)
+        val renamed = before.copy(providers = listOf(account.copy(name = "Renamed"), other.copy(apiKey = "other-new")))
+        assertEquals(account.id, renamed.revokeChangedNvidiaMediaConsent(before).nvidiaMediaAccountId)
+        val replacement = account.copy(apiKey = "fixture-b")
+        val revoked = before.copy(providers = listOf(replacement, other)).revokeChangedNvidiaMediaConsent(before)
+        assertEquals(null, revoked.nvidiaMediaAccountId)
+        assertEquals(true, revoked.imageGenerationAutoRouting)
+        assertEquals(replacement, revoked.providers.first())
+        assertEquals(other, revoked.providers.last())
+        val returned = revoked.copy(providers = listOf(account, other)).revokeChangedNvidiaMediaConsent(revoked)
+        assertEquals(null, returned.nvidiaMediaAccountId)
+        assertEquals(account.id, returned.copy(nvidiaMediaAccountId = account.id)
+            .revokeChangedNvidiaMediaConsent(returned).nvidiaMediaAccountId)
+        for (edit in listOf(
+            before.copy(providers = listOf(other)),
+            before.copy(providers = listOf(account.copy(enabled = false), other)),
+            before.copy(providers = listOf(account.copy(proxy = me.rerere.ai.provider.ProviderProxy.Http("proxy.invalid", 8080)), other)),
+        )) {
+            assertEquals(null, edit.revokeChangedNvidiaMediaConsent(before).nvidiaMediaAccountId)
+        }
+    }
+
+    @Test fun mediaSettingsMergeWithoutDroppingConcurrentEditOrRestoringRevokedConsent() {
+        val account = kotlin.uuid.Uuid.random()
+        val base = Settings(titlePrompt = "before", imageGenerationAutoRouting = false, nvidiaMediaAccountId = null)
+        val edited = base.copy(imageGenerationAutoRouting = true, nvidiaMediaAccountId = account)
+        val latest = base.copy(titlePrompt = "new elsewhere")
+        val merged = mergeSettingsEdit(base, edited, latest)
+        assertEquals(true, merged.imageGenerationAutoRouting)
+        assertEquals(account, merged.nvidiaMediaAccountId)
+        assertEquals("new elsewhere", merged.titlePrompt)
+
+        val revoked = merged.copy(nvidiaMediaAccountId = null, imageGenerationAutoRouting = false)
+        val staleUnrelatedEdit = merged.copy(titlePrompt = "new title")
+        val result = mergeSettingsEdit(merged, staleUnrelatedEdit, revoked)
+        assertEquals(null, result.nvidiaMediaAccountId)
+        assertEquals(false, result.imageGenerationAutoRouting)
+        assertEquals("new title", result.titlePrompt)
+    }
+
     @Test
     fun nestedObjectsMergePerField() {
         val base = Settings()

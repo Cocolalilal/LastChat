@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="held_draft_status">Held drafts: %1$d · Not sent · This session only</string>
+    <string name="held_draft_hold">Hold text</string>
+    <string name="held_draft_restore">Restore next</string>
+    <string name="held_draft_clear">Clear drafts</string>
+    <string name="held_draft_clear_title">Clear held drafts?</string>
+    <string name="held_draft_clear_explanation">Only unsent held text in this chat will be removed. Your current reply will keep running.</string>
+    <string name="held_draft_limit">Draft limit reached (5 per chat, 4,000 characters each). Your typed text was kept.</string>
+</resources>

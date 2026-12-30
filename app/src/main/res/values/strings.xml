@@ -133,7 +133,7 @@
     <string name="assistant_page_template_variable_role">Role</string>
     <string name="assistant_page_template_variable_time">Time</string>
     <string name="assistant_page_template_variables_label">Variables:</string>
-    <string name="assistant_page_thinking_budget">Thinking Budget</string>
+    <string name="assistant_page_thinking_budget">AI Power / Thinking Budget</string>
     <string name="assistant_page_thinking_budget_default">Default</string>
     <string name="assistant_page_title">Characters</string>
     <string name="assistant_page_search_placeholder">Search characters...</string>
@@ -581,7 +581,7 @@
     <string name="setting_mcp_page_add_one_to_get_started">Add one to get started</string>
     <string name="setting_mcp_page_auth_headers">Headers</string>
     <string name="setting_mcp_page_auth_mode">Authentication</string>
-    <string name="setting_mcp_page_auth_mode_desc">Choose how LastChat authenticates with this server</string>
+    <string name="setting_mcp_page_auth_mode_desc">Choose how Ram Agro AI authenticates with this server</string>
     <string name="setting_mcp_page_auth_none">None</string>
     <string name="setting_mcp_page_auth_oauth">OAuth</string>
     <string name="setting_mcp_page_basic_settings">Basic Settings</string>
@@ -700,7 +700,7 @@
     <string name="setting_page_search_title">Search Providers</string>
     <string name="setting_page_share">Share</string>
     <string name="setting_page_share_desc">Share this app with friends</string>
-    <string name="setting_page_share_text">LastChat - Open Source AI Assistant\n\nWebsite: https://rikka-ai.com/</string>
+    <string name="setting_page_share_text">Ram Agro AI - Open Source AI Assistant\n\nWebsite: https://rikka-ai.com/</string>
     <string name="setting_page_theme_setting">Theme Settings</string>
     <string name="setting_page_theme_type_high_contrast">High Contrast</string>
     <string name="setting_page_theme_type_medium_contrast">Medium Contrast</string>
@@ -760,7 +760,7 @@
     <string name="backup_content_settings_desc">Display, theme, font, network, and audio preferences</string>
     <string name="backup_export_no_content_selected">Please select at least one item to export.</string>
     <string name="notification_channel_workspace_environment">Workspace Environment</string>
-    <string name="workspace_env_notification_title">LastChat Workspace Setup</string>
+    <string name="workspace_env_notification_title">Ram Agro AI Workspace Setup</string>
     <string name="workspace_env_notification_downloading">%1$s: Downloading Linux rootfs (%2$d MB / %3$d MB)</string>
     <string name="workspace_env_notification_downloading_indeterminate">%1$s: Downloading Linux rootfs...</string>
     <string name="workspace_env_notification_extracting">%1$s: Extracting and configuring environment...</string>
@@ -885,7 +885,7 @@
     <string name="setting_provider_page_compatibility_on">On</string>
     <string name="setting_provider_page_compatibility_off">Off</string>
     <string name="setting_provider_page_comfyui_setup_title" translatable="false">ComfyUI setup</string>
-    <string name="setting_provider_page_comfyui_setup_desc" translatable="false">Start ComfyUI, enter its server URL, then import an API workflow JSON. LastChat will auto-detect common prompt and checkpoint nodes.</string>
+    <string name="setting_provider_page_comfyui_setup_desc" translatable="false">Start ComfyUI, enter its server URL, then import an API workflow JSON. Ram Agro AI will auto-detect common prompt and checkpoint nodes.</string>
     <string name="setting_provider_page_comfyui_server_url" translatable="false">ComfyUI Server URL</string>
     <string name="setting_provider_page_comfyui_import_workflow" translatable="false">Import API Workflow JSON</string>
     <string name="setting_provider_page_comfyui_workflow_missing" translatable="false">Workflow needed. In ComfyUI, export the workflow in API format and import it here.</string>
@@ -958,8 +958,8 @@
     <string name="setting_tts_page_model_description">TTS Model to use</string>
     <string name="setting_tts_page_model_placeholder_gemini">gemini-2.5-flash-preview-tts</string>
     <string name="setting_page_web_server">Web Access</string>
-    <string name="setting_page_web_server_desc">Use LastChat on your network</string>
-    <string name="setting_page_web_server_hero_title">LastChat in a browser</string>
+    <string name="setting_page_web_server_desc">Use Ram Agro AI on your network</string>
+    <string name="setting_page_web_server_hero_title">Ram Agro AI in a browser</string>
     <string name="setting_page_web_server_hero_desc">Start a local web server to browse conversations and send messages from devices on the same network.</string>
     <string name="setting_page_web_server_status_idle">Server is offline</string>
     <string name="setting_page_web_server_status_starting">Starting local server…</string>
@@ -989,7 +989,7 @@
     <string name="setting_page_web_server_error">Web server error</string>
     <string name="notification_channel_web_server">Web server</string>
     <string name="notification_channel_spontaneous">Assistant updates</string>
-    <string name="notification_web_server_title">LastChat web server</string>
+    <string name="notification_web_server_title">Ram Agro AI web server</string>
     <string name="notification_web_server_starting">Starting local browser access…</string>
     <string name="notification_web_server_stopping">Turning off local browser access…</string>
     <string name="notification_web_server_running">Local browser access is running</string>
@@ -1305,7 +1305,7 @@
     <string name="export_format_tavern">Tavern (Compatible)</string>
     
     <!-- Text Selection Integration -->
-    <string name="text_selection_menu_label">Ask LastChat</string>
+    <string name="text_selection_menu_label">Ask Ram Agro AI</string>
     <string name="text_selection_translate">Translate</string>
     <string name="text_selection_explain">Explain</string>
     <string name="text_selection_summarize">Summarize</string>
@@ -1319,11 +1319,11 @@
     <string name="setting_android_integration">Android Integration</string>
     <string name="setting_android_integration_desc">Text selection popup settings</string>
     <!-- Digital assistant overlay -->
-    <string name="assistant_overlay_service_label">LastChat Assistant</string>
+    <string name="assistant_overlay_service_label">Ram Agro AI Assistant</string>
     <string name="assistant_overlay_section">Digital Assistant</string>
     <string name="assistant_overlay_set_default">Set as default assistant</string>
-    <string name="assistant_overlay_set_default_desc">Open Android settings to make LastChat your device assistant</string>
-    <string name="assistant_overlay_is_default">LastChat is your default assistant</string>
+    <string name="assistant_overlay_set_default_desc">Open Android settings to make Ram Agro AI your device assistant</string>
+    <string name="assistant_overlay_is_default">Ram Agro AI is your default assistant</string>
     <string name="assistant_overlay_assistant">Assistant character</string>
     <string name="assistant_overlay_auto_stt">Start listening on trigger</string>
     <string name="assistant_overlay_auto_stt_desc">Begin speech‑to‑text as soon as the overlay opens</string>
@@ -1349,8 +1349,8 @@
     <string name="text_selection_action_cannot_delete">Cannot delete this action</string>
     <string name="reset">Reset</string>
     <string name="text_selection_try_it">Try It</string>
-    <string name="text_selection_setup_instructions">Select text anywhere on your device, look for \"LastChat\" in the toolbar that appears, and tap it to use these features.</string>
-    <string name="text_selection_demo_text">This is sample text you can select! Try long-pressing to select these words, then look for \"LastChat\" in the selection toolbar. If you don\'t see it, you may need to tap the overflow menu (⋮) to find it.</string>
+    <string name="text_selection_setup_instructions">Select text anywhere on your device, look for \"Ram Agro AI\" in the toolbar that appears, and tap it to use these features.</string>
+    <string name="text_selection_demo_text">This is sample text you can select! Try long-pressing to select these words, then look for \"Ram Agro AI\" in the selection toolbar. If you don\'t see it, you may need to tap the overflow menu (⋮) to find it.</string>
     <string name="text_selection_demo_hint">👆 Long-press the text above to try selecting it</string>
 
     <!-- Additional Greetings -->
@@ -1395,8 +1395,8 @@
     <string name="minimal_input_camera">Camera</string>
     <string name="minimal_input_photos">Photos</string>
     <string name="minimal_input_files">Files</string>
-    <string name="minimal_input_thinking">Thinking</string>
-    <string name="minimal_input_thinking_desc">Think longer for better answers</string>
+    <string name="minimal_input_thinking">AI Power</string>
+    <string name="minimal_input_thinking_desc">Choose speed or reasoning depth</string>
     <string name="minimal_input_search">Search</string>
     <string name="minimal_input_search_desc">Search the web for information</string>
     <string name="minimal_input_skills">Skills</string>
@@ -1462,7 +1462,7 @@
     <string name="context_refresh_error_unknown">Unknown error</string>
     <string name="update_download_failed">Failed to download update</string>
     <string name="placeholder_location">Location</string>
-    <string name="placeholder_location_unavailable">[Location unavailable - grant location permission in Settings &gt; Apps &gt; LastChat]</string>
+    <string name="placeholder_location_unavailable">[Location unavailable - grant location permission in Settings &gt; Apps &gt; Ram Agro AI]</string>
   <string name="local_llm_default_disabled">Run open models locally on this device.</string>
   <string name="local_llm_download_title">Download model</string>
   <string name="local_llm_download_message">Download the selected model to use on this device?</string>
@@ -1656,4 +1656,13 @@
   <string name="additional_context_backup_desc">Always-on prompt snippets and character assignments</string>
   <string name="developer_overlay_blur">Overlay blur</string>
   <string name="developer_overlay_blur_empty">No overlay session yet</string>
+    <string name="ai_power_title">AI Power</string>
+    <string name="ai_power_description">Choose speed or deeper reasoning. Available modes depend on your AI model and provider; Max may be slower.</string>
+    <string name="ai_power_unavailable">This model does not expose adjustable reasoning power.</string>
+    <string name="ai_power_low">Low</string>
+    <string name="ai_power_standard">Standard</string>
+    <string name="ai_power_pro">Pro</string>
+    <string name="ai_power_max">Max</string>
+    <string name="ai_power_max_description">Highest supported reasoning effort</string>
+    <string name="ai_power_budget">%1$d thinking tokens requested</string>
 </resources>

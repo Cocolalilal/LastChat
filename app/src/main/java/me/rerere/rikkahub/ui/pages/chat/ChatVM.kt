@@ -100,6 +100,9 @@ class ChatVM(
     val contextCompressionStatus = chatService.observeContextCompression(_conversationId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    val interruptedReplyIds = chatService.interruptedReplyIds
+    fun dismissInterruptedReply() = chatService.dismissInterruptedReply(_conversationId)
+
     fun optimizeContext() = chatService.requestContextCompression(_conversationId)
     fun cancelContextOptimization() = chatService.cancelContextCompression(_conversationId)
 
@@ -124,6 +127,13 @@ class ChatVM(
         chatService
             .getGenerationJobStateFlow(_conversationId)
             .stateIn(viewModelScope, SharingStarted.Lazily, null)
+
+    val heldTextDraftCount: StateFlow<Int> = chatService.heldTextDraftCount(_conversationId)
+        .stateIn(viewModelScope, SharingStarted.Lazily, 0)
+
+    fun holdTextDraft(text: String): Boolean = chatService.holdTextDraft(_conversationId, text)
+    fun restoreOldestHeldTextDraft(): String? = chatService.takeOldestHeldTextDraft(_conversationId)
+    fun clearHeldTextDrafts() = chatService.clearHeldTextDrafts(_conversationId)
 
     val conversationPersistenceMode: StateFlow<ChatPersistenceMode> =
         chatService
@@ -466,7 +476,14 @@ class ChatVM(
             content
         }
 
-        chatService.sendMessage(_conversationId, processedContent, answer, persistenceMode)
+        val visibleContent = if (answer) me.rerere.ai.provider.nvidiaImplicitImageComposerParts(
+            processedContent, context.resources.configuration.locales[0].language == "hi") else processedContent
+        chatService.sendMessage(_conversationId, visibleContent, answer, persistenceMode, userInitiated = true,
+            originalComposerContent = content)
+    }
+
+    internal fun recordLocalAppOpenTurn(prompt: String, receipt: String, mode: ChatPersistenceMode) {
+        chatService.recordLocalAppOpenTurn(_conversationId, prompt, receipt, mode)
     }
 
     suspend fun executeGenerativeUiTurn(
@@ -536,6 +553,7 @@ class ChatVM(
                 approved = approved,
                 reason = reason,
                 answer = answer,
+                userInitiated = true,
             )
         }
     }
@@ -578,7 +596,7 @@ class ChatVM(
         message: UIMessage,
         regenerateAssistantMsg: Boolean = true,
     ) {
-        chatService.regenerateAtMessage(_conversationId, message, regenerateAssistantMsg)
+        chatService.regenerateAtMessage(_conversationId, message, regenerateAssistantMsg, userInitiated = true)
     }
 
     fun saveConversationAsync() {

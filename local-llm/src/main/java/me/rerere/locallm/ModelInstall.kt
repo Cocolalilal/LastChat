@@ -1,15 +1,8 @@
 package me.rerere.locallm
 
 import android.content.Context
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 /** Streaming download progress. [totalBytes] may be -1 while unknown. */
 data class DownloadProgress(
@@ -39,166 +32,29 @@ class ModelInstall(
     private val huggingFaceTokenProvider: () -> String? = { null },
 ) {
 
-    private val http by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .build()
-    }
-
-    fun modelDir(): File = File(context.filesDir, "local_models").apply { mkdirs() }
-
+    fun modelDir(): File = File(context.filesDir, "local_models")
     fun modelFile(fileName: String): File = File(modelDir(), fileName)
 
-    /** Downloads a curated model, returning its installed record. Resumes a prior partial download. */
-    suspend fun download(
-        meta: LocalModelMetadata,
-        onProgress: (DownloadProgress) -> Unit,
-    ): InstalledLocalModel {
-        // Legacy embedding models ship a SentencePiece tokenizer alongside the .tflite; fetch it first
-        // (it's tiny, so we don't fold it into the reported progress of the large model file).
-        val tokenizerPath = meta.tokenizerDownloadUrl?.let { url ->
-            val file = modelFile(meta.tokenizerFile!!)
-            downloadTo(url, file, -1) { /* no progress for the tokenizer */ }
-            file.absolutePath
-        }
-        val target = modelFile(meta.modelFile)
-        downloadTo(meta.downloadUrl, target, meta.sizeInBytes, onProgress)
-        return InstalledLocalModel(
-            id = meta.id,
-            displayName = meta.name,
-            kind = meta.kind,
-            filePath = target.absolutePath,
-            tokenizerPath = tokenizerPath,
-            commitHash = meta.commitHash,
-            sizeInBytes = target.length(),
-            minDeviceMemoryGb = meta.minDeviceMemoryInGb,
-            supportsImage = meta.supportsImage,
-            supportsAudio = meta.supportsAudio,
-            supportsThinking = meta.supportsThinking,
-            supportsSpeculativeDecoding = meta.supportsSpeculativeDecoding,
-            embeddingDimension = meta.embeddingDimension,
-            defaultConfig = meta.defaultConfig,
-            imported = false,
-        )
-    }
+    suspend fun download(meta: LocalModelMetadata, onProgress: (DownloadProgress) -> Unit): InstalledLocalModel =
+        throw UnsupportedOperationException(LOCAL_MODEL_DISABLED)
 
-    /** Downloads a model from a pasted HuggingFace URL. */
-    suspend fun downloadFromUrl(
-        url: String,
-        onProgress: (DownloadProgress) -> Unit,
-    ): InstalledLocalModel {
-        val spec = parseImportUrl(url) ?: throw IOException("invalid_url")
-        val target = modelFile(spec.modelFile)
-        downloadTo(spec.downloadUrl, target, -1, onProgress)
-        return InstalledLocalModel(
-            id = spec.id,
-            displayName = spec.name,
-            filePath = target.absolutePath,
-            commitHash = spec.commitHash,
-            sizeInBytes = target.length(),
-            imported = true,
-        )
-    }
+    suspend fun downloadFromUrl(url: String, onProgress: (DownloadProgress) -> Unit): InstalledLocalModel =
+        throw UnsupportedOperationException(LOCAL_MODEL_DISABLED)
 
+    // Legacy model files are preserved until the user explicitly deletes the relevant record.
+    // Canonical path check prevents a migrated/edited record from deleting other user data.
     fun delete(installed: InstalledLocalModel) {
-        runCatching { File(installed.filePath).delete() }
-        runCatching { File(installed.filePath + PART_SUFFIX).delete() }
-        installed.tokenizerPath?.let { runCatching { File(it).delete() } }
+        val root = modelDir().canonicalFile
+        fun deleteOwned(path: String) {
+            runCatching {
+                val target = File(path).canonicalFile
+                if (target.parentFile == root) target.delete()
+            }
+        }
+        deleteOwned(installed.filePath)
+        deleteOwned(installed.filePath + PART_SUFFIX)
+        installed.tokenizerPath?.let(::deleteOwned)
     }
-
-    private suspend fun downloadTo(
-        url: String,
-        target: File,
-        expectedSize: Long,
-        onProgress: (DownloadProgress) -> Unit,
-    ) = withContext(Dispatchers.IO) {
-        target.parentFile?.mkdirs()
-        val part = File(target.absolutePath + PART_SUFFIX)
-        var existing = if (part.exists()) part.length() else 0L
-
-        val reqBuilder = Request.Builder().url(url)
-        if (url.startsWith("https://huggingface.co/")) {
-            huggingFaceTokenProvider()?.trim()?.takeIf { it.isNotBlank() }?.let { token ->
-                reqBuilder.header("Authorization", "Bearer $token")
-            }
-        }
-        if (existing > 0) reqBuilder.header("Range", "bytes=$existing-")
-
-        http.newCall(reqBuilder.build()).execute().use { resp ->
-            // If the server ignored the Range (or the partial is stale), restart cleanly.
-            if (existing > 0 && resp.code != 206) {
-                part.delete()
-                existing = 0
-            }
-            if (!resp.isSuccessful) throw IOException("http_${resp.code}")
-            val body = resp.body ?: throw IOException("empty_body")
-            // Gated/login pages and LFS pointers come back as 200 text; never save them as a model.
-            val contentType = resp.header("Content-Type").orEmpty().lowercase()
-            if (target.name.endsWith(".litertlm", ignoreCase = true) &&
-                (contentType.startsWith("text/html") || contentType.startsWith("application/json"))
-            ) {
-                part.delete()
-                throw IOException("$BAD_DOWNLOAD_PREFIX" + "html_page")
-            }
-
-            val contentLength = body.contentLength()
-            val total = when {
-                expectedSize > 0 -> expectedSize
-                contentLength > 0 -> existing + contentLength
-                else -> -1L
-            }
-
-            body.byteStream().use { input ->
-                java.io.RandomAccessFile(part, "rw").use { out ->
-                    out.seek(existing)
-                    val buffer = ByteArray(1 shl 16)
-                    var downloaded = existing
-                    var lastReported = 0L
-                    onProgress(DownloadProgress(downloaded, total))
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        out.write(buffer, 0, read)
-                        downloaded += read
-                        if (downloaded - lastReported >= PROGRESS_STEP_BYTES) {
-                            lastReported = downloaded
-                            onProgress(DownloadProgress(downloaded, total))
-                        }
-                    }
-                    onProgress(DownloadProgress(downloaded, total))
-                }
-            }
-        }
-
-        if (expectedSize > 0 && Math.abs(part.length() - expectedSize) > 10L * 1024 * 1024) {
-            // Size mismatch by more than 10MB → corrupt/incomplete; drop the partial so a retry starts fresh.
-            part.delete()
-            throw IOException("size_mismatch")
-        }
-        if (target.name.endsWith(".litertlm", ignoreCase = true)) {
-            val problem = litertlmHeaderProblem(readHeader(part))
-            if (problem != null) {
-                part.delete()
-                throw IOException(BAD_DOWNLOAD_PREFIX + problem)
-            }
-        }
-        if (target.exists()) target.delete()
-        if (!part.renameTo(target)) throw IOException("rename_failed")
-    }
-
-    private fun readHeader(file: File): ByteArray =
-        file.inputStream().use { input ->
-            val buf = ByteArray(HEADER_BYTES)
-            var n = 0
-            while (n < buf.size) {
-                val r = input.read(buf, n, buf.size - n)
-                if (r < 0) break
-                n += r
-            }
-            buf.copyOf(n)
-        }
 
     companion object {
         private const val PART_SUFFIX = ".part"

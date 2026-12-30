@@ -45,10 +45,6 @@ kotlin {
             kotlin.include("me/rerere/tts/provider/providers/android/**")
             kotlin.include("me/rerere/tts/controller/AudioPlayer.kt")
             dependencies {
-                implementation(libs.okhttp)
-                implementation(libs.androidx.media3.exoplayer)
-                implementation(libs.androidx.media3.ui)
-                implementation(libs.androidx.media3.common)
             }
         }
         androidUnitTest {

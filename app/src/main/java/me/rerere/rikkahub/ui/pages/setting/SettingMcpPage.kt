@@ -112,6 +112,8 @@ import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.McpStatus
 import me.rerere.rikkahub.data.ai.mcp.POPULAR_MCP_CONNECTIONS
 import me.rerere.rikkahub.data.ai.mcp.endpointUrl
+import me.rerere.rikkahub.BuildConfig
+import me.rerere.rikkahub.data.ai.mcp.CanvaMcp
 import me.rerere.rikkahub.data.ai.mcp.findMcpConnectionPreset
 import me.rerere.rikkahub.ui.components.ai.McpServerFavicon
 import me.rerere.rikkahub.ui.components.nav.BackButton
@@ -137,6 +139,7 @@ import org.koin.compose.koinInject
 fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val mcpConfigs = settings.mcpServers
+    var setupRequiredPreset by remember { mutableStateOf<McpConnectionPreset?>(null) }
     val oauthManager = koinInject<McpOAuthManager>()
 
     fun saveServerConfig(
@@ -159,7 +162,11 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
             normalized.endpointUrl.isNotBlank()
         vm.updateSettings(
             afterPersist = if (shouldStartOAuth) {
-                { oauthManager.startAuthorization(normalized) }
+                {
+                    if (CanvaMcp.needsSetup(normalized, BuildConfig.CANVA_MCP_CLIENT_METADATA_URL)) {
+                        setupRequiredPreset = findMcpConnectionPreset("canva")
+                    } else oauthManager.startAuthorization(normalized)
+                }
             } else {
                 null
             },
@@ -200,7 +207,6 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
     var mcpToDelete by remember { mutableStateOf<McpServerConfig?>(null) }
     var showImportDialog by remember { mutableStateOf(false) }
     var showConnectionsSheet by remember { mutableStateOf(false) }
-    var setupRequiredPreset by remember { mutableStateOf<McpConnectionPreset?>(null) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val lazyListState = rememberLazyListState()
     val haptics = rememberPremiumHaptics(enabled = settings.displaySetting.enableUIHaptics)
@@ -208,7 +214,8 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
     fun addConnection(preset: McpConnectionPreset) {
         val existing = mcpConfigs.firstOrNull { it.commonOptions.presetId == preset.id }
         if (existing != null) {
-            if (preset.authMode == McpAuthMode.OAUTH) oauthManager.startAuthorization(existing)
+            if (CanvaMcp.needsSetup(existing, BuildConfig.CANVA_MCP_CLIENT_METADATA_URL)) setupRequiredPreset = preset
+            else if (preset.authMode == McpAuthMode.OAUTH) oauthManager.startAuthorization(existing)
             showConnectionsSheet = false
             return
         }
@@ -221,7 +228,9 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
         vm.updateSettings(
             settings.copy(mcpServers = listOf(config) + mcpConfigs),
             base = settings,
-            afterPersist = if (preset.authMode == McpAuthMode.OAUTH) {
+            afterPersist = if (CanvaMcp.needsSetup(config, BuildConfig.CANVA_MCP_CLIENT_METADATA_URL)) {
+                { setupRequiredPreset = preset }
+            } else if (preset.authMode == McpAuthMode.OAUTH) {
                 { oauthManager.startAuthorization(config) }
             } else {
                 null
@@ -367,6 +376,11 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
                         
                         McpServerItem(
                             item = mcpConfig,
+                            onSetupGuide = { setupRequiredPreset = findMcpConnectionPreset("canva") },
+                            onRepairLegacy = {
+                                // User explicitly opted to drop old device credentials before switching origin.
+                                saveServerConfig(CanvaMcp.repaired(mcpConfig), isNew = false)
+                            },
                             position = position,
                             neighborOffset = neighborOffset,
                             onDragProgress = { offset, unlocked -> swipeNeighbors.update(mcpConfig.id, offset, unlocked) },
@@ -692,6 +706,8 @@ private fun McpConnectionsSheet(
 @Composable
 private fun McpServerItem(
     item: McpServerConfig,
+    onSetupGuide: () -> Unit,
+    onRepairLegacy: () -> Unit,
     position: ItemPosition,
     neighborOffset: Float = 0f,
     onDragProgress: ((Float, Boolean) -> Unit)? = null,
@@ -712,7 +728,19 @@ private fun McpServerItem(
         oauthManager.hasCredentials(item.id)
     }
     val haptics = rememberPremiumHaptics()
-    
+    val retryScope = rememberCoroutineScope()
+    val networkIssue = (status as? McpStatus.Error)?.networkUnreachable == true
+    val setupNeeded = !hasOAuthCredentials && CanvaMcp.needsSetup(item, BuildConfig.CANVA_MCP_CLIENT_METADATA_URL)
+    var confirmRepair by remember(item.id) { mutableStateOf(false) }
+    if (confirmRepair) {
+        AlertDialog(onDismissRequest = { confirmRepair = false },
+            title = { Text("Use the current Canva server?") },
+            text = { Text("Your LastChat plugin entry will stay. Any sign-in saved on this device for the old server will be removed, not sent to the new server. This does not change your Canva account.") },
+            confirmButton = { TextButton(onClick = { confirmRepair = false; onRepairLegacy() }) { Text("Update connection") } },
+            dismissButton = { TextButton(onClick = { confirmRepair = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
     PhysicsSwipeToDelete(
         onDelete = onDelete,
         position = position,
@@ -807,23 +835,18 @@ private fun McpServerItem(
                 )
 
                 val needsSignIn = item.commonOptions.authMode == McpAuthMode.OAUTH && !hasOAuthCredentials
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (needsSignIn) {
-                        Tag(type = TagType.DEFAULT) {
-                            Text("Sign-in required")
+                val signInError = oauthStatus as? McpOAuthStatus.Error
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    when {
+                        setupNeeded -> Tag(type = TagType.INFO) { Text("App setup required") }
+                        signInError != null -> Tag(type = TagType.ERROR) {
+                            Text(if (signInError.networkUnreachable) "Network unavailable" else "Sign-in issue")
                         }
-                    } else if (!item.commonOptions.enable) {
-                        Tag(type = TagType.DEFAULT) {
-                            Text(stringResource(R.string.setting_provider_page_disabled))
-                        }
-                    }
-                    if (oauthStatus == McpOAuthStatus.WaitingForUser) {
-                        Tag(type = TagType.INFO) { Text("Waiting for sign-in") }
-                    }
-                    if (oauthStatus is McpOAuthStatus.Error || status is McpStatus.Error) {
-                        Tag(type = TagType.ERROR) { Text("Connection error") }
+                        networkIssue -> Tag(type = TagType.ERROR) { Text("Network unavailable") }
+                        status is McpStatus.Error -> Tag(type = TagType.ERROR) { Text("Connection error") }
+                        oauthStatus == McpOAuthStatus.WaitingForUser -> Tag(type = TagType.INFO) { Text("Waiting for sign-in") }
+                        needsSignIn -> Tag(type = TagType.DEFAULT) { Text("Sign-in required") }
+                        !item.commonOptions.enable -> Tag(type = TagType.DEFAULT) { Text(stringResource(R.string.setting_provider_page_disabled)) }
                     }
                     Tag(type = TagType.SUCCESS) {
                         when (item) {
@@ -835,6 +858,7 @@ private fun McpServerItem(
                 val currentOAuthStatus = oauthStatus
                 val currentStatus = status
                 val errorMessage = when {
+                    setupNeeded -> CanvaMcp.SETUP_NOTE
                     currentOAuthStatus is McpOAuthStatus.Error -> currentOAuthStatus.message
                     currentStatus is McpStatus.Error -> currentStatus.message
                     else -> null
@@ -843,14 +867,20 @@ private fun McpServerItem(
                     Text(
                         text = errorMessage,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        color = if (setupNeeded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
 
-            if (item.commonOptions.authMode == McpAuthMode.OAUTH && !hasOAuthCredentials) {
+            if (CanvaMcp.isLegacyPreset(item)) {
+                TextButton(onClick = { confirmRepair = true }) { Text("Update server") }
+            } else if (setupNeeded) {
+                TextButton(onClick = onSetupGuide) { Text("Setup guide") }
+            } else if (networkIssue && item.commonOptions.enable) {
+                TextButton(onClick = { retryScope.launch { mcpManager.retryConnection(item) } }) { Text("Retry") }
+            } else if (item.commonOptions.authMode == McpAuthMode.OAUTH && !hasOAuthCredentials) {
                 FilledTonalIconButton(
                     onClick = {
                         haptics.perform(HapticPattern.Pop)
@@ -860,7 +890,8 @@ private fun McpServerItem(
                     if (oauthStatus is McpOAuthStatus.Discovering || oauthStatus is McpOAuthStatus.ExchangingCode) {
                         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     } else {
-                        Icon(Icons.AutoMirrored.Rounded.Login, "Sign in")
+                        Icon(Icons.AutoMirrored.Rounded.Login,
+                            if (oauthStatus is McpOAuthStatus.Error) "Retry connection" else "Sign in")
                     }
                 }
             } else {
@@ -1011,7 +1042,8 @@ private fun McpServerConfigModal(
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.setting_mcp_page_oauth_sign_in))
+                            Text(if (CanvaMcp.needsSetup(config, BuildConfig.CANVA_MCP_CLIENT_METADATA_URL))
+                                "Canva setup guide" else stringResource(R.string.setting_mcp_page_oauth_sign_in))
                         }
                     }
                 }
@@ -1325,7 +1357,8 @@ private fun McpCommonOptionsConfigure(
                                             modifier = Modifier.size(18.dp),
                                         )
                                         Spacer(Modifier.width(6.dp))
-                                        Text(stringResource(R.string.setting_mcp_page_oauth_reconnect))
+                                        Text(if (CanvaMcp.needsSetup(config, BuildConfig.CANVA_MCP_CLIENT_METADATA_URL))
+                                            "Canva setup guide" else stringResource(R.string.setting_mcp_page_oauth_reconnect))
                                     }
                                 }
                             }
@@ -1585,8 +1618,8 @@ internal fun parseMcpServersFromJson(json: String): List<McpServerConfig> {
     val mcpServers = root["mcpServers"] as? JsonObject ?: return emptyList()
     return mcpServers.entries.mapNotNull { (name, element) ->
         val configObject = element as? JsonObject ?: return@mapNotNull null
-        val url = (configObject["url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-        if (url.isBlank()) return@mapNotNull null
+        val originalUrl = (configObject["url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        if (originalUrl.isBlank()) return@mapNotNull null
 
         val type = (configObject["type"] as? JsonPrimitive)?.contentOrNull?.lowercase().orEmpty()
         val headers = (configObject["headers"] as? JsonObject)
@@ -1599,6 +1632,7 @@ internal fun parseMcpServersFromJson(json: String): List<McpServerConfig> {
             ?.contentOrNull
             ?.trim()
             ?.lowercase()
+        val url = CanvaMcp.urlForImport(originalUrl, type, explicitAuth, headers.isNotEmpty())
         val matchedPreset = if (headers.isEmpty()) {
             findMcpConnectionPreset(presetId = null, url = url, name = null)
         } else {

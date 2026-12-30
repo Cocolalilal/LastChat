@@ -11,6 +11,7 @@ class ScheduledMessageReceiver : BroadcastReceiver() {
         val assistantId = intent.getStringExtra("assistantId") ?: return
         val conversationId = intent.getStringExtra("conversationId") ?: return
         val reason = intent.getStringExtra("reason") ?: "No reason provided"
+        if (assistantId.length > 64 || conversationId.length > 64 || reason.length > ScheduledMessageWorkSpec.MAX_LEGACY_REASON) return
         val now = System.currentTimeMillis()
 
         Logging.log("ScheduledMessageReceiver", "Received legacy scheduled-message broadcast for assistant $assistantId, conversation $conversationId")

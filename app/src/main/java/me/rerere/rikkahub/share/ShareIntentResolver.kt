@@ -42,7 +42,15 @@ internal data class ResolvedSharePayload(
     val text: String = "",
     val mimeType: String? = null,
     val attachments: List<ShareAttachment> = emptyList(),
+    val requiresFarmVision: Boolean = false,
+    /** Set only by the internal reviewed farm text handoff. Generic shares keep the chooser. */
+    val reviewedFarmTextDraft: Boolean = false,
 ) {
+    fun canOpenReviewedFarmTextDirectly(): Boolean =
+        reviewedFarmTextDraft && !requiresFarmVision && attachments.isEmpty() &&
+            mimeType == "text/plain" && com.ramagro.ai.FarmAskDraftContract.validDraft(text)
+
+
     fun hasContent(): Boolean {
         return text.isNotBlank() || attachments.isNotEmpty()
     }

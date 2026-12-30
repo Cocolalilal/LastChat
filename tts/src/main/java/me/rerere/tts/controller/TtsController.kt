@@ -86,7 +86,9 @@ class TtsController(
             audio.playbackState.collectLatest { audioState ->
                 _playbackState.update {
                     audioState.copy(
-                        status = if (!_isAvailable.value) PlaybackStatus.Idle else audioState.status
+                        // Live voice can deliberately override a missing default provider.
+                        // Preserve Ended so its foreground turn gate knows when it is safe to listen.
+                        status = if (!_isAvailable.value && workerProvider == null) PlaybackStatus.Idle else audioState.status
                     )
                 }
                 _currentChunk.update { audioState.currentChunkIndex }
@@ -191,6 +193,7 @@ class TtsController(
 
     private fun internalReset() {
         workerJob?.cancel()
+        workerProvider = null
         audio.stop()
         audio.clear()
         isPaused = false
@@ -244,6 +247,7 @@ class TtsController(
     /** 停止并清空状态 */
     fun stop() {
         workerJob?.cancel()
+        workerProvider = null
         audio.stop()
         audio.clear()
         isPaused = false

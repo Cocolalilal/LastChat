@@ -16,9 +16,9 @@ class SherpaCatalogTest {
     fun `catalog ids and URLs are unique`() {
         assertTrue(catalog.models.isNotEmpty())
         assertEquals(catalog.models.size, catalog.models.map { it.id }.distinct().size)
-        assertEquals(catalog.models.size, catalog.models.map { it.archiveUrl }.distinct().size)
-        assertTrue(catalog.models.all { it.archiveUrl.startsWith("https://github.com/k2-fsa/sherpa-onnx/") })
-        assertTrue(catalog.models.all { it.archiveSizeBytes > 0 })
+        assertEquals(catalog.models.count { it.archiveUrl.isNotBlank() }, catalog.models.filter { it.archiveUrl.isNotBlank() }.map { it.archiveUrl }.distinct().size)
+        assertTrue(catalog.models.all { it.archiveUrl.startsWith("https://github.com/k2-fsa/sherpa-onnx/") || (it.archiveUrl.isBlank() && it.files.keys == it.downloads.keys && it.downloads.isNotEmpty()) })
+        assertTrue(catalog.models.all { it.archiveSizeBytes > 0 || (it.archiveUrl.isBlank() && it.downloadSizeBytes > 0) })
     }
 
     @Test
@@ -72,7 +72,7 @@ class SherpaCatalogTest {
             assertEquals(model.revision.length, 40)
             assertEquals(model.downloads.values.sumOf { it.sizeBytes }, model.downloadSizeBytes)
             model.downloads.forEach { (role, source) ->
-                assertTrue(source.url.startsWith("https://huggingface.co/csukuangfj"))
+                assertTrue(source.url.startsWith("https://huggingface.co/csukuangfj") || (model.id == "sherpa-streaming-indic-lekhan-hi-320ms" && source.url.startsWith("https://huggingface.co/Henil1/indic-lekhan/")))
                 assertTrue(source.url.contains("/resolve/${model.revision}/"))
                 assertTrue(source.url.endsWith("/${model.files.getValue(role)}"))
                 assertTrue(source.sha256.matches(Regex("[a-f0-9]{64}")))
@@ -81,4 +81,14 @@ class SherpaCatalogTest {
         }
     }
 
+    @Test fun hindiLivePackIsCompactAndPinned() {
+        val hindi = catalog.models.single { it.id == "sherpa-streaming-indic-lekhan-hi-320ms" }
+        assertEquals(listOf("hi"), hindi.languages)
+        assertTrue(hindi.streaming)
+        assertEquals("zipformer2", hindi.onlineModelType)
+        assertEquals(28_456_119L, hindi.downloadSizeBytes)
+        assertEquals("d13a34654cf84f5db266d3e36737f9f22e1183f4", hindi.revision)
+        assertEquals("joiner-hi.int8.onnx", hindi.files["joiner"])
+        assertTrue(hindi.archiveUrl.isBlank())
+    }
 }

@@ -1,7 +1,5 @@
 package me.rerere.rikkahub.ui.pages.assistant.detail
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -24,15 +22,12 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import me.rerere.rikkahub.ui.components.ui.HapticSwitch
 import androidx.compose.runtime.Composable
@@ -42,7 +37,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,7 +55,7 @@ import me.rerere.rikkahub.ui.pages.extensions.workspace.toShellStatusLabel
 import me.rerere.rikkahub.ui.pages.setting.components.SettingsGroup
 import me.rerere.rikkahub.ui.pages.setting.components.SettingGroupItem
 import me.rerere.rikkahub.ui.theme.AppShapes
-import me.rerere.rikkahub.utils.PermissionChecker
+import me.rerere.rikkahub.ui.pages.onboarding.rememberNotificationSetupIncomplete
 import me.rerere.search.SearchServiceOptions
 import org.koin.compose.koinInject
 import kotlin.uuid.Uuid
@@ -83,42 +77,9 @@ fun AssistantToolsSubPage(
     val selectedWorkspace = remember(workspaces, assistant.workspaceId) {
         workspaces.firstOrNull { it.id == assistant.workspaceId?.toString() }
     }
-    val context = LocalContext.current
-    var pendingNotificationAccess by remember {
-        mutableStateOf(PermissionChecker.MissingFeatureAccess())
-    }
-    var showNotificationAccessDialog by remember { mutableStateOf(false) }
+    val notificationSetupIncomplete = rememberNotificationSetupIncomplete()
     var showWorkspacePicker by remember { mutableStateOf(false) }
 
-    val notificationSettingsLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        val remainingAccess = PermissionChecker.getMissingNotificationAccess(context)
-        pendingNotificationAccess = remainingAccess
-        showNotificationAccessDialog = remainingAccess.specialAccesses.isNotEmpty()
-    }
-
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        val remainingAccess = PermissionChecker.getMissingNotificationAccess(context)
-        pendingNotificationAccess = remainingAccess
-        showNotificationAccessDialog = remainingAccess.specialAccesses.isNotEmpty()
-    }
-
-    fun requestNotificationAccess() {
-        val missingAccess = PermissionChecker.getMissingNotificationAccess(context)
-        pendingNotificationAccess = missingAccess
-        when {
-            missingAccess.runtimePermissions.isNotEmpty() -> {
-                notificationPermissionLauncher.launch(missingAccess.runtimePermissions.toTypedArray())
-            }
-            missingAccess.specialAccesses.isNotEmpty() -> {
-                showNotificationAccessDialog = true
-            }
-        }
-    }
-    
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -221,7 +182,7 @@ fun AssistantToolsSubPage(
             
             SettingGroupItem(
                 title = stringResource(R.string.notification_tools_title),
-                subtitle = stringResource(R.string.notification_tools_desc),
+                subtitle = stringResource(R.string.notification_tools_desc) + if (notificationSetupIncomplete) "\n" + stringResource(R.string.device_permission_manage_settings) else "",
                 trailing = {
                     HapticSwitch(
                         checked = assistant.localTools.contains(LocalToolOption.Notifications),
@@ -229,7 +190,6 @@ fun AssistantToolsSubPage(
                             if (enabled) {
                                 val newLocalTools = assistant.localTools + LocalToolOption.Notifications
                                 onUpdate(assistant.copy(localTools = newLocalTools))
-                                requestNotificationAccess()
                             } else {
                                 val newLocalTools = assistant.localTools - LocalToolOption.Notifications
                                 onUpdate(assistant.copy(localTools = newLocalTools))
@@ -284,24 +244,6 @@ fun AssistantToolsSubPage(
                             }
                         )
                     }
-                }
-            )
-
-            SettingGroupItem(
-                title = stringResource(R.string.assistant_page_local_tools_tts_title),
-                subtitle = stringResource(R.string.assistant_page_local_tools_tts_desc),
-                trailing = {
-                    HapticSwitch(
-                        checked = assistant.localTools.contains(LocalToolOption.Tts),
-                        onCheckedChange = { enabled ->
-                            val newLocalTools = if (enabled) {
-                                assistant.localTools + LocalToolOption.Tts
-                            } else {
-                                assistant.localTools - LocalToolOption.Tts
-                            }
-                            onUpdate(assistant.copy(localTools = newLocalTools))
-                        }
-                    )
                 }
             )
 
@@ -433,40 +375,7 @@ fun AssistantToolsSubPage(
         )
     }
 
-    if (showNotificationAccessDialog && pendingNotificationAccess.specialAccesses.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { showNotificationAccessDialog = false },
-            title = { Text(stringResource(R.string.notification_access_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.notification_access_desc))
-                    PermissionChecker.getFeatureAccessDescriptions(pendingNotificationAccess).forEach { description ->
-                        Text("- $description", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showNotificationAccessDialog = false
-                        val nextAccess = pendingNotificationAccess.specialAccesses.firstOrNull() ?: return@Button
-                        notificationSettingsLauncher.launch(
-                            PermissionChecker.createSpecialAccessIntent(nextAccess)
-                        )
-                    }
-                ) {
-                    Text(stringResource(R.string.open_settings))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showNotificationAccessDialog = false }
-                ) {
-                    Text(stringResource(R.string.not_now))
-                }
-            }
-        )
-    }
+
 }
 
 @Composable

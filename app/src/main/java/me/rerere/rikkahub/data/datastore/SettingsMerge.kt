@@ -55,6 +55,12 @@ fun mergeSettingsEdit(base: Settings, edited: Settings, latest: Settings): Setti
             edited.imageGenerationModelId,
             latest.imageGenerationModelId,
         ),
+        imageGenerationAutoRouting = selectEditedValue(
+            base.imageGenerationAutoRouting, edited.imageGenerationAutoRouting, latest.imageGenerationAutoRouting,
+        ),
+        nvidiaMediaAccountId = selectEditedValue(
+            base.nvidiaMediaAccountId, edited.nvidiaMediaAccountId, latest.nvidiaMediaAccountId,
+        ),
         titlePrompt = selectEditedValue(base.titlePrompt, edited.titlePrompt, latest.titlePrompt),
         translateModeId = selectEditedValue(base.translateModeId, edited.translateModeId, latest.translateModeId),
         translatePrompt = selectEditedValue(base.translatePrompt, edited.translatePrompt, latest.translatePrompt),
@@ -260,4 +266,17 @@ internal fun mergeAssistantEdit(
     val e = JsonInstant.encodeToJsonElement(serializer, edited)
     val l = JsonInstant.encodeToJsonElement(serializer, latest)
     return JsonInstant.decodeFromJsonElement(serializer, mergeJson(b, e, l) ?: l)
+}
+
+/** Apply in the ordered settings edit, before publication and persistence.
+ * The media opt-in authorizes the actual NVIDIA connection, not its UUID.
+ * A replacement/removal/disable invalidates it; a later return to the old
+ * key cannot resurrect the consent. Unrelated image routing is unchanged. */
+internal fun Settings.revokeChangedNvidiaMediaConsent(previous: Settings): Settings {
+    val id = nvidiaMediaAccountId ?: return this
+    val before = previous.providers.singleOrNull { it.id == id }
+    val after = providers.filterIsInstance<me.rerere.ai.provider.ProviderSetting.OpenAI>().singleOrNull { it.id == id }
+    return if (after != null && me.rerere.rikkahub.data.ai.media.isManagedMediaAccount(after) &&
+        me.rerere.ai.provider.NvidiaModelHealth.sameConnection(before, after)) this
+    else copy(nvidiaMediaAccountId = null)
 }

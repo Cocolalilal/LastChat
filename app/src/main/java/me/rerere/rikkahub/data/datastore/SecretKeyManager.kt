@@ -32,6 +32,9 @@ class SecretKeyManager(
         private const val MCP_OAUTH_PREFIX = "mcp_oauth_"
     }
 
+    /** Commit the complete credential migration/deletion set or acknowledge none. */
+    internal fun <T> withDurableSecrets(block: () -> T): T = secureStore.transaction(block)
+
     fun getSubscriptionSession(providerId: Uuid): String? =
         secureStore.getSecret("provider_subscription_$providerId")
 
@@ -214,6 +217,9 @@ class SecretKeyManager(
     }
 
     // ========== MCP OAuth Management ==========
+
+    fun hasMcpOAuthState(serverId: Uuid): Boolean =
+        listOf("client", "session", "tokens").any { secureStore.hasSecret("${MCP_OAUTH_PREFIX}${serverId}_$it") }
 
     fun getMcpOAuthSecret(serverId: Uuid, name: String): String? {
         return secureStore.getSecret("$MCP_OAUTH_PREFIX${serverId}_$name")

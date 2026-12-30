@@ -12,7 +12,8 @@ internal object ScheduledMessageWorkSpec {
     const val KEY_SCHEDULED_AT = "scheduledAt"
 
     const val UNIQUE_WORK_PREFIX = "scheduled_message"
-    const val MAX_NOTIFICATION_PERMISSION_RETRIES = 3
+    const val MAX_LEGACY_REASON = 1536  // <= 4608 UTF-8 bytes; stays under WorkManager's 10 KiB.
+    const val MAX_DELAY_MINUTES = 525600L
 
     fun buildUniqueWorkName(
         assistantId: String,
@@ -32,6 +33,7 @@ internal object ScheduledMessageWorkSpec {
         createdAtMillis: Long,
         scheduledAtMillis: Long
     ): Data {
+        require(assistantId.length <= 64 && conversationId.length <= 64 && reason.length <= MAX_LEGACY_REASON)
         return workDataOf(
             KEY_ASSISTANT_ID to assistantId,
             KEY_CONVERSATION_ID to conversationId,

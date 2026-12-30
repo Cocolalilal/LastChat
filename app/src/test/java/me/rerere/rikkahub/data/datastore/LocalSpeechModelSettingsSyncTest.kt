@@ -1,9 +1,9 @@
 package me.rerere.rikkahub.data.datastore
 
 import android.app.Application
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import me.rerere.ai.provider.Modality
@@ -39,14 +39,19 @@ class LocalSpeechModelSettingsSyncTest {
             single<MessageTemplateCache> { object : MessageTemplateCache { override fun invalidateAll() {} } }
         }) }
         val context = RuntimeEnvironment.getApplication()
-        settingsStore = SettingsStore(context, appScope, QuickSettingsCache(context), SecretKeyManager(SecureStore(context)))
+        settingsStore = SettingsStore(context, appScope, QuickSettingsCache(context), SecretKeyManager(testSecureStore()))
         speechStore = SherpaModelStore(context)
         speechStore.clear()
         withTimeout(20_000) { settingsStore.settingsFlow.first { !it.init } }
         settingsStore.update { it.copy(providers = emptyList(), sttModelId = null) }
+        settingsStore.awaitQueuedWrites()
     }
 
-    @After fun tearDown() { appScope.cancel(); stopKoin() }
+    @After fun tearDown() = runBlocking {
+        // Every app-scoped worker must be stopped before the next Robolectric sandbox starts.
+        appScope.coroutineContext[Job]?.cancelAndJoin()
+        stopKoin()
+    }
 
     private fun installed(id: String) = InstalledSherpaModel(
         id = id, displayName = "Speech $id", family = SherpaModelFamily.WHISPER,
@@ -106,41 +111,24 @@ class LocalSpeechModelSettingsSyncTest {
         assertEquals(selected, selected.withInstalledSherpaModels(listOf(installed("a")), selectInstalledId = "already-removed"))
     }
 
-    @Test fun backgroundInstallReachesPersistedSelectorWithoutAnySettingsViewModel() = runBlocking {
-        val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
-        val registry = appScope.launch {
-            collectInstalledSherpaModelsToSettings(speechStore.models, settingsStore) { errors.add(it) }
+    @Test fun legacySpeechMetadataIsRetainedButCannotBecomeActiveInLite() = runBlocking {
+        val legacy = installed("a")
+        speechStore.upsert(legacy)
+        val legacySettings = Settings(providers = emptyList()).withInstalledSherpaModels(listOf(legacy))
+        val local = legacySettings.local()
+        val modelId = local.models.single().id
+        settingsStore.update { latest ->
+            latest.copy(providers = latest.providers.filterNot { it is ProviderSetting.LiteRtLocal } + local,
+                sttModelId = modelId)
         }
-        try {
-            // No Local models page or ViewModel is created; this is the same app-scoped collector.
-            speechStore.upsert(installed("a"))
-            val installedSettings = withTimeout(20_000) {
-                settingsStore.settingsFlow.first { settings ->
-                    settings.providers.filterIsInstance<ProviderSetting.LiteRtLocal>()
-                        .any { provider -> provider.models.any { it.modelId == "a" && it.type == ModelType.STT } }
-                }
-            }
-            val selectedId = installedSettings.local().models.single().id
-            val remote = ProviderSetting.OpenAI(name = "Concurrent remote edit")
-            settingsStore.update { latest -> latest.copy(providers = latest.providers + remote, sttModelId = selectedId) }
-            speechStore.rename("a", "Renamed after install")
-            val renamed = withTimeout(20_000) {
-                settingsStore.settingsFlow.first { it.local().models.single().displayName == "Renamed after install" }
-            }
-            assertEquals(selectedId, renamed.sttModelId)
-            assertEquals(selectedId, renamed.local().models.single().id)
-            assertEquals(remote, renamed.providers.last())
-            settingsStore.awaitQueuedWrites()
-            val persisted = withTimeout(20_000) { settingsStore.settingsFlowRaw.first() }
-            assertEquals(renamed.providers, persisted.providers)
-            assertEquals(selectedId, persisted.sttModelId)
-            speechStore.remove("a")
-            val removed = withTimeout(20_000) { settingsStore.settingsFlow.first { it.local().models.isEmpty() } }
-            assertNull(removed.sttModelId)
-            assertEquals(remote, removed.providers.last())
-            assertTrue(errors.toString(), errors.isEmpty())
-        } finally {
-            registry.cancel()
+        settingsStore.awaitQueuedWrites()
+        val persisted = withTimeout(20_000) {
+            settingsStore.settingsFlowRaw.first { it.providers.any { provider -> provider.id == local.id } }
         }
+        val retained = persisted.providers.filterIsInstance<ProviderSetting.LiteRtLocal>().single { it.id == local.id }
+        assertEquals(modelId, retained.models.single().id)
+        assertFalse("Legacy local speech provider must remain disabled", retained.enabled)
+        assertNull("Voice cannot be selected in Lite", persisted.sttModelId)
+        assertEquals(listOf("a"), speechStore.current().map { it.id })
     }
 }

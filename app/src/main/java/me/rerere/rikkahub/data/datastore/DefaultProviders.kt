@@ -1,8 +1,14 @@
 package me.rerere.rikkahub.data.datastore
 
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.nvidiaAutoModel
+import kotlin.uuid.Uuid
 
-// A fresh install starts with an empty provider list. No providers are seeded — the user adds
-// them (including the on-device "Local" provider) via the provider presets / first-time setup.
-// See ProviderPresets.kt (SPECIAL_PROVIDER_PRESETS).
-val DEFAULT_PROVIDERS = emptyList<ProviderSetting>()
+/** Fixed identity avoids needless provider/model IDs changing between backups or restarts. */
+val DEFAULT_PROVIDERS: List<ProviderSetting> = listOf(ProviderSetting.OpenAI(
+    id = Uuid.parse("18471caa-cc2f-4ca4-9331-3d4aaa010001"),
+    name = "NVIDIA NIM",
+    baseUrl = "https://integrate.api.nvidia.com/v1",
+    customIconUri = "icons/nvidia.svg",
+    models = listOf(nvidiaAutoModel().copy(id = Uuid.parse("18471caa-cc2f-4ca4-9331-3d4aaa010002"))),
+))

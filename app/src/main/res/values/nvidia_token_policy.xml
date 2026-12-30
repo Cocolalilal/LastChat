@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nvidia_app_token_quota">App token quota: Unlimited (app-side)</string>
+    <string name="nvidia_provider_token_notice">NVIDIA still sets each model’s input/output size and account rate limits. A 1M context window is per request, not a lifetime balance.</string>
+    <string name="nvidia_dynamic_context">Provider context: varies with the model selected for this request. NVIDIA rate limits still apply.</string>
+    <string name="nvidia_reported_context">Provider-reported context: %1$,d tokens per request. NVIDIA rate limits still apply.</string>
+    <string name="nvidia_unreported_context">NVIDIA has not reported a verified context size for this model here. The meter below is a planning estimate or a configured limit.</string>
+</resources>

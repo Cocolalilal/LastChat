@@ -1,6 +1,10 @@
 package me.rerere.rikkahub.ui.components.chat
 
 import me.rerere.rikkahub.ui.context.LocalChatAnimationsEnabled
+import me.rerere.rikkahub.navigation.SettingsShortcuts
+import me.rerere.rikkahub.navigation.LocalOpenChatSetting
+import me.rerere.rikkahub.navigation.label
+import androidx.compose.material3.AssistChip
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -1244,13 +1248,18 @@ fun ChatMessageTurn(
         includeReasoningText = includeReasoningText,
         showSearchSiteIcons = showSearchSiteIcons,
     )
-    val activityState = remember(activitySignature) {
-        deriveActivityState(
+    // Lite keeps technical attempts in Settings, not in the chat. Pending approvals remain
+    // visible so an external action never executes without the required user decision.
+    val hasPendingApproval = group.allParts.any {
+        it is UIMessagePart.ToolCall && it.approvalState is ToolApprovalState.Pending
+    }
+    val activityState = remember(activitySignature, hasPendingApproval, isTimelineLive) {
+        if (hasPendingApproval) deriveActivityState(
             parts = group.allParts,
             annotations = group.allAnnotations,
             loading = isTimelineLive,
-            showSearchSiteIcons = showSearchSiteIcons,
-        )
+            showSearchSiteIcons = false,
+        ) else if (isTimelineLive) ActivityState.Replying else ActivityState.Hidden
     }
 
     // Timeline entries are deferred until the timeline is actually opened.
@@ -1496,6 +1505,17 @@ private fun UserMessageTurn(
             }
         }
         
+        // Only a short, explicit request gets a local shortcut; no network, OS grant, or auto-navigation.
+        val prompt = (group.filteredNodes.lastOrNull()?.currentMessage?.parts?.singleOrNull() as? UIMessagePart.Text)?.text
+        val target = remember(prompt) { prompt?.let(SettingsShortcuts::requested) }
+        val openSetting = LocalOpenChatSetting.current
+        if (target != null && openSetting != null) {
+            AssistChip(
+                onClick = { openSetting(target) },
+                label = { Text(stringResource(R.string.phone_settings_open_named, stringResource(target.label))) },
+            )
+        }
+
         // Toolbar - appears on tap
         me.rerere.rikkahub.ui.motion.ExpandableContent(visible = showToolbar) {
             Row(
@@ -1606,7 +1626,7 @@ private fun AssistantMessageTurn(
     val defaultAudioLabel = stringResource(R.string.chat_message_attachment_audio)
     val effectiveDisplay = settings.getEffectiveDisplaySetting(assistant)
     val showIcon = effectiveDisplay.showModelIcon
-    val showModelName = effectiveDisplay.showModelName
+    val showModelName = false // exact model details are available in Settings history
     val haptics = rememberPremiumHaptics()
     val attachmentSignature = group.attachmentsSignature()
     val attachments = remember(attachmentSignature, defaultVideoLabel, defaultAudioLabel, context) {
@@ -1651,8 +1671,10 @@ private fun AssistantMessageTurn(
             ActivityPillRow(
                 state = activityState,
                 onClick = { type ->
-                    haptics.perform(HapticPattern.Pop)
-                    onActivityPillClick(type)
+                    if (activityState !is ActivityState.Replying && activityState !is ActivityState.Hidden) {
+                        haptics.perform(HapticPattern.Pop)
+                        onActivityPillClick(type)
+                    }
                 },
                 connectsToBubbleBelow = false,
                 modifier = Modifier
@@ -2369,7 +2391,16 @@ internal fun AssistantTurnHeader(
     val avatar: @Composable () -> Unit = {
         if (showIcon) {
             AssistantAvatarSlot(visible = avatarVisible, progressOverride = avatarProgressOverride) {
-                UIAvatar(
+                if (avatarValue == Avatar.Animated.defaultGenerical() || avatarValue == Avatar.Dummy) {
+                    // Own app mark for stock replies; preserve custom assistant images and the
+                    // existing animated reply/pill slot rather than relabeling the NVIDIA provider.
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(R.drawable.about_logo),
+                        contentDescription = stringResource(R.string.app_name),
+                        modifier = Modifier.size(AssistantAvatarSize)
+                            .clip(androidx.compose.foundation.shape.CircleShape),
+                    )
+                } else UIAvatar(
                     name = avatarName,
                     modifier = Modifier.size(AssistantAvatarSize),
                     value = avatarValue,

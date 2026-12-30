@@ -218,7 +218,7 @@
     <!-- Assistant tools -->
     <string name="assistant_tools_generative_ui_group">Generative UI</string>
     <string name="assistant_tools_generative_ui_title">Interactive Generative UI</string>
-    <string name="assistant_tools_generative_ui_desc">Let this character render native LastChat cards, charts, interactive controls, MCP UIs, and custom visual canvases inline</string>
+    <string name="assistant_tools_generative_ui_desc">Let this character render native Ram Agro AI cards, charts, interactive controls, MCP UIs, and custom visual canvases inline</string>
     <string name="activity_timeline_tool_render_ui">Generative UI</string>
     <string name="assistant_tools_search_group">Search</string>
     <string name="assistant_tools_search_provider">Search Provider</string>
@@ -448,7 +448,7 @@
 
     <string name="file_action_sheet_title">File</string>
     <string name="file_action_preview">Preview</string>
-    <string name="file_action_preview_desc">View in LastChat</string>
+    <string name="file_action_preview_desc">View in Ram Agro AI</string>
     <string name="file_action_open">Open</string>
     <string name="file_action_open_desc">Open with another app</string>
     <string name="file_action_share_desc">Send via apps</string>

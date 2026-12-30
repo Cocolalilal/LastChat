@@ -34,13 +34,15 @@ class SettingsImmediateStateTest {
     private lateinit var store: SettingsStore
     private var cacheInvalidations = 0
     private lateinit var secrets: SecretKeyManager
+    private lateinit var secretBackend: TestSecretBackend
 
     @Before fun setUp() {
         startKoin { modules(module {
             single<MessageTemplateCache> { object : MessageTemplateCache { override fun invalidateAll() { cacheInvalidations++ } } }
         }) }
         val context = RuntimeEnvironment.getApplication()
-        secrets = SecretKeyManager(SecureStore(context))
+        secretBackend = TestSecretBackend()
+        secrets = SecretKeyManager(testSecureStore(secretBackend))
         store = SettingsStore(context, appScope, QuickSettingsCache(context), secrets, StandardTestDispatcher(scheduler))
     }
 
@@ -137,4 +139,28 @@ class SettingsImmediateStateTest {
         val rehydrated = secrets.populateSecretsForExport(disk())
         assertTrue(rehydrated.providers.first { it.id == provider.id }.apiKeyPool.isEmpty())
     }
+
+    @Test fun failedCredentialSaveRestoresSettingsAndRejectsDependentOptimisticEdit() {
+        load()
+        val before = store.settingsFlow.value
+        val provider = ProviderSetting.OpenAI(name = "Fake credential", apiKeyPool = listOf(ApiKeyEntry(key = "dummy")))
+        secretBackend.failNextCommit = true
+        val save = store.enqueueUpdate { it.copy(setupCompleted = true, providers = it.providers + provider) }
+        val derived = store.enqueueUpdate { it.copy(ocrPrompt = "derived-edit") }
+        assertTrue(store.settingsFlow.value.providers.any { it.id == provider.id })
+        pumpUntil { save.isCompleted && derived.isCompleted }
+        assertTrue(runBlocking { runCatching { save.await() }.exceptionOrNull() } is SecureStorageException)
+        assertTrue(runBlocking { runCatching { derived.await() }.exceptionOrNull() } is SecureStorageException)
+        assertEquals(before.setupCompleted, store.settingsFlow.value.setupCompleted)
+        assertFalse(store.settingsFlow.value.providers.any { it.id == provider.id })
+        assertFalse(disk().providers.any { it.id == provider.id })
+        assertEquals(before.ocrPrompt, store.settingsFlow.value.ocrPrompt)
+        assertNull(secrets.getPoolApiKey(provider.id, provider.apiKeyPool.single().id, "").ifBlank { null })
+
+        // A later new edit can succeed after the failure was acknowledged.
+        val retry = store.enqueueUpdate { it.copy(ocrPrompt = "safe-retry") }
+        persist(retry)
+        assertEquals("safe-retry", disk().ocrPrompt)
+    }
+
 }

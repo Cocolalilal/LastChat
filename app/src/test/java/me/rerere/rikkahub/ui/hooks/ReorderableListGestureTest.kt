@@ -67,7 +67,7 @@ internal abstract class ReorderableListGestureFixture(effectContext: CoroutineCo
         startKoin {
             modules(module {
                 single<MessageTemplateCache> { object : MessageTemplateCache { override fun invalidateAll() {} } }
-                single { SettingsStore(context, AppScope(), QuickSettingsCache(context), SecretKeyManager(SecureStore(context))) }
+                single { SettingsStore(context, AppScope(), QuickSettingsCache(context), SecretKeyManager(testSecureStore())) }
             })
         }
         val store = org.koin.core.context.GlobalContext.get().get<SettingsStore>()

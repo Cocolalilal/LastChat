@@ -1,0 +1,174 @@
+name: Farm Tools native validation
+on:
+  pull_request:
+    paths:
+      - 'farmtools/**'
+      - 'app/src/main/java/me/rerere/rikkahub/ui/pages/chat/FarmToolsEntry.kt'
+      - '**/ChatDrawer.kt'
+      - 'gradle/libs.versions.toml'
+      - '.github/workflows/farmtools-validation.yml'
+  push:
+    branches: [codex/lastchat-1.4.15-reliability, codex/lastchat-agriculture-lite-1.4.16]
+    paths:
+      - '.github/workflows/farmtools-validation.yml'
+      - '.github/workflows/stable-arm64-validation.yml'
+      - 'farmtools/**'
+      - 'app/**'
+      - 'gradle/**'
+      - '**/*.gradle.kts'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: farmtools-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    # Keep the Android SDK and KVM image aligned with the proven stable APK workflow.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Prepare SDK
+        run: |
+          chmod +x gradlew
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$sdk_root" || ! -d "$sdk_root" ]]; then
+            echo '::error::Android SDK directory is missing from the hosted runner.'
+            exit 1
+          fi
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            # Some runner images only expose a numbered command-line tools installation.
+            sdkmanager=$(find "$sdk_root/cmdline-tools" -maxdepth 3 -path '*/bin/sdkmanager' -type f -executable 2>/dev/null | sort -V | tail -n1 || true)
+          fi
+          if [[ -z "$sdkmanager" || ! -x "$sdkmanager" ]]; then
+            echo '::error::Android SDK command-line tools (sdkmanager) are missing from the runner.'
+            exit 1
+          fi
+          # Persist the same SDK paths for Gradle, adb and android-emulator-runner.
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          printf '%s\n' "$(dirname "$sdkmanager")" "$sdk_root/platform-tools" >> "$GITHUB_PATH"
+          "$sdkmanager" --sdk_root="$sdk_root" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'build-tools;35.0.0'
+      - name: Include LastChat's actual typeface in the test-only APK (the host already bundles it)
+        run: install -Dm644 app/src/main/res/font/google_sans_flex.ttf farmtools/src/androidTest/res/font/google_sans_flex.ttf
+      - name: Compile native library, instrumented APK and run farm JUnit suite
+        run: ./gradlew --configure-on-demand :farmtools:assembleDebug :farmtools:testDebugUnitTest :farmtools:assembleDebugAndroidTest --max-workers=2 --stacktrace
+      - name: Enable emulator acceleration
+        run: |
+          test -c /dev/kvm || { echo '::error::Hosted runner does not expose hardware /dev/kvm.'; exit 1; }
+          sudo chmod a+rw /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Prepare private test evidence collector
+        run: |
+          cat > "$RUNNER_TEMP/check-farm-navigation.sh" <<'BASH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          evidence=farm-evidence
+          mkdir -p "$evidence"
+          apk=farmtools/build/outputs/apk/androidTest/debug/farmtools-debug-androidTest.apk
+          test -s "$apk"
+          package=com.ramagro.ai.test
+          runner=androidx.test.runner.AndroidJUnitRunner
+          # The library test APK is self-targeting and debuggable; never clear or
+          # access the production LastChat app. Install explicitly, because the
+          # Gradle test platform can uninstall its test APK before file retrieval.
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$evidence/test-apk-info.txt"
+          grep -Fq "package: name='$package' " "$evidence/test-apk-info.txt"
+          grep -qx 'application-debuggable' "$evidence/test-apk-info.txt"
+          adb install -t -r "$apk" | tr -d '\r' | tee "$evidence/install-test-apk.txt"
+          grep -qx 'Success' "$evidence/install-test-apk.txt"
+          adb shell pm clear "$package" | tr -d '\r' | tee "$evidence/clear-test-data.txt"
+          grep -qx 'Success' "$evidence/clear-test-data.txt"
+          test_rc=0
+          adb shell am instrument -w -r -e farmEvidence true "$package/$runner" \
+            | tee "$evidence/navigation-instrumentation.txt" || test_rc=$?
+          # Collect partial frames on failures too, for real debugging evidence.
+          routes=(onboarding home services farms weather radar calculator graincalc token
+                  natural community agrigpt schemes articles notifications reports profile
+                  search map scanner report)
+          collect_rc=0
+          for route in "${routes[@]}"; do
+            adb exec-out run-as "$package" cat "cache/lastchat-farm-previews/$route.png" \
+              > "$evidence/$route.png.pending" || collect_rc=1
+          done
+          png_rc=0
+          python3 - "$evidence" "${routes[@]}" <<'PYPNG' || png_rc=$?
+          import hashlib, pathlib, struct, sys, zlib
+          folder, *routes = sys.argv[1:]
+          folder = pathlib.Path(folder)
+          assert len(routes) == len(set(routes)) == 21
+          def validate_png(data):
+              assert data[:8] == b'\x89PNG\r\n\x1a\n', 'missing PNG signature'
+              pos, seen_idat = 8, False
+              while pos + 12 <= len(data):
+                  length, kind = struct.unpack_from('>I4s', data, pos)
+                  end = pos + 12 + length
+                  assert end <= len(data), 'truncated PNG chunk'
+                  assert zlib.crc32(data[pos+4:end-4]) == struct.unpack_from('>I', data, end-4)[0], 'invalid PNG CRC'
+                  if pos == 8:
+                      assert kind == b'IHDR' and length == 13 and all(struct.unpack_from('>II', data, pos+8)), 'invalid image dimensions'
+                  if kind == b'IDAT':
+                      seen_idat = True
+                  if kind == b'IEND':
+                      assert end == len(data) and length == 0 and seen_idat, 'incomplete PNG'
+                      return
+                  pos = end
+              raise AssertionError('missing PNG end chunk')
+          invalid, hashes = [], {}
+          for route in routes:
+              pending = folder / f'{route}.png.pending'
+              try:
+                  data = pending.read_bytes()
+                  validate_png(data)
+                  digest = hashlib.sha256(data).hexdigest()
+                  assert digest not in hashes, f'identical PNG to {hashes.get(digest)}'
+                  hashes[digest] = route
+                  pending.rename(folder / f'{route}.png')
+              except (AssertionError, OSError, struct.error) as error:
+                  invalid.append(route)
+                  pending.unlink(missing_ok=True)
+                  print(f'Invalid or missing screenshot {route}: {error}', file=sys.stderr)
+          actual = {path.stem for path in folder.glob('*.png')}
+          assert not invalid and actual == set(routes), f'Need all 21 fresh PNG frames; got {len(actual)}: {invalid}'
+          assert len(hashes) == 21, 'Expected 21 unique PNG content hashes'
+          print('Verified all 21 genuine instrumented route PNGs with unique SHA-256 hashes.')
+          PYPNG
+          # am instrument may exit with code 0 despite assertion failures, so
+          # require its explicit successful JUnit result as well as all PNGs.
+          result="$evidence/navigation-instrumentation.txt"
+          if [[ "$test_rc" != 0 || "$collect_rc" != 0 || "$png_rc" != 0 ]] || \
+             ! grep -Eq '^[[:space:]]*OK \(8 tests\)[[:space:]]*$' "$result" || \
+             ! grep -Eq '^INSTRUMENTATION_CODE: -1[[:space:]]*$' "$result" || \
+             grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]' "$result"; then
+            echo '::error::Farm navigation tests or the 21 required screenshots failed.'
+            exit 1
+          fi
+          BASH
+          bash -n "$RUNNER_TEMP/check-farm-navigation.sh"
+      - name: Click real feature pages on Android 35 and capture each route
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash "$RUNNER_TEMP/check-farm-navigation.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: farmtools-test-evidence
+          if-no-files-found: warn
+          path: |
+            farm-evidence/
+            farmtools/build/reports/tests/
+            farmtools/build/test-results/
+            farmtools/build/reports/androidTests/
+            farmtools/build/outputs/androidTest-results/

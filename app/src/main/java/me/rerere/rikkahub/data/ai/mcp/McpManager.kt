@@ -218,6 +218,11 @@ class McpManager(
         connectSession(session, desired)
     }
 
+    suspend fun retryConnection(config: McpServerConfig) {
+        val session = sessions[config.id]
+        if (session == null || session.client == null) addClient(config) else syncSession(session)
+    }
+
     suspend fun syncAll() {
         sessions.values.toList().forEach { session ->
             if (session.client == null) {
@@ -288,7 +293,14 @@ class McpManager(
                 }
                 session.config = latest
 
-                oauthManager.refreshIfNeeded(latest.id)
+                try {
+                    oauthManager.refreshIfNeeded(latest.id)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    setStatus(latest.id, error.asMcpConnectionError("Could not refresh plugin sign-in"))
+                    return@withLock
+                }
                 val connectionKey = latest.connectionKey(oauthManager.hasCredentials(latest.id))
                 if (session.client != null && session.connectedKey == connectionKey) return@withLock
 
@@ -327,11 +339,14 @@ class McpManager(
                             error.isInvalidOAuthToken()
                         if (shouldRefresh) {
                             retriedAfterUnauthorized = true
-                            val refreshed = runCatching {
+                            val refreshed = try {
                                 oauthManager.refreshAfterUnauthorized(latest.id)
-                            }.getOrElse { refreshError ->
-                                Log.w(TAG, "Unable to refresh rejected OAuth token for ${latest.id}", refreshError)
-                                false
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (refreshError: Exception) {
+                                // A network failure during refresh is not evidence that the saved sign-in is invalid.
+                                setStatus(latest.id, refreshError.asMcpConnectionError("Could not refresh plugin sign-in"))
+                                break
                             }
                             if (refreshed) continue
                         }
@@ -342,9 +357,8 @@ class McpManager(
                             oauthManager.invalidateCredentials(latest.id)
                         }
 
-                        val detail = error.message ?: error::class.qualifiedName ?: "MCP connection failed"
                         Log.e(TAG, "Failed to connect MCP server ${latest.id}", error)
-                        setStatus(latest.id, McpStatus.Error(detail))
+                        setStatus(latest.id, error.asMcpConnectionError("MCP connection failed"))
                         break
                     }
                 }
@@ -365,7 +379,7 @@ class McpManager(
                 throw error
             } catch (error: Exception) {
                 Log.e(TAG, "Failed to sync MCP server ${config.id}", error)
-                setStatus(config.id, McpStatus.Error(error.message ?: "MCP sync failed"))
+                setStatus(config.id, error.asMcpConnectionError("MCP sync failed"))
             }
         }
     }

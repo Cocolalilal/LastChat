@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -55,6 +56,7 @@ import androidx.compose.material3.FloatingToolbarDefaults.ScreenOffset
 import androidx.compose.material3.FloatingToolbarDefaults.floatingToolbarVerticalNestedScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.FloatingActionButton
@@ -85,8 +87,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
@@ -131,6 +133,21 @@ import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.NvidiaKeyInputException
+import me.rerere.ai.provider.buildEffectiveApiKeyPool
+import me.rerere.ai.provider.legacyApiKey
+import me.rerere.ai.provider.NvidiaModelHealth
+import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.util.KeyRequestException
+import me.rerere.ai.provider.hasNvidiaContent
+import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.supportsNvidiaOmniAudio
+import me.rerere.ai.provider.supportsNvidiaVideo
+import me.rerere.rikkahub.service.nvidia.ProbeRow
+import me.rerere.rikkahub.service.nvidia.ProbeStatus
+import me.rerere.ai.provider.isNvidiaTextCandidate
+import me.rerere.ai.provider.nvidiaAutoModel
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ImageGenerationMethod
@@ -406,19 +423,28 @@ private fun iconFileExtension(context: android.content.Context, uri: android.net
 
 private object ApiModelListCache {
     private val lock = Any()
-    private val modelsByProvider = mutableMapOf<String, List<Model>>()
+    private val modelsByProvider = mutableMapOf<Any, List<Model>>()
 
-    fun get(key: String): List<Model>? = synchronized(lock) {
-        modelsByProvider[key]
+    private fun pruneNvidia() {
+        modelsByProvider.keys.removeAll { key ->
+            key is NvidiaModelHealth.Revision && !NvidiaModelHealth.isCurrent(key)
+        }
     }
 
-    fun put(key: String, models: List<Model>) = synchronized(lock) {
-        modelsByProvider[key] = models
+    fun get(key: Any?): List<Model>? = synchronized(lock) {
+        pruneNvidia()
+        key?.let { modelsByProvider[it] }
+    }
+
+    fun put(key: Any?, models: List<Model>) = synchronized(lock) {
+        pruneNvidia()
+        if (key != null && (key !is NvidiaModelHealth.Revision || NvidiaModelHealth.isCurrent(key)))
+            modelsByProvider[key] = models
     }
 }
 
 @Composable
-fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
+fun SettingProviderDetailPage(id: Uuid, recoveryAssistantId: Uuid? = null, vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val navController = LocalNavController.current
     val pendingEdit by vm.pendingProviderEdit.collectAsStateWithLifecycle()
@@ -444,18 +470,46 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
     var savingResetJob by remember { mutableStateOf<Job?>(null) }
     var isSaving by remember { mutableStateOf(false) }
 
+    val requestedAssistant = recoveryAssistantId?.let { target -> settings.assistants.find { it.id == target } }
+    val activeAssistant = requestedAssistant ?: settings.getCurrentAssistant()
+    // A removed origin must not silently redirect recovery to an unrelated global assistant.
+    val targetAssistantId = recoveryAssistantId ?: activeAssistant.id
+    val activeModelId = activeAssistant.chatModelId ?: settings.chatModelId
+    val autoIsActive = provider.enabled && provider.models.any { it.isNvidiaAuto() && it.id == activeModelId }
+    val providerManager = koinInject<ProviderManager>()
+    val setupStates by vm.nvidiaSetup.collectAsStateWithLifecycle()
+    val startNvidiaSetup = { preserve: Boolean ->
+        vm.setupNvidiaProvider(id, targetAssistantId, preserve) { savedProvider ->
+            providerManager.getProviderByType(savedProvider).listModels(savedProvider)
+        }
+    }
     val onEdit = { newProvider: ProviderSetting ->
         isSaving = true
         savingResetJob?.cancel()
+        val savedKey = newProvider.hasNewNvidiaSecretComparedWith(provider)
+        val preserve = settings.preserveChatDuringNvidiaSetup(targetAssistantId, id)
         vm.editProvider(newProvider)
+        if (savedKey) startNvidiaSetup(preserve)
         savingResetJob = scope.launch {
             delay(600)
             isSaving = false
         }
     }
+    val useAutomatic = {
+        // Save a just-pasted key before selecting Auto. No test, old message resend or other
+        // assistant change is triggered by this button.
+        vm.flushProviderEditNow()
+        vm.updateSettings(afterPersist = {
+            toaster.show(context.getString(R.string.nim_auto_chosen), type = ToastType.Success)
+        }, onError = {
+            toaster.show(context.getString(R.string.nim_auto_not_saved), type = ToastType.Error)
+        }) { latest -> latest.activateNvidiaAuto(id, targetAssistantId) }
+    }
     val onDelete = {
         vm.flushProviderEditNow()
         val deletedId = provider.id
+        vm.invalidateNvidiaHealthForDeletion(provider)
+        me.rerere.ai.provider.NvidiaAttemptHistory.ledger.removeProvider(deletedId)
         vm.updateSettings { latest -> latest.copy(providers = latest.providers.filterNot { it.id == deletedId }) }
         navController.popBackStack()
     }
@@ -507,10 +561,7 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
                         )
                     }
 
-                    ConnectionTesterButton(
-                        provider = provider,
-                        scope = scope
-                    )
+                    ConnectionTesterButton(provider, activeModelId, autoIsActive, useAutomatic)
 
                     IconButton(
                         onClick = {
@@ -609,6 +660,12 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
                         SettingProviderConfigPage(
                             provider = provider,
                             providerTags = settings.providerTags,
+                            setupState = setupStates[id],
+                            onNvidiaSetup = {
+                                startNvidiaSetup(settings.preserveChatDuringNvidiaSetup(targetAssistantId, id))
+                            },
+                            onUseNvidiaAuto = useAutomatic,
+                            autoIsActive = autoIsActive,
                             onEdit = {
                                 onEdit(it)
                             },
@@ -636,8 +693,11 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
 
                     page == 1 -> {
                         SettingProviderModelPage(
-                            provider = provider,
+                            provider = provider, autoIsActive = autoIsActive, useAutomatic = useAutomatic,
                             onEdit = onEdit,
+                            onNvidiaCatalogRefresh = { revision, models ->
+                                vm.applyProviderCatalogRefresh(provider.id, revision, models)
+                            },
                             contentPadding = contentPadding
                         )
                     }
@@ -651,6 +711,10 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
 private fun SettingProviderConfigPage(
     provider: ProviderSetting,
     providerTags: List<DataTag>,
+    setupState: NvidiaSetupState?,
+    onNvidiaSetup: () -> Unit,
+    onUseNvidiaAuto: () -> Unit,
+    autoIsActive: Boolean,
     onEdit: (ProviderSetting) -> Unit,
     onUpdateTags: (ProviderSetting, List<DataTag>) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
@@ -694,6 +758,17 @@ private fun SettingProviderConfigPage(
             (provider as? ProviderSetting.OpenAI)?.takeIf {
                 it.subscriptionAccount == null && me.rerere.ai.provider.providers.opencode.OpenCodeEndpoint.from(it.baseUrl) != null
             }?.let { ProviderUsageCard(it) }
+
+            if (provider.isNvidiaNim()) {
+                NvidiaAutomaticSetupCard(
+                    state = setupState,
+                    hasKey = provider.hasSetupKey(),
+                    autoIsActive = autoIsActive,
+                    onSetup = onNvidiaSetup,
+                    onUseAuto = onUseNvidiaAuto,
+                )
+                NvidiaHistorySettings(provider.id)
+            }
 
             // Tags section
             Card(
@@ -767,37 +842,120 @@ private fun SettingProviderConfigPage(
 }
 
 @Composable
+private fun NvidiaAutomaticSetupCard(
+    state: NvidiaSetupState?,
+    hasKey: Boolean,
+    autoIsActive: Boolean,
+    onSetup: () -> Unit,
+    onUseAuto: () -> Unit,
+) {
+    Card(
+        shape = me.rerere.rikkahub.ui.theme.AppShapes.CardLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.nim_setup_title), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.nim_setup_explain), style = MaterialTheme.typography.bodySmall)
+            val message = when (state?.phase) {
+                null -> if (hasKey) null else stringResource(R.string.nim_setup_key)
+                NvidiaSetupPhase.LOADING -> stringResource(R.string.nim_setup_loading)
+                NvidiaSetupPhase.AUTO_SELECTED -> stringResource(R.string.nim_setup_auto, state?.count ?: 0)
+                NvidiaSetupPhase.MANUAL_PRESERVED -> stringResource(R.string.nim_setup_manual, state?.count ?: 0)
+                NvidiaSetupPhase.NO_CHAT -> stringResource(R.string.nim_setup_no_chat)
+                NvidiaSetupPhase.NEED_KEY -> stringResource(R.string.nim_setup_key)
+                NvidiaSetupPhase.AUTH_ERROR -> stringResource(R.string.nim_setup_auth)
+                NvidiaSetupPhase.RATE_LIMIT -> stringResource(R.string.nim_setup_rate)
+                NvidiaSetupPhase.UNAVAILABLE -> stringResource(R.string.nim_setup_unavailable)
+                NvidiaSetupPhase.SAVE_FAILED -> stringResource(R.string.nim_setup_save_failed)
+                NvidiaSetupPhase.CHANGED -> stringResource(R.string.nim_setup_changed)
+            }
+            if (state?.phase == NvidiaSetupPhase.LOADING) LinearProgressIndicator(Modifier.fillMaxWidth())
+            message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            OutlinedButton(
+                onClick = onSetup,
+                enabled = hasKey && state?.phase != NvidiaSetupPhase.LOADING,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(stringResource(R.string.nim_setup_refresh)) }
+            if (hasKey && !autoIsActive && state?.phase == NvidiaSetupPhase.MANUAL_PRESERVED) {
+                TextButton(onClick = onUseAuto, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.nim_setup_switch))
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingProviderModelPage(
-    provider: ProviderSetting,
+    provider: ProviderSetting, autoIsActive: Boolean, useAutomatic: () -> Unit,
     onEdit: (ProviderSetting) -> Unit,
+    onNvidiaCatalogRefresh: (NvidiaModelHealth.Revision, List<Model>) -> Boolean,
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     ModelList(
-        providerSetting = provider,
+        providerSetting = provider, autoIsActive = autoIsActive, useAutomatic = useAutomatic,
         onUpdateProvider = onEdit,
+        onNvidiaCatalogRefresh = onNvidiaCatalogRefresh,
         contentPadding = contentPadding
     )
 }
 
 @Composable
-private fun ConnectionTesterButton(
-    provider: ProviderSetting,
-    scope: CoroutineScope
-) {
+private fun ConnectionTesterButton(provider: ProviderSetting, activeModelId: Uuid?, autoIsActive: Boolean, useAutomatic: () -> Unit) {
     var showTestDialog by remember { mutableStateOf(false) }
+    var showAllTests by remember { mutableStateOf(false) }
     val providerManager = koinInject<ProviderManager>()
     IconButton(
         onClick = {
             showTestDialog = true
         }
     ) {
-        Icon(Icons.Rounded.NetworkCheck, null)
+        Icon(Icons.Rounded.NetworkCheck, stringResource(R.string.setting_provider_page_test_connection))
     }
     if (showTestDialog) {
-        var model by remember(provider) {
-            mutableStateOf(provider.models.firstOrNull { it.type == ModelType.CHAT })
+        var model by remember(provider, activeModelId) {
+            mutableStateOf(provider.connectionTestSelection(activeModelId))
         }
-        var testState: UiState<String> by remember { mutableStateOf(UiState.Idle) }
+        val hostedNvidia = provider.isNvidiaNim()
+        val mode = connectionTestMode(
+            hostedNvidia = hostedNvidia,
+            hasKey = provider.buildEffectiveApiKeyPool().isNotEmpty() || provider.legacyApiKey().isNotBlank(),
+            hasChatModel = model != null,
+        )
+        // Cancel an old request on model/provider change or dialog dismissal.
+        val testScope = androidx.compose.runtime.key(provider, model?.id) { rememberCoroutineScope() }
+        var testState: UiState<Int?> by remember(provider, model?.id) { mutableStateOf(UiState.Idle) }
+        var lastMode by remember(provider, model?.id) { mutableStateOf(mode) }
+        fun startCheck(requestedMode: ConnectionTestMode) {
+            if (testState is UiState.Loading) return
+            val selected = model
+            lastMode = requestedMode
+            testState = UiState.Loading
+            testScope.launch {
+                try {
+                    val api = providerManager.getProviderByType(provider)
+                    val count = runConnectionCheck(
+                        mode = requestedMode,
+                        listModels = { api.listModels(provider).size },
+                        testChat = {
+                            val target = checkNotNull(selected)
+                            val result = api.generateText(
+                                providerSetting = provider,
+                                messages = listOf(UIMessage.user("Reply with the word OK.")),
+                                params = TextGenerationParams(model = target, maxTokens = if (hostedNvidia)
+                                    minOf(target.maxOutputTokens?.coerceAtLeast(1) ?: 512, 512) else null),
+                            )
+                            if (hostedNvidia && !result.hasNvidiaContent()) throw NvidiaCheckEmptyReply()
+                        },
+                    )
+                    testState = UiState.Success(count)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    testState = UiState.Error(failure)
+                }
+            }
+        }
         AlertDialog(
             onDismissRequest = { showTestDialog = false },
             title = {
@@ -816,14 +974,39 @@ private fun ConnectionTesterButton(
                     ) {
                         model = it
                     }
-                    when (testState) {
+                    if (provider is ProviderSetting.OpenAI && hostedNvidia) {
+                        if (mode == ConnectionTestMode.CHAT) {
+                            OutlinedButton(
+                                onClick = { startCheck(ConnectionTestMode.CATALOG) },
+                                enabled = testState !is UiState.Loading,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(stringResource(R.string.nim_check_catalog_button)) }
+                        }
+                        OutlinedButton(
+                            enabled = mode != ConnectionTestMode.NEED_KEY && testState !is UiState.Loading,
+                            onClick = {
+                                showTestDialog = false
+                                showAllTests = true
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Test all text models") }
+                    }
+                    val hint = when (mode) {
+                        ConnectionTestMode.NEED_KEY -> R.string.nim_check_need_key
+                        ConnectionTestMode.NEED_MODEL -> R.string.nim_check_need_model
+                        ConnectionTestMode.CATALOG -> R.string.nim_check_catalog_hint
+                        ConnectionTestMode.CHAT -> if (hostedNvidia) R.string.nim_check_chat_hint else null
+                    }
+                    if (hint != null) Text(stringResource(hint), style = MaterialTheme.typography.bodyMedium)
+                    when (val result = testState) {
                         is UiState.Loading -> {
                             LinearWavyProgressIndicator()
                         }
 
                         is UiState.Success -> {
                             Text(
-                                text = stringResource(R.string.setting_provider_page_test_success),
+                                text = result.data?.let { stringResource(R.string.nim_check_catalog_result, it) }
+                                    ?: stringResource(R.string.setting_provider_page_test_success),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -831,10 +1014,19 @@ private fun ConnectionTesterButton(
 
                         is UiState.Error -> {
                             Text(
-                                text = (testState as UiState.Error).error.message ?: "Error",
+                                text = if (hostedNvidia) stringResource(nvidiaCheckErrorText(result.error, lastMode))
+                                    else result.error.message ?: stringResource(R.string.nim_check_unknown),
                                 color = MaterialTheme.colorScheme.error,
                                 maxLines = 10
                             )
+                            if (hostedNvidia && !autoIsActive && lastMode == ConnectionTestMode.CHAT &&
+                                generateSequence(result.error) { it.cause }.take(8).any {
+                                    it is me.rerere.ai.provider.NvidiaDeploymentNotFound
+                                }) {
+                                Button(onClick = useAutomatic, modifier = Modifier.fillMaxWidth()) {
+                                    Text(stringResource(R.string.nim_use_auto))
+                                }
+                            }
                         }
 
                         else -> {}
@@ -847,41 +1039,181 @@ private fun ConnectionTesterButton(
                 }
             },
             confirmButton = {
-
                 TextButton(
+                    enabled = (mode == ConnectionTestMode.CATALOG || mode == ConnectionTestMode.CHAT) &&
+                        testState !is UiState.Loading,
                     onClick = {
-                        if (model == null) return@TextButton
-                        val providerInstance = providerManager.getProviderByType(provider)
-                        scope.launch {
-                            runCatching {
-                                testState = UiState.Loading
-                                providerInstance.generateText(
-                                    providerSetting = provider,
-                                    messages = listOf(
-                                        UIMessage.user("hello")
-                                    ),
-                                    params = TextGenerationParams(
-                                        model = model!!,
-                                    )
-                                )
-                                testState = UiState.Success("Success")
-                            }.onFailure {
-                                testState = UiState.Error(it)
-                            }
-                        }
+                        startCheck(mode)
                     }
                 ) {
-                    Text(stringResource(R.string.setting_provider_page_test))
+                    Text(stringResource(when {
+                        mode == ConnectionTestMode.CATALOG -> R.string.nim_check_catalog_button
+                        hostedNvidia && mode == ConnectionTestMode.CHAT -> R.string.nim_check_chat_button
+                        else -> R.string.setting_provider_page_test
+                    }))
                 }
             }
         )
     }
+    if (showAllTests && provider is ProviderSetting.OpenAI && provider.isNvidiaNim()) {
+        NvidiaModelHealthDialog(provider = provider, onDismiss = { showAllTests = false })
+    }
+}
+
+/** Do not display a remote body/URL or user-pasted input for managed NVIDIA checks. */
+private class NvidiaCheckEmptyReply : IllegalStateException()
+
+private fun nvidiaCheckErrorText(error: Throwable, mode: ConnectionTestMode): Int {
+    val causes = generateSequence(error) { it.cause }.take(8).toList()
+    if (causes.any { it is NvidiaCheckEmptyReply }) return R.string.nim_check_no_text
+    if (causes.any { it is NvidiaKeyInputException }) return R.string.nim_check_bad_format
+    val status = causes.filterIsInstance<KeyRequestException>().firstOrNull()?.statusCode
+    return when (status ?: 0) {
+        401 -> R.string.nim_check_401
+        403 -> R.string.nim_check_403
+        404, 410 -> if (mode == ConnectionTestMode.CATALOG) R.string.nim_check_catalog_404 else R.string.nim_check_404
+        402, 429 -> R.string.nim_check_quota
+        in 500..599 -> R.string.nim_check_server
+        else -> if (causes.any { it is java.io.InterruptedIOException }) R.string.nim_check_timeout
+            else if (causes.any { it is java.io.IOException }) R.string.nim_check_network
+            else R.string.nim_check_unknown
+    }
+}
+
+@Composable
+private fun NvidiaModelHealthDialog(
+    provider: ProviderSetting.OpenAI,
+    onDismiss: () -> Unit,
+) {
+    val service = koinInject<me.rerere.rikkahub.service.nvidia.NvidiaModelHealthService>()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scans by service.scans.collectAsStateWithLifecycle()
+    val foregroundId by service.foreground.collectAsStateWithLifecycle()
+    val id = provider.id.toString()
+    val scan = scans[id]
+    val running = scan?.running == true
+    val busyElsewhere = scans.any { (other, state) -> other != id && state.running }
+    val rows = scan?.rows ?: run {
+        (provider.models + provider.nvidiaAutoCandidates).filter { it.isNvidiaTextCandidate() }
+            .distinctBy { it.modelId }.sortedBy { it.modelId }.map { ProbeRow(it) }
+    }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(15_000)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("NVIDIA model health") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Tests real API text replies, two models at a time. Image/audio/video and tools are listed from metadata, not tested. Uses your NVIDIA API allowance.",
+                    style = MaterialTheme.typography.bodySmall)
+                if (running) {
+                    LinearProgressIndicator(progress = {
+                        if (rows.isEmpty()) 0f else (scan?.completed ?: 0).toFloat() / rows.size
+                    }, modifier = Modifier.fillMaxWidth())
+                    Text(if (foregroundId == (id to scan?.runId)) "Running in background • Close without canceling"
+                        else "Running • Closing the window does not cancel. Android may interrupt the app.",
+                        style = MaterialTheme.typography.labelSmall)
+                }
+                if (busyElsewhere) Text("Another NVIDIA scan is running. Stop it or wait before starting another.",
+                    style = MaterialTheme.typography.bodySmall)
+                if (scan?.discovering == true) Text("Refreshing model list…", style = MaterialTheme.typography.labelMedium)
+                if (scan?.discoveryFailed == true && scan.stopReason == null) Text(
+                    if (scan.discoveryStatus == ProbeStatus.UNAVAILABLE)
+                        "Model list endpoint returned HTTP 404. Expected hosted base: https://integrate.api.nvidia.com/v1 and /models. Testing saved models only."
+                    else "Could not refresh the model list. Testing saved models only.",
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                when (scan?.stopReason) {
+                    ProbeStatus.AUTH_ERROR -> Text("Paused: NVIDIA denied access. Check the API key/account and restart manually.",
+                        color = MaterialTheme.colorScheme.error)
+                    ProbeStatus.RATE_LIMITED -> Text("Paused: NVIDIA rate or credit limit reached. Wait until the provider allows more requests.",
+                        color = MaterialTheme.colorScheme.error)
+                    else -> Unit
+                }
+                if (scan?.cancelled == true) Text("Stopped. Completed checks are kept; remaining models were not tested.",
+                    style = MaterialTheme.typography.bodySmall)
+                if (!running && scan != null && !scan.discoveryFailed && scan.stopReason == null && rows.isEmpty()) {
+                    Text(stringResource(R.string.nim_no_chat_deployments))
+                }
+                if (rows.isNotEmpty()) Text("${scan?.completed ?: 0} / ${rows.size} tested", style = MaterialTheme.typography.labelLarge)
+                if (!running && rows.isNotEmpty() && rows.all { it.status == ProbeStatus.UNAVAILABLE }) Text(
+                    "Every tested model returned Not Found (404/410). Check exact API model IDs and the hosted /v1/chat/completions endpoint. These are not timeout failures.",
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    items(rows, key = { it.model.modelId }) { row ->
+                        val stale = row.checkedAt?.let { now - it >= 5 * 60_000 } == true
+                        val label = when (row.status) {
+                            ProbeStatus.WAITING -> if (running) "Queued" else "Not tested"
+                            ProbeStatus.TESTING -> "Testing…"
+                            ProbeStatus.RETRYING -> "Retrying once…"
+                            ProbeStatus.WORKING -> "Working — text replied"
+                            ProbeStatus.REASONING_ONLY -> "Responded — reasoning only"
+                            ProbeStatus.EMPTY_RESPONSE -> "Replied without visible text"
+                            ProbeStatus.AUTH_ERROR -> "Access denied / key error"
+                            ProbeStatus.RATE_LIMITED -> "Rate limit / credits"
+                            ProbeStatus.TIMEOUT -> "Timed out — not confirmed offline"
+                            ProbeStatus.REQUEST_REJECTED -> "API rejected test request"
+                            ProbeStatus.UNAVAILABLE -> "Model / endpoint not found"
+                            ProbeStatus.TEMPORARY_ERROR -> "Temporary network/server error"
+                            ProbeStatus.UNKNOWN_ERROR -> "Could not confirm — unknown error"
+                            ProbeStatus.STOPPED -> "Not completed"
+                        }
+                        val model = row.model
+                        val caps = buildList {
+                            add("Text")
+                            if (Modality.IMAGE in model.inputModalities) add("Image")
+                            if (Modality.AUDIO in model.inputModalities || model.modelId.supportsNvidiaOmniAudio()) add("Audio")
+                            if (model.supportsNvidiaVideo()) add("Video")
+                            if (ModelAbility.TOOL in model.abilities) add("Tools")
+                        }.joinToString(" · ")
+                        Column(Modifier.fillMaxWidth()) {
+                            Text(model.modelId, style = MaterialTheme.typography.bodySmall)
+                            Text(caps, style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(buildString {
+                                append(if (stale) "Stale • $label" else label)
+                                row.latencyMs?.let { append(" · "); append(it / 1000); append("s") }
+                            }, color = when {
+                                stale -> MaterialTheme.colorScheme.onSurfaceVariant
+                                row.status == ProbeStatus.WORKING -> MaterialTheme.colorScheme.primary
+                                row.status in setOf(ProbeStatus.AUTH_ERROR, ProbeStatus.RATE_LIMITED, ProbeStatus.UNAVAILABLE,
+                                    ProbeStatus.REQUEST_REJECTED) -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (service.start(provider)) {
+                    service.scans.value[id]?.let { started ->
+                        me.rerere.rikkahub.service.nvidia.NvidiaProbeForegroundService.keepRunning(context, id, started.runId)
+                    }
+                }
+            }, enabled = !running && !busyElsewhere) { Text("Test all") }
+        },
+        dismissButton = {
+            Row {
+                if (running) TextButton(onClick = { service.cancel(provider) }) { Text("Stop tests") }
+                TextButton(onClick = onDismiss) { Text(if (running) "Hide" else "Close") }
+            }
+        },
+    )
 }
 
 @Composable
 private fun ModelList(
-    providerSetting: ProviderSetting,
+    providerSetting: ProviderSetting, autoIsActive: Boolean, useAutomatic: () -> Unit,
     onUpdateProvider: (ProviderSetting) -> Unit,
+    onNvidiaCatalogRefresh: (NvidiaModelHealth.Revision, List<Model>) -> Boolean,
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     val providerManager = koinInject<ProviderManager>()
@@ -897,20 +1229,31 @@ private fun ModelList(
     )
     val haptics = me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics()
     val modelMetadataResolver = koinInject<ModelMetadataResolver>()
-    val apiModelSource = rememberApiModelSource(providerSetting)
-    val apiModelCacheKey = apiModelSource.cacheKey
+    val hostedNvidia = providerSetting is ProviderSetting.OpenAI && providerSetting.isNvidiaNim()
+    val nvidiaProvider = (providerSetting as? ProviderSetting.OpenAI)?.takeIf { hostedNvidia }
+    // A pool entry keeps its UUID when the secret is replaced. Key UI state by a
+    // process-local revision, not UUID/enable flags or raw/small-hash key values.
+    val nvidiaRevision = if (nvidiaProvider != null) {
+        val change by NvidiaModelHealth.connectionChanges.collectAsStateWithLifecycle()
+        remember(nvidiaProvider, change) { NvidiaModelHealth.capture(nvidiaProvider) }
+    } else null
+    val apiModelSource = if (hostedNvidia) ApiModelSource("", providerSetting.canFetchApiModels())
+        else rememberApiModelSource(providerSetting)
+    val apiModelCacheKey: Any? = if (hostedNvidia) nvidiaRevision else apiModelSource.cacheKey
     var modelList by remember(apiModelCacheKey) { mutableStateOf(ApiModelListCache.get(apiModelCacheKey)) }
     var isReloadingModels by remember(apiModelCacheKey) { mutableStateOf(false) }
     var reloadModelsError by remember(apiModelCacheKey) { mutableStateOf<String?>(null) }
 
     fun reloadApiModels() {
-        if (isReloadingModels) return
-        if (!apiModelSource.canFetchModels) return
+        if (isReloadingModels || !apiModelSource.canFetchModels || apiModelCacheKey == null) return
+        val revision = nvidiaRevision
+        if (hostedNvidia && !NvidiaModelHealth.matches(revision, nvidiaProvider)) return
+        // Capture before dispatch. A delayed job must not acquire a new ticket.
+        isReloadingModels = true
+        reloadModelsError = null
         scope.launch {
-            isReloadingModels = true
-            reloadModelsError = null
-            runCatching {
-                withContext(Dispatchers.IO) {
+            try {
+                val freshModels = withContext(if (revision == null) Dispatchers.IO else Dispatchers.IO + revision) {
                     providerManager.getProviderByType(providerSetting)
                         .listModels(providerSetting)
                         .sortedBy { it.modelId }
@@ -918,29 +1261,42 @@ private fun ModelList(
                 }.let { models ->
                     resolveProviderModels(modelMetadataResolver, providerSetting, models)
                 }
-            }.onSuccess { freshModels ->
-                ApiModelListCache.put(apiModelCacheKey, freshModels)
-                modelList = freshModels
-                val updatedProvider = syncFreshModelMetadata(
-                    freshModels = freshModels,
-                    currentProvider = providerSetting,
-                )
-                if (updatedProvider != providerSetting) {
-                    onUpdateProvider(updatedProvider)
+                if (hostedNvidia) {
+                    if (!NvidiaModelHealth.matches(revision, nvidiaProvider) ||
+                        !onNvidiaCatalogRefresh(checkNotNull(revision), freshModels) ||
+                        !NvidiaModelHealth.isCurrent(revision)) return@launch
+                    ApiModelListCache.put(revision, freshModels)
+                    modelList = freshModels
+                } else {
+                    // Unchanged non-NVIDIA flow.
+                    ApiModelListCache.put(apiModelCacheKey, freshModels)
+                    modelList = freshModels
+                    val syncedProvider = syncFreshModelMetadata(
+                        freshModels = freshModels,
+                        currentProvider = providerSetting,
+                    )
+                    if (syncedProvider != providerSetting) onUpdateProvider(syncedProvider)
                 }
-            }.onFailure { error ->
-                reloadModelsError = error.message ?: error::class.simpleName
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                // A stale response must not populate the next connection's list or error.
+                if (!hostedNvidia) reloadModelsError = cancel.message ?: cancel::class.simpleName
+                throw cancel
+            } catch (error: Exception) {
+                if (!hostedNvidia || NvidiaModelHealth.isCurrent(revision))
+                    reloadModelsError = if (hostedNvidia) "Could not refresh NVIDIA models. Check the connection and retry."
+                    else error.message ?: error::class.simpleName
+            } finally {
+                isReloadingModels = false
             }
-            isReloadingModels = false
         }
     }
 
     LaunchedEffect(apiModelCacheKey, apiModelSource.canFetchModels) {
-        if (modelList == null && apiModelSource.canFetchModels) {
+        if (modelList == null && apiModelSource.canFetchModels && apiModelCacheKey != null) {
             reloadApiModels()
         }
     }
-    
+
     val swipeNeighbors = rememberSwipeNeighborState()
     var pendingDeleteModel by remember { mutableStateOf<me.rerere.ai.provider.Model?>(null) }
     
@@ -962,6 +1318,39 @@ private fun ModelList(
             state = lazyListState
         ) {
 
+
+            if (providerSetting is ProviderSetting.OpenAI && providerSetting.isNvidiaNim()) {
+                item(key = "nvidia-automatic") {
+                    val installed = providerSetting.models.any { it.isNvidiaAuto() }
+                    Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(stringResource(R.string.nvidia_app_token_quota), style = MaterialTheme.typography.titleMedium)
+                            Text(stringResource(R.string.nvidia_provider_token_notice), style = MaterialTheme.typography.bodySmall)
+                            Text("Automatic", style = MaterialTheme.typography.titleMedium)
+                            Text("Selects compatible NVIDIA models for text and photo/video analysis. Media input is not image or video generation. " +
+                                "Still-image generation uses a separately configured route in Image settings. " +
+                                "Prioritizes Nemotron and working models, uses bounded retry, and supports web search when the assistant's configured search is enabled. " +
+                                "Parallel text requests may use extra API quota.",
+                                style = MaterialTheme.typography.bodySmall)
+                            Button(onClick = useAutomatic, enabled = !autoIsActive &&
+                                (providerSetting.buildEffectiveApiKeyPool().isNotEmpty() || providerSetting.legacyApiKey().isNotBlank()),
+                                modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(if (autoIsActive) R.string.nim_auto_active else R.string.nim_use_auto))
+                            }
+                            if (!installed) {
+                                Button(onClick = {
+                                    onUpdateProvider(providerSetting.copy(
+                                        models = providerSetting.models + nvidiaAutoModel(),
+                                        nvidiaAutoCandidates = modelList.orEmpty().filter { it.isNvidiaTextCandidate() },
+                                    ))
+                                }, enabled = !isReloadingModels, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Add Automatic model")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // 模型列表
             itemsIndexed(modelOrder.items, key = { _, item -> item.id }) { index, item ->

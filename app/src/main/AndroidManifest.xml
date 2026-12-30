@@ -4,7 +4,6 @@
 
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.CAMERA" />
-  <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
   <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
@@ -34,7 +33,7 @@
 
   <application
         android:name=".LastChatApp"
-    android:allowBackup="true"
+    android:allowBackup="false"
     android:appCategory="productivity"
     android:largeHeap="true"
     android:dataExtractionRules="@xml/data_extraction_rules"
@@ -46,6 +45,7 @@
     android:theme="@style/Theme.Rikkahub"
         android:usesCleartextTraffic="true"
     tools:targetApi="33">
+    <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
     <service
       android:name=".phoneuse.PhoneUseAccessibilityService"
       android:enabled="@bool/phone_use_supported"
@@ -74,6 +74,10 @@
           android:name="android.app.shortcuts"
           android:resource="@xml/shortcuts" />
     </activity>
+
+    <activity android:name=".ui.activity.FarmAskHostActivity"
+        android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar"
+        tools:ignore="Instantiatable" />
 
     <activity
         android:name=".ui.activity.ShareWithCharacterActivity"
@@ -182,6 +186,17 @@
     </service>
 
     <service
+        android:name=".service.ChatReplyForegroundService"
+        android:exported="false"
+        android:stopWithTask="false"
+        android:foregroundServiceType="dataSync" />
+
+    <service
+        android:name=".service.nvidia.NvidiaProbeForegroundService"
+        android:exported="false"
+        android:foregroundServiceType="dataSync" />
+
+    <service
         android:name="androidx.work.impl.foreground.SystemForegroundService"
         android:foregroundServiceType="dataSync"
         tools:node="merge" />
@@ -217,6 +232,7 @@
 
     <service
         android:name=".service.assist.LastChatRecognitionService"
+        android:permission="android.permission.BIND_SPEECH_RECOGNITION_SERVICE"
         android:exported="true">
         <intent-filter>
             <action android:name="android.speech.RecognitionService" />

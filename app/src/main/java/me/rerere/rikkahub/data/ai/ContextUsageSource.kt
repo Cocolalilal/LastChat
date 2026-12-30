@@ -22,6 +22,7 @@ internal fun contextUsageSourceKey(
     conversation.enabledLorebookIds,
     conversation.enabledAdditionalContextIds,
     assistant.systemPrompt,
+    assistant.replyStyle,
     assistant.messageTemplate,
     assistant.searchMode,
     assistant.preferBuiltInSearch,

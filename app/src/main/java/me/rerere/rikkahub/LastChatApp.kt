@@ -26,11 +26,7 @@ import org.koin.android.ext.koin.androidLogger
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.filter
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.datastore.syncInstalledLocalModelsToSettings
-import me.rerere.rikkahub.data.datastore.collectInstalledSherpaModelsToSettings
 import me.rerere.rikkahub.data.datastore.mergeSettingsEdit
 import me.rerere.rikkahub.data.datastore.withRecoveredAssistantsFromConversations
 import me.rerere.rikkahub.data.ai.models.ModelMetadataResolver
@@ -88,7 +84,13 @@ class LastChatApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        // Never send exception contents (which may include provider response data) off-device.
+        runCatching {
+            FirebaseCrashlytics.getInstance().setCrashlyticsCollectionEnabled(false)
+            FirebaseCrashlytics.getInstance().deleteUnsentReports()
+        }
         instance = this
+        me.rerere.rikkahub.data.repository.installNvidiaAttemptHistory(this)
         startKoin {
             androidLogger()
             androidContext(this@LastChatApp)
@@ -113,6 +115,11 @@ class LastChatApp : Application(), SingletonImageLoader.Factory {
         get<AppRemoteConfig>().initialize()
 
         val workManager = initializeLastChatWorkManager()
+        if (workManager != null) get<AppScope>().launch(Dispatchers.IO) {
+            try { me.rerere.rikkahub.service.scheduling.TaskScheduler.get(this@LastChatApp).reconcile() }
+            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (_: Exception) { Log.w("UserTasks", "Pending schedule recovery unavailable") }
+        }
         workManager?.enqueueUniquePeriodicWork(
             SPONTANEOUS_WORK_NAME,
             ExistingPeriodicWorkPolicy.UPDATE,
@@ -221,55 +228,8 @@ class LastChatApp : Application(), SingletonImageLoader.Factory {
             }.onFailure {
                 Log.w(TAG, "Model catalog warm-up failed", it)
             }
-            runCatching {
-                syncInstalledLocalModelsToSettings(
-                    installed = get<me.rerere.locallm.LocalModelStore>().current(),
-                    totalRamGb = me.rerere.locallm.MemoryGuard.deviceTotalRamGb(this@LastChatApp),
-                    settingsStore = get<SettingsStore>(),
-                    catalogSnapshot = get<ModelCatalogService>().snapshotFlow.value,
-                )
-            }.onFailure {
-                Log.w(TAG, "Local model metadata sync failed", it)
-            }
-        }
-
-        // Installed on-device models -> chat-selectable models. Lives for the whole app (not a
-        // settings-screen ViewModel), so an install that finishes, or a rename/config/context
-        // change made just before leaving the screen, reaches the chat without reopening settings.
-        get<AppScope>().launch(Dispatchers.IO) {
-            val localStore = get<me.rerere.locallm.LocalModelStore>()
-            val settingsStore = get<SettingsStore>()
-            kotlinx.coroutines.flow.combine(
-                localStore.models,
-                settingsStore.settingsFlow.filter { !it.init },
-            ) { installed, _ -> installed }
-                .conflate()
-                .collect { installed ->
-                    runCatching {
-                        syncInstalledLocalModelsToSettings(
-                            installed = installed,
-                            totalRamGb = me.rerere.locallm.MemoryGuard.deviceTotalRamGb(this@LastChatApp),
-                            settingsStore = settingsStore,
-                            catalogSnapshot = get<ModelCatalogService>().snapshotFlow.value,
-                        )
-                    }.onFailure { Log.w(TAG, "Local model live sync failed", it) }
-                }
-        }
-        // Speech downloads also outlive their settings screen. Recompute against the latest
-        // settings under the store lock, preserving concurrent LLM/provider edits and selection.
-        get<AppScope>().launch(Dispatchers.IO) {
-            val speechStore = get<me.rerere.asr.local.SherpaModelStore>()
-            val settingsStore = get<SettingsStore>()
-            try {
-                speechStore.reconcileWithCatalog(get<me.rerere.asr.local.SherpaCatalog>().catalog())
-            } catch (error: kotlinx.coroutines.CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Log.w(TAG, "Local speech model recovery failed", error)
-            }
-            collectInstalledSherpaModelsToSettings(speechStore.models, settingsStore) {
-                Log.w(TAG, "Local speech model live sync failed", it)
-            }
+            // Local inference and voice are disabled in Agriculture Lite. Do not
+            // reconcile, install, or purge legacy model directories on startup.
         }
     }
 
@@ -278,7 +238,6 @@ class LastChatApp : Application(), SingletonImageLoader.Factory {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             if (isHazeDetachedCoordinateCrash(throwable)) {
                 Log.w(TAG, "Suppressed Haze LayoutCoordinate crash after detach", throwable)
-                runCatching { get<FirebaseCrashlytics>().recordException(throwable) }
                 return@setDefaultUncaughtExceptionHandler
             }
             previous?.uncaughtException(thread, throwable)

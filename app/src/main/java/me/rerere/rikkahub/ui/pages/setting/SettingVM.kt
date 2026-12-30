@@ -21,8 +21,11 @@ import me.rerere.rikkahub.data.repository.AppStorageRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.utils.IconStorageManager
 import me.rerere.common.platform.PlatformHttpClient
+import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.NvidiaModelHealth
 
-class SettingVM(
+class SettingVM internal constructor(
     private val settingsStore: SettingsStore,
     private val appScope: me.rerere.rikkahub.AppScope,
     private val mcpManager: McpManager,
@@ -39,6 +42,7 @@ class SettingVM(
     private val sherpaModelStore: me.rerere.asr.local.SherpaModelStore,
     private val sherpaModelInstall: me.rerere.asr.local.SherpaModelInstall,
     private val sherpaSttRuntime: me.rerere.asr.local.SherpaSttRuntime,
+    private val nvidiaHealth: me.rerere.rikkahub.service.nvidia.NvidiaModelHealthService,
 ) :
     ViewModel() {
     val settings: StateFlow<Settings> = settingsStore.settingsFlow
@@ -55,7 +59,13 @@ class SettingVM(
         onError: (Throwable) -> Unit = {},
     ) = skillEditWriter.save(skill, create, synchronizePackage, onSaved, onError)
 
+    internal fun invalidateNvidiaHealthForDeletion(provider: me.rerere.ai.provider.ProviderSetting) {
+        nvidiaHealth.connectionEdited(provider, null)
+        if (provider.isNvidiaNim()) cancelNvidiaSetup(provider.id)
+    }
+
     fun deleteProvider(provider: me.rerere.ai.provider.ProviderSetting) {
+        invalidateNvidiaHealthForDeletion(provider)
         viewModelScope.launch {
             if (provider is me.rerere.ai.provider.ProviderSetting.LiteRtLocal) {
                 withContext(Dispatchers.IO) {
@@ -73,6 +83,7 @@ class SettingVM(
                 }
             }
             val current = settings.value
+            me.rerere.ai.provider.NvidiaAttemptHistory.ledger.removeProvider(provider.id)
             updateSettings { current -> current.copy(providers = current.providers.filter { it.id != provider.id }) }
         }
     }
@@ -84,11 +95,137 @@ class SettingVM(
     private var providerSaveJob: Job? = null
     private var pendingProviderBase: me.rerere.ai.provider.ProviderSetting? = null
 
+    private val _nvidiaSetup = kotlinx.coroutines.flow.MutableStateFlow<Map<kotlin.uuid.Uuid, NvidiaSetupState>>(emptyMap())
+    internal val nvidiaSetup: StateFlow<Map<kotlin.uuid.Uuid, NvidiaSetupState>> = _nvidiaSetup
+    private val nvidiaSetupJobs = mutableMapOf<kotlin.uuid.Uuid, Job>()
+    private val nvidiaSetupRuns = mutableMapOf<kotlin.uuid.Uuid, Any>()
+
+    private fun cancelNvidiaSetup(id: kotlin.uuid.Uuid) {
+        nvidiaSetupRuns.remove(id)
+        nvidiaSetupJobs.remove(id)?.cancel()
+        if (_nvidiaSetup.value[id]?.phase == NvidiaSetupPhase.LOADING)
+            _nvidiaSetup.value = _nvidiaSetup.value + (id to NvidiaSetupState(NvidiaSetupPhase.CHANGED))
+    }
+
+    /** Called on Main by the explicit model-list refresh. Flush any already
+     * edited draft first; the ordered transform rechecks the latest connection. */
+    internal fun applyProviderCatalogRefresh(
+        providerId: kotlin.uuid.Uuid,
+        revision: NvidiaModelHealth.Revision,
+        catalog: List<me.rerere.ai.provider.Model>,
+    ): Boolean {
+        if (!NvidiaModelHealth.isCurrent(revision)) return false
+        enqueueProviderFlush()
+        fun current() = settings.value.providers.filterIsInstance<me.rerere.ai.provider.ProviderSetting.OpenAI>()
+            .singleOrNull { it.id == providerId }
+        if (!NvidiaModelHealth.matches(revision, current())) return false
+        settingsStore.enqueueUpdate { latest -> latest.applyNvidiaCatalogRefresh(providerId, revision, catalog) }
+        return NvidiaModelHealth.matches(revision, current())
+    }
+
+    /** Explicit key-save or Setup button. Persist the key first, then use exactly NVIDIA's
+     * read-only model listing. AppScope keeps the setup alive when leaving the settings page. */
+    internal fun setupNvidiaProvider(
+        providerId: kotlin.uuid.Uuid,
+        assistantId: kotlin.uuid.Uuid,
+        preservePreviousChoice: Boolean,
+        listModels: suspend (me.rerere.ai.provider.ProviderSetting.OpenAI) -> List<me.rerere.ai.provider.Model>,
+    ) {
+        val run = Any()
+        nvidiaSetupRuns[providerId] = run
+        nvidiaSetupJobs[providerId]?.cancel()
+        val before = settings.value
+        val selectedBefore = before.setupSelectedModel(assistantId)
+        val flush = enqueueProviderFlush()
+        val revision = settings.value.providers.filterIsInstance<me.rerere.ai.provider.ProviderSetting.OpenAI>()
+            .firstOrNull { it.id == providerId }?.let(NvidiaModelHealth::capture)
+        fun publish(state: NvidiaSetupState) {
+            if (nvidiaSetupRuns[providerId] === run)
+                _nvidiaSetup.value = _nvidiaSetup.value + (providerId to state)
+        }
+        publish(NvidiaSetupState(NvidiaSetupPhase.LOADING))
+        nvidiaSetupJobs[providerId] = appScope.launch(Dispatchers.Main.immediate) {
+            try {
+                flush?.await()
+                val saved = settings.value
+                val provider = saved.providers.filterIsInstance<me.rerere.ai.provider.ProviderSetting.OpenAI>()
+                    .firstOrNull { it.id == providerId }
+                if (provider == null || (!provider.isNvidiaNim() || !provider.hasSetupKey())) {
+                    publish(NvidiaSetupState(NvidiaSetupPhase.NEED_KEY))
+                    return@launch
+                }
+                if (!NvidiaModelHealth.matches(revision, provider)) {
+                    publish(NvidiaSetupState(NvidiaSetupPhase.CHANGED))
+                    return@launch
+                }
+                val selected = saved.setupSelectedModel(assistantId)
+                val preserve = preservePreviousChoice ||
+                    (selected != selectedBefore && (
+                        saved.assistants.find { it.id == assistantId }?.chatModelId != null ||
+                        saved.providers.any { p -> p.id != providerId && p.enabled &&
+                            p.models.any { it.id == selected } }
+                        ))
+                val fetched = withContext(Dispatchers.IO + checkNotNull(revision)) {
+                    fetchNvidiaSetupCatalog(listModels = {
+                        if (!NvidiaModelHealth.matches(revision, provider))
+                            throw kotlinx.coroutines.CancellationException("NVIDIA connection changed")
+                        listModels(provider)
+                    })
+                }
+                if (!NvidiaModelHealth.matches(revision, provider)) {
+                    publish(NvidiaSetupState(NvidiaSetupPhase.CHANGED))
+                    return@launch
+                }
+                fetched.failure?.let {
+                    publish(NvidiaSetupState(it))
+                    return@launch
+                }
+                // A pending edit in this screen must reach the queue before applying
+                // network results so a newer key/choice cannot be overwritten accidentally.
+                flushProviderEdit()
+                val (latestBeforeApply, after) = settingsStore.enqueueUpdate { latest ->
+                    latest.applyNvidiaAutomaticSetup(provider, assistantId, selected, preserve, fetched.models, revision)
+                }.await()
+                val current = after.providers.filterIsInstance<me.rerere.ai.provider.ProviderSetting.OpenAI>()
+                    .firstOrNull { it.id == providerId }
+                val beforeApply = latestBeforeApply.providers.filterIsInstance<me.rerere.ai.provider.ProviderSetting.OpenAI>()
+                    .firstOrNull { it.id == providerId }
+                if (beforeApply == null || !provider.sameNvidiaSetupConnection(beforeApply) ||
+                    current == null || !NvidiaModelHealth.matches(revision, current) ||
+                    current.nvidiaAutoCandidates != fetched.models ||
+                    after.assistants.none { it.id == assistantId }) {
+                    publish(NvidiaSetupState(NvidiaSetupPhase.CHANGED))
+                } else {
+                    val automatic = current.enabled && current.models.any { model ->
+                        model.isNvidiaAuto() && model.id == after.setupSelectedModel(assistantId)
+                    }
+                    publish(NvidiaSetupState(
+                        if (automatic) NvidiaSetupPhase.AUTO_SELECTED else NvidiaSetupPhase.MANUAL_PRESERVED,
+                        fetched.models.size,
+                    ))
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                // Do not leave a canceled connection showing Loading, or let a
+                // superseded job overwrite the newer setup's progress.
+                publish(NvidiaSetupState(NvidiaSetupPhase.CHANGED))
+                throw cancel
+            } catch (_: Exception) {
+                // Never display a raw network/storage exception (it can contain secrets).
+                publish(NvidiaSetupState(NvidiaSetupPhase.SAVE_FAILED))
+            }
+        }
+    }
+
     /**
      * Typing in provider fields (API key, base URL, headers…) updates local state at once and is
      * saved after a short pause, applied to the latest settings so other changes aren't lost.
      */
     fun editProvider(provider: me.rerere.ai.provider.ProviderSetting) {
+        val old = _pendingProviderEdit.value?.takeIf { it.id == provider.id }
+            ?: settings.value.providers.firstOrNull { it.id == provider.id }
+        nvidiaHealth.connectionEdited(old, provider)
+        if ((old?.isNvidiaNim() == true || provider.isNvidiaNim()) &&
+            !NvidiaModelHealth.sameConnection(old, provider)) cancelNvidiaSetup(provider.id)
         if (_pendingProviderEdit.value?.id != provider.id) {
             flushProviderEditNow()
             pendingProviderBase = settingsStore.settingsFlow.value.providers.firstOrNull { it.id == provider.id }

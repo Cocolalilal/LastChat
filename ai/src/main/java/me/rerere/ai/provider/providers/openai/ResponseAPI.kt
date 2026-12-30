@@ -28,6 +28,7 @@ import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.explicitEffortOrNull
 import me.rerere.ai.provider.ProviderProxy
 import me.rerere.ai.provider.SubscriptionAccountType
 import me.rerere.ai.provider.ProviderSetting
@@ -83,7 +84,7 @@ class ResponseAPI(
         )
         val encodedRequestBody = json.encodeToString(requestBody)
 
-        PlatformLog.i(TAG, "generateText: $encodedRequestBody")
+        PlatformLog.i(TAG, "generateText: ${encodedRequestBody.length} request characters")
 
         return withProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
             val response = httpClient.execute(
@@ -113,7 +114,7 @@ class ResponseAPI(
             }
             keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
 
-            PlatformLog.i(TAG, "generateText: $bodyStr")
+            PlatformLog.i(TAG, "generateText: ${bodyStr.length} response characters")
             val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
             parseResponseOutput(bodyJson)
         }
@@ -153,7 +154,7 @@ class ResponseAPI(
             proxy = providerSetting.proxy.toPlatformProxy()
         )
 
-        PlatformLog.i(TAG, "streamText: $encodedRequestBody")
+        PlatformLog.i(TAG, "streamText: ${encodedRequestBody.length} request characters")
 
         var completed = false
         val requiresCompletion = providerSetting.subscriptionAccount != null ||
@@ -200,7 +201,7 @@ class ResponseAPI(
                         }
                     }
                     is PlatformServerEvent.Event -> {
-                        PlatformLog.d(TAG, "onEvent: ${event.id}/${event.event} ${event.data}")
+                        PlatformLog.d(TAG, "onEvent: ${event.data.length} characters")
                         if (event.event == "error") {
                             close(me.rerere.ai.util.providerHttpError(null, event.data))
                             return@collect
@@ -302,7 +303,7 @@ class ResponseAPI(
                     put("reasoning", buildJsonObject {
                         put("summary", "auto")
                         if (level != ReasoningLevel.AUTO) {
-                            put("effort", level.effort)
+                            params.model.reasoningConfig.explicitEffortOrNull(level)?.let { put("effort", it) }
                         }
                     })
                 }
@@ -471,7 +472,7 @@ class ResponseAPI(
                             put("image_url", it)
                         }.onFailure {
                             it.printStackTrace()
-                            println("encode image failed: ${part.url}")
+                            println("encode image failed")
 
                             put("type", "input_text")
                             put("text", "Error: Failed to encode image to base64")
@@ -499,7 +500,7 @@ class ResponseAPI(
                 }
 
                 else -> {
-                    logWarning("buildMessages: message part not supported: $part")
+                    logWarning("buildMessages: message part not supported")
                 }
             }
         }
@@ -836,7 +837,10 @@ private fun List<CustomHeader>.toHeaderMap(): Map<String, String> {
 }
 
 private fun Map<String, String>.withAuthAndJson(apiKey: String): Map<String, String> {
-    return this + mapOf(
+    return filterKeys {
+        !it.equals("Authorization", ignoreCase = true) &&
+            !it.equals("Content-Type", ignoreCase = true)
+    } + mapOf(
         "Authorization" to "Bearer $apiKey",
         "Content-Type" to "application/json"
     )
@@ -848,7 +852,6 @@ private fun Map<String, String>.withReferHeaders(
 ): Map<String, String> {
     val host = baseUrl.urlHostOrNull()?.lowercase()
     var headers = when (host) {
-        "aihubmix.com" -> this + ("APP-Code" to "DKHA9468")
         "openrouter.ai" -> this + mapOf(
             "X-Title" to "LastChat",
             "HTTP-Referer" to "https://github.com/Cocolalilal/LastChat"

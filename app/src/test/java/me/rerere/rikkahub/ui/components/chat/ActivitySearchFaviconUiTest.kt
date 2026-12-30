@@ -24,7 +24,7 @@ import kotlinx.serialization.json.put
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.QuickSettingsCache
 import me.rerere.rikkahub.data.datastore.SecretKeyManager
-import me.rerere.rikkahub.data.datastore.SecureStore
+import me.rerere.rikkahub.data.datastore.testSecureStore
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.ui.components.ui.LocalSearchFaviconLoader
 import me.rerere.rikkahub.ui.components.ui.SearchFaviconLoader
@@ -79,7 +79,7 @@ class ActivitySearchFaviconUiTest {
             context = context,
             scope = appScope,
             quickCache = QuickSettingsCache(context),
-            secretKeyManager = SecretKeyManager(SecureStore(context)),
+            secretKeyManager = SecretKeyManager(testSecureStore()),
         )
         startKoin {
             modules(

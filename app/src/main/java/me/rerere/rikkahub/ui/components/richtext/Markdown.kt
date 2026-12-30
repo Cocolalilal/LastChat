@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.ui.components.richtext
 
+import androidx.compose.ui.platform.LocalUriHandler
+import me.rerere.rikkahub.navigation.SettingsShortcuts
+import me.rerere.rikkahub.navigation.rememberChatSettingsUriHandler
+
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import android.content.Intent
@@ -1008,6 +1012,7 @@ fun MarkdownBlock(
 
     // Provide rpStyleRules to entire tree via CompositionLocal
     CompositionLocalProvider(
+        LocalUriHandler provides rememberChatSettingsUriHandler(),
         LocalRpStyleRules provides rpStyleRules,
         LocalStreamingTextReveal provides streamingReveal,
         LocalMarkdownParagraphSpacing provides paragraphSpacing,
@@ -1640,12 +1645,17 @@ private fun MarkdownNode(
             val context = LocalContext.current
             val workspaceId = LocalMarkdownWorkspaceId.current
             val requestFileAction = LocalRequestFileAction.current
+            val uriHandler = LocalUriHandler.current
             Text(
                 text = linkText,
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
                 textDecoration = TextDecoration.Underline,
                 fontWeight = FontWeight.Medium,
                 modifier = modifier.clickable {
+                    if (SettingsShortcuts.reserved(linkDest)) {
+                        uriHandler.openUri(linkDest)
+                        return@clickable
+                    }
                     Log.d("Markdown", "Link clicked: text='$linkText', dest='$linkDest'")
                     if (looksLikeLocalFileTarget(linkDest)) {
                         val displayName = if (linkText.isNotEmpty() && !linkText.contains("/")) {

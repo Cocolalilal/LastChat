@@ -8,9 +8,9 @@ import android.speech.SpeechRecognizer
  * Minimal [RecognitionService] stub.
  *
  * A `VoiceInteractionService` manifest entry requires an associated recognition
- * service via `android:recognitionService`. LastChat performs its own STT inside the
- * overlay (see ChatMultimodalASRController / rememberCustomSttState), so this stub only
- * exists to satisfy that requirement and reports "not available" if invoked directly.
+ * service via `android:recognitionService`. LastChat Lite has no voice capture or
+ * transcription. This system-bound stub preserves text assistant integration and
+ * reports unavailable if invoked.
  */
 class LastChatRecognitionService : RecognitionService() {
     override fun onStartListening(recognizerIntent: Intent?, listener: Callback?) {

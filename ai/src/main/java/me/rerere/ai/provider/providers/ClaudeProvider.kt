@@ -128,7 +128,7 @@ class ClaudeProvider(
         val requestBody = buildMessageRequest(messages, params)
         val encodedRequestBody = json.encodeToString(requestBody)
 
-        PlatformLog.i(TAG, "generateText: $encodedRequestBody")
+        PlatformLog.i(TAG, "generateText: ${encodedRequestBody.length} request characters")
 
         withProviderKeyFailover(keyRoulette, providerSetting, TAG) { selectedKey ->
             val response = platformHttpClient.execute(
@@ -243,11 +243,7 @@ class ClaudeProvider(
             proxy = providerSetting.proxy.toPlatformProxy()
         )
 
-        PlatformLog.i(TAG, "streamText: $encodedRequestBody")
-
-        requestBody["messages"]?.jsonArray?.forEach {
-            PlatformLog.i(TAG, "streamText: $it")
-        }
+        PlatformLog.i(TAG, "streamText: ${encodedRequestBody.length} request characters")
 
         var hasEmittedChunk = false
         val job = launch {
@@ -286,7 +282,7 @@ class ClaudeProvider(
                             close(me.rerere.ai.util.providerHttpError(null, event.data))
                             return@collect
                         }
-                        PlatformLog.d(TAG, "onEvent: type=${event.event}, data=${event.data}")
+                        PlatformLog.d(TAG, "onEvent: ${event.data.length} characters")
                         if (event.event == "message_stop") {
                             PlatformLog.d(TAG, "Stream ended")
                             keyRoulette.reportOutcome(selectedKey.id, KeyOutcome.Success)
@@ -445,7 +441,7 @@ class ClaudeProvider(
                                                         })
                                                     })
                                                 }.onFailure {
-                                                    PlatformLog.w(TAG, "encode tool image failed: ${img.sourceUrl ?: img.title}")
+                                                    PlatformLog.w(TAG, "encode tool image failed")
                                                 }
                                             }
                                         }
@@ -507,7 +503,7 @@ class ClaudeProvider(
                                             })
                                         }.onFailure {
                                             it.printStackTrace()
-                                            PlatformLog.w(TAG, "encode image failed: ${part.url}")
+                                            PlatformLog.w(TAG, "encode image failed")
                                             // 如果图片编码失败，添加一个空文本块
                                             put("type", "text")
                                             put("text", "")
@@ -537,7 +533,7 @@ class ClaudeProvider(
                                 }
 
                                 else -> {
-                                    PlatformLog.w(TAG, "buildMessages: message part not supported: $part")
+                                    PlatformLog.w(TAG, "buildMessages: message part not supported")
                                     // DO NOTHING
                                 }
                             }
@@ -708,7 +704,6 @@ private fun Map<String, String>.withReferHeaders(
 ): Map<String, String> {
     val host = baseUrl.urlHostOrNull()?.lowercase()
     var headers = when (host) {
-        "aihubmix.com" -> this + ("APP-Code" to "DKHA9468")
         "openrouter.ai" -> this + mapOf(
             "X-Title" to "LastChat",
             "HTTP-Referer" to "https://github.com/Cocolalilal/LastChat"

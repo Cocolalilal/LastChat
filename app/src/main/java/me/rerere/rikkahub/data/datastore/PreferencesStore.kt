@@ -38,6 +38,7 @@ import me.rerere.rikkahub.data.ai.prompts.DEFAULT_SUGGESTION_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_TITLE_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_TRANSLATION_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.normalizeSuggestionPrompt
+import me.rerere.rikkahub.data.datastore.migration.CanvaPresetMigration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV1Migration
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
@@ -64,8 +65,10 @@ private const val TAG = "PreferencesStore"
 private val Context.settingsStore by preferencesDataStore(
     name = "settings",
     produceMigrations = { context ->
+        val secrets by lazy { SecretKeyManager(SecureStore(context.applicationContext)) }
         listOf(
-            PreferenceStoreV1Migration()
+            PreferenceStoreV1Migration(),
+            CanvaPresetMigration { id -> secrets.hasMcpOAuthState(id) },
         )
     }
 )
@@ -104,6 +107,8 @@ class SettingsStore(
         val SUGGESTION_MODEL = stringPreferencesKey("suggestion_model")
         val SUGGESTION_THINKING_BUDGET = intPreferencesKey("suggestion_thinking_budget")
         val IMAGE_GENERATION_MODEL = stringPreferencesKey("image_generation_model")
+        val IMAGE_GENERATION_AUTOMATIC = booleanPreferencesKey("image_generation_automatic")
+        val NVIDIA_MEDIA_ACCOUNT = stringPreferencesKey("nvidia_media_account")
         val TITLE_PROMPT = stringPreferencesKey("title_prompt")
         val TRANSLATION_PROMPT = stringPreferencesKey("translation_prompt")
         val SUGGESTION_PROMPT = stringPreferencesKey("suggestion_prompt")
@@ -200,6 +205,8 @@ class SettingsStore(
                     suggestionThinkingBudget = preferences[SUGGESTION_THINKING_BUDGET] ?: 0,
                     imageGenerationModelId = decodeUuidOrNull(preferences[IMAGE_GENERATION_MODEL])
                         ?: Uuid.random(),
+                    imageGenerationAutoRouting = preferences[IMAGE_GENERATION_AUTOMATIC] ?: false,
+                    nvidiaMediaAccountId = decodeUuidOrNull(preferences[NVIDIA_MEDIA_ACCOUNT]),
                     titlePrompt = preferences[TITLE_PROMPT] ?: DEFAULT_TITLE_PROMPT,
                     translatePrompt = preferences[TRANSLATION_PROMPT] ?: DEFAULT_TRANSLATION_PROMPT,
                     suggestionPrompt = normalizeSuggestionPrompt(
@@ -312,7 +319,8 @@ class SettingsStore(
                 selectedTTSVoiceId = selectedTtsVoiceId,
             ).normalizeWebServerSettings().normalizeFontSettings().normalizeTtsSettings()
                 .normalizeLocalProvider().normalizeAccountProviderNames().normalizeSearchServices()
-                .normalizeMemorySettings().normalizeContextManagement()
+                .normalizeLiteNvidiaProviders().clearMissingModelReferences()
+                .normalizeMemorySettings().normalizeContextManagement().normalizeLiteAgricultureCapabilities()
         }
         .map { settings ->
             // 去重并清理无效引用
@@ -422,16 +430,21 @@ class SettingsStore(
         .map { settings ->
             // Perform one-time migration on first settings load
             if (!hasMigratedSecrets && !settings.init) {
-                hasMigratedSecrets = true
-                val migratedSettings = secretKeyManager.migrateSecretsFromSettings(settings)
-                if (migratedSettings != settings) {
-                    // Secrets were migrated - persist the cleared plaintext back to DataStore
-                    // We do this synchronously to ensure consistency
-                    scope.launch(Dispatchers.IO) {
-                        persistMigratedSettings(migratedSettings)
+                try {
+                    val migratedSettings = secretKeyManager.withDurableSecrets {
+                        secretKeyManager.migrateSecretsFromSettings(settings)
                     }
+                    hasMigratedSecrets = true
+                    if (migratedSettings != settings) {
+                        // Only clear legacy plaintext metadata after the secure batch was committed.
+                        scope.launch(Dispatchers.IO) { persistMigratedSettings(migratedSettings) }
+                    }
+                    migratedSettings.normalizeFontSettings()
+                } catch (_: SecureStorageException) {
+                    // Keep the original settings and existing encrypted credentials intact.
+                    Log.e(TAG, "Secure credential migration unavailable")
+                    settings.normalizeFontSettings()
                 }
-                migratedSettings.normalizeFontSettings()
             } else {
                 settings.normalizeFontSettings()
             }
@@ -468,8 +481,10 @@ class SettingsStore(
             runCatching {
                 settingsPipeline.collect { value ->
                     synchronized(editLock) {
-                        lastPersisted = value
-                        adoptPersistedIfFresh()
+                        if (lastPersisted == null || value.storeRevision >= lastPersisted!!.storeRevision) {
+                            lastPersisted = value
+                            adoptPersistedIfFresh()
+                        }
                     }
                 }
             }.onFailure { Log.e(TAG, "Error while collecting settings", it) }
@@ -494,8 +509,27 @@ class SettingsStore(
                         }
                     }
                 } catch (t: Throwable) {
-                    batch.forEach { it.result.completeExceptionally(t) }
-                    Log.e(TAG, "Queued settings write failed", t)
+                    // Fail all pending snapshots derived from the failed optimistic state. Otherwise an
+                    // unrelated queued edit could persist the failed key or setupCompleted later.
+                    val discarded = synchronized(editLock) {
+                        val rollback = lastPersisted ?: batch.firstNotNullOfOrNull { it.before }
+                        val affected = pendingEdits.toList()
+                        affected.forEach { edit ->
+                            edit.before = null
+                            edit.after = null
+                        }
+                        if (rollback != null) {
+                            lastWrittenRevision = rollback.storeRevision
+                            publishSettings(rollback)
+                        }
+                        affected
+                    }
+                    // Complete outside the lock, after observers see the rolled-back snapshot.
+                    // Don't serialize underlying settings exceptions, which may include credential values.
+                    val failure = if (t is SecureStorageException || t is kotlinx.coroutines.CancellationException) t
+                        else IllegalStateException("Settings could not be saved. Retry the operation.")
+                    (discarded + batch).distinct().forEach { it.result.completeExceptionally(failure) }
+                    Log.e(TAG, "Queued settings write failed")
                 } finally {
                     synchronized(editLock) {
                         pendingEdits.removeAll(batch.toSet())
@@ -507,6 +541,23 @@ class SettingsStore(
         }
     }
 
+    /** Also fences writes outside SettingVM. Compare hydrated connection fields,
+     * never ordinary model ordering, names, tags, or unrelated provider edits.
+     * Always called under editLock before the new settings become observable. */
+    private fun publishSettings(next: Settings) {
+        val previous = mutableSettings.value
+        val oldProviders = previous.providers.associateBy { it.id }
+        val newProviders = next.providers.associateBy { it.id }
+        for (id in oldProviders.keys + newProviders.keys) {
+            val before = oldProviders[id]
+            val after = newProviders[id]
+            if (before != after) {
+                me.rerere.ai.provider.NvidiaModelHealth.connectionChanged(before, after)
+            }
+        }
+        mutableSettings.value = next
+    }
+
     /** Called under editLock; old DataStore reads can never replace a newer tap. */
     private fun adoptPersistedIfFresh() {
         val value = lastPersisted ?: return
@@ -514,16 +565,16 @@ class SettingsStore(
         if (settingsFlow.value.init && !value.init) {
             var current = value
             pendingEdits.forEach { edit -> current = prepareEdit(edit, current) }
-            mutableSettings.value = current
+            publishSettings(current)
         } else if (value != settingsFlow.value) {
-            mutableSettings.value = value
+            publishSettings(value)
         }
     }
 
     /** Apply each transform exactly once, including edits submitted before initial loading. */
     private fun prepareEdit(edit: SettingsWrite, current: Settings): Settings {
         return try {
-            val changed = edit.transform(current)
+            val changed = edit.transform(current).revokeChangedNvidiaMediaConsent(current)
             val after = if (changed.init || changed == current) current else {
                 val selected = if (changed.assistantId != current.assistantId &&
                     changed.assistants.any { it.id == changed.assistantId }) {
@@ -553,7 +604,7 @@ class SettingsStore(
             if (!settingsFlow.value.init) {
                 val before = settingsFlow.value
                 val after = prepareEdit(edit, before)
-                mutableSettings.value = after
+                publishSettings(after)
                 // Message templates are cached by assistant ID. A send immediately after
                 // editing must see the new template, even while its disk write is pending.
                 if (before.assistants != after.assistants) get<MessageTemplateCache>().invalidateAll()
@@ -639,28 +690,26 @@ class SettingsStore(
             .normalizeThemeId()
             .normalizeTtsSettings()
             .normalizeLocalProvider()
+            .normalizeLiteNvidiaProviders()
             .normalizeAccountProviderNames()
             .normalizeSearchServices()
             .normalizeMemorySettings().normalizeContextManagement()
             .clearMissingModelReferences()
+            .normalizeLiteAgricultureCapabilities()
 
-        // Handle explicit secret deletions (user cleared a field that had a value)
-        // This must be called BEFORE migration to remove deleted secrets from SecureStore
-        secretKeyManager.handleExplicitSecretDeletions(before, normalizedSettings)
-        
-        // Migrate secrets from plaintext to SecureStore if needed
-        val migratedSettings = secretKeyManager.migrateSecretsFromSettings(normalizedSettings)
-            .normalizeFontSettings()
+        // Stage every mutation in one encrypted transaction. Use the original normalized values
+        // to distinguish explicit deletion from migration clearing plaintext.
+        val migratedSettings = secretKeyManager.withDurableSecrets {
+            val migrated = secretKeyManager.migrateSecretsFromSettings(normalizedSettings)
+            secretKeyManager.handleExplicitSecretDeletions(before, normalizedSettings)
+            migrated
+        }.normalizeFontSettings()
 
         val revision = settings.storeRevision
         val saved = secretKeyManager.populateSecretsForExport(migratedSettings)
             .normalizeFontSettings()
             .normalizeTtsSettings()
             .copy(storeRevision = revision)
-        synchronized(editLock) {
-            // A save finishing after another tap only acknowledges its own revision.
-            if (settingsFlow.value.storeRevision == revision) mutableSettings.value = saved
-        }
         dataStore.edit { preferences ->
             preferences[STORE_REVISION] = revision
             preferences[DYNAMIC_COLOR] = normalizedSettings.dynamicColor
@@ -687,6 +736,9 @@ class SettingsStore(
             preferences[SUGGESTION_MODEL] = normalizedSettings.suggestionModelId.toString()
             preferences[SUGGESTION_THINKING_BUDGET] = normalizedSettings.suggestionThinkingBudget
             preferences[IMAGE_GENERATION_MODEL] = normalizedSettings.imageGenerationModelId.toString()
+            preferences[IMAGE_GENERATION_AUTOMATIC] = normalizedSettings.imageGenerationAutoRouting
+            normalizedSettings.nvidiaMediaAccountId?.let { preferences[NVIDIA_MEDIA_ACCOUNT] = it.toString() }
+                ?: preferences.remove(NVIDIA_MEDIA_ACCOUNT)
             preferences[TITLE_PROMPT] = normalizedSettings.titlePrompt
             preferences[TRANSLATION_PROMPT] = normalizedSettings.translatePrompt
             preferences[SUGGESTION_PROMPT] = normalizedSettings.suggestionPrompt
@@ -738,6 +790,11 @@ class SettingsStore(
             preferences[CHAT_STORAGE] = JsonInstant.encodeToString(normalizedSettings.chatStorage)
             preferences[TEXT_SELECTION_CONFIG] = JsonInstant.encodeToString(normalizedSettings.textSelectionConfig)
             preferences[ASSISTANT_OVERLAY_CONFIG] = JsonInstant.encodeToString(normalizedSettings.assistantOverlayConfig)
+        }
+        synchronized(editLock) {
+            // Only the successful DataStore commit acknowledges its own revision.
+            lastPersisted = saved
+            if (settingsFlow.value.storeRevision == revision) publishSettings(saved)
         }
         return saved
     }

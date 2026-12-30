@@ -58,7 +58,7 @@ fun ProvidersBottomBar(
     val haptics = rememberPremiumHaptics()
     val useWideLayout = LocalSettingsWideLayout.current
     LastChatProvidersBottomBar(
-        tabs = ProvidersTab.entries.map { LastChatProviderTab(it.name, it.icon) },
+        tabs = ProvidersTab.entries.filterNot { it == ProvidersTab.Tts }.map { LastChatProviderTab(it.name, it.icon) },
         selectedId = selectedTab.name,
         useWideLayout = useWideLayout,
         modifier = modifier,

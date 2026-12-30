@@ -1,8 +1,5 @@
 package me.rerere.locallm.litert
 
-import com.google.ai.edge.litertlm.BenchmarkInfo
-import com.google.ai.edge.litertlm.ExperimentalApi
-import com.google.ai.edge.litertlm.LiteRtLmJniException
 import kotlinx.coroutines.CancellationException
 import me.rerere.ai.core.TokenUsage
 import org.junit.Assert.assertEquals
@@ -11,12 +8,11 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
-@OptIn(ExperimentalApi::class)
 class LiteRtTokenUsageTest {
     @Test
     fun `benchmark failure leaves usage absent instead of failing the reply`() {
         val usage = readLiteRtTokenUsage {
-            throw LiteRtLmJniException("Failed to get benchmark info: INTERNAL: Benchmark is not enabled.")
+            throw IllegalStateException("Failed to get benchmark info: INTERNAL: Benchmark is not enabled.")
         }
 
         assertNull(usage)
@@ -48,12 +44,6 @@ class LiteRtTokenUsageTest {
         assertSame(cancellation, thrown)
     }
 
-    private fun benchmark(promptTokens: Int, completionTokens: Int) = BenchmarkInfo(
-        initTimeInSecond = 0.0,
-        timeToFirstTokenInSecond = 0.0,
-        lastPrefillTokenCount = promptTokens,
-        lastDecodeTokenCount = completionTokens,
-        lastPrefillTokensPerSecond = 0.0,
-        lastDecodeTokensPerSecond = 0.0,
-    )
+    private fun benchmark(promptTokens: Int, completionTokens: Int) =
+        LegacyBenchmarkCounts(promptTokens, completionTokens)
 }

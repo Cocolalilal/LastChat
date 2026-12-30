@@ -26,8 +26,10 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.transformers.promptPlaceholderResolver
 import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.SecureStore
 import me.rerere.rikkahub.data.model.AdditionalContext
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.ReplyStyle
 import me.rerere.rikkahub.data.model.InjectionPosition
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.LorebookActivationType
@@ -48,6 +50,20 @@ import org.koin.mp.KoinPlatform.getKoin
 class PlaceholderRuntimeInstrumentedTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val display = DisplaySetting(userNickname = "Alex")
+
+    @Test fun secureSyntheticCredentialCommitsAndIsReadableByNewStoreOnArt() {
+        // Unique synthetic fixture only. Production Android Keystore and encrypted prefs;
+        // this never uses a user's credential, network or an inference endpoint.
+        val key = "ci_secure_store_" + java.util.UUID.randomUUID()
+        val synthetic = "ci-test-only-" + java.util.UUID.randomUUID()
+        try {
+            SecureStore(context).putSecret(key, synthetic)
+            assertEquals("A newly opened encrypted store must read the committed fixture", synthetic, SecureStore(context).getSecret(key))
+        } finally {
+            SecureStore(context).removeSecret(key)
+        }
+        assertNull("Synthetic fixture cleanup must persist", SecureStore(context).getSecret(key))
+    }
 
     @Test fun helperInitializesOnAndroidAndPreservesLiteralReplacementValues() {
         assertEquals("Mira / Alex / {{unknown}}", "{{CHAR}} / {user} / {{unknown}}".resolveTemplatePlaceholders {
@@ -153,86 +169,55 @@ class PlaceholderRuntimeInstrumentedTest {
         assertFalse(prompt(java.util.Collections.emptySet()).contains("_CONTEXT"))
     }
 
-    @Test fun realLocalSpeechModelTranscribesRecordedAudioThroughTheShippedJniRuntime() = runBlocking {
-        val root = java.io.File(context.filesDir, "local-stt-smoke")
-        val files = java.util.LinkedHashMap<String, String>()
-        files.put("encoder", java.io.File(root, "encoder_model.ort").absolutePath)
-        files.put("decoder", java.io.File(root, "decoder_model_merged.ort").absolutePath)
-        files.put("tokens", java.io.File(root, "tokens.txt").absolutePath)
-        val model = me.rerere.asr.local.InstalledSherpaModel(
-            id = "runtime-moonshine", displayName = "Moonshine Tiny", family = me.rerere.asr.local.SherpaModelFamily.MOONSHINE,
-            languages = java.util.Collections.singletonList("en"), directoryPath = root.absolutePath,
-            sizeInBytes = 44243206, revision = "ci", files = files,
-        )
-        val audio = java.io.RandomAccessFile(java.io.File(root, "speech.wav"), "r")
-        val samples: FloatArray
+    @Test fun liteLocalInferenceAndVoiceEntryPointsFailClosedOnArt() = runBlocking {
+        val file = java.io.File.createTempFile("lite-preserved-", ".litertlm", context.cacheDir)
         try {
-            audio.seek(12)
-            var count = 0
-            while (audio.filePointer + 8 <= audio.length()) {
-                val chunk = audio.readInt()
-                val size = Integer.reverseBytes(audio.readInt())
-                if (chunk == 0x64617461) { count = size / 2; break }
-                audio.seek(audio.filePointer + size + (size and 1))
-            }
-            assertTrue("Missing PCM audio fixture", count > 0)
-            samples = FloatArray(count)
-            var index = 0
-            while (index < count) {
-                samples[index] = java.lang.Short.reverseBytes(audio.readShort()).toFloat() / 32768f
-                index++
-            }
-        } finally { audio.close() }
-        val runtime = me.rerere.asr.local.SherpaSttRuntime()
-        try {
-            val text = runtime.transcribe(model, samples)
-            System.out.println("Real local speech transcript: " + text)
-            assertTrue("Expected spoken English from the actual model: $text",
-                java.util.regex.Pattern.compile("[A-Za-z]+(?:[^A-Za-z]+[A-Za-z]+){2,}").matcher(text).find())
-            assertEquals("Cached recognizer must remain usable", text, runtime.transcribe(model, samples))
-        } finally { runtime.unload() }
-        val streamingRoot = java.io.File(root, "streaming")
-        val streamingFiles = java.util.LinkedHashMap<String, String>()
-        streamingFiles.put("encoder", java.io.File(streamingRoot, "encoder-epoch-99-avg-1.int8.onnx").absolutePath)
-        streamingFiles.put("decoder", java.io.File(streamingRoot, "decoder-epoch-99-avg-1.onnx").absolutePath)
-        streamingFiles.put("joiner", java.io.File(streamingRoot, "joiner-epoch-99-avg-1.int8.onnx").absolutePath)
-        streamingFiles.put("tokens", java.io.File(streamingRoot, "tokens.txt").absolutePath)
-        val streamingModel = me.rerere.asr.local.InstalledSherpaModel(
-            id = "runtime-zipformer", displayName = "Zipformer 20M",
-            family = me.rerere.asr.local.SherpaModelFamily.ONLINE_TRANSDUCER,
-            streaming = true, onlineModelType = "zipformer", directoryPath = streamingRoot.absolutePath,
-            sizeInBytes = 45202074, revision = "ci", files = streamingFiles,
-        )
-        val session = runtime.openOnlineSession(streamingModel)
-        try {
-            var offset = 0
-            while (offset < samples.size) {
-                val count = java.lang.Math.min(1600, samples.size - offset)
-                val chunk = FloatArray(count)
-                System.arraycopy(samples, offset, chunk, 0, count)
-                session.accept(chunk)
-                offset += count
-            }
-            val text = session.finish()
-            System.out.println("Real streaming speech transcript: " + text)
-            assertTrue("Expected streaming English from the actual model: $text",
-                java.util.regex.Pattern.compile("[A-Za-z]+(?:[^A-Za-z]+[A-Za-z]+){2,}").matcher(text).find())
-        } finally {
-            session.close()
-            session.close()
+            java.nio.file.Files.write(file.toPath(), "preserved legacy model".toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+            val model = me.rerere.locallm.InstalledLocalModel(
+                id = "smoke-legacy", displayName = "Legacy model", filePath = file.absolutePath,
+                commitHash = "legacy", sizeInBytes = file.length()
+            )
+            val runtime = me.rerere.locallm.LiteRtRuntime(context, me.rerere.locallm.LocalModelStore(context))
+            assertTrue(runCatching { runtime.acquire(model) }.exceptionOrNull() is UnsupportedOperationException)
+            assertTrue(runCatching { me.rerere.locallm.LiteRtEmbedder(context).embed(model, listOf("query")) }.exceptionOrNull() is UnsupportedOperationException)
+            assertTrue(me.rerere.locallm.LiteRtCatalog(context).refresh().models.isEmpty())
+            assertTrue(runCatching { me.rerere.locallm.ModelInstall(context) { error("No key read") }
+                .downloadFromUrl("https://invalid.example/model.litertlm") {} }.exceptionOrNull() is UnsupportedOperationException)
+            val voice = me.rerere.asr.local.InstalledSherpaModel(
+                id = "runtime-disabled", displayName = "Legacy STT",
+                family = me.rerere.asr.local.SherpaModelFamily.MOONSHINE,
+                languages = listOf("en"), directoryPath = context.cacheDir.absolutePath,
+                sizeInBytes = 0, revision = "ci", files = emptyMap()
+            )
+            val speech = me.rerere.asr.local.SherpaSttRuntime()
+            val result = runCatching { speech.transcribe(voice, floatArrayOf(0f)) }
+            assertTrue("Local speech must fail explicitly rather than transcribe or load JNI", result.exceptionOrNull() is IllegalStateException)
+            assertEquals("preserved legacy model", String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8))
+            val permissions = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+                .requestedPermissions.orEmpty()
+            assertFalse("Lite must not request microphone access", java.util.Arrays.asList(*permissions).contains(Manifest.permission.RECORD_AUDIO))
+            val transport = RecordingHttpClient("", "")
+            val manager = ProviderManager(transport, TextOnlyMediaEncoder, TextOnlyJwtSigner, nvidiaOnly = true)
+            val obsolete = listOf(ProviderSetting.OpenAI(baseUrl = "https://example.invalid/v1"),
+                ProviderSetting.Google(), ProviderSetting.Claude())
+            obsolete.forEach { assertTrue(runCatching { manager.getProviderByType(it) }.isFailure) }
+            assertTrue(transport.requests.isEmpty())
             runtime.unload()
-        }
+            speech.unload()
+        } finally { file.delete() }
     }
 
     @Test fun realProviderProtocolsCompleteAGenerationWithLiteralChatTags() = runBlocking {
         withTimeout(45_000) {
+            // Keep test-owned fixture types inside the instrumentation APK, not R8-pruned Kotlin tuple helpers.
+            data class ResponseFixture(val provider: ProviderSetting, val body: String)
             val responses = listOf(
-                ProviderSetting.OpenAI(apiKey = "device-smoke-key", baseUrl = "https://runtime-smoke.invalid/v1") to
-                    """{"id":"test","object":"chat.completion","model":"runtime-smoke","choices":[{"index":0,"message":{"role":"assistant","content":"device smoke ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":3,"total_tokens":4}}""",
-                ProviderSetting.Claude(apiKey = "device-smoke-key", baseUrl = "https://runtime-smoke.invalid/v1") to
-                    """{"id":"test","type":"message","role":"assistant","model":"runtime-smoke","content":[{"type":"text","text":"device smoke ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":3}}""",
-                ProviderSetting.Google(apiKey = "device-smoke-key", baseUrl = "https://runtime-smoke.invalid/v1beta") to
-                    """{"candidates":[{"content":{"role":"model","parts":[{"text":"device smoke ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":3,"totalTokenCount":4}}""",
+                ResponseFixture(ProviderSetting.OpenAI(apiKey = "device-smoke-key", baseUrl = "https://runtime-smoke.invalid/v1"),
+                    """{"id":"test","object":"chat.completion","model":"runtime-smoke","choices":[{"index":0,"message":{"role":"assistant","content":"device smoke ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":3,"total_tokens":4}}"""),
+                ResponseFixture(ProviderSetting.Claude(apiKey = "device-smoke-key", baseUrl = "https://runtime-smoke.invalid/v1"),
+                    """{"id":"test","type":"message","role":"assistant","model":"runtime-smoke","content":[{"type":"text","text":"device smoke ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":3}}"""),
+                ResponseFixture(ProviderSetting.Google(apiKey = "device-smoke-key", baseUrl = "https://runtime-smoke.invalid/v1beta"),
+                    """{"candidates":[{"content":{"role":"model","parts":[{"text":"device smoke ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":3,"totalTokenCount":4}}"""),
             )
             responses.forEach { (provider, response) ->
                 val streamResponse = when (provider) {
@@ -253,6 +238,7 @@ class PlaceholderRuntimeInstrumentedTest {
                         else -> error("Unexpected smoke-test provider")
                     }
                     val assistant = Assistant(name = "Mira", systemPrompt = "{{char}} speaks to {{user}}",
+                        replyStyle = if (streaming) ReplyStyle.ADAPTIVE else ReplyStyle.MODEL_DEFAULT,
                         streamOutput = streaming, enableMemory = false, enableTimeAwareness = false)
                     val settings = Settings(init = false, providers = listOf(configuredProvider), chatModelId = model.id,
                         assistants = listOf(assistant), assistantId = assistant.id, displaySetting = display)
@@ -262,6 +248,9 @@ class PlaceholderRuntimeInstrumentedTest {
                         maxSteps = 1).toList()
                     assertEquals(provider.name, 1, http.requests.size)
                     val body = http.requests.single().body!!.decodeToString()
+                    // Across three real protocol serializers, the presentation preference must reach the
+                    // outgoing request when enabled, and opting out must not add it. Exactly one call per send.
+                    assertEquals(provider.name, streaming, body.contains("Reply presentation preference"))
                     assertTrue(provider.name, body.contains("Mira speaks to Alex"))
                     assertTrue(provider.name, body.contains("User literal {{user}} / {char}"))
                     assertTrue(provider.name, chunks.filterIsInstance<GenerationChunk.Messages>().last().messages.any {

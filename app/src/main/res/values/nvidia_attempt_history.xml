@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nvidia_attempt_404">Model or endpoint not found (404)</string>
+    <string name="nvidia_attempt_history">NVIDIA model history</string>
+    <string name="nvidia_attempt_history_desc">Recent automatic model attempts and direct requests or provider tests on this device. Recovered failures stay here instead of interrupting the chat. Token counts come from the provider only. A cancelled attempt can also be a probe stopped after its first valid reply.</string>
+    <string name="nvidia_attempt_last_selected">Last selected: %1$s</string>
+    <string name="nvidia_attempt_open">View model history (%1$d)</string>
+    <string name="nvidia_attempt_empty">No model attempts recorded yet.</string>
+    <string name="nvidia_attempt_clear">Clear history</string>
+    <string name="nvidia_attempt_clear_confirm">Remove recorded attempts for this NVIDIA provider from this device? A running request can add a new result later.</string>
+    <string name="nvidia_attempt_success">Succeeded</string>
+    <string name="nvidia_attempt_failed">Failed</string>
+    <string name="nvidia_attempt_cancelled">Cancelled</string>
+    <string name="nvidia_attempt_selected">Selected</string>
+    <string name="nvidia_attempt_unknown">Unknown</string>
+    <string name="nvidia_attempt_auth">Authorization denied (401/403)</string>
+    <string name="nvidia_attempt_rate">Rate limit or quota (402/429)</string>
+    <string name="nvidia_attempt_timeout">Timed out</string>
+    <string name="nvidia_attempt_unavailable">Provider or response error</string>
+    <string name="nvidia_attempt_tokens">Input: %1$s  Output: %2$s  Total: %3$s</string>
+    <string name="nvidia_attempt_auto">Auto</string>
+    <string name="nvidia_attempt_direct">Direct / provider test</string>
+    <string name="nvidia_attempt_elapsed">Elapsed: %1$.2f s</string>
+</resources>

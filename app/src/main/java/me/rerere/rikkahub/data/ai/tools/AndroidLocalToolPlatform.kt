@@ -20,7 +20,6 @@ import me.rerere.rikkahub.service.AssistantNotificationListener
 import me.rerere.rikkahub.service.ScheduledMessageWorkSpec
 import me.rerere.rikkahub.service.ScheduledMessageWorker
 import me.rerere.rikkahub.service.workManagerOrNull
-import me.rerere.rikkahub.utils.createImageFileFromBase64
 import me.rerere.rikkahub.utils.getImagesDir
 import java.time.Instant
 import java.io.File
@@ -144,6 +143,9 @@ class AndroidLocalToolNotificationPlatform(
         delayMinutes: Long,
     ): ScheduledLocalToolMessage {
         return try {
+            if (reason.isBlank() || reason.length > ScheduledMessageWorkSpec.MAX_LEGACY_REASON ||
+                delayMinutes !in 0..ScheduledMessageWorkSpec.MAX_DELAY_MINUTES)
+                return ScheduledLocalToolMessage(status = "error: invalid delay or reminder length")
             val createdAt = System.currentTimeMillis()
             val scheduledAt = createdAt + (delayMinutes * 60 * 1000)
             val uniqueWorkName = ScheduledMessageWorkSpec.buildUniqueWorkName(
@@ -193,6 +195,9 @@ class AndroidLocalToolNotificationPlatform(
     }
 
     override fun getRecentNotifications(limit: Int): List<LocalToolNotificationSnapshot> {
+        check(me.rerere.rikkahub.utils.PermissionChecker.hasNotificationListenerAccess(context)) {
+            "Notification access is disabled. Review Settings → Android Integration."
+        }
         return AssistantNotificationListener.notifications.value.take(limit).map { notification ->
             LocalToolNotificationSnapshot(
                 packageName = notification.packageName,
@@ -216,9 +221,7 @@ class AndroidGeneratedToolImageSaver(
     ): SavedGeneratedToolImage = withContext(Dispatchers.IO) {
         val imagesDir = context.getImagesDir()
         val timestamp = System.currentTimeMillis()
-        val safeModelName = modelName.replace(Regex("[^A-Za-z0-9._-]+"), "_").take(48).ifBlank { "image" }
-        val imageFile = File(imagesDir, "${timestamp}_${safeModelName}_tool_$index.png")
-        context.createImageFileFromBase64(item.data, imageFile.absolutePath)
+        val imageFile = me.rerere.rikkahub.data.ai.media.storeGeneratedImage(imagesDir, index, item)
         genMediaRepository.insertMedia(
             GenMediaEntity(
                 path = "images/${imageFile.name}",

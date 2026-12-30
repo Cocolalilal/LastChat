@@ -472,7 +472,7 @@
   <string name="setting_page_search_title">Служба поиска</string>
   <string name="setting_page_share">Поделиться</string>
   <string name="setting_page_share_desc">Поделиться этим приложением с друзьями</string>
-  <string name="setting_page_share_text">LastChat — открытый Android-ассистент с ИИ\n\nСайт: https://rikka-ai.com/</string>
+  <string name="setting_page_share_text">Ram Agro AI — открытый Android-ассистент с ИИ\n\nСайт: https://rikka-ai.com/</string>
   <string name="setting_page_theme_setting">Настройки темы</string>
   <string name="setting_page_theme_type_high_contrast">Высокая контрастность</string>
   <string name="setting_page_theme_type_medium_contrast">Средний контраст</string>
@@ -706,7 +706,7 @@
     <string name="context_refresh_error_unknown">Неизвестная ошибка</string>
     <string name="update_download_failed">Не удалось скачать обновление</string>
     <string name="placeholder_location">Местоположение</string>
-    <string name="placeholder_location_unavailable">[Местоположение недоступно - выдайте разрешение на доступ к геоданным в Настройки &gt; Приложения &gt; LastChat]</string>
+    <string name="placeholder_location_unavailable">[Местоположение недоступно - выдайте разрешение на доступ к геоданным в Настройки &gt; Приложения &gt; Ram Agro AI]</string>
     <string name="chat_drawer_imagine">Вообразить</string>
     <string name="clipboard_write_failed">Не удалось записать текст в буфер обмена</string>
     <string name="open_url_failed">Не удалось открыть URL: %1$s</string>

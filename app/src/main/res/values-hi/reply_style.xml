@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reply_style_title">जवाब की शैली</string>
+    <string name="reply_style_description">इस असिस्टेंट के अगले जवाबों पर लागू होगा। अपने आप चुनें में सवाल के हिसाब से लंबाई और फ़ॉर्मैट तय होगा। चैट में अलग फ़ॉर्मैट भी माँग सकते हैं।</string>
+    <string name="reply_style_adaptive">अपने आप चुनें</string>
+    <string name="reply_style_concise">संक्षिप्त</string>
+    <string name="reply_style_detailed">विस्तृत</string>
+    <string name="reply_style_model_default">मॉडल की अपनी शैली</string>
+</resources>

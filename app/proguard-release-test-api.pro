@@ -388,6 +388,8 @@
 -keep,allowoptimization class me.rerere.asr.local.SherpaSttRuntime { public *; }
 -keep,allowoptimization,includedescriptorclasses class me.rerere.asr.local.InstalledSherpaModel { public *; }
 -keep,allowoptimization enum me.rerere.asr.local.SherpaModelFamily { public *; }
+# The protocol smoke test selects explicit serialized reply styles from its separate APK.
+-keep,allowoptimization enum me.rerere.rikkahub.data.model.ReplyStyle { public *; }
 
 -keep,allowoptimization class me.rerere.asr.local.SherpaSttRuntime$OnlineSession { public *; }
 
@@ -395,3 +397,111 @@
 -keep,allowoptimization,includedescriptorclasses class me.rerere.tts.provider.providers.GeminiTTSProvider { public *; }
 -keep,allowoptimization,includedescriptorclasses class me.rerere.tts.provider.TTSProviderSetting$Gemini { public *; }
 -keep,allowoptimization,includedescriptorclasses class me.rerere.tts.model.** { public *; }
+
+# Scheduler release instrumentation executes separately against the minified app.
+# Keep only the concrete scheduler/WorkManager ABI used by AndroidTest.
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.service.scheduling.TaskScheduler { public *; }
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.service.scheduling.TaskScheduler$Companion { public *; }
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.service.scheduling.UserTask { public *; }
+-keep,allowoptimization enum me.rerere.rikkahub.service.scheduling.TaskKind { public *; }
+-keep,allowoptimization enum me.rerere.rikkahub.service.scheduling.TaskPhase { public *; }
+-keep,allowoptimization enum me.rerere.rikkahub.service.scheduling.RepeatInterval { public *; }
+-keep,allowoptimization,includedescriptorclasses class androidx.work.WorkManager {
+    public static androidx.work.WorkManager getInstance(android.content.Context);
+    public static final androidx.work.WorkManager$Companion Companion;
+    public kotlinx.coroutines.flow.Flow getWorkInfosForUniqueWorkFlow(java.lang.String);
+    public kotlinx.coroutines.flow.Flow getWorkInfoByIdFlow(java.util.UUID);
+}
+-keep,allowoptimization,includedescriptorclasses class androidx.work.WorkManager$Companion { public androidx.work.WorkManager getInstance(android.content.Context); }
+-keepclassmembers,allowoptimization class androidx.work.impl.WorkManagerImpl {
+    public kotlinx.coroutines.flow.Flow getWorkInfosForUniqueWorkFlow(java.lang.String);
+    public kotlinx.coroutines.flow.Flow getWorkInfoByIdFlow(java.util.UUID);
+}
+-keep,allowoptimization,includedescriptorclasses class androidx.work.WorkInfo {
+    public java.util.UUID getId();
+    public androidx.work.WorkInfo$State getState();
+    public java.util.Set getTags();
+}
+-keep,allowoptimization enum androidx.work.WorkInfo$State { public *; }
+-keep,allowoptimization class kotlinx.coroutines.flow.FlowKt { public java.lang.Object first(...); }
+-keep,allowoptimization class kotlinx.coroutines.flow.FlowKt__ReduceKt { public java.lang.Object first(...); }
+-keep,allowoptimization class kotlin.collections.CollectionsKt___CollectionsKt { public java.lang.Object single(...); }
+
+
+# Separate release instrumentation invokes this precise Koin overload after R8.
+-keep,allowoptimization,includedescriptorclasses class org.koin.core.scope.Scope {
+    java.lang.Object get(kotlin.reflect.KClass,org.koin.core.qualifier.Qualifier,kotlin.jvm.functions.Function0);
+}
+
+# The Lite ART test calls these real fail-closed compatibility entry points.
+# Preserve only the exercised signatures, not a native inference library.
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.LocalModelStore {
+    <init>(android.content.Context);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.InstalledLocalModel {
+    <init>(...);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.LiteRtRuntime {
+    <init>(android.content.Context,me.rerere.locallm.LocalModelStore);
+    java.lang.Object acquire(me.rerere.locallm.InstalledLocalModel,kotlin.coroutines.Continuation);
+    java.lang.Object unload(kotlin.coroutines.Continuation);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.LiteRtEmbedder {
+    <init>(android.content.Context);
+    java.lang.Object embed(me.rerere.locallm.InstalledLocalModel,java.util.List,kotlin.coroutines.Continuation);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.LiteRtCatalog {
+    <init>(android.content.Context);
+    java.lang.Object refresh(kotlin.coroutines.Continuation);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.LocalModelCatalog {
+    java.util.List getModels();
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.locallm.ModelInstall {
+    <init>(android.content.Context,kotlin.jvm.functions.Function0);
+    java.lang.Object downloadFromUrl(java.lang.String,kotlin.jvm.functions.Function1,kotlin.coroutines.Continuation);
+}
+
+
+# Actual reviewed-origin and dispatch guard ART checks in the separate test APK.
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.data.ai.FarmVisionOrigin {
+    me.rerere.rikkahub.data.ai.FarmVisionOrigin INSTANCE;
+    boolean isReviewed(android.content.Context,java.lang.String);
+    java.lang.Object remember(android.content.Context,android.net.Uri,kotlin.coroutines.Continuation);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.ui.activity.FarmAskHostActivityKt {
+    me.rerere.rikkahub.data.model.Assistant resolveConfirmedFarmPhotoAssistant(me.rerere.rikkahub.data.datastore.Settings);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.ai.provider.NvidiaAutoRoutingKt {
+    me.rerere.ai.provider.Model nvidiaAutoModel();
+}
+
+# Concrete release-instrumentation ABI for the real photo import + encoder fixture.
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.data.datastore.SettingsStore {
+    kotlinx.coroutines.flow.StateFlow getSettingsFlow();
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.data.datastore.Settings {
+    boolean getInit();
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.data.repository.ChatAttachmentRepository {
+    java.lang.Object importChatFile(android.net.Uri,java.lang.String,java.lang.String,kotlin.coroutines.Continuation);
+    java.lang.Object getUsageSnapshot(kotlin.coroutines.Continuation);
+    java.lang.Object deleteAttachment(java.lang.String,kotlin.coroutines.Continuation);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.data.repository.ImportedChatFile {
+    android.net.Uri getUri();
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.data.repository.ChatAttachmentUsage {
+    java.lang.String getUri();
+    java.lang.String getId();
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.common.platform.android.AndroidPlatformMediaEncoder {
+    <init>();
+    java.lang.Object encodeImage*(java.lang.String,boolean);
+}
+-keep,allowoptimization class kotlin.ResultKt {
+    void throwOnFailure(java.lang.Object);
+}
+-keep,allowoptimization class kotlin.io.CloseableKt {
+    void closeFinally(java.io.Closeable,java.lang.Throwable);
+}

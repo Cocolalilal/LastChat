@@ -32,12 +32,17 @@ object UnsupportedFileTransformer : InputMessageTransformer {
             msg.copy(parts = msg.parts.map { part ->
                 when (part) {
                     is UIMessagePart.Document -> {
-                        // Supported native types (Images/Video/Audio/Text/PDF)
+                        // Defense in depth: never forward a saved PDF to the provider.
+                        if (isPdfAttachment(part.fileName, part.mime)) {
+                            return@map UIMessagePart.Text(litePdfUnsupportedNotice(part.fileName))
+                        }
+                        if (part.mime.trim().startsWith("audio/", ignoreCase = true)) {
+                            return@map UIMessagePart.Text("[Audio attachment preserved locally. Voice and audio processing are unavailable in LastChat Lite.]")
+                        }
+                        // Supported native types (Images/Video/Text)
                         val isNative = part.mime.startsWith("image/") ||
                             part.mime.startsWith("text/") ||
-                            part.mime.startsWith("video/") ||
-                            part.mime.startsWith("audio/") ||
-                            part.mime == "application/pdf"
+                            part.mime.startsWith("video/")
 
                         if (!isNative) {
                             if (isWorkspaceEnabled) {
@@ -49,6 +54,7 @@ object UnsupportedFileTransformer : InputMessageTransformer {
                             part
                         }
                     }
+                    is UIMessagePart.Audio -> UIMessagePart.Text("[Audio attachment preserved locally. Voice and audio processing are unavailable in LastChat Lite.]")
                     is UIMessagePart.Image -> {
                         if (!modelSupportsImages) {
                             val filename = part.url.substringAfterLast("/").substringBefore("?").ifEmpty { "image.jpg" }

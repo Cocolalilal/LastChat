@@ -14,7 +14,7 @@ import me.rerere.ai.provider.SubscriptionAccountType
 import me.rerere.common.http.urlDecode
 import me.rerere.common.platform.*
 import me.rerere.rikkahub.data.datastore.SecretKeyManager
-import me.rerere.rikkahub.data.datastore.SecureStore
+import me.rerere.rikkahub.data.datastore.testSecureStore
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.*
@@ -33,7 +33,7 @@ class CodexSignInTest {
     private val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
     private val setting = ProviderSetting.OpenAI(subscriptionAccount = SubscriptionAccountType.CHATGPT)
     private fun secrets(): SecretKeyManager {
-        val store = SecureStore(RuntimeEnvironment.getApplication())
+        val store = testSecureStore()
         store.clearAll()
         return SecretKeyManager(store)
     }

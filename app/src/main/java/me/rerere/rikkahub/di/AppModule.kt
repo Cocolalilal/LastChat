@@ -34,7 +34,9 @@ val appModule = module {
     }
 
     single {
-        LocalTools(get(), get(), get(), get(), get(), phoneUseManager = get())
+        val repo = get<me.rerere.rikkahub.data.repository.ConversationRepository>()
+        LocalTools(get(), get(), get(), get(), get(), phoneUseManager = get(),
+            hasSavedConversation = { id, assistant -> repo.hasSavedTaskConversation(id, assistant) })
     }
 
     single {
@@ -44,6 +46,8 @@ val appModule = module {
     single {
         AppScope()
     }
+
+    single { me.rerere.rikkahub.service.nvidia.NvidiaModelHealthService(get(), get(), get()) }
 
     single<EmojiData> {
         EmojiUtils.loadEmoji(get())

@@ -4,7 +4,9 @@ import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
 import java.io.InputStream
-import java.util.zip.ZipInputStream
+import java.util.zip.ZipFile
+import java.io.FilterInputStream
+import java.io.IOException
 
 private data class ListInfo(
     val level: Int,
@@ -15,16 +17,23 @@ private data class ListInfo(
 object DocxParser {
     fun parse(file: File): String {
         return try {
-            file.inputStream().use { fileInputStream ->
-                ZipInputStream(fileInputStream).use { zipStream ->
-                    var entry = zipStream.nextEntry
-                    while (entry != null) {
-                        if (entry.name == "word/document.xml") {
-                            return parseDocumentXml(zipStream)
+            ZipFile(file).use { archive ->
+                val entry = archive.getEntry("word/document.xml")
+                    ?: return "Unable to find document content in DOCX file"
+                val ceiling = 4L * 1024 * 1024
+                if (entry.size > ceiling) return "Document remains stored locally. Select a shorter section to send."
+                archive.getInputStream(entry).use { raw ->
+                    val limited = object : FilterInputStream(raw) {
+                        var count = 0L
+                        fun checkSize(n: Int) {
+                            if (n > 0) count += n
+                            if (count > ceiling) throw IOException("Document text is too large; select a shorter section.")
                         }
-                        entry = zipStream.nextEntry
+                        override fun read(): Int = super.read().also { if (it >= 0) checkSize(1) }
+                        override fun read(bytes: ByteArray, off: Int, len: Int): Int =
+                            super.read(bytes, off, len).also { checkSize(it) }
                     }
-                    "Unable to find document content in DOCX file"
+                    parseDocumentXml(limited)
                 }
             }
         } catch (e: Exception) {

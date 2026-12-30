@@ -1,7 +1,9 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.data.datastore.withGlobalNvidiaPower
 import me.rerere.rikkahub.ui.context.LocalChatAnimationsEnabled
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
@@ -117,6 +119,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -124,6 +127,8 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.HistoryToggleOff
@@ -132,7 +137,6 @@ import me.rerere.rikkahub.data.datastore.getEffectiveDisplaySetting
 import me.rerere.rikkahub.ui.components.chat.NewChatContent
 import me.rerere.rikkahub.ui.components.nav.LastChatMenuButton
 
-import me.rerere.rikkahub.ui.components.ui.UpdateDialog
 import me.rerere.rikkahub.ui.components.ui.ToastType
 import me.rerere.rikkahub.ui.components.ui.Tooltip
 import kotlinx.coroutines.Job
@@ -151,6 +155,9 @@ import me.rerere.ai.context.smartInputBudget
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.baseCapacityTokens
+import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.ContextLimitSource
 import me.rerere.ai.provider.contextCapacityTokens
 import me.rerere.ai.ui.MessageNode
 import me.rerere.ai.ui.UIMessage
@@ -159,7 +166,6 @@ import me.rerere.ai.ui.currentVersionMessages
 import kotlin.math.roundToInt
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.layout.onGloballyPositioned
-import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
@@ -182,6 +188,7 @@ import me.rerere.rikkahub.navigation.CHAT_ROUTE_TARGET_KEY
 import me.rerere.rikkahub.navigation.ChatRouteTarget
 import me.rerere.rikkahub.data.repository.ChatAttachmentManager
 import me.rerere.rikkahub.ui.components.ai.MinimalChatInput
+import me.rerere.rikkahub.ui.components.ai.ReasoningPicker
 import me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage
 import me.rerere.rikkahub.ui.components.avatar.animated.LocalAvatarStage
 import me.rerere.rikkahub.ui.components.avatar.animated.avatarTarget
@@ -199,11 +206,15 @@ import me.rerere.rikkahub.ui.hooks.useEditState
 import me.rerere.rikkahub.service.ChatPersistenceMode
 import me.rerere.rikkahub.ui.components.ai.ContextOptimizationGlyph
 import me.rerere.rikkahub.ui.theme.AssistantChatTheme
+import me.rerere.rikkahub.navigation.DirectAppCommand
+import me.rerere.rikkahub.navigation.ForegroundAppLauncher
+import me.rerere.rikkahub.utils.getActivity
 import me.rerere.rikkahub.utils.base64Decode
 import me.rerere.rikkahub.utils.getFileNameFromUri
 import me.rerere.rikkahub.utils.getFileMimeType
 import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.toLocalInferenceUserMessage
+import me.rerere.rikkahub.utils.toNvidiaReplyMessage
 import kotlinx.coroutines.Dispatchers
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
@@ -580,39 +591,6 @@ internal fun latestAssistantSpeechTarget(conversation: Conversation): AssistantS
     )
 }
 
-internal fun speakablePrefixLength(text: String, final: Boolean): Int {
-    val trimmedEnd = text.indexOfLast { !it.isWhitespace() }
-    if (trimmedEnd < 0) return 0
-
-    val paragraphBreak = text.indexOf("\n\n")
-    if (paragraphBreak >= 0) return paragraphBreak + 2
-
-    for (i in text.indices) {
-        val c = text[i]
-        if (c == '。' || c == '！' || c == '？' || c == '…') {
-            return i + 1
-        }
-        if (c == '!' || c == '?') {
-            return i + 1
-        }
-        if (c == '.') {
-            val prevIsDigit = i > 0 && text[i - 1].isDigit()
-            val nextIsDigit = i + 1 < text.length && text[i + 1].isDigit()
-            if (!prevIsDigit || !nextIsDigit) {
-                val nextIsBoundary = i + 1 == text.length || text[i + 1].isWhitespace() || text[i + 1] == '\n' || text[i + 1] == '"' || text[i + 1] == '\''
-                if (nextIsBoundary) {
-                    return i + 1
-                }
-            }
-        }
-    }
-
-    val lineBreak = text.indexOf('\n')
-    if (lineBreak >= 0) return lineBreak + 1
-
-    return if (final) trimmedEnd + 1 else 0
-}
-
 internal class ChatTtsAutoplayState {
     private var completedIdentity: AssistantSpeechIdentity? = null
     private var streamingIdentity: AssistantSpeechIdentity? = null
@@ -701,15 +679,17 @@ internal class ChatTtsAutoplayState {
 }
 
 @Composable
-private fun ChatTtsAutoplayEffect(
+internal fun ChatTtsAutoplayEffect(
     settings: Settings,
     assistant: Assistant,
     conversation: Conversation,
     loadingJob: Job?,
+    liveProvider: me.rerere.tts.provider.TTSProviderSetting.SystemTTS? = null,
+    inLiveVoice: Boolean = false,
 ) {
     val tts = LocalTTSState.current
-    val mode = settings.getEffectiveTtsAutoplayMode(assistant)
-    val provider = remember(
+    val mode = if (inLiveVoice) TtsAutoplayMode.WHILE_GENERATING else settings.getEffectiveTtsAutoplayMode(assistant)
+    val provider = if (inLiveVoice) liveProvider else remember(
         settings.ttsProviders,
         settings.selectedTTSVoiceId,
         settings.selectedTTSProviderId,
@@ -780,10 +760,12 @@ fun ChatPage(
     val scope = rememberCoroutineScope()
     val genericErrorMessage = context.getString(R.string.common_error)
 
-    // Handle Error
+    var replyStatus by remember(id) { mutableStateOf<String?>(null) }
     LaunchedEffect(vm) {
         vm.errorFlow.collect { error ->
-            toaster.show(error.toLocalInferenceUserMessage(context) ?: genericErrorMessage, type = ToastType.Error)
+            // Auto intermediate model failures stay inside the provider's attempt history.
+            // Only a terminal error reaches this view; preserve it beside the saved reply.
+            replyStatus = error.toNvidiaReplyMessage(context) ?: error.toLocalInferenceUserMessage(context) ?: genericErrorMessage
             AvatarStage.Global.emit(AvatarStage.EventKind.Error)
         }
     }
@@ -793,6 +775,16 @@ fun ChatPage(
     val conversationInitialized by vm.conversationInitialized.collectAsStateWithLifecycle()
     val conversationAssistant by vm.conversationAssistant.collectAsStateWithLifecycle()
     val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
+    LaunchedEffect(loadingJob) {
+        if (loadingJob != null) replyStatus = null
+    }
+    val interruptedReplyIds by vm.interruptedReplyIds.collectAsStateWithLifecycle()
+    val interrupted = conversationInitialized && loadingJob == null && id in interruptedReplyIds
+    val inlineReplyStatus = when {
+        interrupted -> replyStatus ?: stringResource(R.string.background_reply_recovery_title)
+        loadingJob == null -> replyStatus
+        else -> null
+    }
     val conversationPersistenceMode by vm.conversationPersistenceMode.collectAsStateWithLifecycle()
     val currentChatModel by vm.currentChatModel.collectAsStateWithLifecycle()
     val enableWebSearch by vm.enableWebSearch.collectAsStateWithLifecycle()
@@ -803,13 +795,6 @@ fun ChatPage(
         conversationPersistenceMode == ChatPersistenceMode.PERSIST_ON_REPLY -> ChatPersistenceMode.PERSIST_ON_REPLY
         else -> ChatPersistenceMode.NORMAL
     }
-    ChatTtsAutoplayEffect(
-        settings = setting,
-        assistant = conversationAssistant,
-        conversation = conversation,
-        loadingJob = loadingJob,
-    )
-
     LaunchedEffect(conversation.id) {
         manualTemporaryChat = false
     }
@@ -1156,6 +1141,7 @@ fun ChatPage(
                                             onExpand = { isWidePanelCollapsed = false },
                                             onOpenImageGen = { navController.navigate(Screen.ImageGen) },
                                             onOpenStatistics = { navController.navigate(Screen.Menu) },
+                                            onOpenWeather = { navController.navigate(Screen.Weather) { launchSingleTop = true } },
                                             onOpenSettings = { navController.navigate(Screen.Setting) },
                                             onOpenAssistant = {
                                                 showWideRailAssistantPicker = true
@@ -1187,6 +1173,11 @@ fun ChatPage(
                                 ChatPageContent(
                                     inputState = inputState,
                                     loadingJob = loadingJob,
+                                    inlineReplyStatus = inlineReplyStatus,
+                                    onDismissReplyStatus = {
+                                        replyStatus = null
+                                        if (interrupted) vm.dismissInterruptedReply()
+                                    },
                                     setting = setting,
                                     currentAssistant = conversationAssistant,
                                     conversationInitialized = conversationInitialized,
@@ -1203,6 +1194,7 @@ fun ChatPage(
                                     conversationPersistenceMode = conversationPersistenceMode,
                                     manualTemporaryChat = manualTemporaryChat,
                                     onManualTemporaryChatChange = { manualTemporaryChat = it },
+                                    onOpenLiveVoice = {},
                                     bigScreen = true,
                                     contentMaxWidth = chatContentMaxWidth,
                                     inputMaxWidth = inputMaxWidth,
@@ -1253,6 +1245,11 @@ fun ChatPage(
                 ChatPageContent(
                     inputState = inputState,
                     loadingJob = loadingJob,
+                    inlineReplyStatus = inlineReplyStatus,
+                    onDismissReplyStatus = {
+                        replyStatus = null
+                        if (interrupted) vm.dismissInterruptedReply()
+                    },
                     setting = setting,
                     currentAssistant = conversationAssistant,
                     conversationInitialized = conversationInitialized,
@@ -1269,6 +1266,7 @@ fun ChatPage(
                     conversationPersistenceMode = conversationPersistenceMode,
                     manualTemporaryChat = manualTemporaryChat,
                     onManualTemporaryChatChange = { manualTemporaryChat = it },
+                    onOpenLiveVoice = {},
                     bigScreen = false,
                     contentMaxWidth = Dp.Unspecified,
                     inputMaxWidth = Dp.Unspecified,
@@ -1287,6 +1285,8 @@ fun ChatPage(
 private fun ChatPageContent(
     inputState: ChatInputState,
     loadingJob: Job?,
+    inlineReplyStatus: String?,
+    onDismissReplyStatus: () -> Unit,
     setting: Settings,
     currentAssistant: Assistant,
     conversationInitialized: Boolean,
@@ -1304,6 +1304,7 @@ private fun ChatPageContent(
     conversationPersistenceMode: ChatPersistenceMode,
     manualTemporaryChat: Boolean,
     onManualTemporaryChatChange: (Boolean) -> Unit,
+    onOpenLiveVoice: () -> Unit,
     contentMaxWidth: Dp = Dp.Unspecified,
     inputMaxWidth: Dp = Dp.Unspecified,
     initialSearchQuery: String? = null,
@@ -1312,8 +1313,20 @@ private fun ChatPageContent(
 ) {
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
+    val heldTextDraftCount by vm.heldTextDraftCount.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val modelRequiredMessage = context.getString(R.string.chat_model_required)
+    // The picker fallback previews exactly the user's selection locally; never attach it to chat.
+    var pickedPhotoPreview by remember(conversation.id) { mutableStateOf<String?>(null) }
+    val localPhotoPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri?.scheme == android.content.ContentResolver.SCHEME_CONTENT) pickedPhotoPreview = uri.toString()
+    }
+    pickedPhotoPreview?.let { photo ->
+        me.rerere.rikkahub.ui.components.ui.ImagePreviewDialog(listOf(photo), { pickedPhotoPreview = null })
+    }
+    val composerRecording by me.rerere.rikkahub.ui.context.LocalSTTState.current.state.collectAsStateWithLifecycle()
     var previewMode by rememberSaveable { mutableStateOf(false) }
     val activePersistenceMode = when {
         manualTemporaryChat || conversationPersistenceMode == ChatPersistenceMode.TEMPORARY -> ChatPersistenceMode.TEMPORARY
@@ -1323,6 +1336,8 @@ private fun ChatPageContent(
     val isTemporaryChat = activePersistenceMode == ChatPersistenceMode.TEMPORARY
 
     // State for user message regeneration confirmation dialog
+    var showTaskScheduler by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    var showAiPower by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var showUserRegenerateConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var pendingUserRegenerateMessage by rememberSaveable { mutableStateOf<me.rerere.ai.ui.UIMessage?>(null) }
     var showToolbarOverflowMenu by remember { mutableStateOf(false) }
@@ -1691,6 +1706,8 @@ private fun ChatPageContent(
                                     conversation = frameConversation,
                                     state = frameListState,
                                     loading = targetConversationId == conversation.id && loadingJob != null,
+                                    replyStatus = inlineReplyStatus.takeIf { targetConversationId == conversation.id },
+                                    onDismissReplyStatus = onDismissReplyStatus,
                                     previewMode = previewMode,
                                     settings = setting,
                                     recentlyRestoredNodeIds = recentlyRestoredNodeIds,
@@ -1849,7 +1866,7 @@ private fun ChatPageContent(
                 
                 val headerStyle = effectiveDisplaySetting.newChatHeaderStyle
                 val contentStyle = effectiveDisplaySetting.newChatContentStyle
-                val showNewChatContent = headerStyle != me.rerere.rikkahub.data.datastore.NewChatHeaderStyle.NONE || contentStyle != me.rerere.rikkahub.data.datastore.NewChatContentStyle.NONE
+                val showNewChatContent = true // Agriculture dashboard is the home tool directory.
                 val showModeComposer = previewMode || isChatShareSelecting
                 
                 // Detect keyboard visibility
@@ -1874,8 +1891,12 @@ private fun ChatPageContent(
                     enter = androidx.compose.animation.fadeIn(),
                     exit = androidx.compose.animation.fadeOut(),
                     modifier = Modifier
-                        .align(Alignment.Center)
-                        .offset(y = 28.dp)
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(
+                            top = chatListTopPadding(toolbarPlacement, statusBarTopPadding),
+                            bottom = chatListBottomPadding(toolbarPlacement)
+                        )
                 ) {
                     NewChatContent(
                         assistant = currentAssistant,
@@ -1892,7 +1913,9 @@ private fun ChatPageContent(
                         },
                         onAvatarClick = {
                             showHeaderAssistantPicker = true
-                        }
+                        },
+                        onWeather = { navController.navigate(Screen.Weather) { launchSingleTop = true } },
+                        onFarmEntry = { entry -> openFarmTools(context, entry) },
                     )
                 }
                 
@@ -2065,6 +2088,20 @@ private fun ChatPageContent(
                     )
                 } else {
                     MinimalChatInput(
+                        heldTextDraftCount = heldTextDraftCount,
+                        onHoldTextDraft = {
+                            val text = (inputState.getContents().singleOrNull() as? UIMessagePart.Text)?.text
+                            if (text != null && !inputState.isEditing() && inputState.pendingAttachments.isEmpty()) {
+                                if (vm.holdTextDraft(text)) inputState.clearInput()
+                                else toaster.show(context.getString(R.string.held_draft_limit), type = ToastType.Error)
+                            }
+                        },
+                        onRestoreTextDraft = {
+                            if (loadingJob == null && inputState.isEmpty() && !inputState.isEditing() && inputState.pendingAttachments.isEmpty()) {
+                                vm.restoreOldestHeldTextDraft()?.let { inputState.setMessageText(it) }
+                            }
+                        },
+                        onClearHeldTextDrafts = vm::clearHeldTextDrafts,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .avatarTarget(AvatarStage.Target.Composer)
@@ -2113,14 +2150,26 @@ private fun ChatPageContent(
                                 messageId = inputState.editingMessage!!,
                             )
                         } else {
-                            if (currentChatModel == null) {
-                                toaster.show(modelRequiredMessage, type = ToastType.Error)
-                                return@MinimalChatInput
+                            val content = inputState.getContents()
+                            val originalText = (content.singleOrNull() as? UIMessagePart.Text)?.text
+                            val localTarget = originalText?.let(DirectAppCommand::parse)
+                            if (localTarget != null && originalText != null) {
+                                // Only here, on a fresh user Send. Suggestions, edits, regenerations,
+                                // generated widgets, attachments and background jobs cannot launch apps.
+                                if (!conversationInitialized || loadingJob != null) return@MinimalChatInput
+                                val result = ForegroundAppLauncher.open(context.getActivity(), localTarget) {
+                                    localPhotoPicker.launch(androidx.activity.result.PickVisualMediaRequest(
+                                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    ))
+                                }
+                                vm.recordLocalAppOpenTurn(originalText, result.message(context, localTarget), activePersistenceMode)
+                            } else {
+                                if (currentChatModel == null) {
+                                    toaster.show(modelRequiredMessage, type = ToastType.Error)
+                                    return@MinimalChatInput
+                                }
+                                vm.handleMessageSend(content, persistenceMode = activePersistenceMode)
                             }
-                            vm.handleMessageSend(
-                                inputState.getContents(),
-                                persistenceMode = activePersistenceMode
-                            )
                         }
                         inputState.clearInput()
                     },
@@ -2147,7 +2196,9 @@ private fun ChatPageContent(
                         vm.setChatModel(it)
                     },
                     onUpdateAssistant = {
-                        vm.updateConversationAssistant(it)
+                        if (it.thinkingBudget != currentAssistant.thinkingBudget) {
+                            vm.updateSettings { settings -> settings.withGlobalNvidiaPower(it.thinkingBudget ?: 0) }
+                        } else vm.updateConversationAssistant(it)
                     },
                     onUpdateSearchService = { index ->
                         vm.updateAssistantSearchMode(me.rerere.rikkahub.data.model.AssistantSearchMode.Provider(index))
@@ -2193,11 +2244,41 @@ private fun ChatPageContent(
                 }
             }
 
+            if (showAiPower) {
+                ReasoningPicker(
+                    model = currentChatModel,
+                    reasoningTokens = setting.titleThinkingBudget,
+                    onDismissRequest = { showAiPower = false },
+                    onUpdateReasoningTokens = { tokens ->
+                        if (currentChatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
+                            vm.updateSettings { it.withGlobalNvidiaPower(tokens) }
+                        }
+                        showAiPower = false
+                    },
+                )
+            }
+
+            if (showTaskScheduler && activePersistenceMode == ChatPersistenceMode.NORMAL) {
+                ScheduledTasksSheet(
+                    conversationId = conversation.id.toString(),
+                    modelId = currentChatModel?.id?.toString(), modelName = currentChatModel?.let { it.displayName.ifBlank { it.modelId } },
+                    needsNetwork = currentChatModel?.findProvider(setting.providers) !is me.rerere.ai.provider.ProviderSetting.LiteRtLocal,
+                    canPrepare = inputState.isEmpty() && !inputState.isEditing(),
+                    onPrepare = { task ->
+                        // Prepare a draft only; the user decides when to send and grant screen access.
+                        inputState.setMessageTextAndFocus(task, scope)
+                        showTaskScheduler = false
+                    },
+                    onDismiss = { showTaskScheduler = false },
+                )
+            }
+
             contextMeterUsage?.let { usage ->
                 ContextUsageMenu(
                     visible = showContextUsagePopup,
                     usage = usage,
                     model = currentChatModel,
+                    isNvidia = currentChatModel?.findProvider(setting.providers)?.isNvidiaNim() == true,
                     placement = toolbarPlacement,
                     onUpdateModelLimit = { limit ->
                         currentChatModel?.let { vm.updateModelContextLimit(it.id, limit) }
@@ -2240,6 +2321,13 @@ private fun ChatPageContent(
                 ) { state ->
                     if (state == EnterExitState.Visible) 1f else 0.96f
                 }
+                val featureAccess = chatFeatureAccess(
+                    normalChat = activePersistenceMode == ChatPersistenceMode.NORMAL,
+                    hasUserMessage = conversation.messageNodes.any { it.role == me.rerere.ai.core.MessageRole.USER },
+                    modelConfigured = currentChatModel != null,
+                    initialized = conversationInitialized,
+                    busy = loadingJob != null || composerRecording.isRecording,
+                )
                 ChatToolbarOverflowMenu(
                     placement = toolbarPlacement,
                     menuScale = menuScale,
@@ -2247,11 +2335,26 @@ private fun ChatPageContent(
                     hasConversationContent = conversation.messageNodes.isNotEmpty(),
                     chatListState = chatListState,
                     onDismissRequest = { showToolbarOverflowMenu = false },
+                    onScheduleClick = if (featureAccess.scheduleBlock == null) ({
+                        showToolbarOverflowMenu = false
+                        showTaskScheduler = true
+                    }) else null,
+                    scheduleHint = featureAccess.scheduleBlock?.let { stringResource(it.hintRes) },
+                    onAiPowerClick = {
+                        showToolbarOverflowMenu = false
+                        showAiPower = true
+                    },
                     onSearchClick = {
                         showToolbarOverflowMenu = false
                         previewMode = !previewMode
                     },
                     onShareClick = { startChatShareSelection() },
+                    canStartVoice = featureAccess.voiceBlock == null,
+                    voiceHint = featureAccess.voiceBlock?.let { stringResource(it.hintRes) },
+                    onVoiceClick = {
+                        showToolbarOverflowMenu = false
+                        onOpenLiveVoice()
+                    },
                 )
             }
             }
@@ -2528,8 +2631,14 @@ private fun ChatToolbarOverflowMenu(
     hasConversationContent: Boolean,
     chatListState: LazyListState,
     onDismissRequest: () -> Unit,
+    onScheduleClick: (() -> Unit)?,
+    scheduleHint: String?,
+    onAiPowerClick: () -> Unit,
     onSearchClick: () -> Unit,
     onShareClick: () -> Unit,
+    canStartVoice: Boolean,
+    voiceHint: String?,
+    onVoiceClick: () -> Unit,
 ) {
     BackHandler(onBack = onDismissRequest)
 
@@ -2617,6 +2726,18 @@ private fun ChatToolbarOverflowMenu(
                     verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp)
                 ) {
                     ChatToolbarOverflowMenuItem(
+                        label = stringResource(R.string.task_scheduler_title),
+                        icon = Icons.Rounded.Schedule,
+                        enabled = onScheduleClick != null,
+                        subtitle = scheduleHint,
+                        onClick = { onScheduleClick?.invoke() },
+                    )
+                    ChatToolbarOverflowMenuItem(
+                        label = stringResource(R.string.ai_power_title),
+                        icon = Icons.Rounded.Lightbulb,
+                        onClick = onAiPowerClick,
+                    )
+                    ChatToolbarOverflowMenuItem(
                         label = stringResource(R.string.search_ability_search),
                         icon = if (previewMode) Icons.Rounded.Close else Icons.Rounded.Search,
                         onClick = onSearchClick
@@ -2638,6 +2759,7 @@ private fun ChatToolbarOverflowMenuItem(
     label: String,
     icon: ImageVector,
     enabled: Boolean = true,
+    subtitle: String? = null,
     onClick: () -> Unit,
 ) {
     val haptics = rememberPremiumHaptics()
@@ -2660,7 +2782,7 @@ private fun ChatToolbarOverflowMenuItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .heightIn(min = 48.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -2674,7 +2796,7 @@ private fun ChatToolbarOverflowMenuItem(
                     onClick()
                 }
             )
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = if (subtitle == null) 0.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
     ) {
@@ -2684,13 +2806,22 @@ private fun ChatToolbarOverflowMenuItem(
             modifier = Modifier.size(20.dp),
             tint = contentColor
         )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = contentColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -2729,10 +2860,10 @@ private fun ChatToolbarActionPill(
     onOpenAssistantPicker: () -> Unit,
 ) {
     val fullPillWidth = topPillSize * 2f
-    val targetWidth = if (actionState.mode == TopBarActionMode.CompactNewChat) {
-        topPillSize
-    } else {
-        fullPillWidth
+    val newChatPillWidth = topPillSize * 3f
+    val targetWidth = when (actionState.mode) {
+        TopBarActionMode.CompactNewChat, TopBarActionMode.InChat -> fullPillWidth
+        TopBarActionMode.NewChat, TopBarActionMode.TemporaryNewChat -> newChatPillWidth
     }
     val pillWidth by androidx.compose.animation.core.animateDpAsState(
         targetValue = targetWidth,
@@ -2790,7 +2921,8 @@ private fun ChatToolbarActionPill(
                     alpha = compactAlpha,
                     enabled = actionState.mode == TopBarActionMode.CompactNewChat,
                     topPillSize = topPillSize,
-                    onToggleTemporaryChat = onToggleTemporaryChat
+                    onToggleTemporaryChat = onToggleTemporaryChat,
+                    onOpenOverflowMenu = onOpenOverflowMenu
                 )
             }
             if (newChatAlpha > 0f) {
@@ -2798,12 +2930,13 @@ private fun ChatToolbarActionPill(
                     alpha = newChatAlpha,
                     enabled = actionState.mode == TopBarActionMode.NewChat,
                     topPillSize = topPillSize,
-                    fullPillWidth = fullPillWidth,
+                    fullPillWidth = newChatPillWidth,
                     currentAssistant = currentAssistant,
                     temporary = false,
                     isGenerating = isGenerating,
                     onToggleTemporaryChat = onToggleTemporaryChat,
-                    onOpenAssistantPicker = onOpenAssistantPicker
+                    onOpenAssistantPicker = onOpenAssistantPicker,
+                    onOpenOverflowMenu = onOpenOverflowMenu
                 )
             }
             if (temporaryAlpha > 0f) {
@@ -2811,12 +2944,13 @@ private fun ChatToolbarActionPill(
                     alpha = temporaryAlpha,
                     enabled = actionState.mode == TopBarActionMode.TemporaryNewChat,
                     topPillSize = topPillSize,
-                    fullPillWidth = fullPillWidth,
+                    fullPillWidth = newChatPillWidth,
                     currentAssistant = currentAssistant,
                     temporary = true,
                     isGenerating = isGenerating,
                     onToggleTemporaryChat = onToggleTemporaryChat,
-                    onOpenAssistantPicker = onOpenAssistantPicker
+                    onOpenAssistantPicker = onOpenAssistantPicker,
+                    onOpenOverflowMenu = onOpenOverflowMenu
                 )
             }
             if (inChatAlpha > 0f) {
@@ -2841,18 +2975,19 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatToolbarCompactLayer(
     enabled: Boolean,
     topPillSize: Dp,
     onToggleTemporaryChat: () -> Unit,
+    onOpenOverflowMenu: () -> Unit,
 ) {
-    Box(
+    Row(
         modifier = Modifier
             .align(Alignment.CenterStart)
-            .size(topPillSize)
+            .size(width = topPillSize * 2f, height = topPillSize)
             .graphicsLayer {
                 this.alpha = alpha
                 val layerScale = 0.92f + alpha * 0.08f
                 scaleX = layerScale
                 scaleY = layerScale
             },
-        contentAlignment = Alignment.Center
+        verticalAlignment = Alignment.CenterVertically
     ) {
         ChatToolbarIconButton(
             icon = Icons.Rounded.HistoryToggleOff,
@@ -2860,6 +2995,13 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatToolbarCompactLayer(
             size = topPillSize,
             enabled = enabled,
             onClick = onToggleTemporaryChat
+        )
+        ChatToolbarIconButton(
+            icon = Icons.Rounded.MoreVert,
+            contentDescription = stringResource(R.string.more_options),
+            size = topPillSize,
+            enabled = enabled,
+            onClick = onOpenOverflowMenu,
         )
     }
 }
@@ -2875,6 +3017,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatToolbarNewChatLayer(
     isGenerating: Boolean = false,
     onToggleTemporaryChat: () -> Unit,
     onOpenAssistantPicker: () -> Unit,
+    onOpenOverflowMenu: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -2899,14 +3042,35 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatToolbarNewChatLayer(
             modifier = Modifier.size(topPillSize),
             contentAlignment = Alignment.Center
         ) {
-            me.rerere.rikkahub.ui.components.ui.UIAvatar(
+            val avatar = currentAssistant.avatar
+            if (avatar == me.rerere.rikkahub.data.model.Avatar.Animated.defaultGenerical() ||
+                avatar == me.rerere.rikkahub.data.model.Avatar.Dummy) {
+                // Replace only the stock blue mark on Home; user-defined assistant images and
+                // stored avatar data remain intact. The existing assistant picker still opens.
+                IconButton(onClick = onOpenAssistantPicker, enabled = enabled,
+                    modifier = Modifier.size(topPillSize)) {
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(R.drawable.about_logo),
+                        contentDescription = stringResource(R.string.app_name) + " · " + currentAssistant.name,
+                        modifier = Modifier.size(32.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                    )
+                }
+            } else me.rerere.rikkahub.ui.components.ui.UIAvatar(
                 name = currentAssistant.name.ifBlank { "Character" },
-                value = currentAssistant.avatar,
+                value = avatar,
                 modifier = Modifier.size(30.dp),
                 loading = isGenerating,
                 onClick = if (enabled) onOpenAssistantPicker else null
             )
         }
+        ChatToolbarIconButton(
+            icon = Icons.Rounded.MoreVert,
+            contentDescription = stringResource(R.string.more_options),
+            size = topPillSize,
+            enabled = enabled,
+            onClick = onOpenOverflowMenu,
+        )
     }
 }
 
@@ -2956,62 +3120,6 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatToolbarInChatLayer(
 
 
 @Composable
-fun UpdatePill(
-    bigScreen: Boolean,
-    height: Dp,
-    onDismiss: () -> Unit,
-    onClick: () -> Unit
-) {
-    val haptics = me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics()
-    val containerColor = MaterialTheme.colorScheme.primaryContainer
-    val contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-    val pillShape = RoundedCornerShape(999.dp)
-
-    Surface(
-        onClick = {
-            haptics.perform(me.rerere.rikkahub.ui.hooks.HapticPattern.Pop)
-            onClick()
-        },
-        shape = pillShape,
-        color = blurredContainerColor(containerColor),
-        contentColor = contentColor,
-        border = lastChatSoftEdgeBorder(containerColor),
-        modifier = Modifier
-            .height(height)
-            .lastChatBlurEffect(containerColor, pillShape)
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 16.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = if (bigScreen) stringResource(R.string.update_available) else "New Update",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = contentColor
-            )
-            
-            Spacer(Modifier.width(8.dp))
-            
-            IconButton(
-                onClick = {
-                    haptics.perform(me.rerere.rikkahub.ui.hooks.HapticPattern.Pop)
-                    onDismiss()
-                },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    Icons.Rounded.Close,
-                    contentDescription = "Dismiss",
-                    modifier = Modifier.size(16.dp),
-                    tint = contentColor
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun ChatToolbar(
     placement: ChatToolbarPlacement,
     settings: Settings,
@@ -3043,6 +3151,7 @@ private fun ChatToolbar(
     val topPillSize = AppSize.ChromePill
     // State for assistant picker - must be at function level for proper recomposition
     var showAssistantPicker by remember { mutableStateOf(false) }
+    var showAppNotices by remember { mutableStateOf(false) }
     val isEmpty = !conversation.messageNodes.any { it.role == me.rerere.ai.core.MessageRole.USER }
     val rawActionMode = run {
         val hasPresetMessages = currentAssistant.presetMessages.isNotEmpty() || currentAssistant.alternateGreetings.isNotEmpty()
@@ -3078,8 +3187,7 @@ private fun ChatToolbar(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = Modifier.fillMaxWidth()
     ) {
         if (placement == ChatToolbarPlacement.Top && showTopFade) {
             ChatTopFadeOverlay(
@@ -3122,7 +3230,20 @@ private fun ChatToolbar(
             }
 
             val compressionStatus by vm.contextCompressionStatus.collectAsStateWithLifecycle()
-            ContextMeterAnchor(
+            if (isEmpty && !isTemporaryChat && !previewMode) {
+                // Home needs actual app alerts, not a promotional update badge. Reuse the
+                // context-meter slot to preserve 320dp toolbar width and chat controls.
+                Surface(shape = buttonShape, color = blurredContainerColor(topContainerColor),
+                    border = topContainerBorder, modifier = Modifier.padding(start = if (bigScreen) 0.dp else 8.dp)
+                        .size(topPillSize)) {
+                    ChatToolbarIconButton(
+                        icon = androidx.compose.material.icons.Icons.Rounded.Notifications,
+                        contentDescription = stringResource(R.string.home_app_notices),
+                        size = topPillSize,
+                        onClick = { showAppNotices = true },
+                    )
+                }
+            } else ContextMeterAnchor(
                 usage = contextUsage,
                 status = compressionStatus,
                 onClick = onContextMeterClick,
@@ -3131,69 +3252,6 @@ private fun ChatToolbar(
 
             Spacer(Modifier.weight(1f))
             
-            val isForcedCheck by vm.isForcedCheck.collectAsStateWithLifecycle()
-            val context = LocalContext.current
-            var showUpdateDialog by remember { mutableStateOf(false) }
-            var dismissedUpdateVersion by remember { mutableStateOf<String?>(null) }
-            val currentVersion = remember { me.rerere.rikkahub.utils.Version(BuildConfig.VERSION_NAME) }
-            val isNewChat = isEmpty
-            val shouldObserveUpdates = (settings.displaySetting.checkForUpdates || isForcedCheck) &&
-                isNewChat
-
-            // Always collect update state so AnimatedVisibility can fade out gracefully
-            // even when shouldObserveUpdates becomes false mid-session.
-            val updateState by vm.updateState.collectAsStateWithLifecycle()
-            @Suppress("UNCHECKED_CAST")
-            val updateInfo = ((updateState as? me.rerere.rikkahub.utils.UiState.Success<*>)?.data as? me.rerere.rikkahub.utils.UpdateInfo)
-            val latestVersion = remember(updateInfo) {
-                updateInfo?.let { me.rerere.rikkahub.utils.Version(it.version) }
-            }
-            val isNewer = latestVersion != null && latestVersion > currentVersion
-            val isIgnored = remember(updateInfo, isForcedCheck) {
-                if (updateInfo != null)
-                    vm.updateChecker.isUpdateIgnored(context, updateInfo.version, forceCheck = isForcedCheck)
-                else true
-            }
-            val showUpdatePill = shouldObserveUpdates &&
-                updateInfo != null &&
-                (isNewer || isForcedCheck) &&
-                !isIgnored &&
-                dismissedUpdateVersion != updateInfo?.version
-
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showUpdatePill,
-                enter = fadeIn(animationSpec = tween(220)),
-                exit = fadeOut(animationSpec = tween(200)),
-            ) {
-                UpdatePill(
-                    bigScreen = bigScreen,
-                    height = topPillSize,
-                    onDismiss = { dismissedUpdateVersion = updateInfo?.version },
-                    onClick = { showUpdateDialog = true }
-                )
-            }
-
-            if (showUpdateDialog && updateInfo != null) {
-                UpdateDialog(
-                    info = updateInfo,
-                    updateChecker = vm.updateChecker,
-                    onDismiss = {
-                        showUpdateDialog = false
-                    },
-                    onLater = {
-                        showUpdateDialog = false
-                        dismissedUpdateVersion = updateInfo.version
-                    },
-                    onIgnore = {
-                        vm.updateChecker.ignoreUpdate(context, updateInfo.version)
-                        vm.updateChecker.clearForcedCheck()
-                        showUpdateDialog = false
-                    }
-                )
-            }
-
-            Spacer(Modifier.weight(1f))
-
             ChatToolbarActionPill(
                 actionState = displayedActionState,
                 currentAssistant = currentAssistant,
@@ -3211,6 +3269,8 @@ private fun ChatToolbar(
         }
     }
     
+    if (showAppNotices) AppNoticesDialog(onDismiss = { showAppNotices = false })
+
     // Assistant picker sheet - outside TopAppBar for proper state handling
     if (showAssistantPicker) {
         me.rerere.rikkahub.ui.components.ai.AssistantPickerSheet(
@@ -3662,6 +3722,7 @@ internal fun ContextUsageMenu(
     onUpdateModelLimit: (Int?) -> Unit,
     onDismissRequest: () -> Unit,
     haptics: me.rerere.rikkahub.ui.hooks.PremiumHaptics = rememberPremiumHaptics(),
+    isNvidia: Boolean = false,
 ) {
     val reduceMotion = LocalMotionPolicy.current.reduceMotion
     val visibility = remember {
@@ -3678,7 +3739,7 @@ internal fun ContextUsageMenu(
             label = "chat_context_usage_popup_scale",
         ) { state -> if (reduceMotion || state == EnterExitState.Visible) 1f else 0.96f }
         ContextUsageOverlay(
-            usage = usage, placement = placement, popupScale = popupScale, model = model,
+            usage = usage, placement = placement, popupScale = popupScale, model = model, isNvidia = isNvidia,
             onUpdateModelLimit = onUpdateModelLimit, onDismissRequest = onDismissRequest,
             haptics = haptics,
         )
@@ -3690,6 +3751,7 @@ private fun ContextUsageOverlay(
     usage: ContextUsageBreakdown,
     placement: ChatToolbarPlacement,
     popupScale: Float,
+    isNvidia: Boolean,
     model: Model? = null,
     onUpdateModelLimit: ((Int?) -> Unit)? = null,
     onDismissRequest: () -> Unit,
@@ -3750,6 +3812,17 @@ private fun ContextUsageOverlay(
                     .verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (isNvidia) {
+                    Text(stringResource(R.string.nvidia_app_token_quota), style = MaterialTheme.typography.titleSmall)
+                    val window = model?.baseCapacityTokens
+                    val providerNote = when {
+                        model?.isNvidiaAuto() == true -> stringResource(R.string.nvidia_dynamic_context)
+                        window != null && model?.contextLimitSource == ContextLimitSource.PROVIDER ->
+                            stringResource(R.string.nvidia_reported_context, window)
+                        else -> stringResource(R.string.nvidia_unreported_context)
+                    }
+                    Text(providerNote, style = MaterialTheme.typography.bodySmall)
+                }
                 ContextUsagePopupContent(usage, model, onUpdateModelLimit, haptics)
 
             }

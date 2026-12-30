@@ -3,7 +3,16 @@ package me.rerere.rikkahub.web
 import android.content.Context
 import android.webkit.MimeTypeMap
 import androidx.core.net.toUri
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readAvailable
+import java.io.EOFException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
+import me.rerere.common.io.StagedAttachment
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.concurrent.atomics.AtomicLong
@@ -23,6 +32,7 @@ data class WebUploadedFileRecord(
 object WebUploadRegistry {
     private const val UPLOAD_DIR = "upload"
 
+    private val slots = Semaphore(2)
     private val nextId = AtomicLong(1L)
     private val lock = Any()
     private val recordsById = mutableMapOf<Long, WebUploadedFileRecord>()
@@ -32,7 +42,9 @@ object WebUploadRegistry {
         context: Context,
         originalFileName: String,
         mimeType: String,
-        bytes: ByteArray,
+        channel: ByteReadChannel,
+        expectedSize: Long? = null,
+        maxBytes: Long = Long.MAX_VALUE,
     ): WebUploadedFileRecord = withContext(Dispatchers.IO) {
         val displayName = sanitizeDisplayName(originalFileName)
         val extension = guessExtension(displayName, mimeType)
@@ -50,7 +62,32 @@ object WebUploadRegistry {
             }
         }
         val file = uploadDir.resolve(storedName)
-        file.writeBytes(bytes)
+        if (!slots.tryAcquire()) throw UploadBusyException()
+        val size = try {
+            StagedAttachment(file, expectedSize ?: -1L, maxBytes).use { staged ->
+                val buffer = ByteArray(StagedAttachment.CHUNK)
+                var received = false
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = withTimeoutOrNull(120_000L) {
+                        channel.readAvailable(buffer, 0, buffer.size)
+                    } ?: throw UploadIdleException()
+                    if (read < 0) break
+                    if (read == 0) { yield(); continue }
+                    staged.write(buffer, 0, read)
+                    received = true
+                }
+                if (!received) throw BadRequestException("Uploaded file is empty")
+                currentCoroutineContext().ensureActive()
+                staged.commit()
+            }
+        } catch (e: StagedAttachment.NoSpace) {
+            throw UploadStorageException()
+        } catch (e: StagedAttachment.TooLarge) {
+            throw UploadSizeException()
+        } catch (e: EOFException) {
+            throw BadRequestException("Uploaded file size does not match Content-Length")
+        } finally { slots.release() }
 
         val relativePath = "$UPLOAD_DIR/$storedName"
         val record = WebUploadedFileRecord(
@@ -59,7 +96,7 @@ object WebUploadRegistry {
             uri = file.toUri().toString(),
             fileName = displayName,
             mime = mimeType.ifBlank { "application/octet-stream" },
-            size = file.length(),
+            size = size,
         )
 
         locked {
@@ -82,16 +119,13 @@ object WebUploadRegistry {
     }
 
     suspend fun delete(context: Context, id: Long): Boolean = withContext(Dispatchers.IO) {
-        val record = locked {
-            val removed = recordsById.remove(id) ?: return@locked null
-            recordsByPath.remove(removed.relativePath)
-            removed
-        } ?: return@withContext false
-
-        val file = context.filesDir.resolve(record.relativePath)
-        if (file.exists()) {
-            file.delete()
-        } else {
+        locked {
+            val record = recordsById[id] ?: return@locked false
+            val file = context.filesDir.resolve(record.relativePath)
+            if (!WebSecurityPolicy.isAllowedMediaFile(context.filesDir, file)) return@locked false
+            if (file.exists() && !file.delete()) return@locked false
+            recordsById.remove(id)
+            recordsByPath.remove(record.relativePath)
             true
         }
     }

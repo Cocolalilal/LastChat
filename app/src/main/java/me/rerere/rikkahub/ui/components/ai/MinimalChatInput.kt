@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.data.datastore.liteAutomaticProviders
+import me.rerere.rikkahub.navigation.LocalOpenChatSetting
+import me.rerere.rikkahub.navigation.SettingsShortcuts
+import me.rerere.rikkahub.navigation.label
 import android.net.Uri
 import android.util.Log
 import android.view.View
@@ -264,6 +268,10 @@ fun MinimalChatInput(
     applyBottomInsets: Boolean = true,
     horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
     onInputFocusChanged: (Boolean) -> Unit = {},
+    heldTextDraftCount: Int = 0,
+    onHoldTextDraft: (() -> Unit)? = null,
+    onRestoreTextDraft: (() -> Unit)? = null,
+    onClearHeldTextDrafts: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val toaster = LocalToaster.current
@@ -271,6 +279,18 @@ fun MinimalChatInput(
         settings.resolveConversationContext(conversation)
     }
     val assistant = conversationContext.assistant
+    var confirmClearHeldDrafts by remember(conversation.id) { mutableStateOf(false) }
+    if (confirmClearHeldDrafts && onClearHeldTextDrafts != null) {
+        AlertDialog(onDismissRequest = { confirmClearHeldDrafts = false },
+            title = { Text(stringResource(R.string.held_draft_clear_title)) },
+            text = { Text(stringResource(R.string.held_draft_clear_explanation)) },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = {
+                onClearHeldTextDrafts(); confirmClearHeldDrafts = false
+            }) { Text(stringResource(R.string.held_draft_clear)) } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClearHeldDrafts = false }) {
+                Text(stringResource(R.string.cancel))
+            } })
+    }
     var showContextManagement by remember(conversation.id) { mutableStateOf(false) }
     val currentChatModel = conversationContext.chatModel
     val haptics = rememberPremiumHaptics(enabled = settings.displaySetting.enableUIHaptics)
@@ -346,7 +366,7 @@ fun MinimalChatInput(
     val microphonePermission = rememberPermissionState(PermissionMicrophone)
     val stt = LocalSTTState.current
     val sttState by stt.state.collectAsStateWithLifecycle()
-    val hasSelectedSttProvider = settings.sttModelId != null
+    val hasSelectedSttProvider = false // Voice is not part of LastChat Lite
     var sttDraft by remember { mutableStateOf("") }
     var acceptSttWhenIdle by remember { mutableStateOf(false) }
     var discardSttWhenIdle by remember { mutableStateOf(false) }
@@ -654,8 +674,45 @@ fun MinimalChatInput(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val holdableText = (state.getContents().singleOrNull() as? UIMessagePart.Text)?.text
+                ?.takeIf { it.isNotBlank() && state.pendingAttachments.isEmpty() }
+            if (!isQuestionnaireActive && !isToolApprovalActive && onHoldTextDraft != null &&
+                (heldTextDraftCount > 0 || (state.loading && !state.isEditing() && holdableText != null))) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(stringResource(R.string.held_draft_status, heldTextDraftCount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (state.loading && !state.isEditing() && holdableText != null) {
+                            androidx.compose.material3.TextButton(onClick = onHoldTextDraft) {
+                                Text(stringResource(R.string.held_draft_hold))
+                            }
+                        }
+                        if (heldTextDraftCount > 0 && onRestoreTextDraft != null && !state.loading) {
+                            androidx.compose.material3.TextButton(enabled = state.isEmpty() && !state.isEditing() && state.pendingAttachments.isEmpty(),
+                                onClick = onRestoreTextDraft) { Text(stringResource(R.string.held_draft_restore)) }
+                        }
+                        if (heldTextDraftCount > 0 && onClearHeldTextDrafts != null) {
+                            androidx.compose.material3.TextButton(onClick = { confirmClearHeldDrafts = true }) {
+                                Text(stringResource(R.string.held_draft_clear))
+                            }
+                        }
+                    }
+                }
+            }
+
             val showSuggestions = !isQuestionnaireActive && !isToolApprovalActive && chatSuggestions.isNotEmpty()
             val showScrollToBottom = !isQuestionnaireActive && !isToolApprovalActive && showScrollToBottomButton
+
+            // Offer local app navigation before Send: no account/model setup or network is needed.
+            val settingsTarget = remember(commandText) { SettingsShortcuts.requested(commandText) }
+            val openSetting = LocalOpenChatSetting.current
+            if (!isQuestionnaireActive && !isToolApprovalActive && settingsTarget != null && openSetting != null) {
+                androidx.compose.material3.AssistChip(
+                    onClick = { keyboardController?.hide(); openSetting(settingsTarget) },
+                    label = { Text(stringResource(R.string.phone_settings_open_named, stringResource(settingsTarget.label))) },
+                )
+            }
 
             // Suggestions and scroll-to-bottom affordance share a row so they never overlap.
             androidx.compose.animation.AnimatedVisibility(
@@ -1126,7 +1183,7 @@ fun MinimalChatInput(
                                             LastChatComposerAction.QuestionnaireSubmit -> {
                                                 Icon(
                                                     imageVector = Icons.Rounded.ArrowUpward,
-                                                    contentDescription = null,
+                                                    contentDescription = if (action == LastChatComposerAction.Send) stringResource(R.string.send) else null,
                                                     modifier = Modifier.size(18.dp),
                                                     tint = MaterialTheme.colorScheme.onPrimary,
                                                 )
@@ -1163,8 +1220,8 @@ fun MinimalChatInput(
                                             LastChatComposerAction.SttFinalizing -> Unit
                                             LastChatComposerAction.Picker -> {
                                                 ModelSelector(
-                                                    modelId = assistant.chatModelId ?: settings.chatModelId,
-                                                    providers = settings.providers,
+                                                    modelId = settings.chatModelId,
+                                                    providers = settings.liteAutomaticProviders(),
                                                     onSelect = { onUpdateChatModel(it) },
                                                     type = me.rerere.ai.provider.ModelType.CHAT,
                                                     onlyIcon = true,
@@ -1416,7 +1473,7 @@ fun MinimalChatInput(
                                         LastChatComposerAction.QuestionnaireSubmit -> {
                                             Icon(
                                                 imageVector = Icons.Rounded.ArrowUpward,
-                                                contentDescription = null,
+                                                contentDescription = if (action == LastChatComposerAction.Send) stringResource(R.string.send) else null,
                                                 modifier = Modifier.size(24.dp),
                                                 tint = MaterialTheme.colorScheme.onPrimary,
                                             )
@@ -1962,6 +2019,9 @@ private fun MinimalPickerContent(
                         )
                     }
 
+                    importedFiles.unsupportedPdfFileNames.forEach { fileName ->
+                        toaster.show(context.getString(R.string.lite_pdf_unsupported, fileName))
+                    }
                     importedFiles.unsupportedFileNames.forEach { fileName ->
                         toaster.show(
                             context.getString(
@@ -2079,7 +2139,7 @@ private fun MinimalPickerContent(
             }
         )
 
-        // Reasoning picker - only show if model has reasoning ability (same as floating toolbar)
+        // Keep the AI Power name consistent with the main overflow menu.
         if (currentModel?.abilities?.contains(me.rerere.ai.provider.ModelAbility.REASONING) == true) {
             MinimalPickerItem(
                 icon = {
@@ -2089,7 +2149,7 @@ private fun MinimalPickerContent(
                         modifier = Modifier.size(24.dp)
                     )
                 },
-                title = stringResource(R.string.minimal_input_thinking),
+                title = stringResource(R.string.ai_power_title),
                 subtitle = stringResource(R.string.minimal_input_thinking_desc),
                 onClick = {
                     showReasoningPicker = true
@@ -2209,7 +2269,7 @@ private fun MinimalPickerContent(
     if (showReasoningPicker) {
         ReasoningPicker(
             model = currentChatModel,
-            reasoningTokens = assistant.thinkingBudget ?: 0,
+            reasoningTokens = settings.titleThinkingBudget,
             onDismissRequest = { showReasoningPicker = false },
             onUpdateReasoningTokens = { tokens ->
                 onUpdateAssistant(assistant.copy(thinkingBudget = tokens))
@@ -2225,9 +2285,7 @@ private fun MinimalPickerContent(
     }
     if (showModelPicker) {
         val modelPickerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val filteredProviders = settings.providers.filter {
-            it.enabled && it.models.any { model -> model.type == me.rerere.ai.provider.ModelType.CHAT }
-        }
+        val filteredProviders = settings.liteAutomaticProviders()
 
         ModalBottomSheet(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,

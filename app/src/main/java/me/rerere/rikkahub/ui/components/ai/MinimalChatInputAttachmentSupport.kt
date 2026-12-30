@@ -6,12 +6,13 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.utils.getFileNameFromUri
 import me.rerere.rikkahub.data.repository.ChatAttachmentManager
 
-private const val PDF_MIME_TYPE = "application/pdf"
+import me.rerere.rikkahub.data.ai.transformers.isPdfAttachment
 
 internal data class ImportedPickerFiles(
     val imageUris: List<Uri>,
     val documents: List<UIMessagePart.Document>,
     val unsupportedFileNames: List<String>,
+    val unsupportedPdfFileNames: List<String>,
     val failedFileNames: List<String>,
 )
 
@@ -28,14 +29,18 @@ internal suspend fun Context.prepareImportedPickerFiles(
     val imageUris = mutableListOf<Uri>()
     val documentsToImport = mutableListOf<PendingDocumentImport>()
     val unsupportedFileNames = mutableListOf<String>()
+    val unsupportedPdfFileNames = mutableListOf<String>()
 
     selectedUris.forEach { uri ->
         val mimeType = contentResolver.getType(uri).orEmpty()
         val fileName = getFileNameFromUri(uri) ?: "file"
+        if (isPdfAttachment(fileName, mimeType)) {
+            unsupportedPdfFileNames.add(fileName)
+            return@forEach
+        }
         val isNativelySupported =
             mimeType.startsWith("image/") ||
-                mimeType.startsWith("text/") ||
-                mimeType == PDF_MIME_TYPE
+                mimeType.startsWith("text/")
 
         if (!isWorkspaceEnabled && !isNativelySupported) {
             unsupportedFileNames.add(fileName)
@@ -55,30 +60,29 @@ internal suspend fun Context.prepareImportedPickerFiles(
         }
     }
 
-    val importedImages = if (imageUris.isNotEmpty()) {
-        ChatAttachmentManager.importChatFiles(imageUris)
-    } else {
-        emptyList()
-    }
-
+    val importedImages = mutableListOf<Uri>()
     val importedDocuments = mutableListOf<UIMessagePart.Document>()
     val failedFileNames = mutableListOf<String>()
-    documentsToImport.forEach { document ->
-        val localUri = ChatAttachmentManager.importChatFile(
-            uri = document.sourceUri,
-            fileNameHint = document.fileName,
-            mimeHint = document.mimeType,
-        )?.uri
-        if (localUri == null) {
-            failedFileNames.add(document.fileName)
-            return@forEach
+    // A storage, read-permission or decode error belongs to this file, not the entire picker result.
+    suspend fun importOne(uri: Uri, name: String, mime: String? = null): Uri? {
+        val result = try {
+            ChatAttachmentManager.importChatFile(uri, fileNameHint = name, mimeHint = mime)?.uri
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
-
+        if (result == null) failedFileNames.add(name)
+        return result
+    }
+    for (uri in imageUris) {
+        importOne(uri, getFileNameFromUri(uri) ?: "image")?.let(importedImages::add)
+    }
+    for (document in documentsToImport) {
+        val localUri = importOne(document.sourceUri, document.fileName, document.mimeType) ?: continue
         importedDocuments.add(
             UIMessagePart.Document(
-                url = localUri.toString(),
-                fileName = document.fileName,
-                mime = document.mimeType
+                url = localUri.toString(), fileName = document.fileName, mime = document.mimeType,
             )
         )
     }
@@ -87,6 +91,7 @@ internal suspend fun Context.prepareImportedPickerFiles(
         imageUris = importedImages,
         documents = importedDocuments,
         unsupportedFileNames = unsupportedFileNames,
+        unsupportedPdfFileNames = unsupportedPdfFileNames,
         failedFileNames = failedFileNames,
     )
 }

@@ -184,6 +184,12 @@ class ConversationRepository(
         }
     }
 
+    /** Metadata-only lookup: scheduling never hydrates a long conversation's messages. */
+    suspend fun hasSavedTaskConversation(id: Uuid, assistant: Uuid? = null): Boolean {
+        val meta = conversationDAO.getConversationMetaById(id.toString()) ?: return false
+        return assistant == null || meta.assistantId == assistant.toString()
+    }
+
     suspend fun getConversationById(uuid: Uuid): Conversation? {
         val entity = conversationDAO.getConversationById(uuid.toString())
         return if (entity != null) {
@@ -268,6 +274,7 @@ class ConversationRepository(
     suspend fun finalizeConversationDeletion(conversationId: Uuid) {
         memoryRepository.deleteEpisodesByConversationId(conversationId.toString())
         chatAttachmentRepository.removeConversationReferences(conversationId)
+        me.rerere.rikkahub.service.scheduling.TaskScheduler.get(context).purgeConversation(conversationId.toString())
     }
 
     suspend fun deleteConversationOfAssistant(assistantId: Uuid) {

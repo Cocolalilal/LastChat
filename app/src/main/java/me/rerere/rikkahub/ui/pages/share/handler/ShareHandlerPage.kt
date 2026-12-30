@@ -29,7 +29,10 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
+import me.rerere.ai.provider.isNvidiaAuto
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.datastore.getChatModelForAssistant
+import me.rerere.rikkahub.data.datastore.liteAutomaticProvider
 import me.rerere.rikkahub.ui.components.ui.DocumentChip
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.utils.base64Encode
@@ -47,7 +50,7 @@ private data class SharedAttachmentPreview(
 )
 
 @Composable
-fun ShareHandlerPage(text: String, files: List<String>) {
+fun ShareHandlerPage(text: String, files: List<String>, requiresFarmVision: Boolean = false) {
     val vm: ShareHandlerVM = koinViewModel(parameters = { parametersOf(text) })
     val settings by vm.settings.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -63,6 +66,16 @@ fun ShareHandlerPage(text: String, files: List<String>) {
             )
         }
     }
+    // A reviewed crop photo may only enter an ordinary draft through the single Automatic NVIDIA route.
+    // The generation handler independently verifies the photo and route again before sending.
+    val autoId = settings.liteAutomaticProvider()?.models?.firstOrNull { it.isNvidiaAuto() }?.id
+    val eligibleAssistants = if (requiresFarmVision) {
+        settings.assistants.filter { assistant ->
+            val model = settings.getChatModelForAssistant(assistant)
+            autoId != null && model != null && model.id == autoId &&
+                model.providerOverwrite == null && model.isNvidiaAuto()
+        }
+    } else settings.assistants
     Scaffold(
         topBar = {
             TopAppBar(
@@ -114,7 +127,16 @@ fun ShareHandlerPage(text: String, files: List<String>) {
                 }
             }
 
-            items(settings.assistants) { assistant ->
+            if (requiresFarmVision && eligibleAssistants.isEmpty()) {
+                item {
+                    Text(
+                        stringResource(R.string.farm_vision_automatic_required),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+            items(eligibleAssistants) { assistant ->
                 Surface(
                     onClick = {
                         scope.launch {

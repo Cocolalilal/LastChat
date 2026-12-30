@@ -23,7 +23,7 @@ import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.ai.transformers.MessageTemplateCache
 import me.rerere.rikkahub.data.datastore.QuickSettingsCache
 import me.rerere.rikkahub.data.datastore.SecretKeyManager
-import me.rerere.rikkahub.data.datastore.SecureStore
+import me.rerere.rikkahub.data.datastore.testSecureStore
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Skill
 import me.rerere.rikkahub.utils.SkillExportImport
@@ -59,7 +59,7 @@ class SkillEditPersistenceTest {
             single<MessageTemplateCache> { object : MessageTemplateCache { override fun invalidateAll() {} } }
         }) }
         context = RuntimeEnvironment.getApplication()
-        store = SettingsStore(context, appScope, QuickSettingsCache(context), SecretKeyManager(SecureStore(context)),
+        store = SettingsStore(context, appScope, QuickSettingsCache(context), SecretKeyManager(testSecureStore()),
             StandardTestDispatcher(scheduler))
         runBlocking { withTimeout(20_000) {
             while (store.settingsFlow.value.init) { scheduler.runCurrent(); delay(10) }

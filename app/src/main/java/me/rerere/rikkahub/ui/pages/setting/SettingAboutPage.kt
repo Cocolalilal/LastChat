@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -13,6 +14,7 @@ import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -32,8 +34,6 @@ import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
-import me.rerere.rikkahub.utils.UpdateChecker
-import org.koin.compose.koinInject
 
 @Composable
 fun SettingAboutPage() {
@@ -41,7 +41,12 @@ fun SettingAboutPage() {
     val navController = LocalNavController.current
     val haptics = rememberPremiumHaptics()
     val toaster = LocalToaster.current
-    val updateChecker = koinInject<UpdateChecker>()
+    val openReleases: () -> Unit = {
+        // This fork is the app's release source. Never present upstream APKs as app updates.
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW,
+            Uri.parse("https://github.com/rohitjangir9887-spec/LastChat-new-rohit-/releases"))) }
+            .onFailure { toaster.show(message = context.getString(R.string.fh_update_open_failed), type = ToastType.Info) }
+    }
 
     Scaffold(
         topBar = {
@@ -82,19 +87,16 @@ fun SettingAboutPage() {
                     context.startActivity(
                         Intent(
                             Intent.ACTION_VIEW,
-                            Uri.parse("https://github.com/Cocolalilal/LastChat"),
+                            Uri.parse("https://github.com/rohitjangir9887-spec/LastChat-new-rohit-"),
                         ),
                     )
                 },
-                onVersionLongPress = {
-                    updateChecker.forceUpdateCheck()
-                    toaster.show(
-                        message = "Update banner forced for testing.",
-                        type = ToastType.Info,
-                    )
-                },
+                onVersionLongPress = openReleases,
                 onHaptic = { haptics.perform(HapticPattern.Pop) },
             )
+            OutlinedButton(onClick = openReleases, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                Text(stringResource(R.string.fh_check_app_updates))
+            }
         }
     }
 }

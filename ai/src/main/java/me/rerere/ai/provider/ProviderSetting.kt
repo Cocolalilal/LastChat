@@ -100,6 +100,7 @@ sealed class ProviderSetting {
         val imageResponseModalitiesMode: OpenAICompatibilityMode = OpenAICompatibilityMode.AUTO,
         val reasoningContentReplayMode: OpenAICompatibilityMode = OpenAICompatibilityMode.AUTO,
         val promptCacheMode: OpenAICompatibilityMode = OpenAICompatibilityMode.AUTO,
+        val nvidiaAutoCandidates: List<Model> = emptyList(),
     ) : ProviderSetting() {
         override fun addModel(model: Model): ProviderSetting {
             return copy(models = models + model)

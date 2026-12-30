@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_power_title">AI पावर</string>
+    <string name="ai_power_description">तेज़ जवाब या गहरी सोच चुनें। उपलब्ध मोड मॉडल और प्रदाता पर निर्भर हैं; Max धीमा हो सकता है।</string>
+    <string name="ai_power_unavailable">यह मॉडल सोचने की पावर बदलने की सुविधा नहीं देता।</string>
+    <string name="ai_power_low">Low</string>
+    <string name="ai_power_standard">Standard</string>
+    <string name="ai_power_pro">Pro</string>
+    <string name="ai_power_max">Max</string>
+    <string name="ai_power_max_description">मॉडल की सबसे अधिक समर्थित सोचने की क्षमता</string>
+    <string name="ai_power_budget">%1$d सोचने के टोकन अनुरोधित</string>
+</resources>

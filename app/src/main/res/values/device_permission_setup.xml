@@ -1,0 +1,38 @@
+<resources>
+    <string name="device_permission_first_launch_explanation">Optional Android access, all in one place. Tap each item you want: camera for photos, approximate location for weather, notifications for alerts, and Accessibility for explicit phone-control tasks. Notification reading is separate and may expose private messages; enable only if you want that tool. Skip anything, or revisit Settings later. Screen sharing requires its own Android confirmation.</string>
+    <string name="device_permission_title">Permissions</string>
+    <string name="device_permission_explanation">Optional Android permissions for task updates, camera, approximate location, notification reading and phone control. Review each separately; skip any or return to Settings → Android Integration later. Ordinary chat and model setup do not require these. Screen sharing still requires Android confirmation when used.</string>
+    <string name="device_permission_continue">Continue with selected permissions</string>
+    <string name="device_permission_notifications">Notifications</string>
+    <string name="device_permission_notifications_use">Task progress, scheduled results and other alerts.</string>
+    <string name="device_permission_enabled">Allowed in Android</string>
+    <string name="device_permission_off">Not allowed</string>
+    <string name="device_permission_request">Review permission</string>
+    <string name="device_permission_settings">Open Android settings</string>
+    <string name="device_permission_setup_all">Set up all</string>
+    <string name="device_permission_guided_title">Review permissions one at a time</string>
+    <string name="device_permission_review_next">Review %1$s</string>
+    <string name="device_permission_skip_step">Skip this step</string>
+    <string name="device_permission_end_review">Stop review</string>
+    <string name="device_permission_review_done">Review complete. Check the actual status above. Optional permissions that remain off were not granted.</string>
+    <string name="device_permission_open_failed">Could not open Android settings. Review permissions in Android Settings → Apps → Ram Agro AI.</string>
+    <string name="device_permission_email_note">Email tasks use an installed mail app through phone control. Sign in yourself, verify the draft and authorize sending when requested. This does not connect your Gmail account or grant access to its data.</string>
+    <string name="device_permission_camera">Camera</string>
+    <string name="device_permission_camera_use">Take a photo when you choose to use the camera.</string>
+    <string name="device_permission_location">Approximate location</string>
+    <string name="device_permission_location_use">Find local weather and a nearby town when you request it. No background location is requested.</string>
+    <string name="device_permission_notification_access">Read device notifications</string>
+    <string name="device_permission_notification_access_use">Optional and separate from receiving alerts. This may expose private text from other apps to Ram Agro AI and to your selected AI model if you use notification tools. Enable only if you want this access.</string>
+    <string name="device_permission_manage_settings">Permission off. Manage in Settings → Android Integration.</string>
+    <string name="lite_setup_nvidia_title">Connect NVIDIA NIM</string>
+    <string name="lite_setup_nvidia_explanation">Save your NVIDIA API key to this device. A connection test is not required to save. The app discovers compatible models automatically when used; saving does not verify your key or guarantee free access.</string>
+    <string name="lite_setup_nvidia_label">NVIDIA API key</string>
+    <string name="lite_setup_nvidia_save">Save key and continue</string>
+    <string name="lite_setup_nvidia_skip">Set up later</string>
+    <string name="lite_setup_nvidia_save_error">Could not save the key securely. Unlock your device, check the key format and available storage, then retry. Your previously saved credentials have not been automatically cleared.</string>
+
+    <string name="device_permission_initial_weather_use">Optional: tap below to select your approximate weather area when Home opens, with up to three foreground attempts within 30 minutes if the first fails. Ram Agro AI rounds and saves your area on this phone and sends only that area to Open-Meteo for forecasts; the saved area refreshes while Home or Weather is open. No background tracking. You can skip, choose a town manually, or forget the area later.</string>
+    <string name="device_permission_initial_weather_action">Use approximate location for weather</string>
+    <string name="device_permission_public_map">Online public map (optional)</string>
+    <string name="device_permission_public_map_use">Allow OpenStreetMap tiles in Farm Map. Only the public town/viewport is sent to OpenStreetMap to load the map. Private field GPS and measurements stay on this phone. Turn off anytime.</string>
+</resources>

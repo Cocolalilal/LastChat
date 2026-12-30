@@ -598,7 +598,7 @@
   <string name="setting_page_search_title">搜索服务</string>
   <string name="setting_page_share">分享</string>
   <string name="setting_page_share_desc">分享本APP给朋友</string>
-  <string name="setting_page_share_text">LastChat - 开源安卓AI助手\n\n官网: https://rikka-ai.com/</string>
+  <string name="setting_page_share_text">Ram Agro AI - 开源安卓AI助手\n\n官网: https://rikka-ai.com/</string>
   <string name="setting_page_theme_setting">主题设置</string>
   <string name="setting_page_theme_type_high_contrast">高对比</string>
   <string name="setting_page_theme_type_medium_contrast">中对比</string>
@@ -656,7 +656,7 @@
   <string name="backup_content_settings_desc">显示、主题、字体、网络与音频偏好设置</string>
   <string name="backup_export_no_content_selected">请至少选择一项要导出的内容。</string>
   <string name="notification_channel_workspace_environment">工作区环境</string>
-  <string name="workspace_env_notification_title">LastChat 工作区配置</string>
+  <string name="workspace_env_notification_title">Ram Agro AI 工作区配置</string>
   <string name="workspace_env_notification_downloading">%1$s: 正在下载 Linux 环境 (%2$d MB / %3$d MB)</string>
   <string name="workspace_env_notification_downloading_indeterminate">%1$s: 正在下载 Linux 环境...</string>
   <string name="workspace_env_notification_extracting">%1$s: 正在解压并配置环境...</string>
@@ -780,8 +780,8 @@
   <string name="setting_tts_page_model_description">要使用的TTS模型</string>
   <string name="setting_tts_page_model_placeholder_gemini">gemini-2.5-flash-preview-tts</string>
   <string name="setting_page_web_server">网络访问</string>
-  <string name="setting_page_web_server_desc">在您的网络上使用 LastChat</string>
-  <string name="setting_page_web_server_hero_title">浏览器中的 LastChat</string>
+  <string name="setting_page_web_server_desc">在您的网络上使用 Ram Agro AI</string>
+  <string name="setting_page_web_server_hero_title">浏览器中的 Ram Agro AI</string>
   <string name="setting_page_web_server_hero_desc">启动本地 Web 服务器以浏览对话并从同一网络上的设备发送消息。</string>
   <string name="setting_page_web_server_status_idle">服务器离线</string>
   <string name="setting_page_web_server_status_starting">启动本地服务器...</string>
@@ -811,7 +811,7 @@
   <string name="setting_page_web_server_error">网络服务器错误</string>
   <string name="notification_channel_web_server">网络服务器</string>
   <string name="notification_channel_spontaneous">助理更新</string>
-  <string name="notification_web_server_title">LastChat 网络服务器</string>
+  <string name="notification_web_server_title">Ram Agro AI 网络服务器</string>
   <string name="notification_web_server_starting">开始本地浏览器访问...</string>
   <string name="notification_web_server_stopping">正在关闭本地浏览器访问...</string>
   <string name="notification_web_server_running">本地浏览器访问正在运行</string>
@@ -1085,7 +1085,7 @@
   <string name="export_format_lastchat">最后聊天（完整）</string>
   <string name="export_format_sillytavern">傻酒馆</string>
   <string name="export_format_tavern">酒馆（兼容）</string>
-  <string name="text_selection_menu_label">询问 LastChat</string>
+  <string name="text_selection_menu_label">询问 Ram Agro AI</string>
   <string name="text_selection_translate">翻译</string>
   <string name="text_selection_explain">解释</string>
   <string name="text_selection_summarize">总结</string>
@@ -1109,8 +1109,8 @@
   <string name="text_selection_action_cannot_delete">无法删除此操作</string>
   <string name="reset">重置</string>
   <string name="text_selection_try_it">尝试一下</string>
-  <string name="text_selection_setup_instructions">选择设备上任意位置的文本，在出现的工具栏中查找“LastChat”，然后点击它以使用这些功能。</string>
-  <string name="text_selection_demo_text">这是您可以选择的示例文本！尝试长按选择这些单词，然后在选择工具栏中查找“LastChat”。如果您没有看到它，您可能需要点击溢出菜单 (⋮) 才能找到它。</string>
+  <string name="text_selection_setup_instructions">选择设备上任意位置的文本，在出现的工具栏中查找“Ram Agro AI”，然后点击它以使用这些功能。</string>
+  <string name="text_selection_demo_text">这是您可以选择的示例文本！尝试长按选择这些单词，然后在选择工具栏中查找“Ram Agro AI”。如果您没有看到它，您可能需要点击溢出菜单 (⋮) 才能找到它。</string>
   <string name="text_selection_demo_hint">👆 长按上面的文字尝试选择它</string>
   <string name="greeting_early_morning">崛起并闪耀！</string>
   <string name="greeting_lunch_time">午餐时间！</string>
@@ -1533,7 +1533,7 @@
     <string name="context_refresh_error_unknown">未知错误</string>
     <string name="update_download_failed">下载更新失败</string>
     <string name="placeholder_location">位置</string>
-    <string name="placeholder_location_unavailable">[位置信息不可用 - 请在“设置 &gt; 应用 &gt; LastChat”中授予位置权限]</string>
+    <string name="placeholder_location_unavailable">[位置信息不可用 - 请在“设置 &gt; 应用 &gt; Ram Agro AI”中授予位置权限]</string>
     <string name="chat_drawer_imagine">畅想</string>
     <string name="clipboard_write_failed">写入文本到剪贴板失败</string>
     <string name="open_url_failed">打开链接失败：%1$s</string>
@@ -1629,7 +1629,7 @@
 
   <string name="file_action_sheet_title">文件</string>
   <string name="file_action_preview">预览</string>
-  <string name="file_action_preview_desc">在 LastChat 中查看</string>
+  <string name="file_action_preview_desc">在 Ram Agro AI 中查看</string>
   <string name="file_action_open">打开</string>
   <string name="file_action_open_desc">用其他应用打开</string>
   <string name="file_action_share_desc">通过应用分享</string>

@@ -2,6 +2,7 @@ import org.apache.tools.ant.taskdefs.condition.Os
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import java.io.FileInputStream
+import java.net.URI
 import java.util.Properties
 import kotlin.math.sign
 
@@ -88,9 +89,18 @@ android {
         applicationId = "lastchat.rikkafork.cocolal"
         minSdk = 28
         targetSdk = 36
-        versionCode = 42
-        versionName = "1.4.9"
+        versionCode = 50
+        versionName = "1.4.16-lite"
 
+        // Optional *public* client ID metadata URL approved by Canva for this app and callback.
+        val canvaClientMetadataUrl = providers.gradleProperty("lastchat.canva.publicClientMetadataUrl").orNull.orEmpty()
+        require(canvaClientMetadataUrl.isEmpty() || runCatching {
+            val uri = URI(canvaClientMetadataUrl)
+            canvaClientMetadataUrl.matches(Regex("[A-Za-z0-9._~:/%+-]+")) &&
+                uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.rawPath.length > 1 &&
+                uri.rawQuery == null && uri.rawFragment == null && uri.rawUserInfo == null
+        }.getOrDefault(false)) { "Canva requires a public HTTPS client metadata URL, never a secret." }
+        buildConfigField("String", "CANVA_MCP_CLIENT_METADATA_URL", "\"$canvaClientMetadataUrl\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
@@ -271,7 +281,6 @@ tasks.register("buildAll") {
 
 tasks.named("preBuild") {
     dependsOn(buildWebUi)
-    dependsOn(":speech:downloadSherpaOnnxAar")
 }
 
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
@@ -296,6 +305,7 @@ kotlin {
 dependencies {
     implementation("androidx.dynamicanimation:dynamicanimation:1.1.0")
     implementation(project(":ui-core"))
+    implementation(project(":farmtools"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.process)
@@ -381,9 +391,7 @@ dependencies {
     // zxing
     implementation(libs.zxing.core)
 
-    // quickie (qrcode scanner)
-    implementation(libs.quickie.bundled)
-    implementation(libs.barcode.scanning)
+    // Camera/photo capture stays available in Lite; native barcode scanner is omitted.
     implementation(libs.androidx.camera.core)
 
     // Room
@@ -427,9 +435,6 @@ dependencies {
     implementation(project(":search"))
     implementation(project(":tts"))
     implementation(project(":speech"))
-    // sherpa-onnx AAR must be provided at the app level because :speech uses compileOnly
-    // (AGP forbids direct local AAR deps inside library modules)
-    implementation(files(rootProject.file("speech/build/sherpa/sherpa-onnx-1.13.4.aar")))
     implementation(project(":common"))
     implementation(project(":workspace"))
     implementation(project(":local-llm"))

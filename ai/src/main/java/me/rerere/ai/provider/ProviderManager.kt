@@ -19,6 +19,7 @@ class ProviderManager(
     platformHttpClient: PlatformHttpClient,
     platformMediaEncoder: PlatformMediaEncoder,
     platformJwtSigner: PlatformJwtSigner,
+    private val nvidiaOnly: Boolean = false,
 ) {
     // 存储已注册的Provider实例
     private val providers = mutableMapOf<String, Provider<*>>()
@@ -26,11 +27,13 @@ class ProviderManager(
     init {
         // 注册默认Provider
         registerProvider("openai", OpenAIProvider(platformHttpClient, platformMediaEncoder))
+        if (!nvidiaOnly) {
         registerProvider("opencode", OpenCodeProvider(platformHttpClient, platformMediaEncoder, platformJwtSigner))
         registerProvider("venice", VeniceProvider(platformHttpClient, platformMediaEncoder))
         registerProvider("google", GoogleProvider(platformHttpClient, platformMediaEncoder, platformJwtSigner))
         registerProvider("claude", ClaudeProvider(platformHttpClient, platformMediaEncoder))
         registerProvider("comfyui", ComfyUIProvider(platformHttpClient))
+        }
     }
 
     /**
@@ -40,7 +43,7 @@ class ProviderManager(
      * @param provider Provider实例
      */
     fun registerProvider(name: String, provider: Provider<*>) {
-        providers[name] = provider
+        if (!nvidiaOnly || name == "openai") providers[name] = provider
     }
 
     /**
@@ -60,6 +63,13 @@ class ProviderManager(
      * @return Provider实例，如果不存在则返回null
      */
     fun <T : ProviderSetting> getProviderByType(setting: T): Provider<T> {
+        if (nvidiaOnly) {
+            require(setting is ProviderSetting.OpenAI && setting.isNvidiaNim() && setting.subscriptionAccount == null && setting.enabled) {
+                "LastChat Lite supports only the configured NVIDIA NIM provider."
+            }
+            @Suppress("UNCHECKED_CAST")
+            return getProvider("openai") as Provider<T>
+        }
         @Suppress("UNCHECKED_CAST")
         return when (setting) {
             is ProviderSetting.OpenAI -> getProvider(when {

@@ -47,6 +47,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.surfaceColorAtElevation
@@ -310,6 +311,8 @@ fun ChatList(
     previewMode: Boolean,
     settings: Settings,
     contentMaxWidth: Dp = Dp.Unspecified,
+    replyStatus: String? = null,
+    onDismissReplyStatus: () -> Unit = {},
     recentlyRestoredNodeIds: Set<Uuid> = emptySet(),
     initialSearchQuery: String? = null,
     searchQuery: String = initialSearchQuery.orEmpty(),
@@ -351,6 +354,8 @@ fun ChatList(
                     conversation = conversation,
                     state = state,
                     loading = loading,
+                    replyStatus = replyStatus,
+                    onDismissReplyStatus = onDismissReplyStatus,
                     settings = settings,
                     contentMaxWidth = contentMaxWidth,
                     recentlyRestoredNodeIds = recentlyRestoredNodeIds,
@@ -377,6 +382,8 @@ private fun SharedTransitionScope.ChatListNormal(
     conversation: Conversation,
     state: LazyListState,
     loading: Boolean,
+    replyStatus: String?,
+    onDismissReplyStatus: () -> Unit,
     settings: Settings,
     contentMaxWidth: Dp,
     recentlyRestoredNodeIds: Set<Uuid> = emptySet(),
@@ -909,6 +916,26 @@ private fun SharedTransitionScope.ChatListNormal(
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 HorizontalDivider(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+
+                if (!replyStatus.isNullOrBlank() && !selecting) {
+                    item("reply-status") {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(replyStatus, style = MaterialTheme.typography.bodyMedium)
+                                Text(stringResource(R.string.background_reply_recovery_message),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                TextButton(onClick = onDismissReplyStatus) {
+                                    Text(stringResource(R.string.background_reply_recovery_dismiss))
+                                }
                             }
                         }
                     }

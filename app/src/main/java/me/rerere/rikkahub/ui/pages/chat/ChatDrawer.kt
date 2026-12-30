@@ -52,6 +52,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -61,6 +63,8 @@ import androidx.navigation.NavHostController
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Agriculture
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
@@ -243,7 +247,7 @@ fun ChatDrawerContent(
                         icon = {
                             Icon(Icons.Rounded.ChevronLeft, null)
                         },
-                        label = { Text(stringResource(R.string.activity_timeline_collapse)) },
+                        label = stringResource(R.string.activity_timeline_collapse),
                         onClick = onCollapseRequest,
                         containerColor = headerActionColor,
                         size = 42.dp
@@ -336,34 +340,26 @@ fun ChatDrawerContent(
                 onPin = {
                     vm.updatePinnedStatus(it)
                 },
-                // Imagine + Stats buttons (visibility handled by ConversationList)
+                // Drawer shortcuts (visibility handled by ConversationList)
                 quickActions = {
                     val haptics = rememberPremiumHaptics()
                     LastChatDrawerQuickActionGroup {
                         LastChatDrawerQuickAction(
-                            label = stringResource(R.string.chat_drawer_imagine),
+                            label = stringResource(R.string.wx_drawer),
                             onClick = {
-                                navController.navigate(Screen.ImageGen)
+                                navController.navigate(Screen.Weather) { launchSingleTop = true }
                                 dismissDrawerAfterSelection()
                             },
                             onHaptic = { haptics.perform(HapticPattern.Tick) },
-                            icon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Image,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            },
+                            icon = { Icon(Icons.Rounded.WbSunny, null, modifier = Modifier.size(24.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                         )
                         LastChatDrawerQuickAction(
-                            label = stringResource(R.string.menu_statistics_title),
-                            onClick = {
-                                navController.navigate(Screen.Menu)
-                                dismissDrawerAfterSelection()
-                            },
+                            label = stringResource(R.string.chat_drawer_farm_tools),
+                            onClick = { openFarmTools(context); dismissDrawerAfterSelection() },
                             onHaptic = { haptics.perform(HapticPattern.Tick) },
-                            icon = { LastChatBarChartIcon(contentDescription = null) },
+                            icon = { Icon(Icons.Rounded.Agriculture, null, modifier = Modifier.size(24.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                         )
                     }
                 },
@@ -408,7 +404,7 @@ fun ChatDrawerContent(
                             icon = {
                                 LastChatSettingsIcon(contentDescription = null)
                             },
-                            label = { Text(stringResource(R.string.settings)) },
+                            label = stringResource(R.string.settings),
                             onClick = {
                                 navController.navigate(Screen.Setting)
                                 dismissDrawerAfterSelection()
@@ -518,11 +514,13 @@ fun CollapsedChatSideRail(
     onExpand: () -> Unit,
     onOpenImageGen: () -> Unit,
     onOpenStatistics: () -> Unit,
+    onOpenWeather: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAssistant: () -> Unit,
     vm: ChatVM,
     modifier: Modifier = Modifier,
 ) {
+    val railContext = LocalContext.current
     val currentAssistant = settings.getAssistantById(current.assistantId) ?: settings.getCurrentAssistant()
     val defaultAssistantName = stringResource(R.string.assistant_page_default_assistant)
     val assistantName = currentAssistant.name.ifEmpty { defaultAssistantName }
@@ -547,7 +545,7 @@ fun CollapsedChatSideRail(
         ) {
             DrawerAction(
                 icon = { Icon(Icons.Rounded.ChevronRight, null) },
-                label = { Text(stringResource(R.string.activity_timeline_expand)) },
+                label = stringResource(R.string.activity_timeline_expand),
                 onClick = onExpand,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 size = 48.dp
@@ -557,17 +555,17 @@ fun CollapsedChatSideRail(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 DrawerAction(
-                    icon = { Icon(Icons.Rounded.Image, null) },
-                    label = { Text(stringResource(R.string.chat_drawer_imagine)) },
-                    onClick = onOpenImageGen,
+                    icon = { Icon(Icons.Rounded.WbSunny, null) },
+                    label = stringResource(R.string.wx_drawer),
+                    onClick = onOpenWeather,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     shape = RoundedCornerShape(10.dp),
                     size = 48.dp
                 )
                 DrawerAction(
-                    icon = { LastChatBarChartIcon(contentDescription = null) },
-                    label = { Text(stringResource(R.string.menu_statistics_title)) },
-                    onClick = onOpenStatistics,
+                    icon = { Icon(Icons.Rounded.Agriculture, null) },
+                    label = stringResource(R.string.chat_drawer_farm_tools),
+                    onClick = { openFarmTools(railContext) },
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     shape = RoundedCornerShape(10.dp),
                     size = 48.dp
@@ -584,7 +582,7 @@ fun CollapsedChatSideRail(
 
             DrawerAction(
                 icon = { LastChatSettingsIcon(contentDescription = null) },
-                label = { Text(stringResource(R.string.settings)) },
+                label = stringResource(R.string.settings),
                 onClick = onOpenSettings,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 size = 48.dp
@@ -597,7 +595,7 @@ fun CollapsedChatSideRail(
 private fun DrawerAction(
     modifier: Modifier = Modifier,
     icon: @Composable () -> Unit,
-    label: @Composable () -> Unit,
+    label: String,
     onClick: () -> Unit,
     containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     shape: Shape = CircleShape,
@@ -607,13 +605,13 @@ private fun DrawerAction(
     LastChatDrawerAction(
         onClick = onClick,
         onHaptic = { haptics.perform(HapticPattern.Pop) },
-        modifier = modifier,
+        modifier = modifier.semantics { contentDescription = label },
         containerColor = containerColor,
         shape = shape,
         size = size,
     ) {
         containerSize, iconSize ->
-        Tooltip(tooltip = { label() }) {
+        Tooltip(tooltip = { Text(label) }) {
             Box(
                 modifier = Modifier.size(containerSize),
                 contentAlignment = Alignment.Center,

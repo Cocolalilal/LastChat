@@ -2,7 +2,13 @@ package me.rerere.rikkahub.ui.pages.onboarding
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import me.rerere.ai.provider.ApiKeyEntry
+import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.nvidiaAutoModel
+import me.rerere.rikkahub.data.datastore.DEFAULT_PROVIDERS
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -33,7 +39,6 @@ class OnboardingVM(
 ) : ViewModel() {
     internal var accountSetupDraft: ProviderSetting.OpenAI? = null
     internal var resumeAccountSetup: Boolean = false
-    private var localProviderBeforeSetup: ProviderSetting.LiteRtLocal? = null
 
     val settings: StateFlow<Settings> = settingsStore.settingsFlow
 
@@ -55,72 +60,25 @@ class OnboardingVM(
         }
     }
 
-    fun beginLocalSetup(provider: ProviderSetting.LiteRtLocal, onReady: () -> Unit) {
+    /** Local persistence only. NVIDIA validates and discovers available models at actual use. */
+    fun saveNvidiaKeyDirect(input: String, onDone: (Boolean) -> Unit) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                val current = settings.value
-                localProviderBeforeSetup = current.providers
-                    .filterIsInstance<ProviderSetting.LiteRtLocal>()
-                    .firstOrNull()
-                val localProvider = localProviderBeforeSetup ?: provider
-                settingsStore.update { current -> current.copy(
-                        providers = listOf(localProvider) +
-                            current.providers.filterNot { it is ProviderSetting.LiteRtLocal },
-                    ) }
+            val key = input.trim()
+                .replaceFirst(Regex("^(?:Authorization:[ \t]*)?Bearer[ \t]+", RegexOption.IGNORE_CASE), "")
+            if (key.equals("Bearer", ignoreCase = true) || !Regex("[A-Za-z0-9._~+/=-]+").matches(key)) {
+                onDone(false)
+                return@launch
             }
-            onReady()
-        }
-    }
-
-    fun cancelLocalSetup(onDone: () -> Unit) {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                val current = settings.value
-                val restoredLocalProvider = localProviderBeforeSetup
-                settingsStore.update { current -> current.copy(
-                        providers = listOfNotNull(restoredLocalProvider) +
-                            current.providers.filterNot { it is ProviderSetting.LiteRtLocal },
-                    ) }
-                localProviderBeforeSetup = null
-            }
-            onDone()
-        }
-    }
-
-    fun completeLocalSetup(onDone: () -> Unit) {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                val syncedSettings = withTimeoutOrNull(5_000) {
-                    settingsStore.settingsFlow.first { current ->
-                        current.providers
-                            .filterIsInstance<ProviderSetting.LiteRtLocal>()
-                            .firstOrNull()
-                            ?.models
-                            ?.any { it.type == ModelType.CHAT } == true
-                    }
-                } ?: settingsStore.settingsFlow.value
-                val localProvider = syncedSettings.providers
-                    .filterIsInstance<ProviderSetting.LiteRtLocal>()
-                    .firstOrNull()
-                val chatModel = localProvider?.models?.firstOrNull { it.type == ModelType.CHAT }
-                val visionModel = localProvider?.models?.firstOrNull {
-                    it.type == ModelType.CHAT && Modality.IMAGE in it.inputModalities
+            try {
+                settingsStore.update { current ->
+                    current.withOnboardingNvidiaKey(key)
                 }
-                val embeddingModel = localProvider?.models?.firstOrNull {
-                    it.type == ModelType.EMBEDDING
-                }
-
-                settingsStore.update { syncedSettings -> syncedSettings.copy(
-                        setupCompleted = true,
-                        chatModelId = chatModel?.id ?: syncedSettings.chatModelId,
-                        titleModelId = chatModel?.id ?: syncedSettings.titleModelId,
-                        summarizerModelId = chatModel?.id ?: syncedSettings.summarizerModelId,
-                        ocrModelId = visionModel?.id ?: syncedSettings.ocrModelId,
-                        embeddingModelId = embeddingModel?.id ?: syncedSettings.embeddingModelId,
-                    ) }
-                localProviderBeforeSetup = null
+                onDone(true)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                onDone(false)
             }
-            onDone()
         }
     }
 
@@ -208,3 +166,34 @@ data class SetupRoleModels(
     val summarizer: Uuid? = null,
     val ocr: Uuid? = null,
 )
+
+/** Preserve all existing settings and model IDs; add only the explicitly supplied key.
+ * The seed and the saved NVIDIA provider share a stable ID whenever available. */
+internal fun Settings.withOnboardingNvidiaKey(key: String): Settings {
+    val seed = DEFAULT_PROVIDERS.filterIsInstance<ProviderSetting.OpenAI>().first { it.isNvidiaNim() }
+    val provider = providers.filterIsInstance<ProviderSetting.OpenAI>()
+        .firstOrNull { it.id == seed.id && it.isNvidiaNim() }
+        ?: providers.filterIsInstance<ProviderSetting.OpenAI>().firstOrNull { it.isNvidiaNim() }
+        ?: seed
+    val automatic = provider.models.firstOrNull { it.isNvidiaAuto() } ?: nvidiaAutoModel()
+    val keyEntry = ApiKeyEntry(name = "NVIDIA NIM", key = key, exportable = false)
+    val updated = provider.copy(
+        enabled = true,
+        models = if (provider.models.any { it.isNvidiaAuto() }) provider.models else provider.models + automatic,
+        // Direct Save is an explicit replacement, not a request to rotate accounts.
+        // Retain previous encrypted entries and IDs, but keep only the new key enabled;
+        // a sticky active-key selection must not continue using the old account.
+        // The provider copy also drops the transient hydrated pool; SettingsStore
+        // rehydrates enabled entries only after securely persisting the new key.
+        apiKeyPool = listOf(keyEntry) + provider.apiKeyPool.map { it.copy(enabled = false) },
+    )
+    return copy(
+        setupCompleted = true,
+        providers = if (providers.any { it.id == provider.id }) {
+            providers.map { if (it.id == provider.id) updated else it }
+        } else providers + updated,
+        chatModelId = automatic.id,
+        titleModelId = automatic.id,
+        assistants = assistants.map { if (it.id == assistantId) it.copy(chatModelId = automatic.id) else it },
+    )
+}

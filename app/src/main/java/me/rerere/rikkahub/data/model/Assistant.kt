@@ -124,6 +124,7 @@ data class Assistant(
 
     // Per-assistant UI customization (null = use global setting)
     val uiSettings: AssistantUISettings = AssistantUISettings(),
+    val replyStyle: ReplyStyle = ReplyStyle.ADAPTIVE,
 )
 
 private val initialGreetingMetadata = kotlinx.serialization.json.buildJsonObject {
