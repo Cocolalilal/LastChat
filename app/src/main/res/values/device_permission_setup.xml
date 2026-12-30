@@ -31,6 +31,6 @@
     <string name="lite_setup_nvidia_skip">Set up later</string>
     <string name="lite_setup_nvidia_save_error">Could not save the key securely. Unlock your device, check the key format and available storage, then retry. Your previously saved credentials have not been automatically cleared.</string>
 
-    <string name="device_permission_initial_weather_use">Optional: tap below to use approximate location once when Home opens. Ram Agro AI rounds and saves your area on this phone and sends only that area to Open-Meteo for forecasts; the saved area refreshes while Home or Weather is open. No background tracking. You can skip, choose a town manually, or forget the area later.</string>
+    <string name="device_permission_initial_weather_use">Optional: tap below to select your approximate weather area when Home opens, with up to three foreground attempts within 30 minutes if the first fails. Ram Agro AI rounds and saves your area on this phone and sends only that area to Open-Meteo for forecasts; the saved area refreshes while Home or Weather is open. No background tracking. You can skip, choose a town manually, or forget the area later.</string>
     <string name="device_permission_initial_weather_action">Use approximate location for weather</string>
 </resources>

@@ -214,6 +214,7 @@ import me.rerere.rikkahub.utils.getFileNameFromUri
 import me.rerere.rikkahub.utils.getFileMimeType
 import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.toLocalInferenceUserMessage
+import me.rerere.rikkahub.utils.toNvidiaReplyMessage
 import kotlinx.coroutines.Dispatchers
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
@@ -764,7 +765,7 @@ fun ChatPage(
         vm.errorFlow.collect { error ->
             // Auto intermediate model failures stay inside the provider's attempt history.
             // Only a terminal error reaches this view; preserve it beside the saved reply.
-            replyStatus = error.toLocalInferenceUserMessage(context) ?: genericErrorMessage
+            replyStatus = error.toNvidiaReplyMessage(context) ?: error.toLocalInferenceUserMessage(context) ?: genericErrorMessage
             AvatarStage.Global.emit(AvatarStage.EventKind.Error)
         }
     }

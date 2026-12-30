@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.withTransaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
@@ -96,5 +97,13 @@ abstract class RamAgroDatabase : RoomDatabase() {
                     .also { INSTANCE = it }
             }
         }
+    }
+}
+
+/** A plot and its farm record are one user-requested save: neither may commit alone. */
+internal suspend fun RamAgroDatabase.insertPlotAndFarm(plot: PlotEntity, farm: FarmEntity) {
+    withTransaction {
+        check(plotDao().insertPlot(plot) > 0)
+        check(farmDao().insertFarm(farm) > 0)
     }
 }

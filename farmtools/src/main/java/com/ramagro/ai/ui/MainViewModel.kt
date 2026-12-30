@@ -18,6 +18,7 @@ import com.ramagro.ai.data.seed.AgriData
 import com.ramagro.ai.util.AlertNotifier
 import com.ramagro.ai.util.GeoMath
 import com.ramagro.ai.util.TtsHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.*
@@ -80,6 +81,7 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     private var consentForce = false
     private var weatherBeforeRequest: WeatherData? = null
     private var pendingWeather: kotlinx.coroutines.Job? = null
+    private var cachedWeatherJob: kotlinx.coroutines.Job? = null
     private val _weather = MutableStateFlow(WeatherData(status = WeatherLoadStatus.EMPTY))
     val weather: StateFlow<WeatherData> = _weather.asStateFlow()
 
@@ -113,6 +115,8 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
         markForecastAge()
     }
     private fun invalidatePlace() {
+        cachedWeatherJob?.cancel()
+        cachedWeatherJob = null
         stopForecastScreen()
         _weather.value = WeatherData(status = WeatherLoadStatus.EMPTY)
     }
@@ -270,7 +274,41 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
         _locationName.value = FarmForecastCatalog.label(preset, language)
         _coords.value = GeoPoint(preset.lat, preset.lng) // public town centre only
         _gpsAccuracyM.value = null
-        if (persist) viewModelScope.launch { repo.prefs.setSelectedForecastTown(preset.publicId) }
+        if (persist) viewModelScope.launch {
+            try { repo.prefs.setSelectedForecastTown(preset.publicId) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) {
+                showToast(if (language == "en") "Could not save this town. Check storage and retry." else "नगर सेव नहीं हुआ। स्टोरेज जाँचें और फिर कोशिश करें।")
+            }
+        }
+        // Restore dated local forecast on restart/selection without network or new location consent.
+        cachedWeatherJob?.cancel()
+        cachedWeatherJob = viewModelScope.launch {
+            try {
+                val cached = repo.api.cachedCityForecast(index, language)
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (_selectedTownIndex.value == index && _weather.value.status == WeatherLoadStatus.EMPTY && cached != null)
+                    _weather.value = cached
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+              catch (_: Exception) { /* Missing/corrupt local cache is an honest empty state. */ }
+        }
+    }
+
+    /** Restore a saved Home area locally only if this independent native tool has no selected town.
+     * Wait for real DataStore hydration before deciding, so default empty state cannot override a saved town.
+     * Forecast network consent is separate and is not inferred here. */
+    suspend fun hydrateSavedHostTown(publicId: String) {
+        val stored = repo.prefs.prefsFlow.first()
+        if (_selectedTownIndex.value != null || stored.selectedForecastTownId.isNotBlank()) return
+        val index = FarmForecastCatalog.indexOfPublicId(publicId) ?: return
+        selectPublicTown(index, language = stored.lang)
+    }
+
+    /** Explicit local reuse from the saved Home weather selection, never a new location acquisition. */
+    fun selectSavedHostTown(publicId: String): Boolean {
+        val index = FarmForecastCatalog.indexOfPublicId(publicId) ?: return false
+        selectPublicTown(index)
+        return true
     }
 
     fun toggleFavorite(key: String) = viewModelScope.launch { repo.prefs.toggleFavorite(key) }
@@ -461,15 +499,15 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
     }
 
     // Farms & Diary
-    fun addFarm(name: String, crop: String, bigha: Double, sowingDate: String, notes: String = "", source: String = "manual", plotCode: String = "") {
-        viewModelScope.launch {
+    suspend fun addFarm(name: String, crop: String, bigha: Double, sowingDate: String, notes: String = "", source: String = "manual", plotCode: String = ""): Boolean {
+        return try {
             val factor = GeoMath.sqmPerBigha(prefs.value.bighaType, prefs.value.customBighaSqm)
             val squareMetres = bigha * factor
             if (!squareMetres.isFinite() || squareMetres < 1.0 || squareMetres > Int.MAX_VALUE) {
                 showToast(if (prefs.value.lang == "en") "Enter a valid positive field area." else "खेत का मान्य धनात्मक क्षेत्रफल दर्ज करें।")
-                return@launch
+                return false
             }
-            repo.saveFarm(
+            check(repo.saveFarm(
                 FarmEntity(
                     name = name.ifBlank { "मेरा खेत ${farms.value.size + 1}" },
                     crop = crop,
@@ -483,8 +521,13 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
                     source = source,
                     createdAt = repo.nowIso()
                 )
-            )
+            ) > 0)
             showToast(if (prefs.value.lang == "en") "Farm saved offline" else "खेत सेव हो गया")
+            true
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) {
+            showToast(if (prefs.value.lang == "en") "Farm not saved. Your entries are still here; try again." else "खेत सेव नहीं हुआ। विवरण यहीं हैं, फिर कोशिश करें।")
+            false
         }
     }
 
@@ -493,9 +536,9 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
         showToast(if (prefs.value.lang == "en") "Farm deleted" else "खेत हटाया गया")
     }
 
-    fun addDiaryEntry(activity: String, note: String) = viewModelScope.launch {
+    suspend fun addDiaryEntry(activity: String, note: String): Boolean = try {
         val f = farms.value.firstOrNull()
-        repo.saveDiary(
+        check(repo.saveDiary(
             DiaryEntity(
                 farmId = f?.id ?: 0,
                 crop = f?.crop ?: "गेहूँ",
@@ -504,25 +547,32 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
                 date = GeoMath.todayIstDate(),
                 createdAt = repo.nowIso()
             )
-        )
+        ) > 0)
         showToast(if (prefs.value.lang == "en") "Diary entry saved" else "डायरी में दर्ज हो गया")
+        true
+    } catch (cancelled: CancellationException) { throw cancelled }
+    catch (_: Exception) {
+        showToast(if (prefs.value.lang == "en") "Diary not saved. Your note is still here; try again." else "डायरी सेव नहीं हुई। नोट यहीं है, फिर कोशिश करें।")
+        false
     }
 
     fun deleteDiaryEntry(id: Long) = viewModelScope.launch { repo.deleteDiary(id) }
 
     // Map Plot Save (preserves polygon JSON & perimeter)
-    fun savePlotAndFarm(name: String, crop: String, sowingDate: String, notes: String, points: List<GeoPoint>, area: FieldAreaResult): String {
+    suspend fun savePlotAndFarm(name: String, crop: String, sowingDate: String, notes: String, points: List<GeoPoint>, area: FieldAreaResult): String? {
+        if (!GeoMath.validatePolygon(points, prefs.value.lang).isValid || area.sqm <= 0) {
+            showToast(if (prefs.value.lang == "en") "A valid field outline is required." else "खेत की सही सीमा बनाएं।")
+            return null
+        }
         val code = "PLOT-${(10000..89999).random()}"
         val finalName = name.ifBlank { "खेत $code" }
         val polyJson = if (points.size >= 3) GeoMath.exportGeoJson(finalName, crop, points) else ""
-        viewModelScope.launch {
-            repo.savePlot(
+        return try {
+            repo.savePlotAndFarm(
                 PlotEntity(
                     plotCode = code, name = finalName, crop = crop,
                     areaBigha = area.bigha, areaAcre = area.acre, createdAt = repo.nowIso()
-                )
-            )
-            repo.saveFarm(
+                ),
                 FarmEntity(
                     name = finalName, crop = crop,
                     areaBigha = area.sqm / GeoMath.sqmPerBigha(prefs.value.bighaType, prefs.value.customBighaSqm),
@@ -532,9 +582,13 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
                     source = "gps", createdAt = repo.nowIso()
                 )
             )
-            showToast(if (prefs.value.lang == "en") "Farm & Plot QR saved offline" else "खेत व Plot QR ऑफ़लाइन सेव हुआ")
+            showToast(if (prefs.value.lang == "en") "Farm & Plot saved offline" else "खेत व Plot ऑफ़लाइन सेव हुआ")
+            code
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) {
+            showToast(if (prefs.value.lang == "en") "Plot not saved. Your details are still here; try again." else "खेत का नक्शा सेव नहीं हुआ। विवरण यहीं हैं, फिर कोशिश करें।")
+            null
         }
-        return code
     }
 
     // Calculators

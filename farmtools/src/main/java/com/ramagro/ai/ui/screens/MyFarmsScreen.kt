@@ -1,5 +1,6 @@
 package com.ramagro.ai.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -11,6 +12,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,20 +47,29 @@ fun MyFarmsScreen(
     val farms by vm.farms.collectAsState()
     val diary by vm.diary.collectAsState()
 
-    var tab by remember(startOnDiary) { mutableIntStateOf(if (startOnDiary) 1 else 0) } // 0 = farms, 1 = diary
-    var showAddFarm by remember(startOnDiary) { mutableStateOf(!startOnDiary && startWithAddFarm) }
+    var tab by rememberSaveable(startOnDiary) { mutableIntStateOf(if (startOnDiary) 1 else 0) } // 0 = farms, 1 = diary
+    var showAddFarm by rememberSaveable(startOnDiary) { mutableStateOf(!startOnDiary && startWithAddFarm) }
     LaunchedEffect(startWithAddFarm) { if (startWithAddFarm) onInitialAddFormConsumed() }
-    var farmName by remember { mutableStateOf("") }
-    var farmCrop by remember { mutableStateOf("गेहूँ") }
-    var farmBigha by remember { mutableStateOf("2") }
-    var sowingDate by remember { mutableStateOf("") }
+    var farmName by rememberSaveable { mutableStateOf("") }
+    var farmCrop by rememberSaveable { mutableStateOf("गेहूँ") }
+    var farmBigha by rememberSaveable { mutableStateOf("2") }
+    var sowingDate by rememberSaveable { mutableStateOf("") }
     var cropMenuOpen by remember { mutableStateOf(false) }
 
-    var diaryActivity by remember { mutableStateOf("सिंचाई") }
-    var diaryNote by remember { mutableStateOf("") }
+    var diaryActivity by rememberSaveable { mutableStateOf("सिंचाई") }
+    var diaryNote by rememberSaveable { mutableStateOf("") }
     var activityMenuOpen by remember { mutableStateOf(false) }
     var deleteConfirmFarm by remember { mutableStateOf<FarmEntity?>(null) }
     var deleteConfirmDiary by remember { mutableStateOf<DiaryEntity?>(null) }
+
+    val scope = rememberCoroutineScope()
+    var savingFarm by remember { mutableStateOf(false) }
+    var savingDiary by remember { mutableStateOf(false) }
+    var farmSaveFailed by remember { mutableStateOf(false) }
+    var diarySaveFailed by remember { mutableStateOf(false) }
+    val saving = savingFarm || savingDiary
+    fun waitForSave() = vm.showToast(if (en) "Wait for the save to finish." else "सेव पूरा होने दें।")
+    BackHandler(enabled = saving) { waitForSave() }
 
     val activities = if (en) {
         listOf("Irrigation", "Spraying", "Fertilizer", "Weeding", "Harvest")
@@ -76,9 +88,10 @@ fun MyFarmsScreen(
         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
             AppHeader(
                 title = if (en) "My Farms & Diary" else "मेरे खेत व डायरी",
-                onBack = onBack,
+                onBack = { if (saving) waitForSave() else onBack() },
                 right = {
                     IconButton(
+                        enabled = !saving,
                         onClick = {
                             tab = 0
                             showAddFarm = !showAddFarm
@@ -107,7 +120,7 @@ fun MyFarmsScreen(
                         if (en) "Farm Diary (${diary.size})" else "खेत डायरी (${diary.size})"
                     ),
                     selectedIndex = tab,
-                    onSelect = { tab = it }
+                    onSelect = { if (!saving) tab = it }
                 )
             }
 
@@ -152,6 +165,7 @@ fun MyFarmsScreen(
                             Spacer(Modifier.height(10.dp))
                             OutlinedTextField(
                                 value = farmName,
+                                enabled = !savingFarm,
                                 onValueChange = { farmName = it },
                                 label = { Text(if (en) "Plot Name" else "खेत का नाम") },
                                 placeholder = { Text(if (en) "e.g., East Tube-well Plot" else "जैसे: पूर्वी ट्यूबवेल वाला खेत") },
@@ -163,11 +177,12 @@ fun MyFarmsScreen(
                                 Box(modifier = Modifier.weight(1f)) {
                                     OutlinedTextField(
                                         value = farmCrop,
+                                enabled = !savingFarm,
                                         onValueChange = {},
                                         readOnly = true,
                                         label = { Text(if (en) "Crop" else "फ़सल") },
                                         trailingIcon = {
-                                            IconButton(onClick = { cropMenuOpen = true }) {
+                                            IconButton(enabled = !savingFarm, onClick = { cropMenuOpen = true }) {
                                                 Icon(Icons.Default.ArrowDropDown, contentDescription = null)
                                             }
                                         },
@@ -187,6 +202,7 @@ fun MyFarmsScreen(
                                 }
                                 OutlinedTextField(
                                     value = farmBigha,
+                                enabled = !savingFarm,
                                     onValueChange = { farmBigha = it },
                                     label = { Text(if (en) "Bigha" else "बीघा") },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -197,24 +213,34 @@ fun MyFarmsScreen(
                             Spacer(Modifier.height(8.dp))
                             OutlinedTextField(
                                 value = sowingDate,
+                                enabled = !savingFarm,
                                 onValueChange = { sowingDate = it },
                                 label = { Text(if (en) "Sowing Date (optional)" else "बुवाई तिथि (वैकल्पिक)") },
                                 placeholder = { Text("YYYY-MM-DD") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            if (farmSaveFailed) Text(if (en) "Not saved. Retry." else "सेव नहीं हुआ। फिर कोशिश करें।",
+                                color = c.error)
                             Spacer(Modifier.height(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 PrimaryButton(
-                                    text = if (en) "Save Offline" else "सेव करें",
-                                    enabled = farmBigha.toDoubleOrNull()?.let { it.isFinite() && it > 0 && it <= 210000 } == true,
+                                    text = if (savingFarm) { if (en) "Saving…" else "सेव हो रहा है…" } else if (en) "Save Offline" else "सेव करें",
+                                    enabled = !saving && farmBigha.toDoubleOrNull()?.let { it.isFinite() && it > 0 && it <= 210000 } == true,
                                     icon = Icons.Default.Check,
                                     onClick = {
-                                        val b = farmBigha.toDoubleOrNull() ?: Double.NaN
-                                        vm.addFarm(farmName.trim(), farmCrop, b, sowingDate.trim())
-                                        farmName = ""
-                                        sowingDate = ""
-                                        showAddFarm = false
+                                        if (!savingFarm) {
+                                            val b = farmBigha.toDoubleOrNull() ?: Double.NaN
+                                            val name = farmName.trim(); val crop = farmCrop; val sowing = sowingDate.trim()
+                                            savingFarm = true; farmSaveFailed = false
+                                            scope.launch {
+                                                try {
+                                                    if (vm.addFarm(name, crop, b, sowing)) {
+                                                        farmName = ""; sowingDate = ""; showAddFarm = false
+                                                    } else farmSaveFailed = true
+                                                } finally { savingFarm = false }
+                                            }
+                                        }
                                     },
                                     modifier = Modifier.weight(1f).testTag("save_farm_button")
                                 )
@@ -223,6 +249,7 @@ fun MyFarmsScreen(
                                     icon = Icons.Default.Map,
                                     variant = ButtonVariant.SOFT,
                                     onClick = onOpenMapMeasure,
+                                    enabled = !saving,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -283,11 +310,12 @@ fun MyFarmsScreen(
                         Box(modifier = Modifier.fillMaxWidth()) {
                             OutlinedTextField(
                                 value = diaryActivity,
+                                enabled = !savingDiary,
                                 onValueChange = {},
                                 readOnly = true,
                                 label = { Text(if (en) "Activity" else "कार्य का प्रकार") },
                                 trailingIcon = {
-                                    IconButton(onClick = { activityMenuOpen = true }) {
+                                    IconButton(enabled = !savingDiary, onClick = { activityMenuOpen = true }) {
                                         Icon(Icons.Default.ArrowDropDown, contentDescription = null)
                                     }
                                 },
@@ -308,19 +336,30 @@ fun MyFarmsScreen(
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
                             value = diaryNote,
+                                enabled = !savingDiary,
                             onValueChange = { diaryNote = it },
                             label = { Text(if (en) "Note / Quantity" else "नोट / मात्रा") },
                             placeholder = { Text(if (en) "e.g., 1st irrigation, 45 kg urea" else "जैसे: पहली सिंचाई, 1 बोरी यूरिया") },
                             modifier = Modifier.fillMaxWidth().testTag("diary_note_input")
                         )
+                        if (diarySaveFailed) Text(if (en) "Not saved. Retry." else "सेव नहीं हुआ। फिर कोशिश करें।", color = c.error)
                         Spacer(Modifier.height(10.dp))
                         PrimaryButton(
-                            text = if (en) "Save Diary Entry" else "डायरी में जोड़ें",
+                            text = if (savingDiary) { if (en) "Saving…" else "सेव हो रहा है…" } else if (en) "Save Diary Entry" else "डायरी में जोड़ें",
+                            enabled = !saving,
                             icon = Icons.Default.Save,
                             compact = true,
                             onClick = {
-                                vm.addDiaryEntry(diaryActivity, diaryNote)
-                                diaryNote = ""
+                                if (!savingDiary) {
+                                    val activity = diaryActivity; val note = diaryNote
+                                    savingDiary = true; diarySaveFailed = false
+                                    scope.launch {
+                                        try {
+                                            if (vm.addDiaryEntry(activity, note)) diaryNote = ""
+                                            else diarySaveFailed = true
+                                        } finally { savingDiary = false }
+                                    }
+                                }
                             },
                             modifier = Modifier.testTag("save_diary_button")
                         )

@@ -42,17 +42,8 @@ import java.time.format.FormatStyle
     var dayIndex by rememberSaveable { mutableIntStateOf(0) }
     var hours by rememberSaveable { mutableIntStateOf(12) }
     var city by rememberSaveable { mutableStateOf(false) }
-    var initialPickerOffered by rememberSaveable { mutableStateOf(false) }
-    // No selected area: offer explicit location/manual search immediately, once per visit.
-    LaunchedEffect(state.place, state.loading) {
-        if (!initialPickerOffered && !state.loading) {
-            initialPickerOffered = true
-            if (state.place == null) {
-                vm.resetSearch()
-                city = true
-            }
-        }
-    }
+    // An unset place shows the real Choose location action. Never reopen a modal
+    // automatically after a denial, timeout, cancellation, or entering Weather again.
     var forget by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val holder = rememberSaveableStateHolder()
@@ -109,7 +100,7 @@ import java.time.format.FormatStyle
     )
     if (forget) AlertDialog(onDismissRequest={forget=false},title={Text(stringResource(R.string.wx_forget))},
         text={Text(stringResource(R.string.wx_forget_body))},
-        confirmButton={TextButton(onClick={initialPickerOffered=true;vm.forget();forget=false;detail=null}){Text(stringResource(R.string.wx_remove))}},
+        confirmButton={TextButton(onClick={vm.forget();forget=false;detail=null}){Text(stringResource(R.string.wx_remove))}},
         dismissButton={TextButton(onClick={forget=false}){Text(stringResource(R.string.wx_cancel))}})
 }
 

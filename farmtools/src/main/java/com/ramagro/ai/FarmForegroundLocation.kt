@@ -36,38 +36,65 @@ internal object FarmForegroundLocation {
         if (!LocationManagerCompat.isLocationEnabled(manager)) return Result.Unavailable(FarmLocationPolicy.Failure.DISABLED)
         val choices = buildList {
             if (precise) add(LocationManager.GPS_PROVIDER)
-            if (Build.VERSION.SDK_INT >= 31) add(LocationManager.FUSED_PROVIDER)
+            // Fused is public from API 31; an earlier OEM may expose it too. Only request
+            // providers actually present/enabled. Coarse weather never requests GPS-only.
+            if (precise && Build.VERSION.SDK_INT >= 31 || !precise && "fused" in manager.allProviders) add("fused")
             add(LocationManager.NETWORK_PROVIDER)
-            if (!precise && fine) add(LocationManager.GPS_PROVIDER)
-        }.distinct().filter { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
-        if (choices.isEmpty()) return Result.Unavailable(FarmLocationPolicy.Failure.NO_PROVIDER)
+        }.distinct().filter { runCatching {
+            LocationManagerCompat.hasProvider(manager, it) && manager.isProviderEnabled(it)
+        }.getOrDefault(false) }
+
+        fun accessFailure(): FarmLocationPolicy.Failure? = when {
+            (precise && !granted(Manifest.permission.ACCESS_FINE_LOCATION)) ||
+                (!granted(Manifest.permission.ACCESS_FINE_LOCATION) && !granted(Manifest.permission.ACCESS_COARSE_LOCATION)) -> FarmLocationPolicy.Failure.PERMISSION
+            !LocationManagerCompat.isLocationEnabled(manager) -> FarmLocationPolicy.Failure.DISABLED
+            else -> null
+        }
 
         fun acceptable(location: Location?): Boolean {
-            if (location == null) return false
-            val age = (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000L
+            if (location == null || accessFailure() != null) return false
+            val now = SystemClock.elapsedRealtimeNanos()
+            val stamp = location.elapsedRealtimeNanos
+            if (stamp <= 0L || stamp > now) return false
+            @Suppress("DEPRECATION")
+            val mocked = if (Build.VERSION.SDK_INT >= 31) location.isMock else location.isFromMockProvider
+            if (!precise && mocked) return false
+            val age = (now - stamp) / 1_000_000L
             return FarmLocationPolicy.acceptable(location.latitude, location.longitude, age,
                 location.accuracy.takeIf { location.hasAccuracy() }, precise)
         }
 
-        // Fresh cached location can help if network GPS is slow, but never reuse an old/invalid fix.
-        for (provider in choices) {
-            val recent = runCatching { manager.getLastKnownLocation(provider) }.getOrNull()
-            if (acceptable(recent)) return Result.Fix(recent!!)
-        }
-        for (source in choices) {
-            val location = withTimeoutOrNull(if (precise) 10_000L else 7_000L) {
-                suspendCancellableCoroutine<Location?> { cont ->
-                    val signal = CancellationSignal()
-                    cont.invokeOnCancellation { signal.cancel() }
-                    try {
-                        LocationManagerCompat.getCurrentLocation(manager, source, signal, ContextCompat.getMainExecutor(context)) {
-                            if (cont.isActive) cont.resume(it)
-                        }
-                    } catch (_: SecurityException) { if (cont.isActive) cont.resume(null) }
-                      catch (_: IllegalArgumentException) { if (cont.isActive) cont.resume(null) }
+        // The passive provider is cache-only for coarse weather. Never subscribe to passive fixes.
+        val cachedChoices = if (precise) choices else (choices + LocationManager.PASSIVE_PROVIDER).distinct()
+            .filter { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
+        val cached = cachedChoices.mapNotNull { provider ->
+            runCatching { manager.getLastKnownLocation(provider) }.getOrNull()?.takeIf(::acceptable)
+        }.maxByOrNull { it.elapsedRealtimeNanos }
+        accessFailure()?.let { return Result.Unavailable(it) }
+        if (cached != null) return Result.Fix(cached)
+        if (choices.isEmpty()) return Result.Unavailable(FarmLocationPolicy.Failure.NO_PROVIDER)
+
+        suspend fun read(source: String): Location? = suspendCancellableCoroutine { cont ->
+            val signal = CancellationSignal()
+            cont.invokeOnCancellation { signal.cancel() }
+            try {
+                LocationManagerCompat.getCurrentLocation(manager, source, signal, ContextCompat.getMainExecutor(context)) {
+                    if (cont.isActive) cont.resume(it?.takeIf(::acceptable))
                 }
+            } catch (_: SecurityException) { if (cont.isActive) cont.resume(null) }
+              catch (_: IllegalArgumentException) { if (cont.isActive) cont.resume(null) }
+        }
+        if (!precise) {
+            val location = raceFarmCoarseProviders(choices, read = ::read)
+            accessFailure()?.let { return Result.Unavailable(it) }
+            if (location != null && acceptable(location)) return Result.Fix(location)
+        } else {
+            // Existing explicit precise-map behaviour preserved.
+            for (source in choices) {
+                val location = withTimeoutOrNull(10_000L) { read(source) }
+                accessFailure()?.let { return Result.Unavailable(it) }
+                if (acceptable(location)) return Result.Fix(location!!)
             }
-            if (acceptable(location)) return Result.Fix(location!!)
         }
         return Result.Unavailable(FarmLocationPolicy.Failure.NO_FIX)
     }

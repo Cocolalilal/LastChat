@@ -39,4 +39,12 @@ class ReplyStyleTest {
         assertTrue(concise.contains("few short sentences"))
         assertTrue(detailed.contains("examples"))
     }
+    @Test fun mobileFormattingUsesCompactTablesAndRealSourceLinks() {
+        val prompt = ReplyStyle.ADAPTIVE.applyTo("")
+        assertTrue(prompt.contains("short descriptive headings"))
+        assertTrue(prompt.contains("two compact columns"))
+        assertTrue(prompt.contains("Prefer bullets over long prose"))
+        assertTrue(prompt.contains("never invent a source or a link"))
+    }
+
 }

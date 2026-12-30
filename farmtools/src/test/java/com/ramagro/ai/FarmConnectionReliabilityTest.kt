@@ -94,4 +94,22 @@ class FarmConnectionReliabilityTest {
         assertNull(FarmAskDraft.weatherSummary(WeatherData(),"town")); assertNull(FarmAskDraft.farmsSummary(emptyList()))
         assertFalse(FarmAskDraftContract.validDraft("x".repeat(3601)))
     }
+    @Test fun persistedForecastHydratesWithoutAnyNetworkAndNeverLabelsCacheLive() = runBlocking {
+        val now = 1_800_000_000_000L
+        val city = FarmForecastCatalog.search("Sikar")!!
+        val key = FarmWeatherRequest.cacheKey(city, "en")!!
+        val data = WeatherData(status=WeatherLoadStatus.READY,temp=18,live=true,source="Open-Meteo")
+        val cache = Cache(WeatherCacheEntity(key, Json.encodeToString(data), now - 60_000, now + 60_000))
+        val service = ZeroCostApiService(cache)
+        assertEquals(18, service.cachedCityForecast(city, "en", now)!!.temp)
+        assertFalse(service.cachedCityForecast(city, "en", now)!!.live)
+        assertFalse(service.cachedCityForecast(city, "en", now)!!.isStale)
+        cache.item = cache.item!!.copy(expiresAt = now - 1)
+        assertTrue(service.cachedCityForecast(city, "en", now)!!.isStale)
+        cache.item = cache.item!!.copy(updatedAt = now - 73L*60*60*1000)
+        assertNull(service.cachedCityForecast(city, "en", now))
+        cache.item = cache.item!!.copy(updatedAt = now + 1)
+        assertNull(service.cachedCityForecast(city, "en", now))
+    }
+
 }

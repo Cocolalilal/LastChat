@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.supervisorScope
@@ -24,6 +25,7 @@ internal fun <M, T : Any> nvidiaResponseStream(
     idleMs: Long = 25_000L,
     totalMs: Long = 65_000L,
     trace: (M) -> NvidiaAttemptHandle? = { null },
+    retainPreamble: Boolean = true,
     request: suspend (M) -> Flow<T>,
 ): Flow<T> = flow {
     require(candidates.isNotEmpty()) { "No compatible NVIDIA model for this request" }
@@ -38,7 +40,8 @@ internal fun <M, T : Any> nvidiaResponseStream(
             supervisorScope {
                 // Convert upstream errors to ordered channel values: a last token must arrive
                 // before a transport failure, never be lost by channel cancellation.
-                val input = request(candidate).map { Result.success(it) }.catch { error ->
+                // Include suspendable request preparation in the same first-answer deadline.
+                val input = flow { emitAll(request(candidate)) }.map { Result.success(it) }.catch { error ->
                     if (error is CancellationException) throw error
                     emit(Result.failure(error))
                 }.buffer(1).produceIn(this)
@@ -52,7 +55,7 @@ internal fun <M, T : Any> nvidiaResponseStream(
                             val value = next.getOrNull()?.getOrThrow() ?: error("Model returned no usable response")
                             attempt?.observe(value)
                             if (usable(value)) found = value
-                            else if (preamble.size < 8) preamble.addLast(value)
+                            else if (retainPreamble && preamble.size < 8) preamble.addLast(value)
                         }
                         found
                     } ?: throw NvidiaStreamTimeout("NVIDIA did not start a reply in time")

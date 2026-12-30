@@ -2391,7 +2391,16 @@ internal fun AssistantTurnHeader(
     val avatar: @Composable () -> Unit = {
         if (showIcon) {
             AssistantAvatarSlot(visible = avatarVisible, progressOverride = avatarProgressOverride) {
-                UIAvatar(
+                if (avatarValue == Avatar.Animated.defaultGenerical() || avatarValue == Avatar.Dummy) {
+                    // Own app mark for stock replies; preserve custom assistant images and the
+                    // existing animated reply/pill slot rather than relabeling the NVIDIA provider.
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(R.drawable.about_logo),
+                        contentDescription = stringResource(R.string.app_name),
+                        modifier = Modifier.size(AssistantAvatarSize)
+                            .clip(androidx.compose.foundation.shape.CircleShape),
+                    )
+                } else UIAvatar(
                     name = avatarName,
                     modifier = Modifier.size(AssistantAvatarSize),
                     value = avatarValue,

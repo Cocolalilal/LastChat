@@ -4,6 +4,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -93,17 +96,17 @@ class WeatherDeviceLocationTest {
 
     @Test fun closingChooserCancelsActiveFixWithoutPollingFallbackOrDelivering() = runBlocking {
         val started = CompletableDeferred<Unit>()
-        val stopped = CompletableDeferred<Unit>()
+        val stopped = AtomicInteger()
         val src = Source {
             started.complete(Unit)
-            try { awaitCancellation() } finally { stopped.complete(Unit) }
+            try { awaitCancellation() } finally { stopped.incrementAndGet() }
         }
         var delivered = false
         val job = launch { locateForWeather(src, "Area"); delivered = true }
         started.await()
         job.cancelAndJoin()
-        assertTrue(stopped.isCompleted)
-        assertEquals(listOf("fused"), src.reads)
+        assertEquals(2, stopped.get())
+        assertEquals(listOf("fused", "network"), src.reads)
         assertFalse(delivered)
     }
     @Test fun cachedFixOnlyWhenRecentAndMonotonic() {
@@ -127,6 +130,47 @@ class WeatherDeviceLocationTest {
             }
         }
         assertEquals(failure(DeviceLocationIssue.Permission), locateForWeather(source, "Location"))
+    }
+
+    @Test fun freshCoarseCacheReturnsBeforeAnyActiveProviderRequest() = runBlocking {
+        val src = object : WeatherLocationSource {
+            override fun hasPermission() = true
+            override fun isEnabled() = true
+            override fun cachedFix() = 26.887654 to 75.802345
+            override fun providers(): List<String> = error("Never enumerate active providers after trusted cache")
+            override suspend fun fix(provider: String): Pair<Double, Double>? = error("No active request")
+        }
+        assertEquals(26.9, (locateForWeather(src, "Area") as DeviceLocationResult.Area).place.latitude, 0.0)
+    }
+
+    @Test fun fasterBackupWinsAndCancelsSlowProvider() = runBlocking {
+        val stopped = CompletableDeferred<Unit>()
+        val source = Source { name ->
+            if (name == "fused") try { awaitCancellation() } finally { stopped.complete(Unit) }
+            else { delay(5); 26.887654 to 75.802345 }
+        }
+        val result = withTimeout(1000) { locateForWeather(source, "Area") }
+        assertEquals(26.9, (result as DeviceLocationResult.Area).place.latitude, 0.0)
+        assertEquals(listOf("fused", "network"), source.reads)
+        assertTrue(stopped.isCompleted)
+    }
+
+    @Test fun bothProvidersShareOneDeadlineAndCancelTogether() = runBlocking {
+        val cancelled = AtomicInteger()
+        val source = Source { try { awaitCancellation() } finally { cancelled.incrementAndGet() } }
+        assertEquals(failure(DeviceLocationIssue.Timeout), withTimeout(1000) { locateForWeather(source, "Area", 30) })
+        assertEquals(listOf("fused", "network"), source.reads)
+        assertEquals(2, cancelled.get())
+    }
+
+    @Test fun trustedFixRejectsMockUnknownInaccurateAndStaleLocations() {
+        val now = 500_000_000_000L
+        assertTrue(isUsableWeatherFix(now - 1, now, 3000f, false))
+        assertFalse(isUsableWeatherFix(now, now, null, false))
+        assertFalse(isUsableWeatherFix(now, now, Float.NaN, false))
+        assertFalse(isUsableWeatherFix(now, now, 10001f, false))
+        assertFalse(isUsableWeatherFix(now, now, 20f, true))
+        assertFalse(isUsableWeatherFix(now - 120_000_000_001L, now, 20f, false))
     }
 
 }

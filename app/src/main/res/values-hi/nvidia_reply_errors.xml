@@ -1,0 +1,7 @@
+<resources>
+    <string name="nvidia_reply_timeout_friendly">समय पर जवाब नहीं मिला। कनेक्शन जाँचें और फिर कोशिश करें। मॉडल इतिहास सेटिंग्स में देखें।</string>
+    <string name="nvidia_reply_auth_friendly">NVIDIA ने अनुरोध की अनुमति नहीं दी। सेटिंग्स में अपनी API कुंजी जाँचें।</string>
+    <string name="nvidia_reply_limit_friendly">NVIDIA खाते की सीमा पूरी हो गई। फिर कोशिश करने से पहले मॉडल इतिहास और खाते की पहुँच जाँचें।</string>
+    <string name="nvidia_reply_unavailable_friendly">कोई उपयुक्त NVIDIA मॉडल जवाब नहीं दे पाया। कनेक्शन या सेटिंग्स में मॉडल इतिहास जाँचें।</string>
+    <string name="nvidia_reply_interrupted_friendly">जवाब बीच में रुक गया। मिला हुआ जवाब सुरक्षित है। दोबारा कोशिश से पहले जाँचें कि कोई कार्रवाई हो चुकी है या नहीं।</string>
+</resources>

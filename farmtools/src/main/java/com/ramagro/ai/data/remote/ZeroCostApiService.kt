@@ -53,6 +53,20 @@ class ZeroCostApiService(private val weatherCacheDao: WeatherCacheDao) {
     private val json = Json { ignoreUnknownKeys = true }
     @Volatile private var backoffUntil = 0L
 
+    /** Read persisted forecast for the exact selected town without any network request or consent prompt. */
+    internal suspend fun cachedCityForecast(cityIndex: Int, lang: String, now: Long = System.currentTimeMillis()): WeatherData? =
+        withContext(Dispatchers.IO) {
+            val language = if (lang == "en") "en" else "hi"
+            val key = FarmWeatherRequest.cacheKey(cityIndex, language) ?: return@withContext null
+            val cached = weatherCacheDao.getCache(key) ?: return@withContext null
+            if (now - cached.updatedAt !in 0..(72 * 60 * 60 * 1000L)) return@withContext null
+            val data = runCatching { json.decodeFromString<WeatherData>(cached.dataJson) }.getOrNull()
+                ?.takeIf { it.status == WeatherLoadStatus.READY && it.temp != null } ?: return@withContext null
+            val saved = data.copy(live = false, cacheExpiresAtMillis = cached.expiresAt)
+            if (cached.expiresAt <= now) FarmWeatherResponseParser.stale(saved, language)
+            else saved.copy(isStale = false)
+        }
+
     internal suspend fun fetchCityForecast(cityIndex: Int, lang: String, forceRefresh: Boolean, networkValidated: Boolean = true): WeatherData =
         withContext(Dispatchers.IO) {
             val language = if (lang == "en") "en" else "hi"

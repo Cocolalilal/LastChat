@@ -11,7 +11,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 
 const val NVIDIA_AUTO_MODEL_ID = "lastchat/nvidia-auto"
-private val quickNvidiaName = Regex("(^|[-_/])(lightning|flash|nano|mini|small)([-_/]|$)")
+private val quickNvidiaName = Regex("(^|[-_/])(lightning|flash|nano|mini|small|bolt)([-_/]|$)")
 
 fun ProviderSetting.isNvidiaNim(): Boolean =
     this is ProviderSetting.OpenAI && nvidiaHostedBaseUrl() != null

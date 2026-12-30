@@ -21,8 +21,8 @@
     <string name="wx_locating">आपकी अनुमानित लोकेशन खोज रहे हैं…</string>
     <string name="wx_permission_missing">लोकेशन की अनुमति नहीं है। ऐप की सेटिंग में अनुमानित लोकेशन की अनुमति दें या शहर लिखें।</string>
     <string name="wx_location_off">फ़ोन की लोकेशन बंद है। इसे चालू करके फिर कोशिश करें या शहर लिखें।</string>
-    <string name="wx_location_timeout">समय पर लोकेशन नहीं मिली। फिर कोशिश करें या पास का शहर लिखें।</string>
-    <string name="wx_location_unavailable">अभी अनुमानित लोकेशन उपलब्ध नहीं है। फिर कोशिश करें या पास का शहर लिखें।</string>
+    <string name="wx_location_timeout">समय पर अनुमानित लोकेशन नहीं मिली। Android लोकेशन सेटिंग (लोकेशन की सटीकता सहित) जाँचें, फिर कोशिश करें या पास का शहर लिखें।</string>
+    <string name="wx_location_unavailable">अभी कोई अनुमानित लोकेशन उपलब्ध नहीं है। Android लोकेशन सेटिंग जाँचें या पास का शहर लिखें।</string>
     <string name="wx_location_settings">लोकेशन सेटिंग खोलें</string>
     <string name="wx_app_settings">ऐप की सेटिंग खोलें</string>
     <string name="wx_search_hint">शहर या गाँव</string>

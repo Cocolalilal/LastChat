@@ -475,3 +475,33 @@
 -keep,allowoptimization,includedescriptorclasses class me.rerere.ai.provider.NvidiaAutoRoutingKt {
     me.rerere.ai.provider.Model nvidiaAutoModel();
 }
+
+# Concrete release-instrumentation ABI for the real photo import + encoder fixture.
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.data.datastore.SettingsStore {
+    kotlinx.coroutines.flow.StateFlow getSettingsFlow();
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.data.datastore.Settings {
+    boolean getInit();
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.data.repository.ChatAttachmentRepository {
+    java.lang.Object importChatFile(android.net.Uri,java.lang.String,java.lang.String,kotlin.coroutines.Continuation);
+    java.lang.Object getUsageSnapshot(kotlin.coroutines.Continuation);
+    java.lang.Object deleteAttachment(java.lang.String,kotlin.coroutines.Continuation);
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.data.repository.ImportedChatFile {
+    android.net.Uri getUri();
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.rikkahub.data.repository.ChatAttachmentUsage {
+    java.lang.String getUri();
+    java.lang.String getId();
+}
+-keep,allowoptimization,includedescriptorclasses class me.rerere.common.platform.android.AndroidPlatformMediaEncoder {
+    <init>();
+    java.lang.Object encodeImage*(java.lang.String,boolean);
+}
+-keep,allowoptimization class kotlin.ResultKt {
+    void throwOnFailure(java.lang.Object);
+}
+-keep,allowoptimization class kotlin.io.CloseableKt {
+    void closeFinally(java.io.Closeable,java.lang.Throwable);
+}

@@ -154,13 +154,16 @@ private object AndroidWeatherPickerHost : WeatherPickerHost {
                         DeviceLocationIssue.Timeout -> R.string.wx_location_timeout
                         DeviceLocationIssue.Unavailable -> R.string.wx_location_unavailable
                     }), color = MaterialTheme.colorScheme.error)
-                    if (fault == DeviceLocationIssue.Permission || fault == DeviceLocationIssue.Disabled) {
+                    // Timeout or unavailable often means network/fused location is off or
+                    // Android location accuracy services need attention. Offer real settings
+                    // for every failure and leave the manual town action visible.
+                    run {
                         TextButton(onClick = {
-                            val intent = if (fault == DeviceLocationIssue.Disabled) Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                            val intent = if (fault != DeviceLocationIssue.Permission) Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
                                 else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
                             try { context.applicationContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: ActivityNotFoundException) { /* Manual search remains available. */ }
                             catch (_: SecurityException) { /* Device policy may restrict Settings. */ }
-                        }) { Text(stringResource(if (fault == DeviceLocationIssue.Disabled) R.string.wx_location_settings else R.string.wx_app_settings)) }
+                        }) { Text(stringResource(if (fault != DeviceLocationIssue.Permission) R.string.wx_location_settings else R.string.wx_app_settings)) }
                     }
                 }
             }
@@ -171,6 +174,6 @@ private object AndroidWeatherPickerHost : WeatherPickerHost {
                 requesting = true
                 permission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
             }
-        }) { Text(stringResource(R.string.wx_use_once)) } },
+        }) { Text(stringResource(if (issue == null) R.string.wx_use_once else R.string.wx_retry)) } },
         dismiss = { TextButton(onClick = onBack) { Text(stringResource(R.string.wx_enter_city)) } })
 }

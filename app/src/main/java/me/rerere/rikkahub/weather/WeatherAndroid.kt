@@ -9,34 +9,54 @@ import java.util.concurrent.TimeUnit
 internal object WeatherAndroid {
     private const val WEATHER_PREFS = "lastchat_weather_v1"
     private const val INITIAL_CONSENT = "initial_weather_consent_at"
+    private const val INITIAL_ATTEMPT_LIMIT = "initial_weather_attempt_limit_v2"
+    private const val INITIAL_ATTEMPT_COUNT = "initial_weather_attempt_count_v2"
+    private const val INITIAL_LAST_ATTEMPT = "initial_weather_last_attempt_v2"
     internal val lock = Any()
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(WEATHER_PREFS, Context.MODE_PRIVATE)
 
     /** Only called after the disclosed onboarding button AND actual coarse permission grant. */
-    fun allowInitialLocation(context: Context) = synchronized(lock) {
+    fun allowInitialLocation(context: Context, now: Long = System.currentTimeMillis()): Unit = synchronized(lock) {
         val store = prefs(context)
         if (store.getString("selected", null) == null) {
-            store.edit().putLong(INITIAL_CONSENT, System.currentTimeMillis()).apply()
+            store.edit().putLong(INITIAL_CONSENT, now)
+                .putInt(INITIAL_ATTEMPT_LIMIT, 3).remove(INITIAL_ATTEMPT_COUNT)
+                .remove(INITIAL_LAST_ATTEMPT).commit()
         }
+        Unit
     }
 
-    /** Consume before any read; denied/expired consent is discarded, never automatically retried. */
-    fun claimInitialLocation(context: Context, hasPermission: Boolean): Boolean = synchronized(lock) {
+    /** Durable bounded retry under the one area-selection opt-in, never background tracking.
+     * Legacy one-shot consent without a v2 marker cannot silently expand to multiple reads. */
+    fun claimInitialLocation(context: Context, hasPermission: Boolean, now: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
         val store = prefs(context)
         val timestamp = store.getLong(INITIAL_CONSENT, -1L)
         if (timestamp < 0L) return@synchronized false
-        // Fail closed if a durable consume fails, so process restart cannot replay consent.
-        if (!store.edit().remove(INITIAL_CONSENT).commit()) return@synchronized false
-        isInitialWeatherLocationAllowed(timestamp, System.currentTimeMillis(), hasPermission,
-            store.getString("selected", null) != null)
+        fun clearPending() = store.edit().remove(INITIAL_CONSENT).remove(INITIAL_ATTEMPT_LIMIT)
+            .remove(INITIAL_ATTEMPT_COUNT).remove(INITIAL_LAST_ATTEMPT).commit()
+        if (!isInitialWeatherLocationAllowed(timestamp, now, hasPermission, store.getString("selected", null) != null)) {
+            clearPending()
+            return@synchronized false
+        }
+        val limit = store.getInt(INITIAL_ATTEMPT_LIMIT, 1).coerceIn(1, 3)
+        val count = store.getInt(INITIAL_ATTEMPT_COUNT, 0)
+        val last = store.getLong(INITIAL_LAST_ATTEMPT, -1L)
+        if (count >= limit || last > now) {
+            clearPending()
+            return@synchronized false
+        }
+        if (last >= 0 && now - last < 60_000L) return@synchronized false
+        // Reserve before acquisition so cancellation/process death cannot replay the same attempt.
+        if (count + 1 >= limit) clearPending()
+        else store.edit().putInt(INITIAL_ATTEMPT_COUNT, count + 1).putLong(INITIAL_LAST_ATTEMPT, now).commit()
     }
 
     /** Do not overwrite a manual place chosen while the foreground fix was in flight. */
     fun chooseInitialLocation(context: Context, place: WeatherPlace): Boolean = synchronized(lock) {
         val store = prefs(context)
         if (store.getString("selected", null) != null) return@synchronized false
-        DeviceWeatherStore(store).select(place)
-        true
+        // Commit the rounded area before reporting success; choosing manually/forgetting clears pending consent.
+        store.edit().clear().putString("selected", WeatherJson.encodePlace(place)).commit()
     }
 
     private val http by lazy {

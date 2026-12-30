@@ -24,10 +24,34 @@ class InitialWeatherConsentStoreTest {
         assertFalse(WeatherAndroid.claimInitialLocation(context, true))
     }
 
-    @Test fun explicitConsentIsConsumedExactlyOnce() {
-        WeatherAndroid.allowInitialLocation(context)
-        assertTrue(WeatherAndroid.claimInitialLocation(context, true))
-        assertFalse(WeatherAndroid.claimInitialLocation(context, true))
+    @Test fun oneAreaConsentAllowsAtMostThreeDurableSpacedAttempts() {
+        val now = 1_000_000L
+        WeatherAndroid.allowInitialLocation(context, now)
+        assertTrue(WeatherAndroid.claimInitialLocation(context, true, now))
+        assertFalse(WeatherAndroid.claimInitialLocation(context, true, now + 59_999L))
+        assertTrue(WeatherAndroid.claimInitialLocation(context, true, now + 60_000L))
+        assertTrue(WeatherAndroid.claimInitialLocation(context, true, now + 120_000L))
+        assertFalse(WeatherAndroid.claimInitialLocation(context, true, now + 180_000L))
+    }
+
+    @Test fun legacyConsentRemainsOneShotAndExpiryDoesNotReplay() {
+        val now = 1_000_000L
+        context.getSharedPreferences("lastchat_weather_v1", Context.MODE_PRIVATE)
+            .edit().putLong("initial_weather_consent_at", now).commit()
+        assertTrue(WeatherAndroid.claimInitialLocation(context, true, now))
+        assertFalse(WeatherAndroid.claimInitialLocation(context, true, now + 60_000L))
+        WeatherAndroid.allowInitialLocation(context, now)
+        assertFalse(WeatherAndroid.claimInitialLocation(context, true, now + 1_800_001L))
+    }
+
+    @Test fun successClearsPendingRetryAndPersistsArea() {
+        val now = 1_000_000L
+        WeatherAndroid.allowInitialLocation(context, now)
+        assertTrue(WeatherAndroid.claimInitialLocation(context, true, now))
+        val area = approximateWeatherPlace(27.123, 76.678, "Current area")!!
+        assertTrue(WeatherAndroid.chooseInitialLocation(context, area))
+        assertEquals(area, WeatherAndroid.repository(context).selectedPlace())
+        assertFalse(WeatherAndroid.claimInitialLocation(context, true, now + 60_000L))
     }
 
     @Test fun denialConsumesConsentAndLaterGrantCannotReplay() {

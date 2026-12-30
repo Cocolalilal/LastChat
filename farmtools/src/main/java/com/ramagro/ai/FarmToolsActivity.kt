@@ -153,9 +153,22 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
     }
     val locationPage = if (onboarded) currentRoute else "onboarding"
     val latestLocationPage by rememberUpdatedState(locationPage)
+    // Keep the existing native town if one was already saved. If not, hydrate the
+    // already-selected host weather area locally on entry, with no GPS/dialog/network.
+    LaunchedEffect(lifecycle, embeddedLaunch, locationPage) {
+        if (embeddedLaunch && locationPage == "weather") {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                val town = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    FarmHostSetup.savedWeatherTownIdOnRequest(context)
+                }
+                if (town != null && latestLocationPage == "weather") vm.hydrateSavedHostTown(town)
+            }
+        }
+    }
     var locationJob by remember { mutableStateOf<Job?>(null) }
     var permissionPage by remember { mutableStateOf<String?>(null) }
     var gpsBusy by remember { mutableStateOf(false) }
+    var gpsFailure by remember(locationPage) { mutableStateOf<FarmLocationPolicy.Failure?>(null) }
     DisposableEffect(lifecycle, locationPage) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) vm.markForecastAge()
@@ -175,6 +188,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
         if (page != latestLocationPage || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || gpsBusy) return
         locationJob?.cancel()
         gpsBusy = true
+        gpsFailure = null
         locationJob = scope.launch {
             try {
                 val result = FarmForegroundLocation.fix(context)
@@ -185,12 +199,15 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
                         if (vm.updateCoords(fix.latitude, fix.longitude, fix.accuracy) && page == "weather")
                             vm.refreshWeather(showFeedback = false, force = false)
                     }
-                    is FarmForegroundLocation.Result.Unavailable -> vm.showToast(when (result.reason) {
+                    is FarmForegroundLocation.Result.Unavailable -> {
+                        gpsFailure = result.reason
+                        vm.showToast(when (result.reason) {
                         FarmLocationPolicy.Failure.PERMISSION -> if (en) "Location permission denied. Choose a town manually." else "लोकेशन अनुमति नहीं मिली। नगर चुनें।"
                         FarmLocationPolicy.Failure.DISABLED -> if (en) "Android location is off. Enable it in Settings or choose a town." else "Android लोकेशन बंद है। सेटिंग में चालू करें या नगर चुनें।"
                         FarmLocationPolicy.Failure.NO_PROVIDER -> if (en) "No location provider. Choose a town manually." else "लोकेशन प्रदाता नहीं मिला। नगर चुनें।"
-                        FarmLocationPolicy.Failure.NO_FIX -> if (en) "No recent location fix. Retry outdoors or choose a town." else "हाल का GPS नहीं मिला। खुले में प्रयास करें या नगर चुनें।"
-                    })
+                        FarmLocationPolicy.Failure.NO_FIX -> if (en) "No recent location fix. Check Android location accuracy or choose a town." else "हाल का GPS नहीं मिला। लोकेशन सटीकता जाँचें या नगर चुनें।"
+                        })
+                    }
                 }
             } finally { gpsBusy = false }
         }
@@ -199,7 +216,10 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
         val page = permissionPage
         permissionPage = null
         if (page != null && page == latestLocationPage && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            if (allowed) fetchGpsLocation(page) else vm.showToast(if (en) "Location not shared. Choose a district instead." else "स्थान साझा नहीं किया गया। ज़िला चुनें।")
+            if (allowed) fetchGpsLocation(page) else {
+                gpsFailure = FarmLocationPolicy.Failure.PERMISSION
+                vm.showToast(if (en) "Location not shared. Choose a district instead." else "स्थान साझा नहीं किया गया। ज़िला चुनें।")
+            }
         }
     }
     fun requestGps() {
@@ -288,7 +308,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = c.bg,
-        contentWindowInsets = WindowInsets.statusBars,
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
         bottomBar = {
             if (showBottomBar) {
                 Column(Modifier.fillMaxWidth()) {
@@ -317,6 +337,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (!isOnline && currentRoute != "scanner") {
@@ -378,6 +399,19 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: 
                             onSearchLocation = { vm.searchLocation(it) },
                             onRequestGps = { requestGps() },
                             gpsBusy = gpsBusy,
+                            gpsFailure = gpsFailure,
+                            onCancelGps = { locationJob?.cancel() },
+                            onReuseHomeArea = if (embeddedLaunch) ({
+                                scope.launch {
+                                    val town = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        FarmHostSetup.savedWeatherTownIdOnRequest(context)
+                                    }
+                                    if (latestLocationPage == "weather" && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                                        if (town != null && vm.selectSavedHostTown(town)) vm.refreshWeather(false, force = false)
+                                        else vm.showToast(if (en) "No saved Home area matches a listed town. Choose one manually." else "सहेजे होम क्षेत्र का नगर नहीं मिला। सूची से नगर चुनें।")
+                                    }
+                                }
+                            }) else null,
                             onToggleAlert = { vm.toggleWeatherAlert() },
                             onToggleSpeak = { id, text -> vm.toggleSpeak(id, text) }
                         )

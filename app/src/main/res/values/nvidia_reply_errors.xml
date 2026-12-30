@@ -1,0 +1,7 @@
+<resources>
+    <string name="nvidia_reply_timeout_friendly">Could not finish the reply in time. Check your connection and try again when ready. See model history in Settings.</string>
+    <string name="nvidia_reply_auth_friendly">NVIDIA could not authorize this request. Check your API key in Settings.</string>
+    <string name="nvidia_reply_limit_friendly">NVIDIA account limit reached. Check model history and account access before trying again.</string>
+    <string name="nvidia_reply_unavailable_friendly">No compatible NVIDIA model replied. Check your connection or model history in Settings.</string>
+    <string name="nvidia_reply_interrupted_friendly">The reply was interrupted. Received output is kept. Before retrying, check whether any actions already ran.</string>
+</resources>

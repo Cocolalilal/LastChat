@@ -457,13 +457,27 @@ class OpenAIProvider(
         val healthRevision = NvidiaModelHealth.captureForRequest(providerSetting)
         flow {
             val candidates = resolveNvidiaCandidates(providerSetting, messages, params, healthRevision)
+            // For a read-only photo request, reasoning is not a crop/OCR result. Keep it
+            // private to the attempt until real answer text arrives, allowing safe fallback
+            // from a reasoning-only response; never replay once answer content is emitted.
+            val photoAnswerRequired = params.tools.isEmpty() && params.builtInTools.isEmpty() &&
+                messages.any { message -> message.parts.any { it is me.rerere.ai.ui.UIMessagePart.Image } } &&
+                messages.none { message -> message.parts.any { it is me.rerere.ai.ui.UIMessagePart.ToolCall || it is me.rerere.ai.ui.UIMessagePart.ToolResult } }
             emitAll(nvidiaResponseStream(
                 candidates = candidates,
-                usable = { chunk: MessageChunk -> chunk.hasNvidiaContent() || chunk.choices.any { choice ->
-                    (choice.delta?.parts.orEmpty() + choice.message?.parts.orEmpty()).any {
-                        it is me.rerere.ai.ui.UIMessagePart.Reasoning || it is me.rerere.ai.ui.UIMessagePart.Thinking
+                usable = { chunk: MessageChunk ->
+                    if (photoAnswerRequired) chunk.choices.any { choice ->
+                        (choice.delta?.parts.orEmpty() + choice.message?.parts.orEmpty()).any {
+                            it is me.rerere.ai.ui.UIMessagePart.Text && it.text.isNotBlank()
+                        }
+                    } else chunk.hasNvidiaContent() || chunk.choices.any { choice ->
+                        (choice.delta?.parts.orEmpty() + choice.message?.parts.orEmpty()).any {
+                            it is me.rerere.ai.ui.UIMessagePart.Reasoning || it is me.rerere.ai.ui.UIMessagePart.Thinking
+                        }
                     }
-                } },
+                },
+                retainPreamble = !photoAnswerRequired,
+                firstResponseMs = if (photoAnswerRequired) 22_000L else 15_000L,
                 isTerminal = { nvidiaHealthFor(it) in setOf(NvidiaHealth.RATE_LIMITED, NvidiaHealth.AUTH_ERROR) },
                 onFailure = { model, e ->
                     val status = nvidiaHealthFor(e)

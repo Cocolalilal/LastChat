@@ -12,6 +12,8 @@ import com.ramagro.ai.FarmForegroundLocation
 import com.ramagro.ai.FarmForecastCatalog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,12 +33,14 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -48,6 +52,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ramagro.ai.data.model.*
@@ -119,13 +124,30 @@ fun LiveMapScreen(
     var polygonPoints by remember { mutableStateOf<List<GeoPoint>>(emptyList()) }
     var localAnchor by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var onlineOptIn by remember { mutableStateOf(false) }
+    var tileRetry by remember { mutableIntStateOf(0) }
+    val tileImages = remember { mutableStateMapOf<PublicMapTile, ImageBitmap>() }
+    var tileLoading by remember { mutableStateOf(false) }
+    // Online maps never reuse a private GPS/imported-map center or a measured boundary.
+    val onlineAvailable = PublicMapViewport.allowed(true, selectedTown != null, measureMode, localAnchor, polygonPoints.isNotEmpty())
+    val onlineActive = onlineOptIn && onlineAvailable && zoom <= PublicMapViewport.MAX_ZOOM
+    val visibleCenter = if (onlineActive) coords else center
+    val publicWorld = latLngToWorld(visibleCenter.lat, visibleCenter.lng, zoom)
+    val tileLeft = publicWorld.first - mapSize.width / 2.0 - panOffset.x
+    val tileTop = publicWorld.second - mapSize.height / 2.0 - panOffset.y
+    val tileRequests = remember(onlineActive, zoom, tileLeft, tileTop, mapSize) {
+        if (onlineActive) PublicMapViewport.visible(zoom, tileLeft, tileTop, mapSize.width, mapSize.height) else emptyList()
+    }
     var customBighaText by remember(prefs.customBighaSqm) { mutableStateOf(prefs.customBighaSqm.toInt().toString()) }
 
-    var savePlotName by remember { mutableStateOf("") }
-    var savePlotCrop by remember { mutableStateOf("गेहूँ") }
-    var savePlotSowing by remember { mutableStateOf("") }
-    var savePlotNotes by remember { mutableStateOf("") }
+    var savePlotName by rememberSaveable { mutableStateOf("") }
+    var savePlotCrop by rememberSaveable { mutableStateOf("गेहूँ") }
+    var savePlotSowing by rememberSaveable { mutableStateOf("") }
+    var savePlotNotes by rememberSaveable { mutableStateOf("") }
     var showSaveDialog by remember { mutableStateOf(false) }
+    val saveScope = rememberCoroutineScope()
+    var savingPlot by remember { mutableStateOf(false) }
+    var plotSaveFailed by remember { mutableStateOf(false) }
     var qrPlotCode by remember { mutableStateOf<String?>(null) }
     var qrAreaSnapshot by remember { mutableStateOf<FieldAreaResult?>(null) }
 
@@ -152,7 +174,34 @@ fun LiveMapScreen(
             precisionPermission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
         }
     }
-    LaunchedEffect(coords) { if (!measureMode || !localAnchor) center = coords }
+    LaunchedEffect(coords) {
+        if (!measureMode || !localAnchor) center = coords
+        if (onlineOptIn) panOffset = Offset.Zero
+    }
+    LaunchedEffect(onlineAvailable) { if (!onlineAvailable) onlineOptIn = false }
+    LaunchedEffect(tileRequests, tileRetry, lifecycle) {
+        // Cancel previous viewport requests on pan/zoom, screen exit or app background.
+        tileImages.keys.toList().filterNot(tileRequests::contains).forEach { tileImages.remove(it) }
+        if (tileRequests.isEmpty()) { tileLoading = false; return@LaunchedEffect }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            delay(200) // don't download intermediate gesture positions
+            tileLoading = true
+            try {
+                coroutineScope {
+                    repeat(2) { worker ->
+                        launch {
+                            for (i in worker until tileRequests.size step 2) {
+                                val tile = tileRequests[i]
+                                if (!tileImages.containsKey(tile)) {
+                                    PublicMapLoader.load(context, tile)?.let { tileImages[tile] = it }
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally { tileLoading = false }
+        }
+    }
     DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) { walkRecordMode = false; singleFix = false } }
         lifecycle.addObserver(observer)
@@ -204,7 +253,33 @@ fun LiveMapScreen(
                 placeholder = if (en) "Search offline districts…" else "ऑफ़लाइन ज़िला खोजें…",
                 onSubmit = { if (!vm.searchLocation(searchQuery)) showRegionSheet = true }
             )
+            Text(
+                if (en) "Online map shares only the public map viewport with OpenStreetMap. Field measurements stay offline."
+                else "ऑनलाइन नक्शे में केवल सार्वजनिक क्षेत्र OpenStreetMap को जाता है। खेत की माप ऑफ़लाइन रहती है।",
+                color = c.textMuted, fontSize = 11.sp
+            )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    FilterChipPill(
+                        text = if (onlineActive) { if (en) "Online map on" else "ऑनलाइन चालू" } else { if (en) "Show online map" else "ऑनलाइन नक्शा" },
+                        selected = onlineActive,
+                        icon = Icons.Default.Map,
+                        onClick = {
+                            when {
+                                onlineOptIn -> onlineOptIn = false
+                                selectedTown == null -> showRegionSheet = true
+                                onlineAvailable -> {
+                                    center = coords
+                                    panOffset = Offset.Zero
+                                    zoom = zoom.coerceAtMost(PublicMapViewport.MAX_ZOOM)
+                                    onlineOptIn = true
+                                }
+                                else -> vm.showToast(if (en) "Finish the private measurement first; reopen the map for online viewing." else "निजी माप पहले पूरी करें; ऑनलाइन नक्शे के लिए पेज फिर खोलें।")
+                            }
+                        },
+                        modifier = Modifier.testTag("map_online_toggle")
+                    )
+                }
                 item {
                     FilterChipPill(
                         text = if (en) "Layers (${if (en) mapStyle.labelEn else mapStyle.labelHi})" else "लेयर्स (${mapStyle.labelHi})",
@@ -219,7 +294,7 @@ fun LiveMapScreen(
                         text = if (en) "Measure Plot" else "खेत नापें",
                         selected = measureMode,
                         icon = Icons.Default.Straighten,
-                        onClick = { measureMode = !measureMode }
+                        onClick = { onlineOptIn = false; measureMode = !measureMode }
                     )
                 }
                 item {
@@ -250,10 +325,10 @@ fun LiveMapScreen(
                 .border(1.dp, c.border, RoundedCornerShape(16.dp))
                 .background(if (mapStyle == MapStyleMode.DARK || (mapStyle == MapStyleMode.NORMAL && c.isDark)) Color(0xFF0E1B16) else Color(0xFFE5EFE9))
                 .onSizeChanged { mapSize = it }
-                .pointerInput(measureMode, zoom, center) {
+                .pointerInput(measureMode, onlineActive, zoom, center) {
                     detectTransformGestures { _, pan, gestureZoom, _ ->
                         panOffset += pan
-                        if (gestureZoom > 1.35f && zoom < 18) {
+                        if (gestureZoom > 1.35f && zoom < (if (onlineActive) PublicMapViewport.MAX_ZOOM else 18)) {
                             zoom += 1; panOffset = Offset.Zero
                         } else if (gestureZoom < 0.7f && zoom > 5) {
                             zoom -= 1; panOffset = Offset.Zero
@@ -279,10 +354,20 @@ fun LiveMapScreen(
                 var gy = (panOffset.y % gridStep)
                 while (gy < size.height) { drawLine(gridColor, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f); gy += gridStep }
 
-                val cw = latLngToWorld(center.lat, center.lng, zoom)
+                val cw = latLngToWorld(visibleCenter.lat, visibleCenter.lng, zoom)
                 val ox = cw.first - size.width / 2.0 - panOffset.x
                 val oy = cw.second - size.height / 2.0 - panOffset.y
 
+                // Paint only tiles matching the current public viewport. Old/failed tiles remain an honest grid.
+                if (onlineActive) tileRequests.forEach { tile ->
+                    tileImages[tile]?.let { bitmap ->
+                        drawImage(
+                            image = bitmap,
+                            dstOffset = IntOffset((tile.x * 256.0 - ox).roundToInt(), (tile.y * 256.0 - oy).roundToInt()),
+                            dstSize = IntSize(256, 256)
+                        )
+                    }
+                }
                 fun toScreen(pt: GeoPoint): Offset {
                     val w = latLngToWorld(pt.lat, pt.lng, zoom)
                     return Offset((w.first - ox).toFloat(), (w.second - oy).toFloat())
@@ -350,14 +435,29 @@ fun LiveMapScreen(
             // Zoom, compass, GPS-corner controls
             Column(modifier = Modifier.align(Alignment.TopEnd).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 MapCtrlBtn(Icons.Default.Explore, "North / Reset") { panOffset = Offset.Zero }
-                MapCtrlBtn(Icons.Default.Add, "Zoom in") { if (zoom < 18) { zoom++; panOffset = Offset.Zero } }
+                MapCtrlBtn(Icons.Default.Add, "Zoom in") { if (zoom < (if (onlineActive) PublicMapViewport.MAX_ZOOM else 18)) { zoom++; panOffset = Offset.Zero } }
                 MapCtrlBtn(Icons.Default.Remove, "Zoom out") { if (zoom > 5) { zoom--; panOffset = Offset.Zero } }
                 if (measureMode) {
                     MapCtrlBtn(Icons.Default.AddLocationAlt, if (en) "Add local GPS corner" else "GPS से कोना जोड़ें") { requestLocalMeasurement("corner") }
                 }
             }
 
-            Text(text = if (en) "Offline field sketch · not a survey" else "ऑफ़लाइन खेत रेखाचित्र · सर्वेक्षण नहीं",
+            if (onlineActive) {
+                val loaded = tileRequests.count { tileImages.containsKey(it) }
+                Column(modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).background(c.surface, RoundedCornerShape(6.dp)).padding(5.dp)) {
+                    Text(if (en) "© OpenStreetMap contributors" else "© OpenStreetMap contributors",
+                        modifier = Modifier.clickable { IntentHelper.openUrl(context, "https://www.openstreetmap.org/copyright") },
+                        color = c.text, fontSize = 11.sp)
+                    if (loaded != tileRequests.size || loaded == 0) {
+                        Text(
+                            if (tileLoading) { if (en) "Loading map…" else "नक्शा लोड हो रहा है…" }
+                            else { if (en) "Map partly/unavailable · Tap to retry" else "नक्शा उपलब्ध नहीं/अधूरा · फिर कोशिश करें" },
+                            modifier = Modifier.clickable(enabled = !tileLoading) { tileRetry++ },
+                            color = c.textMuted, fontSize = 10.sp
+                        )
+                    }
+                }
+            } else Text(text = if (en) "Offline field sketch · not a survey" else "ऑफ़लाइन खेत रेखाचित्र · सर्वेक्षण नहीं",
                 modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).background(c.surface, RoundedCornerShape(6.dp)).padding(5.dp),
                 color = c.text, fontSize = 10.sp)
         }
@@ -420,8 +520,8 @@ fun LiveMapScreen(
                 }
             } else {
                 RaCard(padding = 10.dp) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             MapLegendDot(Color(0xFF00875A), if (en) "Field" else "खेत")
                             MapLegendDot(Color(0xFFD97706), if (en) "Farmer" else "असत्यापित")
                             MapLegendDot(Color(0xFF0284C7), if (en) "Risk" else "जोखिम")
@@ -430,8 +530,8 @@ fun LiveMapScreen(
                             text = if (en) "Measure" else "नापें",
                             icon = Icons.Default.Straighten,
                             compact = true,
-                            onClick = { measureMode = true; zoom = max(zoom, 16) },
-                            modifier = Modifier.width(114.dp)
+                            onClick = { onlineOptIn = false; measureMode = true; zoom = max(zoom, 16) },
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -520,7 +620,7 @@ fun LiveMapScreen(
         ModalBottomSheet(onDismissRequest = { showRegionSheet = false }, containerColor = c.surface) {
             LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 item { Text(if (en) "Manual District / Village" else "मैनुअल ज़िला / गाँव चुनें", style = MaterialTheme.typography.titleMedium, color = c.text) }
-                item { Text(if (en) "This map and its district search are offline. A town forecast requires a separate Open-Meteo confirmation. Field corners and search text stay on your phone." else "यह नक्शा और ज़िला खोज ऑफ़लाइन हैं। कस्बे के मौसम के लिए अलग से अनुमति ली जाएगी। खेत की सीमा और खोज का पाठ फ़ोन पर रहता है।", color = c.textMuted) }
+                item { Text(if (en) "District search works offline. Online basemap is optional, and a town forecast requires separate Open-Meteo consent. Field corners and search text stay on your phone." else "ज़िला खोज ऑफ़लाइन है। ऑनलाइन नक्शा वैकल्पिक है और मौसम के लिए अलग अनुमति है। खेत की सीमा और खोज का पाठ फ़ोन पर रहता है।", color = c.textMuted) }
 
                 items(if (searchQuery.trim().length >= 2) FarmForecastCatalog.matches(searchQuery, 80) else FarmForecastCatalog.places.sortedByDescending { it.population }.take(80), key = { it.publicId }) { preset ->
                     RaCard(onClick = {
@@ -562,6 +662,7 @@ fun LiveMapScreen(
                     if (parsed != null) {
                         savePlotName = parsed.first
                         if (parsed.second.isNotBlank()) savePlotCrop = parsed.second
+                        onlineOptIn = false
                         polygonPoints = parsed.third
                         center = parsed.third.first()
                         localAnchor = true
@@ -588,30 +689,42 @@ fun LiveMapScreen(
 
     if (showSaveDialog) {
         AlertDialog(
-            onDismissRequest = { showSaveDialog = false },
+            onDismissRequest = { if (!savingPlot) showSaveDialog = false },
             containerColor = c.surface,
             title = { Text(if (en) "Save Farm Plot" else "खेत का नाम व विवरण") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = savePlotName, onValueChange = { savePlotName = it }, label = { Text(if (en) "Plot Name" else "खेत का नाम") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = savePlotCrop, onValueChange = { savePlotCrop = it }, label = { Text(if (en) "Crop" else "फ़सल") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = savePlotSowing, onValueChange = { savePlotSowing = it }, label = { Text(if (en) "Sowing Date (YYYY-MM-DD)" else "बुवाई तिथि (वैकल्पिक)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = savePlotNotes, onValueChange = { savePlotNotes = it }, label = { Text(if (en) "Notes" else "नोट्स (वैकल्पिक)") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = savePlotName, enabled = !savingPlot, onValueChange = { savePlotName = it }, label = { Text(if (en) "Plot Name" else "खेत का नाम") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = savePlotCrop, enabled = !savingPlot, onValueChange = { savePlotCrop = it }, label = { Text(if (en) "Crop" else "फ़सल") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = savePlotSowing, enabled = !savingPlot, onValueChange = { savePlotSowing = it }, label = { Text(if (en) "Sowing Date (YYYY-MM-DD)" else "बुवाई तिथि (वैकल्पिक)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = savePlotNotes, enabled = !savingPlot, onValueChange = { savePlotNotes = it }, label = { Text(if (en) "Notes" else "नोट्स (वैकल्पिक)") }, modifier = Modifier.fillMaxWidth())
+                    if (plotSaveFailed) Text(if (en) "Not saved. Retry." else "सेव नहीं हुआ। फिर कोशिश करें।", color = c.error)
                     Text("${areaResult.bigha} बीघा · ${areaResult.acre} एकड़ · ${areaResult.perimeterM} m", fontSize = 12.sp, color = c.primary, fontWeight = FontWeight.SemiBold)
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        val code = vm.savePlotAndFarm(savePlotName.trim(), savePlotCrop.trim().ifBlank { "गेहूँ" }, savePlotSowing, savePlotNotes, polygonPoints, areaResult)
-                        qrPlotCode = code
-                        qrAreaSnapshot = areaResult
-                        showSaveDialog = false
+                        if (!savingPlot) {
+                            val points = polygonPoints.toList(); val measured = areaResult
+                            val name = savePlotName.trim(); val crop = savePlotCrop.trim().ifBlank { "गेहूँ" }
+                            val sowing = savePlotSowing; val notes = savePlotNotes
+                            savingPlot = true; plotSaveFailed = false
+                            saveScope.launch {
+                                try {
+                                    val code = vm.savePlotAndFarm(name, crop, sowing, notes, points, measured)
+                                    if (code != null) {
+                                        qrPlotCode = code; qrAreaSnapshot = measured; showSaveDialog = false
+                                    } else plotSaveFailed = true
+                                } finally { savingPlot = false }
+                            }
+                        }
                     },
+                    enabled = !savingPlot && validation.isValid,
                     colors = ButtonDefaults.buttonColors(containerColor = c.primary)
-                ) { Text(if (en) "Save & Show QR" else "सेव करें") }
+                ) { Text(if (savingPlot) { if (en) "Saving…" else "सेव हो रहा है…" } else if (en) "Save & Show QR" else "सेव करें") }
             },
-            dismissButton = { TextButton(onClick = { showSaveDialog = false }) { Text(if (en) "Cancel" else "रद्द करें") } }
+            dismissButton = { TextButton(enabled = !savingPlot, onClick = { showSaveDialog = false }) { Text(if (en) "Cancel" else "रद्द करें") } }
         )
     }
 

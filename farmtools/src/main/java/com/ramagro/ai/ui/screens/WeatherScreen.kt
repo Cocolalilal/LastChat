@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ramagro.ai.FarmForecastCatalog
+import com.ramagro.ai.FarmLocationPolicy
 import com.ramagro.ai.R
 import com.ramagro.ai.data.model.*
 import com.ramagro.ai.data.seed.AgriData
@@ -43,7 +44,7 @@ import kotlin.math.max
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WeatherScreen(
+internal fun WeatherScreen(
     vm: MainViewModel,
     lang: String,
     locationName: String,
@@ -54,6 +55,9 @@ fun WeatherScreen(
     onSearchLocation: (String) -> Boolean,
     onRequestGps: () -> Unit,
     gpsBusy: Boolean = false,
+    gpsFailure: FarmLocationPolicy.Failure? = null,
+    onCancelGps: () -> Unit = {},
+    onReuseHomeArea: (() -> Unit)? = null,
     onToggleAlert: () -> Unit,
     onToggleSpeak: (String, String) -> Unit
 ) {
@@ -78,12 +82,8 @@ fun WeatherScreen(
     }
     val hourlySlice = if (hourlyRangeIdx == 0) weather.hourly.take(24) else weather.hourly.take(48)
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().background(c.bg).testTag("weather_page_list"),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
+    Column(Modifier.fillMaxSize().background(c.bg)) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) {
             AppHeader(
                 title = t("कृषि मौसम विवरण", "Agricultural Weather"),
                 onBack = onBack,
@@ -98,6 +98,11 @@ fun WeatherScreen(
             )
         }
 
+    LazyColumn(
+        modifier = Modifier.weight(1f).fillMaxWidth().background(c.bg).testTag("weather_page_list"),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         item {
             RaCard {
                 Text(t("मौसम और निजता", "Forecast & privacy"), fontWeight = FontWeight.Bold, color = c.text)
@@ -109,6 +114,33 @@ fun WeatherScreen(
                 Spacer(Modifier.height(8.dp))
                 PrimaryButton(text = if (gpsBusy) t("स्थान खोज रहे हैं…", "Finding nearby town…") else t("मेरा अनुमानित GPS स्थान", "Use my approximate GPS"),
                     icon = Icons.Default.MyLocation, enabled = !gpsBusy, onClick = onRequestGps, modifier = Modifier.testTag("weather_use_gps"))
+                if (gpsBusy) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    TextButton(onClick = onCancelGps) { Text(t("रद्द करें", "Cancel location search")) }
+                }
+                gpsFailure?.let { issue ->
+                    Text(when (issue) {
+                        FarmLocationPolicy.Failure.PERMISSION -> t("लोकेशन अनुमति नहीं मिली।", "Approximate location permission denied.")
+                        FarmLocationPolicy.Failure.DISABLED -> t("Android लोकेशन बंद है।", "Android location is off.")
+                        FarmLocationPolicy.Failure.NO_PROVIDER, FarmLocationPolicy.Failure.NO_FIX ->
+                            t("स्थान नहीं मिला। लोकेशन सटीकता जाँचें या नगर चुनें।", "No recent location fix. Check Android location accuracy or choose a town.")
+                    }, color = c.text2, fontSize = 12.sp)
+                    TextButton(onClick = {
+                        val intent = if (issue == FarmLocationPolicy.Failure.PERMISSION)
+                            android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.fromParts("package", ctx.packageName, null))
+                        else android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                        runCatching { ctx.startActivity(intent) }
+                    }) { Text(t("लोकेशन सेटिंग", "Open location settings")) }
+                }
+                if (onReuseHomeArea != null) {
+                    OutlinedButton(onClick = onReuseHomeArea, enabled = !gpsBusy, modifier = Modifier.fillMaxWidth()) {
+                        Text(t("होम का सहेजा मौसम क्षेत्र इस्तेमाल करें", "Use saved Home weather area"))
+                    }
+                    Text(t("दोबारा GPS नहीं लिया जाएगा। केवल पास का सार्वजनिक नगर चुना जाएगा; पूर्वानुमान भेजने से पहले अलग अनुमति।",
+                        "No new GPS fix. Only a nearby public town is selected; forecast still requires your approval."),
+                        color = c.textMuted, fontSize = 11.sp)
+                }
 
             }
         }
@@ -466,6 +498,8 @@ fun WeatherScreen(
         }
         item { Spacer(Modifier.height(10.dp)) }
     }
+
+    } // fixed header + scrolling weather content
 
     if (showAttribution) {
         val attribution = remember(ctx) { ctx.resources.openRawResource(R.raw.farm_public_data_attribution).bufferedReader().use { it.readText() } }

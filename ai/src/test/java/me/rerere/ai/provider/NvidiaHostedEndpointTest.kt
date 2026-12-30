@@ -703,4 +703,56 @@ class NvidiaHostedEndpointTest {
             as KeyRequestException).statusCode)
         assertEquals(listOf("GET", "POST", "GET", "GET"), http.methods())
     }
+    @Test fun autoPhotoRequiresRealAnswerAndOnlyRetriesBeforeAnswerText() = runBlocking {
+        val nano = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+        val backup = "test/backup-vision"
+        val textOnly = "test/text-only"
+        for (partial in listOf(false, true)) {
+            val posted = mutableListOf<String>()
+            val http = object : PlatformHttpClient {
+                override suspend fun execute(request: PlatformHttpRequest): PlatformHttpResponse {
+                    assertEquals("GET", request.method)
+                    return PlatformHttpResponse(200, emptyMap(),
+                        """{"data":[{"id":"$nano"},{"id":"$backup","model_type":"vlm"},{"id":"$textOnly"}]}""".encodeToByteArray())
+                }
+                override fun streamEvents(request: PlatformHttpRequest): Flow<PlatformServerEvent> = kotlinx.coroutines.flow.flow {
+                    val body = Json.parseToJsonElement(request.body!!.decodeToString()).jsonObject
+                    val model = body.getValue("model").jsonPrimitive.content
+                    posted += model
+                    assertTrue(body.getValue("messages").toString().contains("data:image/png;base64,AA=="))
+                    assertNotEquals(textOnly, model)
+                    emit(PlatformServerEvent.Open(200))
+                    if (model == nano) {
+                        emit(PlatformServerEvent.Event(data = """{"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"thinking only"},"finish_reason":null}]}"""))
+                        if (partial) {
+                            emit(PlatformServerEvent.Event(data = """{"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}"""))
+                            emit(PlatformServerEvent.Failure(statusCode = 200, message = "fixture disconnect"))
+                        } else emit(PlatformServerEvent.Event(data = "[DONE]"))
+                    } else {
+                        emit(PlatformServerEvent.Event(data = """{"choices":[{"index":0,"delta":{"role":"assistant","content":"actual photo answer"},"finish_reason":"stop"}]}"""))
+                        emit(PlatformServerEvent.Event(data = "[DONE]"))
+                    }
+                }
+            }
+            val image = UIMessage(role = me.rerere.ai.core.MessageRole.USER, parts = listOf(
+                me.rerere.ai.ui.UIMessagePart.Text("Analyze photo"),
+                me.rerere.ai.ui.UIMessagePart.Image("data:image/png;base64,AA==")))
+            val received = mutableListOf<me.rerere.ai.ui.MessageChunk>()
+            val error = runCatching {
+                withTimeout(3_000) {
+                    OpenAIProvider(http, media).streamText(provider(), listOf(image),
+                        TextGenerationParams(model = nvidiaAutoModel())).toList(received)
+                }
+            }.exceptionOrNull()
+            assertTrue(received.any { it.hasNvidiaContent() })
+            assertFalse(received.toString().contains("thinking only"))
+            if (partial) {
+                assertTrue(error is me.rerere.ai.util.ProviderStreamInterrupted)
+                assertEquals(listOf(nano), posted)
+            } else {
+                assertNull(error)
+                assertEquals(listOf(nano, backup), posted)
+            }
+        }
+    }
 }

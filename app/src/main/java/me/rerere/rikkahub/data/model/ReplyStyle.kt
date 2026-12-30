@@ -14,6 +14,9 @@ enum class ReplyStyle {
         // Keep existing character instructions and placeholders intact; this is a formatting preference, not a persona.
         val style = "Reply presentation preference (only where compatible with the character and requested format): " +
             guidance + " Use Markdown when helpful, including fenced code for examples. " +
+            "On narrow phone screens, use short descriptive headings, brief bullets and occasional **bold** key facts. " +
+            "Prefer bullets over long prose inside table cells; keep default tables to two compact columns unless more are needed for the requested comparison. " +
+            "When verified source links are available, label them clearly; never invent a source or a link. " +
             "Honor explicit formats such as raw JSON, plain text or code only; do not wrap those in additional prose or styling."
         return if (resolvedPersona.isBlank()) style else resolvedPersona + "\n\n" + style
     }

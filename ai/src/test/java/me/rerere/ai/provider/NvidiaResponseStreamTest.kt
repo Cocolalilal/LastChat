@@ -120,4 +120,54 @@ class NvidiaResponseStreamTest {
         assertEquals(listOf(1), tried)
     }
 
+    @Test fun photoReasoningOnlyDoesNotCommitOrBecomeFalseSuccess() = runBlocking {
+        val failed = mutableListOf<Int>()
+        val succeeded = mutableListOf<Int>()
+        val tried = mutableListOf<Int>()
+        val result = nvidiaResponseStream(
+            listOf(1, 2), { value: String -> value.startsWith("answer:") }, { false },
+            { m, _ -> failed.add(m) }, { succeeded.add(it) },
+            firstResponseMs = 200, idleMs = 200, retainPreamble = false,
+        ) { model ->
+            tried.add(model)
+            if (model == 1) flowOf("reasoning: stuck")
+            else flowOf("reasoning: brief", "answer: leaf observed")
+        }.toList()
+        assertEquals(listOf("answer: leaf observed"), result)
+        assertEquals(listOf(1, 2), tried)
+        assertEquals(listOf(1), failed)
+        assertEquals(listOf(2), succeeded)
+    }
+
+    @Test fun requestPreparationAndReasoningWithoutAnswerAreBounded() = runBlocking {
+        val failed = mutableListOf<Int>()
+        val result = withTimeout(1_000) {
+            nvidiaResponseStream(
+                listOf(1, 2, 3), { value: String -> value.startsWith("answer:") }, { false },
+                { m, _ -> failed.add(m) }, {}, firstResponseMs = 120,
+                idleMs = 200, totalMs = 600, retainPreamble = false,
+            ) { model ->
+                if (model == 1) awaitCancellation()
+                if (model == 2) flow { while (true) { emit("reasoning"); delay(10) } }
+                else flowOf("answer: observed")
+            }.toList()
+        }
+        assertEquals(listOf(1, 2), failed)
+        assertEquals(listOf("answer: observed"), result)
+    }
+
+    @Test fun photoAnswerThenFailureDoesNotRetryAnotherModel() = runBlocking {
+        val tried = mutableListOf<Int>(); val seen = mutableListOf<String>()
+        val error = runCatching {
+            nvidiaResponseStream(listOf(1, 2), { value: String -> value.startsWith("answer:") },
+                { false }, { _, _ -> }, {}, retainPreamble = false) { model ->
+                tried.add(model)
+                flow { emit("reasoning"); emit("answer: partial"); error("connection dropped") }
+            }.toList(seen)
+        }.exceptionOrNull()
+        assertEquals("connection dropped", error?.message)
+        assertEquals(listOf("answer: partial"), seen)
+        assertEquals(listOf(1), tried)
+    }
+
 }

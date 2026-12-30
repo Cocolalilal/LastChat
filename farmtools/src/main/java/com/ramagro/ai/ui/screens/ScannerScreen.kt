@@ -54,6 +54,7 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,22 +99,61 @@ fun ScannerScreen(
     var bindAttempt by remember { mutableIntStateOf(0) }
     var capturing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    var visionReview by remember { mutableStateOf(onVisionDraft != null && photo.isNotBlank()) }
     var offlineExpanded by rememberSaveable { mutableStateOf(onVisionDraft == null) }
     var visionBusy by remember { mutableStateOf(false) }
+    var visionDispatched by remember { mutableStateOf(false) }
     var visionError by remember { mutableStateOf(false) }
+    // This authorization is deliberately NOT saveable. A restarted activity cannot replay an upload.
+    var pendingAiGallery by remember { mutableStateOf(false) }
+    var ocrOnly by remember { mutableStateOf(false) }
     var transferFailed by rememberSaveable(photo) { mutableStateOf(false) }
     var bound by remember { mutableStateOf<Camera?>(null) }
     var capture by remember { mutableStateOf<ImageCapture?>(null) }
     var maySwitch by remember { mutableStateOf(false) }
     var torchOn by remember { mutableStateOf(false) }
 
+    fun sendSelectedPhoto(selected: String, ocr: Boolean) {
+        val dispatch = onVisionDraft ?: return
+        if (visionBusy || visionDispatched || !scope.isActive) return
+        if (com.ramagro.ai.resolveLocalFarmPhoto(ctx, selected) == null) {
+            visionError = true
+            return
+        }
+        // Only the dedicated AI-labelled action or its successful capture/picker result reaches here.
+        visionBusy = true; visionError = false
+        scope.launch {
+            var staged: File? = null
+            try {
+                val prepared = withContext(Dispatchers.IO) { com.ramagro.ai.prepareFarmVisionPhoto(ctx, selected) }
+                staged = prepared
+                val request = com.ramagro.ai.FarmVisionContract.visibleRequest(ocr, en)
+                if (dispatch(prepared, request)) { staged = null; visionDispatched = true }
+                else visionError = true
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { visionError = true }
+            finally { staged?.delete(); visionBusy = false }
+        }
+    }
+
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { hasCamera = it }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) {
+        val send = pendingAiGallery
+        pendingAiGallery = false
         if (it != null) {
             photo = it.toString(); review = true
-            if (onVisionDraft != null) { offlineExpanded = false; visionReview = true; visionError = false }
+            if (send && onVisionDraft != null) {
+                offlineExpanded = false
+                sendSelectedPhoto(photo, ocrOnly)
+            }
         }
+    }
+    fun choosePhoto(send: Boolean) {
+        pendingAiGallery = send
+        runCatching { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            .onFailure {
+                pendingAiGallery = false
+                onShowToast(t("गैलरी उपलब्ध नहीं", "Gallery unavailable"))
+            }
     }
     DisposableEffect(owner, ctx) {
         val observer = LifecycleEventObserver { _, event ->
@@ -255,19 +295,21 @@ fun ScannerScreen(
         }
 
         if (!review) {
+            val aiPhoto = onVisionDraft != null && !offlineExpanded
+            if (aiPhoto) DirectFarmVisionNotice(en, ocrOnly, !capturing && !visionBusy && !visionDispatched) { ocrOnly = it }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PrimaryButton(text = t("गैलरी", "Gallery"), icon = Icons.Rounded.PhotoLibrary,
-                    variant = ButtonVariant.OUTLINE, enabled = !capturing, modifier = Modifier.weight(1f),
-                    onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+                PrimaryButton(text = if (aiPhoto) t("AI गैलरी", "AI gallery") else t("गैलरी", "Gallery"), icon = Icons.Rounded.PhotoLibrary,
+                    variant = ButtonVariant.OUTLINE, enabled = !capturing && !visionBusy && !visionDispatched, modifier = Modifier.weight(1f),
+                    onClick = { choosePhoto(aiPhoto) })
                 val actionLabel = when {
                     capturing -> t("सेव हो रहा है", "Saving photo")
                     !hasCamera && asked -> t("अनुमति सेटिंग", "Camera settings")
                     !hasCamera -> t("कैमरा खोलें", "Open camera")
                     loadFailed -> t("फिर कोशिश करें", "Retry camera")
-                    else -> t("फ़ोटो लें", "Take photo")
+                    else -> if (aiPhoto) t("AI स्कैन", "Scan with AI") else t("फ़ोटो लें", "Take photo")
                 }
                 PrimaryButton(text = actionLabel, icon = Icons.Rounded.PhotoCamera,
-                    enabled = !capturing && (!hasCamera || loadFailed || capture != null),
+                    enabled = !capturing && !visionBusy && !visionDispatched && (!hasCamera || loadFailed || capture != null),
                     modifier = Modifier.weight(1f).testTag("scanner_capture_button"), onClick = {
                         when {
                             !hasCamera && asked -> {
@@ -279,6 +321,8 @@ fun ScannerScreen(
                             loadFailed -> bindAttempt++
                             else -> {
                                 val cap = capture ?: return@PrimaryButton
+                                val sendAfterCapture = aiPhoto
+                                val captureOcr = ocrOnly
                                 val result = runCatching {
                                     val dir = File(ctx.cacheDir, "farm-scan-staging").apply { mkdirs() }
                                     val file = File.createTempFile("field-", ".jpg", dir)
@@ -286,9 +330,13 @@ fun ScannerScreen(
                                     cap.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(),
                                         ContextCompat.getMainExecutor(ctx), object : ImageCapture.OnImageSavedCallback {
                                             override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                                                if (!scope.isActive) { file.delete(); return }
                                                 capturing = false
                                                 photo = Uri.fromFile(file).toString(); review = true
-                                                if (onVisionDraft != null) { offlineExpanded = false; visionReview = true; visionError = false }
+                                                if (sendAfterCapture && onVisionDraft != null) {
+                                                    offlineExpanded = false
+                                                    sendSelectedPhoto(photo, captureOcr)
+                                                }
                                             }
                                             override fun onError(exception: ImageCaptureException) {
                                                 file.delete(); capturing = false
@@ -301,7 +349,12 @@ fun ScannerScreen(
                         }
                     })
             }
-            Surface(onClick = { photo = ""; review = true; offlineExpanded = true }, enabled = !capturing,
+            if (onVisionDraft != null) TextButton(onClick = { offlineExpanded = !offlineExpanded },
+                enabled = !capturing && !visionBusy && !visionDispatched) {
+                Text(if (offlineExpanded) t("AI स्कैन पर लौटें", "Back to AI scan")
+                    else t("केवल स्थानीय फ़ोटो / ऑफ़लाइन गाइड", "Local photo / offline guide"))
+            }
+            Surface(onClick = { photo = ""; review = true; offlineExpanded = true }, enabled = !capturing && !visionBusy && !visionDispatched,
                 color = c.surface2, shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("scanner_no_photo")) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
@@ -313,7 +366,7 @@ fun ScannerScreen(
                 }
             }
         } else {
-            TextButton(onClick = { if (hasCamera) { photo = ""; review = false; offlineExpanded = onVisionDraft == null } else picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = !saving) {
+            TextButton(onClick = { photo = ""; review = false; offlineExpanded = onVisionDraft == null }, enabled = !saving && !visionBusy && !visionDispatched) {
                 Icon(Icons.Rounded.Replay, null); Spacer(Modifier.width(6.dp))
                 Text(t("दूसरी फ़ोटो लें या चुनें", "Take or choose another photo"), color = c.primary)
             }
@@ -322,12 +375,14 @@ fun ScannerScreen(
         if (review && onVisionDraft != null && photo.isNotBlank() && com.ramagro.ai.localFarmPhoto(photo) != null) {
             RaCard {
                 Text(t("Automatic · NVIDIA", "Automatic · NVIDIA"), color = c.primary, style = MaterialTheme.typography.titleMedium)
-                Text(t("फ़ोटो देखकर AI खुद तय करेगा कि क्या दिख रहा है। फ़सल या रोग पहले चुनना ज़रूरी नहीं।",
-                    "AI inspects what is visible. No crop or disease selection is required."),
-                    color = c.text2, style = MaterialTheme.typography.bodyMedium)
-                PrimaryButton(text = t("AI फ़ोटो जाँच / OCR", "AI photo review / OCR"), icon = Icons.Rounded.Search,
-                    enabled = !saving && !visionBusy, onClick = { visionReview = true; visionError = false })
-                TextButton(onClick = { offlineExpanded = !offlineExpanded }, enabled = !saving && !visionBusy) {
+                DirectFarmVisionNotice(en, ocrOnly, !saving && !visionBusy && !visionDispatched) { ocrOnly = it }
+                PrimaryButton(text = if (visionBusy) t("तैयार हो रहा है…", "Preparing…") else t("AI से जाँच करें", "Analyze with AI"),
+                    icon = Icons.Rounded.Search, enabled = !saving && !visionBusy && !visionDispatched,
+                    modifier = Modifier.testTag("scanner_direct_ai_send"),
+                    onClick = { sendSelectedPhoto(photo, ocrOnly) })
+                if (visionError) Text(t("फ़ोटो भेज नहीं सके। फिर कोशिश करें।", "Could not send the photo. Try again."),
+                    color = c.error)
+                TextButton(onClick = { offlineExpanded = !offlineExpanded }, enabled = !saving && !visionBusy && !visionDispatched) {
                     Text(if (offlineExpanded) t("ऑफ़लाइन गाइड छिपाएँ", "Hide offline guide") else t("ऑफ़लाइन गाइड (वैकल्पिक)", "Offline guide (optional)"))
                 }
             }
@@ -399,23 +454,6 @@ fun ScannerScreen(
         }
         Spacer(Modifier.height(8.dp))
     }
-    if (visionReview && onVisionDraft != null) FarmVisionReview(lang, photo, crop, part, mode, visionBusy, visionError,
-        onDismiss = { visionReview = false }, onOpen = { reviewed ->
-            if (!visionBusy) {
-                visionBusy = true; visionError = false
-                scope.launch {
-                    var staged: File? = null
-                    try {
-                        val prepared = withContext(Dispatchers.IO) { com.ramagro.ai.prepareFarmVisionPhoto(ctx, photo) }
-                        staged = prepared
-                        if (onVisionDraft(prepared, reviewed)) { staged = null; visionReview = false }
-                        else visionError = true
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { visionError = true }
-                    finally { staged?.delete(); visionBusy = false }
-                }
-            }
-        })
     if (showTips) ModalBottomSheet(onDismissRequest = { showTips = false }, containerColor = c.surface) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -1614,7 +1614,9 @@ class ChatService(
                 )
                 if (effectiveMode == ChatPersistenceMode.PERSIST_ON_REPLY) {
                     updateConversation(conversationId, newConversation)
-                    persistConversationToRepository(newConversation)
+                    check(persistConversationToRepository(newConversation)) {
+                        "Could not save this message on device. Please retry."
+                    }
                     setConversationPersistenceMode(conversationId, ChatPersistenceMode.NORMAL)
                 } else {
                     saveConversation(conversationId, newConversation)

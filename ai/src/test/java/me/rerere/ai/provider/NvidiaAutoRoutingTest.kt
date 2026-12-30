@@ -143,6 +143,17 @@ class NvidiaAutoRoutingTest {
         NvidiaModelHealth.update(rev, light.modelId, NvidiaHealth.UNAVAILABLE)
         assertEquals(listOf(large), nvidiaCandidates(p, listOf(UIMessage.user("Hi")), params))
     }
+    @Test fun advertisedBoltIsFastTextFallbackButNeverInventedOrSentPhotos() {
+        val bolt = Model(modelId = "nvidia/nemotron-3.5-bolt-e4b")
+        val ultra = Model(modelId = "nvidia/nemotron-3-ultra-550b-a55b")
+        val p = provider.copy(id = kotlin.uuid.Uuid.random(), models = listOf(ultra, bolt))
+        assertEquals(bolt, nvidiaCandidates(p, listOf(UIMessage.user("Hi")), params).first())
+        val photo = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Image("test")))
+        assertTrue(nvidiaCandidates(p, listOf(photo), params).isEmpty())
+        assertEquals(listOf(ultra), nvidiaCandidates(p.copy(models = listOf(ultra)),
+            listOf(UIMessage.user("Hi")), params, discovered = emptyList()))
+    }
+
     @Test
     fun photoPrefersNanoOmniBeforeUnprovenLargerVision() {
         val big = omni.copy(modelId = "nvidia/nemotron-3.5-super-vl-120b-a12b")

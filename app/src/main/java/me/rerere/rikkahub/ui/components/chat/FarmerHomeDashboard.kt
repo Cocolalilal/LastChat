@@ -66,6 +66,7 @@ import me.rerere.rikkahub.ui.pages.weather.label
 import me.rerere.rikkahub.weather.WeatherAndroid
 import me.rerere.rikkahub.weather.AndroidWeatherLocation
 import me.rerere.rikkahub.weather.DeviceLocationResult
+import me.rerere.rikkahub.weather.DeviceLocationIssue
 import me.rerere.rikkahub.weather.locateForWeather
 import me.rerere.rikkahub.weather.WeatherKind
 import me.rerere.rikkahub.weather.WeatherSnapshot
@@ -89,6 +90,7 @@ internal fun FarmerHomeDashboard(
     var showLocationConsent by rememberSaveable { mutableStateOf(false) }
     var resumed by remember { mutableStateOf(false) }
     var initialLocating by remember { mutableStateOf(false) }
+    var initialLocationIssue by remember { mutableStateOf<DeviceLocationIssue?>(null) }
     val areaLabel = stringResource(R.string.wx_current_area)
     // The place picker disclosed foreground forecasts for the chosen area. No new GPS reads,
     // location tracking or background transport. Retry failed refreshes at most once per 5 minutes.
@@ -99,25 +101,28 @@ internal fun FarmerHomeDashboard(
             resumed = true
             try {
                 val source = AndroidWeatherLocation(context.applicationContext)
-                val claimed = withContext(Dispatchers.IO) {
-                    WeatherAndroid.claimInitialLocation(context, source.hasPermission())
-                }
-                if (claimed) {
-                    initialLocating = true
-                    try {
-                        val result = locateForWeather(source, areaLabel)
-                        if (result is DeviceLocationResult.Area &&
-                            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && source.hasPermission()) {
-                            WeatherAndroid.chooseInitialLocation(context, result.place)
-                        }
-                    } finally { initialLocating = false }
-                }
                 while (true) {
+                    val claimed = withContext(Dispatchers.IO) {
+                        WeatherAndroid.claimInitialLocation(context, source.hasPermission())
+                    }
+                    if (claimed) {
+                        initialLocating = true
+                        try {
+                            val result = locateForWeather(source, areaLabel)
+                            when (result) {
+                                is DeviceLocationResult.Area -> if (
+                                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && source.hasPermission()
+                                ) withContext(Dispatchers.IO) { WeatherAndroid.chooseInitialLocation(context, result.place) }
+                                is DeviceLocationResult.Failed -> initialLocationIssue = result.issue
+                            }
+                        } finally { initialLocating = false }
+                    }
                     now = System.currentTimeMillis()
                     val repository = WeatherAndroid.repository(context)
                     val place = withContext(Dispatchers.IO) { repository.selectedPlace() }
                     if (place != previousPlace) { previousPlace = place; lastAttemptAt = -1L; weather = null }
                     hasPlace = place != null
+                    if (hasPlace) initialLocationIssue = null
                     val cached = withContext(Dispatchers.IO) { repository.recentHomeSnapshot() }
                     val tick = SystemClock.elapsedRealtime()
                     weather = cached
@@ -141,6 +146,21 @@ internal fun FarmerHomeDashboard(
         if (initialLocating) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text(stringResource(R.string.wx_locating), style = MaterialTheme.typography.bodySmall)
+        }
+        if (!hasPlace) initialLocationIssue?.let { issue ->
+            Text(stringResource(when (issue) {
+                DeviceLocationIssue.Permission -> R.string.wx_permission_missing
+                DeviceLocationIssue.Disabled -> R.string.wx_location_off
+                DeviceLocationIssue.Timeout -> R.string.wx_location_timeout
+                DeviceLocationIssue.Unavailable -> R.string.wx_location_unavailable
+            }), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = {
+                val target = if (issue == DeviceLocationIssue.Permission)
+                    android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.fromParts("package", context.packageName, null))
+                else android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                runCatching { context.startActivity(target) }
+            }) { Text(stringResource(if (issue == DeviceLocationIssue.Permission) R.string.wx_app_settings else R.string.wx_location_settings)) }
         }
         HomeWeatherCard(
             assistant, headerStyle, weather, hasPlace, now, animationEnabled, onWeather,
