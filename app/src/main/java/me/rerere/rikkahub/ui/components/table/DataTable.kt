@@ -23,6 +23,7 @@ import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Constraints
@@ -102,7 +103,8 @@ fun DataTable(
                                 padding = cellPadding,
                                 border = cellBorder,
                                 background = headerBackground,
-                                alignment = cellAlignment
+                                alignment = cellAlignment,
+                                modifier = Modifier.clearAndSetSemantics { },
                             ) {
                                 headers.getOrNull(c)?.invoke()
                             }
@@ -120,7 +122,8 @@ fun DataTable(
                     fun subcomposeBodyOnce(r: Int, c: Int): Placeable {
                         val bg = if (zebraStriping && r % 2 == 1) surfaceContainer else Color.Transparent
                         val measurables = subcompose("b1_${r}_$c") {
-                            CellBox(padding = cellPadding, border = cellBorder, background = bg, alignment = cellAlignment) {
+                            CellBox(padding = cellPadding, border = cellBorder, background = bg, alignment = cellAlignment,
+                                modifier = Modifier.clearAndSetSemantics { }) {
                                 rows[r].getOrNull(c)?.invoke()
                             }
                         }
@@ -179,7 +182,8 @@ fun DataTable(
                         val bg =
                             if (zebraStriping && r % 2 == 1) surfaceContainer else Color.Transparent
                         val measurables = subcompose("b2_${r}_$c") {
-                            CellBox(padding = cellPadding, border = cellBorder, background = bg, alignment = cellAlignment) {
+                            CellBox(padding = cellPadding, border = cellBorder, background = bg, alignment = cellAlignment,
+                                modifier = Modifier.testTag("markdown_table_body_${r}_$c")) {
                                 rows[r].getOrNull(c)?.invoke()
                             }
                         }
@@ -232,10 +236,11 @@ private fun CellBox(
     border: BorderStroke?,
     background: Color,
     alignment: Alignment,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .then(if (background != Color.Transparent) Modifier.background(background) else Modifier)
             .then(if (border != null) Modifier.border(border) else Modifier)
             .padding(padding),

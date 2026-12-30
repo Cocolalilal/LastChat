@@ -7,9 +7,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -40,8 +42,9 @@ class MarkdownTableResponsiveTest {
         rule.waitForIdle()
         val viewport = rule.onNodeWithTag("markdown_table_scroll", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
-        for (text in listOf(left, right)) {
-            val cell = rule.onNodeWithText(text, useUnmergedTree = true)
+        for ((index, text) in listOf(left, right).withIndex()) {
+            val cell = rule.onNode(hasText(text) and hasAnyAncestor(hasTestTag("markdown_table_body_0_$index")),
+                useUnmergedTree = true)
             cell.assertIsDisplayed()
             val bounds = cell.fetchSemanticsNode().boundsInRoot
             assertTrue(bounds.left >= viewport.left - 1f && bounds.right <= viewport.right + 1f)
@@ -65,6 +68,7 @@ class MarkdownTableResponsiveTest {
         val viewport = rule.onNodeWithTag("markdown_table_scroll", useUnmergedTree = true)
         viewport.performSemanticsAction(SemanticsActions.ScrollBy) { it(10000f, 0f) }
         rule.waitForIdle()
-        rule.onNodeWithText("अंतिम संदर्भ", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNode(hasText("अंतिम संदर्भ") and hasAnyAncestor(hasTestTag("markdown_table_body_0_3")),
+            useUnmergedTree = true).assertIsDisplayed()
     }
 }
