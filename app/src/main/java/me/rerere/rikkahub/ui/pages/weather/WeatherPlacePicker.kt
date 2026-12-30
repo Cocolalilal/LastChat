@@ -27,6 +27,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.weather.*
@@ -140,10 +141,15 @@ private object AndroidWeatherPickerHost : WeatherPickerHost {
             permission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
     }
-    LaunchedEffect(startOnEntry) {
+    LaunchedEffect(startOnEntry, lifecycle) {
         if (startOnEntry && !autoStarted && !requesting) {
-            autoStarted = true
-            begin()
+            // The dialog may compose during activity startup. Do not consume the explicit
+            // one-tap request before STARTED; disposal cancels the wait.
+            lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+            if (!autoStarted && !requesting) {
+                autoStarted = true
+                begin()
+            }
         }
     }
     DisposableEffect(lifecycle) {

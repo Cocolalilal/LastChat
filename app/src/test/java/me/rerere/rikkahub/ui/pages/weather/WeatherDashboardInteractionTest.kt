@@ -95,6 +95,10 @@ class WeatherDashboardInteractionTest {
         compose.onNodeWithText("Approximate area only", substring = true).assertExists()
         compose.runOnIdle { org.junit.Assert.assertEquals(0, reads.get()) }
         compose.onNodeWithText("Use my location").performClick()
+        // Assert the newly composed panel to drive Robolectric/Compose to idle before
+        // waiting on the callback started by its LaunchedEffect.
+        compose.onNodeWithText("Enter a town instead").assertExists()
+        compose.waitForIdle()
         compose.waitUntil(5_000) { chosen.get() != null }
         compose.runOnIdle {
             val place = requireNotNull(chosen.get())
