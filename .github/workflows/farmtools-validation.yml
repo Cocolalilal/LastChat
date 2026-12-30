@@ -11,6 +11,11 @@ on:
     branches: [codex/lastchat-1.4.15-reliability, codex/lastchat-agriculture-lite-1.4.16]
     paths:
       - '.github/workflows/farmtools-validation.yml'
+      - '.github/workflows/stable-arm64-validation.yml'
+      - 'farmtools/**'
+      - 'app/**'
+      - 'gradle/**'
+      - '**/*.gradle.kts'
   workflow_dispatch:
 permissions:
   contents: read

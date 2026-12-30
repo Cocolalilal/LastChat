@@ -25,7 +25,22 @@ on:
       - '**/*.gradle.kts'
   push:
     branches: [LastChat, codex/lastchat-1.4.15-reliability, codex/lastchat-agriculture-lite-1.4.16]
-    paths: [.github/workflows/stable-arm64-validation.yml]
+    paths:
+      - '.github/workflows/stable-arm64-validation.yml'
+      - '.github/workflows/farmtools-validation.yml'
+      - 'app/**'
+      - 'ai/**'
+      - 'farmtools/**'
+      - 'local-llm/**'
+      - 'shared/**'
+      - 'common/**'
+      - 'document/**'
+      - 'tools/ci/**'
+      - 'speech/**'
+      - 'tts/**'
+      - 'web-ui/**'
+      - 'gradle/**'
+      - '**/*.gradle.kts'
 
 permissions:
   contents: read
