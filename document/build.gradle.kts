@@ -9,6 +9,12 @@ android {
     namespace = "me.rerere.document"
     compileSdk = 36
 
+    // Lite keeps DOCX parsing, but does not package the vendored PDF engine.
+    sourceSets.named("main") {
+        jniLibs.setSrcDirs(emptyList<String>())
+        java.exclude("com/artifex/mupdf/**")
+    }
+
     defaultConfig {
         minSdk = 26
 

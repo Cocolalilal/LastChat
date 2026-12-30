@@ -20,4 +20,5 @@
     <string name="nvidia_attempt_tokens">Input: %1$s  Output: %2$s  Total: %3$s</string>
     <string name="nvidia_attempt_auto">Auto</string>
     <string name="nvidia_attempt_direct">Direct / provider test</string>
+    <string name="nvidia_attempt_elapsed">Elapsed: %1$.2f s</string>
 </resources>

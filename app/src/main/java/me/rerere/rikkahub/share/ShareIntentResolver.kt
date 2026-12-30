@@ -42,6 +42,7 @@ internal data class ResolvedSharePayload(
     val text: String = "",
     val mimeType: String? = null,
     val attachments: List<ShareAttachment> = emptyList(),
+    val requiresFarmVision: Boolean = false,
 ) {
     fun hasContent(): Boolean {
         return text.isNotBlank() || attachments.isNotEmpty()

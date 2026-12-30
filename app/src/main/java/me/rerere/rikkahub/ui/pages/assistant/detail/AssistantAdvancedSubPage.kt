@@ -92,37 +92,6 @@ fun AssistantAdvancedSubPage(
             .imePadding(),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        SettingsGroup(title = "TTS") {
-            val autoplayOptions: List<TtsAutoplayMode?> = listOf(
-                null,
-                TtsAutoplayMode.WHILE_GENERATING,
-                TtsAutoplayMode.OFF,
-            )
-            SettingGroupItem(
-                title = "TTS Autoplay",
-                subtitle = "Override automatic reading for this character",
-                trailing = {
-                    Select(
-                        options = autoplayOptions,
-                        selectedOption = assistant.ttsAutoplayMode,
-                        onOptionSelected = { mode -> onUpdate(assistant.copy(ttsAutoplayMode = mode)) },
-                        optionToString = { mode ->
-                            when (mode) {
-                                null -> if (settings.ttsAutoplayMode == TtsAutoplayMode.OFF) {
-                                    "Use global: Off"
-                                } else {
-                                    "Use global: On"
-                                }
-                                TtsAutoplayMode.OFF -> "Off"
-                                TtsAutoplayMode.AFTER_GENERATION,
-                                TtsAutoplayMode.WHILE_GENERATING -> "On"
-                            }
-                        },
-                    )
-                }
-            )
-        }
-
         SettingsGroup(title = stringResource(R.string.assistant_advanced_spontaneous_messaging)) {
             SettingGroupItem(
                 title = stringResource(R.string.assistant_advanced_enable_spontaneous),

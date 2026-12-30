@@ -5,6 +5,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.TimeSource
 import me.rerere.ai.ui.MessageChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -28,6 +29,8 @@ fun nvidiaAutoModel() = Model(
 fun String.supportsNvidiaVideo(): Boolean = lowercase() in setOf(
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "moonshotai/kimi-k2.6",
+    "minimaxai/minimax-m3.1-flash",
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",
 )
 
 fun Model.supportsNvidiaVideo(): Boolean = modelId.supportsNvidiaVideo()
@@ -45,7 +48,7 @@ internal fun String.isNvidiaSpecialist(): Boolean {
     val slug = lowercase().substringAfterLast('/')
     return slug == "starcoder2-15b" || listOf("gliner", "embed", "rerank", "nemoguard", "guardrail", "safety-guard",
         "topic-control", "video-detector", "nvclip", "ising-calibration", "pplx-decider",
-        "nemotron-3.5-decision", "riva-translate").any { it in slug }
+        "nemotron-3.5-decision", "riva-translate", "nemotron-ocr-", "nemotron-3.5-parse", "nemoretriever-ocr").any { it in slug }
 }
 
 fun Model.isNvidiaTextCandidate(): Boolean =
@@ -90,7 +93,7 @@ fun nvidiaCandidates(
     val coding = listOf("code", "programming", "kotlin", "python", "javascript", "debug").any { it in prompt }
     // Name-based preference only: no speed/availability claim. Keep large reasoning
     // models, vision, coding and tool requests on the existing capability-first route.
-    val quickText = prompt.length in 1..240 && !coding && !requiresTools && params.tools.isEmpty() &&
+    val quickText = prompt.length in 1..240 && !coding && !requiresTools &&
         !hasVideo && !audio && imageCount == 0 &&
         parts.none { it is UIMessagePart.Document || it is UIMessagePart.ToolCall || it is UIMessagePart.ToolResult }
     val possible = (provider.models + discovered).distinctBy { it.modelId.lowercase() }
@@ -99,8 +102,8 @@ fun nvidiaCandidates(
     val health = possible.associate { it.modelId to NvidiaModelHealth.status(healthRevision, it.modelId) }
     fun healthRank(model: Model) = when (health[model.modelId]) {
         NvidiaHealth.WORKING -> 3
-        null, NvidiaHealth.INCONCLUSIVE -> 2
-        NvidiaHealth.TIMEOUT -> 1
+        null -> 2
+        NvidiaHealth.INCONCLUSIVE, NvidiaHealth.TIMEOUT -> 1
         else -> 0
     }
     fun quickModel(model: Model) = quickNvidiaName
@@ -110,13 +113,15 @@ fun nvidiaCandidates(
         val status = health[model.modelId]
         add(when (status) {
             NvidiaHealth.WORKING -> 40
-            null, NvidiaHealth.INCONCLUSIVE -> 0
-            NvidiaHealth.TIMEOUT -> -15
+            null -> 0
+            NvidiaHealth.INCONCLUSIVE, NvidiaHealth.TIMEOUT -> -55
             else -> -100
         })
+        if (id == "qwen/qwen4-35b-a3b" && status != NvidiaHealth.WORKING) add(-80) // Public catalog did not list a free hosted endpoint; fresh authenticated success can override.
         if ("nemotron" in id) add(35)
-        if (phoneAgent && (Modality.IMAGE in model.inputModalities || model.supportsNvidiaVideo())) add(50)
+        if (phoneAgent && (Modality.IMAGE in model.inputModalities)) add(50)
         if ("super" in id || "ultra" in id) add(12)
+        if (imageCount > 0 && id == "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning") add(25)
         if (coding && "coder" in id) add(45)
         if (ModelAbility.REASONING in model.abilities) add(8)
         if (params.tools.isNotEmpty() && ModelAbility.TOOL in model.abilities) add(12)
@@ -127,7 +132,7 @@ fun nvidiaCandidates(
             model.isNvidiaTextCandidate() && !model.backend &&
                 health[model.modelId] != NvidiaHealth.UNAVAILABLE &&
                 (!hasVideo || model.supportsNvidiaVideo()) &&
-                (imageCount == 0 || (Modality.IMAGE in model.inputModalities || model.supportsNvidiaVideo()) &&
+                (imageCount == 0 || (Modality.IMAGE in model.inputModalities) &&
                     (model.maxImagesInContext == null || imageCount <= model.maxImagesInContext)) &&
                 (!audio || Modality.AUDIO in model.inputModalities || model.modelId.supportsNvidiaOmniAudio()) &&
                 (!requiresTools || ModelAbility.TOOL in model.abilities)
@@ -151,7 +156,20 @@ fun nvidiaCandidates(
             }
         }
     }
-    return diversify(working) + diversify(unproven)
+    val (untried, degraded) = unproven.partition { model ->
+        health[model.modelId] == null && !model.modelId.equals("qwen/qwen4-35b-a3b", ignoreCase = true)
+    }
+    val ordered = diversify(working) + diversify(untried) + diversify(degraded)
+    // Prefer the verified-catalog Nano Omni for photos; respect a working alternative
+    // when the Omni's observed health is degraded or has not yet been established.
+    if (imageCount > 0 && !hasVideo && !audio) {
+        val fast = ordered.firstOrNull {
+            it.modelId.equals("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", true) &&
+                healthRank(it) >= (ordered.firstOrNull()?.let(::healthRank) ?: 0)
+        }
+        if (fast != null) return listOf(fast) + ordered.filterNot { it.modelId == fast.modelId }
+    }
+    return ordered
 }
 
 fun MessageChunk.hasNvidiaContent(): Boolean = choices.any { choice ->
@@ -176,18 +194,23 @@ internal suspend fun <T : Any> raceNvidiaModels(
     onFailure: (Model, NvidiaHealth) -> Unit = { _, _ -> },
     onSuccess: (Model) -> Unit = {},
     trace: (Model) -> NvidiaAttemptHandle? = { null },
+    attemptMs: Long = 18_000L,
+    totalMs: Long = 55_000L,
     request: suspend (Model) -> T,
 ): T {
     require(candidates.isNotEmpty()) { "NVIDIA Automatic: no compatible model. Refresh models or check attachment capabilities." }
     val lastFailure = java.util.concurrent.atomic.AtomicReference<Exception?>()
-    for (batch in candidates.take(4).chunked(parallelism.coerceIn(1, 2))) {
+    val started = TimeSource.Monotonic.markNow()
+    for (batch in candidates.distinctBy { it.modelId.lowercase() }.take(4).chunked(parallelism.coerceIn(1, 2))) {
+        val budget = minOf(attemptMs, totalMs - started.elapsedNow().inWholeMilliseconds)
+        if (budget <= 0) throw NvidiaStreamTimeout("NVIDIA request reached its time limit. Retry when ready.")
         val result = coroutineScope {
             val channel = Channel<Result<Pair<T, NvidiaAttemptHandle?>?>>(batch.size)
             val jobs = batch.map { model ->
                 launch {
                     val attempt = trace(model)
                     val value = try {
-                        withTimeoutOrNull(75_000L) { request(model) }.also {
+                        withTimeoutOrNull(budget) { request(model) }.also {
                             if (it == null) {
                                 lastFailure.set(NvidiaStreamTimeout("A compatible NVIDIA model timed out."))
                                 attempt?.finish(NvidiaAttemptOutcome.FAILED, NvidiaAttemptError.TIMEOUT)

@@ -17,7 +17,7 @@ import org.junit.Test
 class NvidiaAutoRoutingTest {
     private val automatic = nvidiaAutoModel()
     private val text = Model(modelId = "meta/llama-test")
-    private val omni = Model(modelId = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning")
+    private val omni = Model(modelId = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", inputModalities = listOf(Modality.TEXT, Modality.IMAGE))
     private val kimi = Model(modelId = "moonshotai/kimi-k2.6")
     private val vision = Model(modelId = "vision-test", inputModalities = listOf(Modality.TEXT, Modality.IMAGE))
     private val embedding = Model(modelId = "embedding-test", type = ModelType.EMBEDDING)
@@ -46,6 +46,17 @@ class NvidiaAutoRoutingTest {
             discovered = listOf(cosmos))
         assertFalse(candidates.contains(cosmos))
         assertTrue(candidates.contains(omni))
+    }
+
+    @Test
+    fun dedicatedOcrAndDocumentParsingAreNotOrdinaryChatEndpoints() {
+        val specialistIds = listOf("nvidia/nemotron-ocr-v1", "nvidia/nemotron-ocr-v2", "nvidia/nemotron-3.5-parse", "nvidia/nemoretriever-ocr-v1")
+        val specialists = specialistIds.map { Model(modelId = it, inputModalities = listOf(Modality.IMAGE)) }
+        assertTrue(specialists.all { !it.isNvidiaTextCandidate() })
+        assertTrue(omni.isNvidiaTextCandidate())
+        val configured = provider.copy(models = provider.models + specialists)
+        val candidates = nvidiaCandidates(configured, listOf(UIMessage.user("Read visible crop label")), params, discovered = specialists)
+        assertTrue(candidates.none { it.modelId in specialistIds })
     }
 
     @Test
@@ -78,7 +89,7 @@ class NvidiaAutoRoutingTest {
     fun photoAndVideoOnlyUseCompatibleModels() {
         val photo = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Image("test")))
         val video = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Video("test")))
-        assertEquals(setOf(omni, kimi, vision), nvidiaCandidates(provider, listOf(photo), params).toSet())
+        assertEquals(setOf(omni, vision), nvidiaCandidates(provider, listOf(photo), params).toSet())
         assertEquals(listOf(omni, kimi), nvidiaCandidates(provider, listOf(video), params))
     }
 
@@ -132,4 +143,38 @@ class NvidiaAutoRoutingTest {
         NvidiaModelHealth.update(rev, light.modelId, NvidiaHealth.UNAVAILABLE)
         assertEquals(listOf(large), nvidiaCandidates(p, listOf(UIMessage.user("Hi")), params))
     }
+    @Test
+    fun photoPrefersNanoOmniBeforeUnprovenLargerVision() {
+        val big = omni.copy(modelId = "nvidia/nemotron-3.5-super-vl-120b-a12b")
+        val photo = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Image("test")))
+        val ranked = nvidiaCandidates(provider.copy(models = listOf(text, big, omni)), listOf(photo), params)
+        assertEquals(listOf(omni, big), ranked)
+    }
+
+    @Test
+    fun nonStreamingBudgetAndUniqueAttempts() = runBlocking {
+        val attempted = mutableListOf<String>()
+        val error = runCatching {
+            raceNvidiaModels<String>(listOf(omni, omni, kimi, text), parallelism = 1,
+                attemptMs = 100, totalMs = 150) {
+                attempted.add(it.modelId)
+                delay(500)
+                "late"
+            }
+        }.exceptionOrNull()
+        assertTrue(error is NvidiaStreamTimeout)
+        assertEquals(listOf(omni.modelId, kimi.modelId), attempted)
+    }
+
+    @Test fun inconclusiveAndUnavailablePublicCatalogModelsMoveBelowUntriedAlternative() {
+        val qwen = Model(modelId = "qwen/qwen4-35b-a3b")
+        val rapid = Model(modelId = "minimaxai/minimax-m3.1-flash")
+        val p = provider.copy(id = kotlin.uuid.Uuid.random(), models = listOf(omni, qwen, rapid))
+        val rev = NvidiaModelHealth.capture(p)
+        NvidiaModelHealth.update(rev, omni.modelId, NvidiaHealth.INCONCLUSIVE)
+        assertEquals(rapid, nvidiaCandidates(p, listOf(UIMessage.user("Hi")), params).first())
+        assertTrue("nvidia/nemotron-3.5-super-vl-120b-a12b".supportsNvidiaVideo())
+        assertTrue("minimaxai/minimax-m3.1-flash".supportsNvidiaVideo())
+    }
+
 }

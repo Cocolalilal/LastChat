@@ -58,12 +58,20 @@ fun NewChatContent(
     onTemplateClick: (String) -> Unit,
     onNavigateToImageGen: (() -> Unit)? = null,
     onAvatarClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onWeather: (() -> Unit)? = null,
+    onFarmEntry: ((com.ramagro.ai.FarmEntry) -> Unit)? = null,
 ) {
     val writePrompt = stringResource(R.string.new_chat_template_write_prompt) + " "
     val codePrompt = stringResource(R.string.new_chat_template_code_prompt) + " "
     val brainstormPrompt = stringResource(R.string.new_chat_template_brainstorm_prompt) + " "
     val learnPrompt = stringResource(R.string.new_chat_template_learn_prompt) + " "
+
+    if (onWeather != null && onFarmEntry != null) {
+        FarmerHomeDashboard(assistant = assistant, headerStyle = headerStyle, onWeather = onWeather,
+            onFarmEntry = onFarmEntry, modifier = modifier)
+        return
+    }
 
     Column(
         modifier = modifier

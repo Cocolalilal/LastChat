@@ -112,20 +112,6 @@ fun SettingDisplayPage(vm: SettingVM = koinViewModel()) {
         ) else emptySet(),
     )
     PermissionManager(permissionState = permissionState)
-    val backgroundLifecycle by rememberAppLifecycleState()
-    val permissionGranted = permissionState.allPermissionsGranted
-    var replyNotificationsVisible by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(backgroundLifecycle, permissionGranted, displaySetting.keepRepliesRunningInBackground) {
-        if (backgroundLifecycle.isAtLeast(Lifecycle.State.STARTED)) {
-            replyNotificationsVisible = if (displaySetting.keepRepliesRunningInBackground)
-                ChatReplyForegroundService.notificationsVisible(context) else false
-        }
-    }
-    val replyAvailability = if (!displaySetting.keepRepliesRunningInBackground) {
-        BackgroundReplyAvailability.DISABLED
-    } else {
-        replyNotificationsVisible?.let { backgroundReplyAvailability(true, it) }
-    }
 
     Scaffold(
         topBar = {
@@ -250,49 +236,6 @@ fun SettingDisplayPage(vm: SettingVM = koinViewModel()) {
                         }
                     )
                     SettingGroupItem(
-                        title = stringResource(R.string.background_reply_setting),
-                        subtitle = stringResource(R.string.background_reply_setting_desc),
-                        trailing = {
-                            HapticSwitch(
-                                checked = displaySetting.keepRepliesRunningInBackground,
-                                onCheckedChange = {
-                                    if (it && !permissionState.allPermissionsGranted) {
-                                        permissionState.requestPermissions()
-                                    }
-                                    if (!it) runCatching {
-                                        context.stopService(android.content.Intent(context,
-                                            me.rerere.rikkahub.service.ChatReplyForegroundService::class.java))
-                                    }
-                                    updateDisplaySetting(displaySetting.copy(keepRepliesRunningInBackground = it))
-                                }
-                            )
-                        }
-                    )
-                    replyAvailability?.let { status ->
-                        SettingGroupItem(
-                            title = stringResource(R.string.background_reply_status),
-                            subtitle = stringResource(when (status) {
-                                BackgroundReplyAvailability.DISABLED -> R.string.background_reply_status_disabled
-                                BackgroundReplyAvailability.NOTIFICATIONS_BLOCKED -> R.string.background_reply_status_blocked
-                                BackgroundReplyAvailability.READY -> R.string.background_reply_status_ready
-                            }),
-                            onClick = if (status == BackgroundReplyAvailability.NOTIFICATIONS_BLOCKED) {
-                                {
-                                    if (!ChatReplyForegroundService.openNotificationSettings(context)) {
-                                        android.widget.Toast.makeText(context, R.string.background_reply_status_settings_unavailable,
-                                            android.widget.Toast.LENGTH_LONG).show()
-                                    }
-                                }
-                            } else null,
-                            trailing = if (status == BackgroundReplyAvailability.NOTIFICATIONS_BLOCKED) {
-                                {
-                                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error)
-                                }
-                            } else null,
-                        )
-                    }
-                    SettingGroupItem(
                         title = stringResource(R.string.setting_display_page_notification_message_generated),
                         subtitle = stringResource(R.string.setting_display_page_notification_message_generated_desc),
                         trailing = {
@@ -389,37 +332,7 @@ fun SettingDisplayPage(vm: SettingVM = koinViewModel()) {
 //                )
 //            }
 
-            // Advanced Settings (RP Optimizations)
-            item {
-                val navController = me.rerere.rikkahub.ui.context.LocalNavController.current
-                SettingsGroup(
-                    title = stringResource(R.string.setting_display_advanced)
-                ) {
-                    SettingGroupItem(
-                        title = "TTS Autoplay",
-                        subtitle = "Read assistant replies automatically",
-                        trailing = {
-                            HapticSwitch(
-                                checked = settings.ttsAutoplayMode != TtsAutoplayMode.OFF,
-                                onCheckedChange = { enabled ->
-                                    vm.updateSettings { settings -> settings.copy(
-                                            ttsAutoplayMode = if (enabled) {
-                                                TtsAutoplayMode.WHILE_GENERATING
-                                            } else {
-                                                TtsAutoplayMode.OFF
-                                            }
-                                        ) }
-                                }
-                            )
-                        }
-                    )
-                    SettingGroupItem(
-                        title = stringResource(R.string.setting_rp_optimizations_title),
-                        subtitle = stringResource(R.string.setting_display_rp_optimizations_desc),
-                        onClick = { navController.navigate(me.rerere.rikkahub.Screen.SettingRpOptimizations) }
-                    )
-                }
-            }
+
         }
     }
 }

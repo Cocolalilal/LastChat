@@ -2,6 +2,9 @@ package me.rerere.rikkahub.navigation
 
 import android.content.Context
 import android.content.Intent
+import com.ramagro.ai.FarmChatDestination
+import com.ramagro.ai.FarmToolsActivity
+import androidx.compose.ui.platform.LocalContext
 import android.net.Uri
 import android.provider.Settings as AndroidSettings
 import android.widget.Toast
@@ -24,9 +27,17 @@ internal val LocalOpenChatSetting = staticCompositionLocalOf<((SettingsShortcut)
 internal fun rememberChatSettingsUriHandler(): UriHandler {
     val delegate = LocalUriHandler.current
     val open = LocalOpenChatSetting.current
-    return remember(delegate, open) {
+    val context = LocalContext.current
+    return remember(delegate, open, context) {
         object : UriHandler {
             override fun openUri(uri: String) {
+                val farm = FarmChatDestination.fromUrl(uri)
+                if (farm != null) {
+                    // User tap only; no preview/overlay dispatch and no automatic operation.
+                    if (open != null) context.startActivity(Intent(context, FarmToolsActivity::class.java)
+                        .putExtra(FarmChatDestination.EXTRA_ROUTE, farm.route))
+                    return
+                }
                 if (!SettingsShortcuts.consume(uri, open)) delegate.openUri(uri)
             }
         }
@@ -34,6 +45,14 @@ internal fun rememberChatSettingsUriHandler(): UriHandler {
 }
 
 internal fun SettingsShortcut.openFromTap(context: Context, nav: NavHostController, settings: Settings) {
+    if (this in setOf(SettingsShortcut.PLUGINS, SettingsShortcut.WEB, SettingsShortcut.BACKUP, SettingsShortcut.CHARACTERS)) {
+        Toast.makeText(context, "Not available in Agriculture Lite", Toast.LENGTH_SHORT).show()
+        return
+    }
+    if (this == SettingsShortcut.VOICE) {
+        Toast.makeText(context, R.string.lite_voice_unavailable, Toast.LENGTH_SHORT).show()
+        return
+    }
     val panel = when (this) {
         SettingsShortcut.WIFI -> Intent(AndroidSettings.ACTION_WIFI_SETTINGS)
         SettingsShortcut.BLUETOOTH -> Intent(AndroidSettings.ACTION_BLUETOOTH_SETTINGS)
@@ -62,18 +81,18 @@ private fun SettingsShortcut.screen(settings: Settings): Screen? = when (this) {
     } ?: Screen.SettingProvider // ambiguous or not yet configured: let the user choose
     SettingsShortcut.PROVIDERS -> Screen.SettingProvider
     SettingsShortcut.MODELS -> Screen.SettingModels
-    SettingsShortcut.VOICE -> Screen.SettingTTS
+    SettingsShortcut.VOICE -> null
     SettingsShortcut.ADVANCED -> Screen.SettingDisplay
     SettingsShortcut.APPEARANCE -> Screen.SettingUICustomization
     SettingsShortcut.STORAGE -> Screen.SettingChatStorage
     // Opening Backup directly can query a configured remote WebDAV server.
     // Navigate to local Settings; the user can choose Data Management there.
-    SettingsShortcut.BACKUP -> Screen.Setting
+    SettingsShortcut.BACKUP -> null
     SettingsShortcut.SEARCH -> Screen.SettingSearch
-    SettingsShortcut.PLUGINS -> Screen.SettingMcp
-    SettingsShortcut.CHARACTERS -> Screen.Assistant
+    SettingsShortcut.PLUGINS -> null
+    SettingsShortcut.CHARACTERS -> null
     SettingsShortcut.FONTS -> Screen.SettingFonts
-    SettingsShortcut.WEB -> Screen.SettingWeb
+    SettingsShortcut.WEB -> null
     SettingsShortcut.ABOUT -> Screen.SettingAbout
 }
 

@@ -4,20 +4,24 @@ import me.rerere.rikkahub.phoneuse.PhonePermissionStatus
 
 /** Review, not a grant. Declining a step never prevents ordinary chat or later manual setup. */
 internal enum class DeviceSetupPermission {
-    NOTIFICATIONS, MICROPHONE, PHONE_CONTROL,
+    NOTIFICATIONS, PHONE_CONTROL, CAMERA, LOCATION, NOTIFICATION_ACCESS,
 }
 
 internal fun nextDeviceSetupPermission(
     notificationsEnabled: Boolean,
-    microphoneGranted: Boolean,
     phoneStatus: PhonePermissionStatus,
     reviewed: Set<DeviceSetupPermission> = emptySet(),
+    cameraGranted: Boolean = true,
+    locationGranted: Boolean = true,
+    notificationAccessGranted: Boolean = true,
 ): DeviceSetupPermission? = DeviceSetupPermission.entries.firstOrNull { step ->
     step !in reviewed && when (step) {
         DeviceSetupPermission.NOTIFICATIONS -> !notificationsEnabled
-        DeviceSetupPermission.MICROPHONE -> !microphoneGranted
         // WAITING is an Android grant, not a connected controller; the card still says waiting.
         DeviceSetupPermission.PHONE_CONTROL -> phoneStatus == PhonePermissionStatus.OFF
+        DeviceSetupPermission.CAMERA -> !cameraGranted
+        DeviceSetupPermission.LOCATION -> !locationGranted
+        DeviceSetupPermission.NOTIFICATION_ACCESS -> !notificationAccessGranted
     }
 }
 

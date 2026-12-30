@@ -67,7 +67,8 @@ fun ScannerScreen(
     onClose: () -> Unit,
     onAnalyze: suspend (mode: String, crop: String, part: String, imagePath: String) -> Unit,
     onShowToast: (String) -> Unit,
-    onOpenReports: (() -> Unit)? = null
+    onOpenReports: (() -> Unit)? = null,
+    onVisionDraft: ((File, String) -> Boolean)? = null,
 ) {
     val c = AgroTheme.colors
     val ctx = LocalContext.current
@@ -97,6 +98,9 @@ fun ScannerScreen(
     var bindAttempt by remember { mutableIntStateOf(0) }
     var capturing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    var visionReview by remember { mutableStateOf(false) }
+    var visionBusy by remember { mutableStateOf(false) }
+    var visionError by remember { mutableStateOf(false) }
     var transferFailed by rememberSaveable(photo) { mutableStateOf(false) }
     var bound by remember { mutableStateOf<Camera?>(null) }
     var capture by remember { mutableStateOf<ImageCapture?>(null) }
@@ -350,6 +354,11 @@ fun ScannerScreen(
                         color = c.error, style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { photo = "" }) { Text(t("फ़ोटो हटाएँ", "Continue without photo")) }
                 }
+                if (onVisionDraft != null && photo.isNotBlank() && com.ramagro.ai.localFarmPhoto(photo) != null) {
+                    Button(onClick = { visionReview = true; visionError = false }, enabled = !saving && !visionBusy) {
+                        Text(t("AI फ़ोटो जाँच / OCR", "AI photo review / OCR"))
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 PrimaryButton(text = if (saving) t("खुल रहा है…", "Opening…") else t("लक्षण गाइड खोलें", "Open symptom guide"),
                     icon = Icons.Rounded.MenuBook, enabled = canOpenCropGuide(mode, crop, part, checked, saving),
@@ -377,6 +386,23 @@ fun ScannerScreen(
         }
         Spacer(Modifier.height(8.dp))
     }
+    if (visionReview && onVisionDraft != null) FarmVisionReview(lang, photo, crop, part, mode, visionBusy, visionError,
+        onDismiss = { visionReview = false }, onOpen = { reviewed ->
+            if (!visionBusy) {
+                visionBusy = true; visionError = false
+                scope.launch {
+                    var staged: File? = null
+                    try {
+                        val prepared = withContext(Dispatchers.IO) { com.ramagro.ai.prepareFarmVisionPhoto(ctx, photo) }
+                        staged = prepared
+                        if (onVisionDraft(prepared, reviewed)) { staged = null; visionReview = false }
+                        else visionError = true
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { visionError = true }
+                    finally { staged?.delete(); visionBusy = false }
+                }
+            }
+        })
     if (showTips) ModalBottomSheet(onDismissRequest = { showTips = false }, containerColor = c.surface) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {

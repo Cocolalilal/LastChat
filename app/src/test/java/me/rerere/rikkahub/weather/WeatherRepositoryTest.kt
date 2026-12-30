@@ -29,6 +29,27 @@ class WeatherRepositoryTest {
         override fun write(value: StoredWeather) { if (pick == value.place) cache=value }
         override fun clear() { pick=null; cache=null }
     }
+    @Test fun homeCacheNeverCallsNetworkAndOnlyShowsRecentSelectedWeather() {
+        val now = 1_800_000_000_000L
+        val store = Memory()
+        val repo = WeatherRepository(WeatherTransport { error("Home must not use network") }, store) { now }
+        assertNull(repo.recentHomeSnapshot())
+        repo.choose(city)
+        assertNull(repo.recentHomeSnapshot())
+        store.write(StoredWeather(city, now - 60_000, sample))
+        assertEquals(WeatherOrigin.RecentCache, repo.recentHomeSnapshot()?.origin)
+        assertEquals(13.2, repo.recentHomeSnapshot()?.report?.now?.temperatureC)
+        for (ts in listOf(now + 1, now - 16 * 60_000)) {
+            store.write(StoredWeather(city, ts, sample))
+            assertNull(repo.recentHomeSnapshot())
+        }
+        store.write(StoredWeather(city, now, "{}"))
+        assertNull(repo.recentHomeSnapshot())
+        store.cache = StoredWeather(other, now, sample)
+        assertNull(repo.recentHomeSnapshot())
+        repo.forget()
+        assertNull(repo.recentHomeSnapshot())
+    }
     @Test fun searchIsExplicitEncodedNoCredentials() {
         assertNull(WeatherEndpoints.search(" ","hi"))
         assertNull(WeatherEndpoints.search("a","hi"))
@@ -130,4 +151,27 @@ class WeatherRepositoryTest {
         assertTrue(report.upcomingHours(0).isEmpty())
         assertTrue(WeatherJson.forecast(sample).upcomingHours().isEmpty())
     }
+    @Test fun homeRefreshOnlyUsesSelectedPlaceAndFreshCache() = runBlocking {
+        var calls = 0; var now = 100_000L; val store = Memory()
+        val repo = WeatherRepository(WeatherTransport { calls++; sample }, store) { now }
+        assertNull(repo.refreshSelectedHome()); assertEquals(0, calls)
+        repo.choose(city)
+        assertEquals(WeatherOrigin.Network, repo.refreshSelectedHome()?.origin)
+        assertEquals(WeatherOrigin.RecentCache, repo.refreshSelectedHome()?.origin)
+        assertEquals(1, calls)
+        now += 16 * 60_000
+        assertEquals(WeatherOrigin.Network, repo.refreshSelectedHome()?.origin)
+        assertEquals(2, calls)
+        repo.forget(); assertNull(repo.refreshSelectedHome()); assertEquals(2, calls)
+    }
+    @Test fun homeRefreshNeverShowsExpiredOrSupersededForecast() = runBlocking {
+        val now = 1_800_000_000_000L
+        val store = Memory().apply { select(city); write(StoredWeather(city, now - 16 * 60_000, sample)) }
+        val failing = WeatherRepository(WeatherTransport { throw IOException() }, store) { now }
+        assertNull(failing.refreshSelectedHome())
+        val changed = WeatherRepository(WeatherTransport { store.select(other); sample }, store) { now }
+        assertNull(changed.refreshSelectedHome())
+        assertEquals(other, store.selected()); assertNull(store.read())
+    }
+
 }

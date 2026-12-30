@@ -1248,13 +1248,18 @@ fun ChatMessageTurn(
         includeReasoningText = includeReasoningText,
         showSearchSiteIcons = showSearchSiteIcons,
     )
-    val activityState = remember(activitySignature) {
-        deriveActivityState(
+    // Lite keeps technical attempts in Settings, not in the chat. Pending approvals remain
+    // visible so an external action never executes without the required user decision.
+    val hasPendingApproval = group.allParts.any {
+        it is UIMessagePart.ToolCall && it.approvalState is ToolApprovalState.Pending
+    }
+    val activityState = remember(activitySignature, hasPendingApproval, isTimelineLive) {
+        if (hasPendingApproval) deriveActivityState(
             parts = group.allParts,
             annotations = group.allAnnotations,
             loading = isTimelineLive,
-            showSearchSiteIcons = showSearchSiteIcons,
-        )
+            showSearchSiteIcons = false,
+        ) else if (isTimelineLive) ActivityState.Replying else ActivityState.Hidden
     }
 
     // Timeline entries are deferred until the timeline is actually opened.
@@ -1621,7 +1626,7 @@ private fun AssistantMessageTurn(
     val defaultAudioLabel = stringResource(R.string.chat_message_attachment_audio)
     val effectiveDisplay = settings.getEffectiveDisplaySetting(assistant)
     val showIcon = effectiveDisplay.showModelIcon
-    val showModelName = effectiveDisplay.showModelName
+    val showModelName = false // exact model details are available in Settings history
     val haptics = rememberPremiumHaptics()
     val attachmentSignature = group.attachmentsSignature()
     val attachments = remember(attachmentSignature, defaultVideoLabel, defaultAudioLabel, context) {
@@ -1666,8 +1671,10 @@ private fun AssistantMessageTurn(
             ActivityPillRow(
                 state = activityState,
                 onClick = { type ->
-                    haptics.perform(HapticPattern.Pop)
-                    onActivityPillClick(type)
+                    if (activityState !is ActivityState.Replying && activityState !is ActivityState.Hidden) {
+                        haptics.perform(HapticPattern.Pop)
+                        onActivityPillClick(type)
+                    }
                 },
                 connectsToBubbleBelow = false,
                 modifier = Modifier

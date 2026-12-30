@@ -24,7 +24,7 @@ on:
       - 'gradle/**'
       - '**/*.gradle.kts'
   push:
-    branches: [LastChat, codex/lastchat-1.4.15-reliability]
+    branches: [LastChat, codex/lastchat-1.4.15-reliability, codex/lastchat-agriculture-lite-1.4.16]
     paths: [.github/workflows/stable-arm64-validation.yml]
 
 permissions:
@@ -158,19 +158,20 @@ jobs:
           ./gradlew --no-build-cache :ai:testDebugUnitTest --tests '*NvidiaAutoRoutingTest' --tests '*NvidiaHealthRevisionTest' --tests '*NvidiaCatalogCacheTest' --tests '*ProviderMultimodalToolSerializationTest' --tests '*AiPowerEffortTest' --tests '*OpenAIReasoningRequestTest' --tests '*NvidiaResponseStreamTest' --tests '*NvidiaHostedEndpointTest' --tests '*NvidiaKeyInputTest' --tests '*NvidiaAttemptHistoryTest' --tests '*ApiKeyResolutionTest' \
             :common:testDebugUnitTest --tests '*StagedAttachmentTest' \
             :workspace:testDebugUnitTest --tests '*Rootfs*Test' \
-            :speech:testDebugUnitTest --tests '*SherpaCatalogTest' --tests '*ConservativeSpeechEndpointDetectorTest' \
+            :speech:testDebugUnitTest --tests '*SherpaCatalogTest' --tests '*ConservativeSpeechEndpointDetectorTest' --tests '*DisabledASRControllerTest' --tests '*LiteVoiceDisabledTest' \
+            :local-llm:testDebugUnitTest \
             :tts:testDebugUnitTest \
             :app:testStableDebugUnitTest \
-            --tests '*GenerationHandlerSkillToolTest' --tests '*AdditionalContextTest' --tests '*AiPowerBudgetPresetsTest' --tests '*LivePhoneInboxTest' --tests '*LiveVoicePolicyTest' --tests '*ChatFeatureAccessTest' --tests '*ProviderConnectionCheckTest' --tests '*BackgroundReplyPolicyTest' --tests '*WeatherPresentationTest' --tests 'me.rerere.rikkahub.weather.*' --tests '*UserTaskRulesTest' --tests '*UserTaskToolTest' --tests '*ScheduledMessageWorkSpecTest' --tests '*ScheduledTasksScreenMotionTest' --tests '*NvidiaAutomaticSetupTest' --tests '*CanvaMcpRegressionTest' --tests '*McpConnectionPresetsTest' --tests '*SettingMcpConfigTest' --tests '*McpOAuthDiscoveryTest' --tests '*DevicePermissionSetupStateTest' --tests '*NvidiaProbeRunnerTest' --tests '*NvidiaProbeFailureTest' --tests '*PhoneAutoNextTest' --tests '*RecurringTaskRulesTest' --tests '*ImageRoutePolicyTest' --tests '*ConfiguredImageGenerationTest' --tests '*AutomaticChatMediaTest' --tests '*MediaCreationIntentTest' --tests '*GeneratedImagePayloadTest' --tests '*WebSecurityPolicyTest' --tests '*WebApiHelpersTest' --tests '*CredentialRedirectGuardTest' \
+            --tests '*GenerationHandlerSkillToolTest' --tests '*AdditionalContextTest' --tests '*AiPowerBudgetPresetsTest' --tests '*LivePhoneInboxTest' --tests '*LiveVoicePolicyTest' --tests '*ChatFeatureAccessTest' --tests '*ProviderConnectionCheckTest' --tests '*BackgroundReplyPolicyTest' --tests '*WeatherPresentationTest' --tests 'me.rerere.rikkahub.weather.*' --tests '*UserTaskRulesTest' --tests '*UserTaskToolTest' --tests '*ScheduledMessageWorkSpecTest' --tests '*ScheduledTasksScreenMotionTest' --tests '*NvidiaAutomaticSetupTest' --tests '*CanvaMcpRegressionTest' --tests '*McpConnectionPresetsTest' --tests '*SettingMcpConfigTest' --tests '*McpOAuthDiscoveryTest' --tests '*DevicePermissionSetupStateTest' --tests '*NvidiaDirectOnboardingTest' --tests '*AccountProviderSetupTest' --tests '*ProviderSettingsNormalizationTest' --tests '*TechnicalToolHistoryTest' --tests '*DocumentAsPromptTransformerTest' --tests '*NvidiaProbeRunnerTest' --tests '*NvidiaProbeFailureTest' --tests '*PhoneAutoNextTest' --tests '*RecurringTaskRulesTest' --tests '*ImageRoutePolicyTest' --tests '*ConfiguredImageGenerationTest' --tests '*AutomaticChatMediaTest' --tests '*MediaCreationIntentTest' --tests '*GeneratedImagePayloadTest' --tests '*WebSecurityPolicyTest' --tests '*WebApiHelpersTest' --tests '*CredentialRedirectGuardTest' \
             --tests '*SettingsStoreDurabilityTest' --tests '*SettingsMergeTest' --tests '*AddonAssignmentTest' \
             --tests '*SkillExportImportTest' --tests '*PhoneUseContinuationTest' --tests '*PhoneUseToolTest' \
             --tests '*AvatarSerializationTest' --tests '*StartupDependenciesTest' \
             --tests '*AddonComposerUiTest' --tests '*QuestionnaireMotionTest' \
             --tests '*PromptPlaceholdersTest' --tests '*PromptHistoryBoundaryTest' \
             --tests '*AssistantInitialMessagesTest' --tests '*ChatGenerationTransformersTest' \
-            --tests '*WeatherDashboardInteractionTest' --tests '*AddonPagerLayoutTest' --tests '*OneUITopAppBarTest' \
+            --tests '*WeatherDashboardInteractionTest' --tests '*HomeDaylightTest' --tests '*AddonPagerLayoutTest' --tests '*OneUITopAppBarTest' \
             --tests '*SkillEditPersistenceTest' --tests '*PromptEditorBehaviorTest' \
-            --tests '*LocalSpeechModelSettingsSyncTest' --tests '*LocalSttInstallTest' \
+            --tests '*LocalSpeechModelSettingsSyncTest' \
             --tests '*WidgetReliabilityTest' --tests '*WidgetAvatarRendererTest' \
             --tests '*Tts*Test' --tests '*DirectAppCommandTest' --tests '*ForegroundAppLauncherTest' --tests '*SettingsShortcutTest' --tests '*PhonePermissionStatusTest' --tests '*ReplyStyleTest' --tests '*AssistantReplyStyleUiTest' --tests '*MarkdownMathParsingTest' --tests '*ContextUsageMenuTest' \
             --tests '*GrokBlinkRenderTest' --tests '*GrokEyeRoundingTest' --tests '*EyeStyleLerpTest' \
@@ -184,11 +185,12 @@ jobs:
           ./gradlew -I ci-stable.init.gradle :app:assembleStableRelease :app:assembleStableReleaseAndroidTest -Plastchat.releaseRuntimeTests=true \
             --no-parallel --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process \
             '-Dorg.gradle.jvmargs=-Xmx5g -Dfile.encoding=UTF-8'
-      - name: Verify ARM64 deliverable size and digest
+      - name: Verify ARM64 deliverable size, package, signature and digest
         run: |
+          mkdir -p apk-provenance
           python3 - <<'PYAPK'
           from pathlib import Path
-          import hashlib
+          import hashlib, json, os, re, subprocess, zipfile
           files = list(Path("app/build/outputs/apk").rglob("*stable-arm64-v8a-release.apk"))
           if len(files) != 1:
               raise SystemExit(f"Expected exactly one ARM64 stable APK; got {len(files)}")
@@ -202,7 +204,34 @@ jobs:
           print("APK SHA256:", digest.hexdigest())
           if size > 110_000_000:
               raise SystemExit("ARM64 APK exceeds the requested 110 MB maximum")
+          tools = Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0"
+          badging = subprocess.check_output([str(tools / "aapt"), "dump", "badging", str(apk)], text=True)
+          if not re.search(r"package: name='lastchat\.rikkafork\.cocolal' versionCode='50' versionName='1\.4\.16-lite'", badging):
+              raise SystemExit("Unexpected package, APK version or variant")
+          permissions = subprocess.check_output([str(tools / "aapt"), "dump", "permissions", str(apk)], text=True)
+          if "android.permission.RECORD_AUDIO" in permissions:
+              raise SystemExit("Unexpected audio recording permission in Lite APK")
+          with zipfile.ZipFile(apk) as archive:
+              libs = [name for name in archive.namelist() if name.startswith("lib/") and name.endswith(".so")]
+              forbidden = [name for name in libs if re.search(r"(?:litertlm|mupdf|onnxruntime|sherpa|pdfium)", name, re.I)]
+              if forbidden:
+                  raise SystemExit(f"Lite still contains removed native engines: {forbidden}")
+              if not libs or any(not name.startswith("lib/arm64-v8a/") for name in libs):
+                  raise SystemExit("Expected ARM64-only native libraries")
+          signer = subprocess.check_output([str(tools / "apksigner"), "verify", "--print-certs", str(apk)], text=True)
+          provenance = {"commit": os.environ["GITHUB_SHA"], "apk": apk.name, "bytes": size,
+                        "sha256": digest.hexdigest(), "version": "1.4.16-lite", "version_code": 50,
+                        "native_libs": libs}
+          Path("apk-provenance/manifest.json").write_text(json.dumps(provenance, indent=2) + "\n")
+          Path("apk-provenance/badging.txt").write_text(badging)
+          Path("apk-provenance/permissions.txt").write_text(permissions)
+          Path("apk-provenance/signer.txt").write_text(signer)
           PYAPK
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stable-arm64-provenance
+          path: apk-provenance/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: stable-arm64-release

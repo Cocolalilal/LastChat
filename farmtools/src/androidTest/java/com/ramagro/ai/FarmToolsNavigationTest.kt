@@ -1,6 +1,8 @@
 package com.ramagro.ai
 
+import android.Manifest
 import android.graphics.Bitmap
+import androidx.core.content.ContextCompat
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.ui.test.*
@@ -128,7 +130,15 @@ class FarmToolsNavigationTest {
         var openingRaster: String? = null
         if (ui.onAllNodes(skip).fetchSemanticsNodes().isNotEmpty()) {
             openingRaster = screenshot("onboarding")
-            ui.onNode(skip).performClick()
+            val targetContext = InstrumentationRegistry.getInstrumentation().targetContext
+            val permissionNames = listOf(Manifest.permission.CAMERA, Manifest.permission.ACCESS_COARSE_LOCATION,
+                Manifest.permission.ACCESS_FINE_LOCATION)
+            val before = permissionNames.map { ContextCompat.checkSelfPermission(targetContext, it) }
+            // Advance from the actual first-launch entry point without granting any optional permission.
+            repeat(3) { ui.onNodeWithTag("onboarding_next_button").performClick() }
+            ui.onNodeWithTag("farm_onboarding_permission_review").assertExists()
+            repeat(3) { ui.onNodeWithTag("onboarding_next_button").performClick() }
+            org.junit.Assert.assertEquals(before, permissionNames.map { ContextCompat.checkSelfPermission(targetContext, it) })
         }
         ui.waitUntil(15_000) { ui.onAllNodes(home).fetchSemanticsNodes().isNotEmpty() }
         screenshot("home", openingRaster)

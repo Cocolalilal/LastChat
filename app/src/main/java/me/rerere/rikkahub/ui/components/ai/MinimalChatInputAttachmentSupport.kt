@@ -6,12 +6,13 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.utils.getFileNameFromUri
 import me.rerere.rikkahub.data.repository.ChatAttachmentManager
 
-private const val PDF_MIME_TYPE = "application/pdf"
+import me.rerere.rikkahub.data.ai.transformers.isPdfAttachment
 
 internal data class ImportedPickerFiles(
     val imageUris: List<Uri>,
     val documents: List<UIMessagePart.Document>,
     val unsupportedFileNames: List<String>,
+    val unsupportedPdfFileNames: List<String>,
     val failedFileNames: List<String>,
 )
 
@@ -28,14 +29,18 @@ internal suspend fun Context.prepareImportedPickerFiles(
     val imageUris = mutableListOf<Uri>()
     val documentsToImport = mutableListOf<PendingDocumentImport>()
     val unsupportedFileNames = mutableListOf<String>()
+    val unsupportedPdfFileNames = mutableListOf<String>()
 
     selectedUris.forEach { uri ->
         val mimeType = contentResolver.getType(uri).orEmpty()
         val fileName = getFileNameFromUri(uri) ?: "file"
+        if (isPdfAttachment(fileName, mimeType)) {
+            unsupportedPdfFileNames.add(fileName)
+            return@forEach
+        }
         val isNativelySupported =
             mimeType.startsWith("image/") ||
-                mimeType.startsWith("text/") ||
-                mimeType == PDF_MIME_TYPE
+                mimeType.startsWith("text/")
 
         if (!isWorkspaceEnabled && !isNativelySupported) {
             unsupportedFileNames.add(fileName)
@@ -86,6 +91,7 @@ internal suspend fun Context.prepareImportedPickerFiles(
         imageUris = importedImages,
         documents = importedDocuments,
         unsupportedFileNames = unsupportedFileNames,
+        unsupportedPdfFileNames = unsupportedPdfFileNames,
         failedFileNames = failedFileNames,
     )
 }

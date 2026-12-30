@@ -156,28 +156,6 @@ fun ColumnScope.ChatMessageActionButtons(
             )
         }
 
-        if (message.role == MessageRole.ASSISTANT) {
-            val tts = LocalTTSState.current
-            val isSpeaking by tts.isSpeaking.collectAsState()
-            val isAvailable by tts.isAvailable.collectAsState()
-            LastChatTtsAction(
-                isSpeaking = isSpeaking,
-                isAvailable = isAvailable,
-                contentDescription = stringResource(R.string.tts),
-                onClick = {
-                    if (!isSpeaking) {
-                        if (speechText.isNotBlank()) {
-                            tts.speak(
-                                text = speechText,
-                                overrideSetting = ttsProviderOverride,
-                            )
-                        }
-                    } else {
-                        tts.stop()
-                    }
-                },
-            )
-        }
 
         Icon(
             imageVector = Icons.Rounded.MoreHoriz,

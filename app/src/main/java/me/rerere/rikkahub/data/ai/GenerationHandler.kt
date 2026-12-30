@@ -23,6 +23,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
+import com.ramagro.ai.FarmVisionContract
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.isNvidiaNim
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.ai.core.ToolApprovalMode
@@ -616,11 +619,21 @@ class GenerationHandler(
         // prompt always point to a real package.
         settings.skills.forEach { skill ->
             runCatching { SkillExportImport.ensureManagedSkillPackage(context, skill) }
-                .onFailure { Log.w(TAG, "Could not sync skill package ${skill.name}", it) }
+                .onFailure { Log.w(TAG, "Could not sync skill package") }
         }
         val provider = secretKeyManager.populateProviderSecrets(
             model.findProvider(settings.providers) ?: error("Provider not found")
         )
+        val latestUser = messages.lastOrNull { it.role == MessageRole.USER }
+        val reviewedPhotoPrompt = latestUser?.parts?.filterIsInstance<UIMessagePart.Text>()
+            ?.any { FarmVisionContract.requiresDirectVision(it.text) } == true
+        if (reviewedPhotoPrompt) {
+            // Block before any OCR, context tools or provider calls; no diagnosis from a text-only substitute.
+            FarmVisionContract.requireDirectVisionRoute(
+                hasPhoto = latestUser?.parts?.any { it is UIMessagePart.Image } == true,
+                automatic = model.isNvidiaAuto(), nvidia = provider.isNvidiaNim(),
+            )
+        }
         val providerImpl = providerManager.getProviderByType(provider)
 
         var messages: List<UIMessage> = messages
@@ -637,7 +650,7 @@ class GenerationHandler(
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
 
             val toolsInternal = buildList {
-                Log.i(TAG, "generateInternal: build tools($assistant)")
+                Log.i(TAG, "generateInternal: prepare tools")
                 // Add memory tools if memory is enabled for this assistant
                 if (assistant.enableMemory) {
                     buildMemoryTools(
@@ -687,9 +700,17 @@ class GenerationHandler(
             }
 
             generateInternal(
-                assistant = assistant,
-                settings = settings,
+                assistant = if (reviewedPhotoPrompt) assistant.copy(
+                    systemPrompt = "", customHeaders = emptyList(), customBodies = emptyList(),
+                    presetMessages = emptyList(), enableMemory = false, enableMemorySearchTool = false,
+                    enableMemoryConsolidation = false, enabledLorebookIds = emptySet(),
+                    enabledSkillIds = emptySet(), enableAutomaticSkillInvocation = false,
+                    workspaceId = null, localTools = emptyList(), mcpServers = emptySet(),
+                ) else assistant,
+                settings = if (reviewedPhotoPrompt) settings.copy(skills = emptyList(), lorebooks = emptyList(),
+                    additionalContexts = emptyList(), modes = emptyList()) else settings,
                 messages = messages,
+                reviewedPhotoOnly = reviewedPhotoPrompt,
                 onUpdateMessages = {
                     messages = it
                     send(
@@ -704,12 +725,15 @@ class GenerationHandler(
                         )
                     )
                 },
-                transformers = inputTransformers,
-                model = model,
+                transformers = if (reviewedPhotoPrompt) inputTransformers.filterNot {
+                    it is me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformer ||
+                        it is me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
+                } else inputTransformers,
+                model = if (reviewedPhotoPrompt) model.copy(customHeaders = emptyList(), customBodies = emptyList()) else model,
                 providerImpl = providerImpl,
                 provider = provider,
-                tools = toolsInternal,
-                memories = memories ?: emptyList(),
+                tools = if (reviewedPhotoPrompt) emptyList() else toolsInternal,
+                memories = if (reviewedPhotoPrompt) emptyList() else memories ?: emptyList(),
                 truncateIndex = truncateIndex,
                 stream = assistant.streamOutput,
                 conversationEnabledModeIds = enabledModeIds,
@@ -774,8 +798,8 @@ class GenerationHandler(
                         pendingToolCallIds += toolCall.toolCallId
                         return@runCatching
                     }
-                    Log.i(TAG, "generateText: executing tool ${tool.name} with args: $args")
-                    val result = tool.execute(args)
+                    Log.i(TAG, "generateText: executing a selected tool")
+                    val result = TechnicalToolHistory.track(tool.name) { tool.execute(args) }
                     currentCoroutineContext().ensureActive()
                     if (result is JsonObject) {
                         val failure = result["error"]?.let { it != kotlinx.serialization.json.JsonNull } == true ||
@@ -793,7 +817,7 @@ class GenerationHandler(
                 }.onFailure {
                     currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
                     if (it is CancellationException) throw it
-                    Log.e(TAG, "Tool execution failed: ${toolCall.toolName}", it)
+                    Log.e(TAG, "Tool execution failed")
                     results += UIMessagePart.ToolResult(
                         toolName = toolCall.toolName,
                         toolCallId = toolCall.toolCallId,
@@ -946,7 +970,7 @@ class GenerationHandler(
                                 }
                                 regex.containsMatchIn(searchText)
                             } catch (e: Exception) {
-                                Log.w(TAG, "Invalid regex in lorebook entry: $keyword", e)
+                                Log.w(TAG, "Invalid regex in lorebook entry")
                                 false
                             }
                         } else {
@@ -962,7 +986,7 @@ class GenerationHandler(
                 LorebookActivationType.RAG -> {
                     // RAG activation uses embedding similarity
                     if (entry.embedding == null || entry.embedding.isEmpty()) {
-                        Log.d(TAG, "RAG entry '${entry.name}' has no embedding, skipping")
+                        Log.d(TAG, "RAG entry has no embedding, skipping")
                         null
                     } else if (queryEmbedding == null) {
                         Log.d(TAG, "No query embedding available for RAG matching")
@@ -978,7 +1002,7 @@ class GenerationHandler(
                             } catch (e: Exception) {
                                 similarity.toString().take(4)
                             }
-                            Log.d(TAG, "RAG entry '${entry.name}' activated with similarity $similarity")
+                            Log.d(TAG, "RAG entry matched")
                             "RAG Match ($scoreStr)"
                         } else null
                     }
@@ -1117,6 +1141,9 @@ class GenerationHandler(
             baseSystemPromptBuilder.appendLine()
         }
         
+        // Native farm page links, not model-executed tools; no local records are attached here.
+        baseSystemPromptBuilder.appendLine(com.ramagro.ai.FarmChatDestination.replyGuidance)
+
         // Expose read-only, user-tapped app destinations for settings questions without adding tool schemas.
         val settingsQuery = (messages.lastOrNull { it.role == MessageRole.USER }
             ?.parts?.singleOrNull() as? UIMessagePart.Text)?.text
@@ -1764,6 +1791,7 @@ class GenerationHandler(
         assistant: Assistant,
         settings: Settings,
         messages: List<UIMessage>,
+        reviewedPhotoOnly: Boolean = false,
         onUpdateMessages: suspend (List<UIMessage>) -> Unit,
         transformers: List<MessageTransformer>,
         model: Model,
@@ -1787,18 +1815,18 @@ class GenerationHandler(
         val buildResult = buildMessages(
             assistant = assistant,
             settings = settings,
-            messages = messages,
+            messages = if (reviewedPhotoOnly) listOf(messages.last { it.role == MessageRole.USER }) else messages,
             model = model,
             tools = tools,
             memories = memories,
-            truncateIndex = truncateIndex,
-            conversationEnabledModeIds = conversationEnabledModeIds,
-            turnScopedEnabledModeIds = turnScopedEnabledModeIds,
-            conversationEnabledLorebookIds = conversationEnabledLorebookIds,
-            conversationEnabledAdditionalContextIds = conversationEnabledAdditionalContextIds,
-            activeConversationId = activeConversationId,
-            contextSummary = contextSummary,
-            contextSummaryUpToIndex = contextSummaryUpToIndex,
+            truncateIndex = if (reviewedPhotoOnly) -1 else truncateIndex,
+            conversationEnabledModeIds = if (reviewedPhotoOnly) emptySet() else conversationEnabledModeIds,
+            turnScopedEnabledModeIds = if (reviewedPhotoOnly) emptySet() else turnScopedEnabledModeIds,
+            conversationEnabledLorebookIds = if (reviewedPhotoOnly) emptySet() else conversationEnabledLorebookIds,
+            conversationEnabledAdditionalContextIds = if (reviewedPhotoOnly) emptySet() else conversationEnabledAdditionalContextIds,
+            activeConversationId = if (reviewedPhotoOnly) null else activeConversationId,
+            contextSummary = if (reviewedPhotoOnly) null else contextSummary,
+            contextSummaryUpToIndex = if (reviewedPhotoOnly) -1 else contextSummaryUpToIndex,
             contextUsageSourceKey = contextUsageSourceKey,
             contextBudgetScale = contextBudgetScale,
         )
@@ -1869,7 +1897,7 @@ class GenerationHandler(
             tools = buildResult.effectiveTools,
             builtInTools = resolveActiveBuiltInTools(model, assistant),
             thinkingBudget = assistant.thinkingBudget,
-            sessionId = activeConversationId?.toString(),
+            sessionId = if (reviewedPhotoOnly) null else activeConversationId?.toString(),
             customHeaders = buildList {
                 addAll(assistant.customHeaders)
                 addAll(model.customHeaders)
@@ -2320,7 +2348,7 @@ class GenerationHandler(
      */
     private fun parseToolCallArguments(arguments: String): JsonElement {
         return parseJsonElementWithRecovery(arguments, json) ?: run {
-            Log.w(TAG, "Failed to parse tool arguments after recovery: ${arguments.take(200)}")
+            Log.w(TAG, "Failed to parse tool arguments after recovery")
             error("Invalid tool arguments")
         }
     }

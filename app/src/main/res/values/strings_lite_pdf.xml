@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lite_pdf_unsupported">PDF processing is unavailable in LastChat Lite: %1$s. Attach a page image or text instead.</string>
+</resources>

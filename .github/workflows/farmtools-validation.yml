@@ -8,7 +8,7 @@ on:
       - 'gradle/libs.versions.toml'
       - '.github/workflows/farmtools-validation.yml'
   push:
-    branches: [codex/lastchat-1.4.15-reliability]
+    branches: [codex/lastchat-1.4.15-reliability, codex/lastchat-agriculture-lite-1.4.16]
     paths:
       - '.github/workflows/farmtools-validation.yml'
   workflow_dispatch:

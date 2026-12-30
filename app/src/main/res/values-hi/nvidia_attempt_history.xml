@@ -20,4 +20,5 @@
     <string name="nvidia_attempt_tokens">इनपुट: %1$s  आउटपुट: %2$s  कुल: %3$s</string>
     <string name="nvidia_attempt_auto">ऑटो</string>
     <string name="nvidia_attempt_direct">सीधा अनुरोध / प्रदाता टेस्ट</string>
+    <string name="nvidia_attempt_elapsed">समय: %1$.2f सेकंड</string>
 </resources>

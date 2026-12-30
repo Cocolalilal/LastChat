@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.data.datastore.liteAutomaticProviders
 import me.rerere.rikkahub.navigation.LocalOpenChatSetting
 import me.rerere.rikkahub.navigation.SettingsShortcuts
 import me.rerere.rikkahub.navigation.label
@@ -349,7 +350,7 @@ fun MinimalChatInput(
     val microphonePermission = rememberPermissionState(PermissionMicrophone)
     val stt = LocalSTTState.current
     val sttState by stt.state.collectAsStateWithLifecycle()
-    val hasSelectedSttProvider = settings.sttModelId != null
+    val hasSelectedSttProvider = false // Voice is not part of LastChat Lite
     var sttDraft by remember { mutableStateOf("") }
     var acceptSttWhenIdle by remember { mutableStateOf(false) }
     var discardSttWhenIdle by remember { mutableStateOf(false) }
@@ -1176,8 +1177,8 @@ fun MinimalChatInput(
                                             LastChatComposerAction.SttFinalizing -> Unit
                                             LastChatComposerAction.Picker -> {
                                                 ModelSelector(
-                                                    modelId = assistant.chatModelId ?: settings.chatModelId,
-                                                    providers = settings.providers,
+                                                    modelId = settings.chatModelId,
+                                                    providers = settings.liteAutomaticProviders(),
                                                     onSelect = { onUpdateChatModel(it) },
                                                     type = me.rerere.ai.provider.ModelType.CHAT,
                                                     onlyIcon = true,
@@ -1975,6 +1976,9 @@ private fun MinimalPickerContent(
                         )
                     }
 
+                    importedFiles.unsupportedPdfFileNames.forEach { fileName ->
+                        toaster.show(context.getString(R.string.lite_pdf_unsupported, fileName))
+                    }
                     importedFiles.unsupportedFileNames.forEach { fileName ->
                         toaster.show(
                             context.getString(
@@ -2222,7 +2226,7 @@ private fun MinimalPickerContent(
     if (showReasoningPicker) {
         ReasoningPicker(
             model = currentChatModel,
-            reasoningTokens = assistant.thinkingBudget ?: 0,
+            reasoningTokens = settings.titleThinkingBudget,
             onDismissRequest = { showReasoningPicker = false },
             onUpdateReasoningTokens = { tokens ->
                 onUpdateAssistant(assistant.copy(thinkingBudget = tokens))
@@ -2238,9 +2242,7 @@ private fun MinimalPickerContent(
     }
     if (showModelPicker) {
         val modelPickerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val filteredProviders = settings.providers.filter {
-            it.enabled && it.models.any { model -> model.type == me.rerere.ai.provider.ModelType.CHAT }
-        }
+        val filteredProviders = settings.liteAutomaticProviders()
 
         ModalBottomSheet(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,

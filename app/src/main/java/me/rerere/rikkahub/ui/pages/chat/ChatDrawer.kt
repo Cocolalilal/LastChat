@@ -345,31 +345,6 @@ fun ChatDrawerContent(
                     val haptics = rememberPremiumHaptics()
                     LastChatDrawerQuickActionGroup {
                         LastChatDrawerQuickAction(
-                            label = stringResource(R.string.chat_drawer_imagine),
-                            onClick = {
-                                navController.navigate(Screen.ImageGen)
-                                dismissDrawerAfterSelection()
-                            },
-                            onHaptic = { haptics.perform(HapticPattern.Tick) },
-                            icon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Image,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            },
-                        )
-                        LastChatDrawerQuickAction(
-                            label = stringResource(R.string.menu_statistics_title),
-                            onClick = {
-                                navController.navigate(Screen.Menu)
-                                dismissDrawerAfterSelection()
-                            },
-                            onHaptic = { haptics.perform(HapticPattern.Tick) },
-                            icon = { LastChatBarChartIcon(contentDescription = null) },
-                        )
-                        LastChatDrawerQuickAction(
                             label = stringResource(R.string.wx_drawer),
                             onClick = {
                                 navController.navigate(Screen.Weather) { launchSingleTop = true }
@@ -579,22 +554,6 @@ fun CollapsedChatSideRail(
                 modifier = Modifier.clip(me.rerere.rikkahub.ui.theme.AppShapes.CardMedium),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                DrawerAction(
-                    icon = { Icon(Icons.Rounded.Image, null) },
-                    label = stringResource(R.string.chat_drawer_imagine),
-                    onClick = onOpenImageGen,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    shape = RoundedCornerShape(10.dp),
-                    size = 48.dp
-                )
-                DrawerAction(
-                    icon = { LastChatBarChartIcon(contentDescription = null) },
-                    label = stringResource(R.string.menu_statistics_title),
-                    onClick = onOpenStatistics,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    shape = RoundedCornerShape(10.dp),
-                    size = 48.dp
-                )
                 DrawerAction(
                     icon = { Icon(Icons.Rounded.WbSunny, null) },
                     label = stringResource(R.string.wx_drawer),

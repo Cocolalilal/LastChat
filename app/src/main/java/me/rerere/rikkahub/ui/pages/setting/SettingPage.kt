@@ -106,11 +106,6 @@ fun SettingPage(
             contentPadding = innerPadding,
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            item("phone-accessibility-permission") {
-                me.rerere.rikkahub.phoneuse.PhoneAccessibilityPermissionCard(
-                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
             if (settings.isNotConfigured()) {
                 item {
                     ProviderConfigWarningCard(navController)
@@ -129,19 +124,9 @@ fun SettingPage(
                         onClick = { navController.navigate(Screen.SettingDisplay) }
                     )
 
-                    SettingGroupItem(
-                        title = stringResource(R.string.setting_page_assistant),
-                        icon = { Icon(Icons.Rounded.Group, null, modifier = Modifier.size(20.dp)) },
-                        contentPadding = mainSettingItemPadding,
-                        onClick = { navController.navigate(Screen.Assistant) }
-                    )
 
-                    SettingGroupItem(
-                        title = stringResource(R.string.setting_page_prompt_injections),
-                        icon = { Icon(Icons.Rounded.Category, null, modifier = Modifier.size(20.dp)) },
-                        contentPadding = mainSettingItemPadding,
-                        onClick = { navController.navigate(Screen.SettingPromptInjections) }
-                    )
+
+
                 }
             }
 
@@ -164,19 +149,9 @@ fun SettingPage(
                         onClick = { navController.navigate(Screen.SettingProvider) }
                     )
 
-                    SettingGroupItem(
-                        title = stringResource(R.string.setting_page_mcp),
-                        icon = { Icon(Icons.Rounded.Extension, null, modifier = Modifier.size(20.dp)) },
-                        contentPadding = mainSettingItemPadding,
-                        onClick = { navController.navigate(Screen.SettingMcp) }
-                    )
 
-                    SettingGroupItem(
-                        title = stringResource(R.string.setting_page_web_server),
-                        icon = { Icon(Icons.Rounded.Language, null, modifier = Modifier.size(20.dp)) },
-                        contentPadding = mainSettingItemPadding,
-                        onClick = { navController.navigate(Screen.SettingWeb) }
-                    )
+
+
 
                     SettingGroupItem(
                         title = stringResource(R.string.setting_android_integration),
@@ -185,12 +160,7 @@ fun SettingPage(
                         onClick = { navController.navigate(Screen.SettingAndroidIntegration) }
                     )
 
-                    SettingGroupItem(
-                        title = stringResource(R.string.extensions_page_workspace),
-                        icon = { Icon(Icons.Rounded.Code, null, modifier = Modifier.size(20.dp)) },
-                        contentPadding = mainSettingItemPadding,
-                        onClick = { navController.navigate(Screen.Workspaces) }
-                    )
+
                 }
             }
 
@@ -199,12 +169,7 @@ fun SettingPage(
                 SettingsGroup(
                     title = stringResource(R.string.setting_page_data_settings)
                 ) {
-                    SettingGroupItem(
-                        title = stringResource(R.string.setting_page_data_backup),
-                        icon = { Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.size(20.dp)) },
-                        contentPadding = mainSettingItemPadding,
-                        onClick = { navController.navigate(Screen.Backup()) }
-                    )
+
                     SettingGroupItem(
                         title = stringResource(R.string.setting_page_chat_storage),
                         icon = { Icon(Icons.Rounded.Storage, null, modifier = Modifier.size(20.dp)) },
@@ -226,23 +191,7 @@ fun SettingPage(
                         onClick = { navController.navigate(Screen.SettingAbout) }
                     )
                     
-                    val context = LocalContext.current
-                    SettingGroupItem(
-                        title = stringResource(R.string.buy_me_a_coffee),
-                        icon = { Icon(Icons.Rounded.Favorite, null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error) },
-                        contentPadding = mainSettingItemPadding,
-                        trailing = {
-                            Icon(
-                                Icons.Rounded.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        onClick = { 
-                            context.openUrl("https://buymeacoffee.com/cocolalilal")
-                        }
-                    )
+
                 }
             }
         }

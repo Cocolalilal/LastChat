@@ -4,8 +4,23 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class FarmDestinationsTest {
+    @Test fun homeQuickActionsUseOnlyExistingNativeRoutes() {
+        assertEquals("scanner", FarmEntry.parse("CropObservation").route)
+        assertEquals("map", FarmEntry.parse("FieldMap").route)
+        assertEquals(FarmEntry.Home, FarmEntry.parse("unknown"))
+        assertEquals(FarmEntry.Home, FarmEntry.parse(null))
+        assertTrue(FarmEntry.entries.all { it.route in FarmDestinations.pages })
+    }
+    @Test fun farmHomeHasTenDifferentToolDestinations() {
+        val tools = listOf(FarmEntry.FieldMap, FarmEntry.CropCalendar, FarmEntry.RainIrrigation,
+            FarmEntry.Fertilizer, FarmEntry.SeedWater, FarmEntry.PestObservation,
+            FarmEntry.FarmDiary, FarmEntry.GovtSchemes, FarmEntry.CropAdvice, FarmEntry.SavedRecords)
+        assertEquals(10, tools.map { it.route }.distinct().size)
+        assertTrue(tools.all { it.route in FarmDestinations.pages })
+        assertFalse(tools.any { it.route == FarmEntry.CropObservation.route })
+    }
     @Test fun nativeDirectoryIncludesAllRoutesNotJustMenuMocks() {
-        assertEquals(20, FarmDestinations.pages.size)
+        assertEquals(22, FarmDestinations.pages.size)
         assertFalse(FarmDestinations.pages.any { it in setOf("bazaar", "dealers") })
         assertTrue(FarmDestinations.pages.containsAll(listOf("home","scanner","services","report","reports","profile")))
     }

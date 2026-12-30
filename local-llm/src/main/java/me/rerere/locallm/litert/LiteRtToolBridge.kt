@@ -1,8 +1,5 @@
 package me.rerere.locallm.litert
 
-import com.google.ai.edge.litertlm.OpenApiTool
-import com.google.ai.edge.litertlm.ToolProvider
-import com.google.ai.edge.litertlm.tool
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -14,9 +11,6 @@ import me.rerere.ai.core.Tool
 
 internal object LiteRtToolBridge {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-
-    fun toToolProviders(tools: List<Tool>): List<ToolProvider> =
-        tools.map { tool(LastChatOpenApiTool(it)) }
 
     fun describe(tool: Tool): String {
         val schema = tool.parameters()
@@ -41,9 +35,4 @@ internal object LiteRtToolBridge {
         return json.encodeToString(JsonObject.serializer(), root)
     }
 
-    private class LastChatOpenApiTool(private val tool: Tool) : OpenApiTool {
-        override fun getToolDescriptionJsonString(): String = describe(tool)
-
-        override fun execute(paramsJsonString: String): String = "{}"
-    }
 }

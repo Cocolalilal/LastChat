@@ -10,8 +10,6 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.zxing.BarcodeFormat
@@ -500,46 +498,12 @@ object QrCodeUtil {
     }
 }
 
-/** Never selects an online or missing voice; engine is created only after a user taps Speak. */
-class TtsHelper(context: Context) : TextToSpeech.OnInitListener {
-    private val app = context.applicationContext
-    private var tts: TextToSpeech? = null
-    private var ready = false
-    private var pending: (() -> Unit)? = null
-    private var finished: (() -> Unit)? = null
-    override fun onInit(status: Int) {
-        ready = status == TextToSpeech.SUCCESS
-        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { finished?.invoke() }
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { finished?.invoke() }
-        })
-        val task = pending; pending = null; task?.invoke()
-    }
-    fun speak(text: String, lang: String, unavailable: () -> Unit, onDone: () -> Unit) {
-        finished = onDone
-        val play = {
-            val engine = tts
-            val language = if (lang == "en") "en" else "hi"
-            val localVoice = if (ready) runCatching { engine?.voices?.filter {
-                !it.isNetworkConnectionRequired && it.locale.language == language &&
-                    TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty()
-            }?.sortedByDescending { it.locale.country == "IN" }?.firstOrNull() }.getOrNull() else null
-            if (engine == null || localVoice == null || engine.setVoice(localVoice) != TextToSpeech.SUCCESS ||
-                engine.voice?.isNetworkConnectionRequired != false) { unavailable(); onDone() }
-            else {
-                engine.setSpeechRate(0.95f)
-                if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "farm-local-read") == TextToSpeech.ERROR) {
-                    unavailable(); onDone()
-                }
-            }
-        }
-        if (tts == null) { pending = play; tts = TextToSpeech(app, this) }
-        else if (ready) play() else { unavailable(); onDone() }
-    }
-    fun stop() { pending = null; finished = null; runCatching { tts?.stop() } }
-    fun shutdown() { stop(); runCatching { tts?.shutdown() }; tts = null; ready = false }
+/** Compatibility only: no local or remote voice engine is instantiated in Lite. */
+@Suppress("UNUSED_PARAMETER")
+class TtsHelper(context: Context) {
+    fun speak(text: String, lang: String, unavailable: () -> Unit, onDone: () -> Unit) { unavailable(); onDone() }
+    fun stop() = Unit
+    fun shutdown() = Unit
 }
 
 object IntentHelper {

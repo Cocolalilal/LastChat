@@ -1,14 +1,13 @@
 package me.rerere.locallm.litert
 
-import com.google.ai.edge.litertlm.BenchmarkInfo
-import com.google.ai.edge.litertlm.ExperimentalApi
 import kotlinx.coroutines.CancellationException
 import me.rerere.ai.core.TokenUsage
 import me.rerere.common.platform.PlatformLog
 
 /** Optional statistics must not turn a completed reply into a generation failure. */
-@OptIn(ExperimentalApi::class)
-internal fun readLiteRtTokenUsage(readBenchmark: () -> BenchmarkInfo): TokenUsage? {
+internal data class LegacyBenchmarkCounts(val lastPrefillTokenCount: Int, val lastDecodeTokenCount: Int)
+
+internal fun readLiteRtTokenUsage(readBenchmark: () -> LegacyBenchmarkCounts): TokenUsage? {
     val benchmark = try {
         readBenchmark()
     } catch (e: CancellationException) {

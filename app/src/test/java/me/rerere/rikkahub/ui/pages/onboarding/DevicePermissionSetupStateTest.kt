@@ -7,35 +7,33 @@ import org.junit.Test
 class DevicePermissionSetupStateTest {
     @Test fun `reviews ungranted optional permissions in a deterministic order`() {
         assertEquals(DeviceSetupPermission.NOTIFICATIONS,
-            nextDeviceSetupPermission(false, false, PhonePermissionStatus.OFF))
-        assertEquals(DeviceSetupPermission.MICROPHONE,
-            nextDeviceSetupPermission(true, false, PhonePermissionStatus.OFF))
+            nextDeviceSetupPermission(false, PhonePermissionStatus.OFF))
         assertEquals(DeviceSetupPermission.PHONE_CONTROL,
-            nextDeviceSetupPermission(true, true, PhonePermissionStatus.OFF))
+            nextDeviceSetupPermission(true, PhonePermissionStatus.OFF))
     }
 
     @Test fun `skip or denial advances review without manufacturing a grant`() {
         val reviewed = setOf(DeviceSetupPermission.NOTIFICATIONS)
-        assertEquals(DeviceSetupPermission.MICROPHONE,
-            nextDeviceSetupPermission(false, false, PhonePermissionStatus.OFF, reviewed))
+        assertEquals(DeviceSetupPermission.PHONE_CONTROL,
+            nextDeviceSetupPermission(false, PhonePermissionStatus.OFF, reviewed))
         // Starting a new review still shows the denied notification permission.
         assertEquals(DeviceSetupPermission.NOTIFICATIONS,
-            nextDeviceSetupPermission(false, false, PhonePermissionStatus.OFF))
+            nextDeviceSetupPermission(false, PhonePermissionStatus.OFF))
     }
 
-    @Test fun `declining all three leaves review complete but all remain optional and off`() {
-        assertNull(nextDeviceSetupPermission(false, false, PhonePermissionStatus.OFF,
+    @Test fun `declining all permissions leaves review complete but all remain optional and off`() {
+        assertNull(nextDeviceSetupPermission(false, PhonePermissionStatus.OFF,
             DeviceSetupPermission.entries.toSet()))
-        assertNotNull(nextDeviceSetupPermission(false, false, PhonePermissionStatus.OFF))
+        assertNotNull(nextDeviceSetupPermission(false, PhonePermissionStatus.OFF))
     }
 
     @Test fun `service waiting for connection is not asked to grant again`() {
-        assertNull(nextDeviceSetupPermission(true, true, PhonePermissionStatus.WAITING))
-        assertNull(nextDeviceSetupPermission(true, true, PhonePermissionStatus.CONNECTED))
+        assertNull(nextDeviceSetupPermission(true, PhonePermissionStatus.WAITING))
+        assertNull(nextDeviceSetupPermission(true, PhonePermissionStatus.CONNECTED))
     }
 
     @Test fun `unsupported accessibility is never requested`() {
-        assertNull(nextDeviceSetupPermission(true, true, PhonePermissionStatus.UNSUPPORTED))
+        assertNull(nextDeviceSetupPermission(true, PhonePermissionStatus.UNSUPPORTED))
     }
 
     @Test fun `runtime dialog only on a supported ungranted untouched permission`() {
@@ -47,9 +45,31 @@ class DevicePermissionSetupStateTest {
 
     @Test fun `refresh after returning from Android settings uses actual new state`() {
         assertEquals(DeviceSetupPermission.PHONE_CONTROL,
-            nextDeviceSetupPermission(true, true, PhonePermissionStatus.OFF))
-        assertNull(nextDeviceSetupPermission(true, true, PhonePermissionStatus.CONNECTED))
-        assertEquals(DeviceSetupPermission.MICROPHONE,
-            nextDeviceSetupPermission(true, false, PhonePermissionStatus.CONNECTED))
+            nextDeviceSetupPermission(true, PhonePermissionStatus.OFF))
+        assertNull(nextDeviceSetupPermission(true, PhonePermissionStatus.CONNECTED))
+        assertEquals(DeviceSetupPermission.CAMERA,
+            nextDeviceSetupPermission(true, PhonePermissionStatus.CONNECTED, cameraGranted = false))
+    }
+
+    @Test fun `camera location and notification reading are separately reviewed`() {
+        assertEquals(DeviceSetupPermission.CAMERA,
+            nextDeviceSetupPermission(true, PhonePermissionStatus.CONNECTED,
+                cameraGranted = false, locationGranted = false, notificationAccessGranted = false))
+        assertEquals(DeviceSetupPermission.LOCATION,
+            nextDeviceSetupPermission(true, PhonePermissionStatus.CONNECTED,
+                reviewed = setOf(DeviceSetupPermission.CAMERA),
+                cameraGranted = false, locationGranted = false, notificationAccessGranted = false))
+        assertEquals(DeviceSetupPermission.NOTIFICATION_ACCESS,
+            nextDeviceSetupPermission(true, PhonePermissionStatus.CONNECTED,
+                cameraGranted = true, locationGranted = true, notificationAccessGranted = false))
+    }
+
+    @Test fun `all optional permissions may be skipped and still remain off`() {
+        val all = DeviceSetupPermission.entries.toSet()
+        assertNull(nextDeviceSetupPermission(false, PhonePermissionStatus.OFF,
+            all, cameraGranted = false, locationGranted = false, notificationAccessGranted = false))
+        assertEquals(DeviceSetupPermission.NOTIFICATIONS,
+            nextDeviceSetupPermission(false, PhonePermissionStatus.OFF,
+                cameraGranted = false, locationGranted = false, notificationAccessGranted = false))
     }
 }

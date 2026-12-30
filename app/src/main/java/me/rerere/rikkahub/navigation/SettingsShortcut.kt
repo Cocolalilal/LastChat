@@ -49,8 +49,8 @@ internal object SettingsShortcuts {
     }
     val linkHint: String = "When asked for a LastChat settings page, give a tappable Markdown link, " +
         "e.g. [Accessibility](lastchat://settings/accessibility). Only these exact settings paths exist: " +
-        SettingsShortcut.entries.joinToString(", ") { it.slug } +
-        ". The backup shortcut opens local Settings; choose Data Management there to continue. " +
+        SettingsShortcut.entries.filterNot { it in setOf(SettingsShortcut.VOICE, SettingsShortcut.PLUGINS, SettingsShortcut.WEB, SettingsShortcut.BACKUP, SettingsShortcut.CHARACTERS) }.joinToString(", ") { it.slug } +
+        ". Legacy unavailable settings links remain on-device and do not open services. " +
         "The user opens the page by tapping. Never claim that this grants permission or changes a setting."
 
     /** Local, no-inference shortcut, including on a chat where the provider is not working. */

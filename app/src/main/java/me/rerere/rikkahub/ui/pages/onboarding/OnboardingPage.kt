@@ -122,7 +122,6 @@ import me.rerere.rikkahub.ui.pages.setting.components.ProviderPreset
 import me.rerere.rikkahub.ui.pages.setting.components.SecureOutlinedTextField
 import me.rerere.rikkahub.ui.pages.setting.components.SettingsGroup
 import me.rerere.rikkahub.ui.pages.setting.components.toProviderSetting
-import me.rerere.rikkahub.ui.pages.setting.locallm.SettingLocalLlmPage
 import me.rerere.rikkahub.ui.theme.AppShapes
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
@@ -131,80 +130,32 @@ import kotlin.uuid.Uuid
 @Composable
 fun OnboardingPage(vm: OnboardingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val snapshot by vm.modelCatalogSnapshot.collectAsStateWithLifecycle()
     val navController = LocalNavController.current
     val haptics = rememberPremiumHaptics(enabled = settings.displaySetting.enableUIHaptics)
-    val providerPresets = remember(snapshot) { vm.providerPresets(snapshot) }
-    val guidedProviderPresets = remember(providerPresets) {
-        providerPresets
-            .filter { it.setupRecommended }
-            .sortedBy { it.setupOrder }
-    }
-    val pageHistory = remember {
-        if (vm.resumeAccountSetup && vm.accountSetupDraft != null) mutableStateListOf(SetupPage.Intro, SetupPage.ProviderOverview, SetupPage.ManualKey)
-        else mutableStateListOf(SetupPage.Intro)
-    }
-    val page = pageHistory.last()
-    var selectedGuidedProvider by remember { mutableStateOf<ProviderPreset?>(null) }
-    var manualProvider by remember { mutableStateOf<ProviderSetting?>(vm.accountSetupDraft) }
-    var manualProviderPreset by remember { mutableStateOf<ProviderPreset?>(null) }
+    var page by remember { mutableStateOf(SetupPage.Intro) }
+    // Secret stays in memory only until the user explicitly saves or leaves setup.
     var apiKey by remember { mutableStateOf("") }
-    var guidedModelsLoading by remember { mutableStateOf(false) }
-    var manualModelsLoading by remember { mutableStateOf(false) }
-    var localSetupCompleting by remember { mutableStateOf(false) }
-    var manualModels by remember { mutableStateOf<List<Model>>(emptyList()) }
-    val selectedModels = remember { mutableStateListOf<Model>() }
-    var roleModels by remember { mutableStateOf(SetupRoleModels()) }
+    var saving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf(false) }
 
     fun finishToChat() {
+        apiKey = ""
         navController.navigate(Screen.Chat(Uuid.random().toString())) {
             popUpTo(0) { inclusive = true }
         }
     }
 
-    fun goTo(nextPage: SetupPage) {
-        vm.resumeAccountSetup = nextPage == SetupPage.ManualKey &&
-            (manualProvider as? ProviderSetting.OpenAI)?.subscriptionAccount != null
-        if (pageHistory.lastOrNull() != nextPage) {
-            pageHistory.add(nextPage)
-        }
-    }
-
-    fun goBack() {
-        if (pageHistory.size > 1) {
-            pageHistory.removeAt(pageHistory.lastIndex)
-        }
-        vm.resumeAccountSetup = pageHistory.lastOrNull() == SetupPage.ManualKey &&
-            (manualProvider as? ProviderSetting.OpenAI)?.subscriptionAccount != null
-    }
-
-    fun handleBack() {
-        if (page == SetupPage.LocalModels) {
-            vm.cancelLocalSetup(::goBack)
-        } else {
-            goBack()
-        }
-    }
-
-    fun goToApiKeyFlow(
-        signupUrl: String?,
-        apiKeyUrl: String?,
-        signupPage: SetupPage,
-        keyPage: SetupPage,
-        pastePage: SetupPage,
-    ) {
-        when {
-            !signupUrl.isNullOrBlank() -> goTo(signupPage)
-            !apiKeyUrl.isNullOrBlank() -> goTo(keyPage)
-            else -> goTo(pastePage)
-        }
-    }
-
     BackHandler(enabled = true) {
-        handleBack()
+        if (!saving) when (page) {
+            SetupPage.Intro -> Unit
+            SetupPage.Permissions -> page = SetupPage.Intro
+            SetupPage.NvidiaKey -> {
+                apiKey = ""
+                saveError = false
+                page = SetupPage.Permissions
+            }
+        }
     }
-
-    val isDark = LocalDarkMode.current
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -218,367 +169,74 @@ fun OnboardingPage(vm: OnboardingVM = koinViewModel()) {
         ) { currentPage ->
             when (currentPage) {
                 SetupPage.Intro -> IntroPage(
-                    onSkip = {
-                        haptics.perform(HapticPattern.Pop)
-                        vm.skipSetup(::finishToChat)
-                    },
-                    onNext = {
-                        haptics.perform(HapticPattern.Pop)
-                        goTo(SetupPage.Permissions)
-                    },
+                    onSkip = { vm.skipSetup(::finishToChat) },
+                    onNext = { haptics.perform(HapticPattern.Pop); page = SetupPage.Permissions },
                 )
-
                 SetupPage.Permissions -> Column(
                     Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = SetupEdgePadding),
                 ) {
-                    Column(
-                        Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 24.dp),
-                    ) {
-                        me.rerere.rikkahub.ui.pages.onboarding.DevicePermissionSetupPanel()
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 24.dp)) {
+                        DevicePermissionSetupPanel()
                     }
                     Button(
-                        onClick = { goTo(SetupPage.Bridge) },
+                        onClick = { page = SetupPage.NvidiaKey },
                         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                         shape = AppShapes.ButtonRounded,
                     ) {
                         Text(androidx.compose.ui.res.stringResource(R.string.device_permission_continue))
                     }
                 }
-
-                SetupPage.Bridge -> CenterTextPage(
-                    text = "There are infinite\noptions when it\ncomes to LLM\nproviders...",
-                    onNext = {
-                        haptics.perform(HapticPattern.Pop)
-                        goTo(SetupPage.ProviderOverview)
-                    },
-                )
-
-                SetupPage.ProviderOverview -> ProviderOverviewPage(
-                    providerPresets = providerPresets,
-                    onSkip = {
-                        haptics.perform(HapticPattern.Pop)
-                        vm.skipSetup(::finishToChat)
-                    },
-                    onTooManyOptions = {
-                        haptics.perform(HapticPattern.Pop)
-                        goTo(SetupPage.GuidedChoice)
-                    },
-                    onSelectProvider = { provider, preset ->
-                        haptics.perform(HapticPattern.Pop)
-                        manualProvider = provider
-                        vm.accountSetupDraft = (provider as? ProviderSetting.OpenAI)?.takeIf { it.subscriptionAccount != null }
-                        manualProviderPreset = preset
-                        apiKey = ""
-                        if (provider is ProviderSetting.LiteRtLocal) {
-                            vm.beginLocalSetup(provider) {
-                                goTo(SetupPage.LocalModels)
-                            }
-                        } else if (preset?.apiKeyUrl.isNullOrBlank()) {
-                            goTo(SetupPage.ManualKey)
-                        } else {
-                            goTo(SetupPage.ManualKeyLink)
-                        }
-                    },
-                )
-
-                SetupPage.GuidedChoice -> GuidedChoicePage(
-                    providerPresets = guidedProviderPresets,
-                    onSelect = {
-                        haptics.perform(HapticPattern.Pop)
-                        selectedGuidedProvider = it
-                        apiKey = ""
-                        if (it.subscriptionAccount != null) {
-                            manualProvider = vm.presetToProvider(it).copyProvider(enabled = true)
-                            vm.accountSetupDraft = manualProvider as? ProviderSetting.OpenAI
-                            manualProviderPreset = it
-                            goTo(SetupPage.ManualKey)
-                        } else goToApiKeyFlow(
-                            signupUrl = it.signupUrl,
-                            apiKeyUrl = it.apiKeyUrl,
-                            signupPage = SetupPage.GuidedSignup,
-                            keyPage = SetupPage.GuidedKeyLink,
-                            pastePage = SetupPage.GuidedPasteKey,
+                SetupPage.NvidiaKey -> Column(
+                    modifier = Modifier.fillMaxSize().navigationBarsPadding().imePadding().padding(SetupEdgePadding),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                    ) {
+                        Text(androidx.compose.ui.res.stringResource(R.string.lite_setup_nvidia_title),
+                            style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        Text(androidx.compose.ui.res.stringResource(R.string.lite_setup_nvidia_explanation))
+                        SecureOutlinedTextField(
+                            value = apiKey,
+                            onValueChange = { apiKey = it; saveError = false },
+                            label = androidx.compose.ui.res.stringResource(R.string.lite_setup_nvidia_label),
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                    },
-                )
-
-                SetupPage.GuidedSignup -> LinkOutPage(
-                    text = "Let’s get your API key! Tap\nbelow to create your\n${selectedGuidedProvider?.name ?: "[Provider]"} account, then\nreturn to LastChat for the\nnext step.",
-                    button = "Open signup page",
-                    url = selectedGuidedProvider?.signupUrl,
-                    onReturned = {
-                        if (selectedGuidedProvider?.apiKeyUrl.isNullOrBlank()) {
-                            goTo(SetupPage.GuidedPasteKey)
-                        } else {
-                            goTo(SetupPage.GuidedKeyLink)
-                        }
-                    },
-                )
-
-                SetupPage.GuidedKeyLink -> LinkOutPage(
-                    text = "Now that you have an\naccount, let’s grab that API\nkey. API keys are like\npasswords, don’t share\nthem!",
-                    button = "Get my API key",
-                    url = selectedGuidedProvider?.apiKeyUrl,
-                    onReturned = { goTo(SetupPage.GuidedPasteKey) },
-                )
-
-                SetupPage.GuidedPasteKey -> PasteKeyPage(
-                    text = "Paste your API key here and\nwe’ll handle the rest.",
-                    apiKey = apiKey,
-                    onApiKeyChange = { apiKey = it },
-                    loading = guidedModelsLoading,
-                    onContinue = {
-                        val provider = selectedGuidedProvider ?: return@PasteKeyPage
-                        haptics.perform(HapticPattern.Pop)
-                        guidedModelsLoading = true
-                        val keyedProvider = vm.providerWithKey(provider.toProviderSetting(), apiKey)
-                            .copyProvider(enabled = true, models = emptyList())
-                        manualProvider = keyedProvider
-                        manualProviderPreset = provider
-                        vm.fetchModels(keyedProvider) { models ->
-                            if (manualProvider != keyedProvider) return@fetchModels
-                            guidedModelsLoading = false
-                            if (pageHistory.lastOrNull() != SetupPage.GuidedPasteKey) return@fetchModels
-                            manualModels = models
-                            selectedModels.clear()
-                            roleModels = SetupRoleModels()
-                            goTo(SetupPage.ManualModels)
-                        }
-                    },
-                )
-
-                SetupPage.LocalModels -> SettingLocalLlmPage(
-                    navigationIcon = {
-                        IconButton(onClick = {
-                            haptics.perform(HapticPattern.Pop)
-                            handleBack()
-                        }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back",
-                            )
-                        }
-                    },
-                    setupBottomBar = { state ->
-                        LocalModelSetupBottomBar(
-                            canContinue = state.installed.any { !it.isEmbedding },
-                            loading = localSetupCompleting,
-                            onContinue = {
-                                haptics.perform(HapticPattern.Pop)
-                                localSetupCompleting = true
-                                vm.completeLocalSetup {
-                                    localSetupCompleting = false
-                                    haptics.perform(HapticPattern.Success)
-                                    goTo(SetupPage.Success)
-                                }
-                            },
-                        )
-                    },
-                )
-
-
-                SetupPage.ManualKeyLink -> LinkOutPage(
-                    text = "Get your API key from the\n${manualProviderPreset?.name ?: "provider"} dashboard.",
-                    button = "Get API key",
-                    url = manualProviderPreset?.apiKeyUrl,
-                    onReturned = { goTo(SetupPage.ManualKey) },
-                )
-
-                SetupPage.ManualKey -> {
-                    val accountProvider = manualProvider as? ProviderSetting.OpenAI
-                    if (accountProvider?.subscriptionAccount != null) {
-                        AccountSetupPage(provider = accountProvider, loading = manualModelsLoading,
-                            onEdit = { manualProvider = it; vm.accountSetupDraft = it },
-                            onContinue = {
-                                val connected = manualProvider ?: return@AccountSetupPage
-                                manualModelsLoading = true
-                                vm.fetchModels(connected) { models ->
-                                    if (manualProvider != connected) return@fetchModels
-                                    manualModelsLoading = false
-                                    if (pageHistory.lastOrNull() != SetupPage.ManualKey) return@fetchModels
-                                    manualModels = models
-                                    selectedModels.clear()
-                                    roleModels = SetupRoleModels()
-                                    goTo(SetupPage.ManualModels)
-                                }
-                            })
-                    } else if (manualProvider?.name == "Custom provider") {
-                        CustomProviderKeyPage(
-                            provider = manualProvider!!,
-                            onProviderChange = { manualProvider = it },
-                            apiKey = apiKey,
-                            onApiKeyChange = { apiKey = it },
-                            loading = manualModelsLoading,
-                            onContinue = {
-                                val provider = manualProvider ?: return@CustomProviderKeyPage
-                                haptics.perform(HapticPattern.Pop)
-                                val keyedProvider = vm.providerWithKey(provider, apiKey).copyProvider(enabled = true)
-                                manualProvider = keyedProvider
-                                manualModelsLoading = true
-                                vm.fetchModels(keyedProvider) { models ->
-                                    if (manualProvider != keyedProvider) return@fetchModels
-                                    manualModelsLoading = false
-                                    if (pageHistory.lastOrNull() != SetupPage.ManualKey) return@fetchModels
-                                    manualModels = models
-                                    selectedModels.clear()
-                                    roleModels = SetupRoleModels()
-                                    goTo(SetupPage.ManualModels)
-                                }
-                            }
-                        )
-                    } else {
-                        PasteKeyPage(
-                            text = "${manualProvider?.name ?: "Provider"} API key:",
-                            apiKey = apiKey,
-                            onApiKeyChange = { apiKey = it },
-                            loading = manualModelsLoading,
-                            onContinue = {
-                                val provider = manualProvider ?: return@PasteKeyPage
-                                haptics.perform(HapticPattern.Pop)
-                                val keyedProvider = vm.providerWithKey(provider, apiKey).copyProvider(enabled = true)
-                                manualProvider = keyedProvider
-                                manualModelsLoading = true
-                                vm.fetchModels(keyedProvider) { models ->
-                                    if (manualProvider != keyedProvider) return@fetchModels
-                                    manualModelsLoading = false
-                                    if (pageHistory.lastOrNull() != SetupPage.ManualKey) return@fetchModels
-                                    manualModels = models
-                                    selectedModels.clear()
-                                    roleModels = SetupRoleModels()
-                                    goTo(SetupPage.ManualModels)
-                                }
-                            },
+                        if (saveError) Text(
+                            androidx.compose.ui.res.stringResource(R.string.lite_setup_nvidia_save_error),
+                            color = MaterialTheme.colorScheme.error,
                         )
                     }
+                    Button(
+                        enabled = apiKey.isNotBlank() && !saving,
+                        onClick = {
+                            saving = true
+                            saveError = false
+                            vm.saveNvidiaKeyDirect(apiKey) { saved ->
+                                saving = false
+                                if (saved) finishToChat() else saveError = true
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = AppShapes.ButtonRounded,
+                    ) {
+                        Text(androidx.compose.ui.res.stringResource(R.string.lite_setup_nvidia_save))
+                    }
+                    TextButton(
+                        enabled = !saving,
+                        onClick = { apiKey = ""; vm.skipSetup(::finishToChat) },
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    ) {
+                        Text(androidx.compose.ui.res.stringResource(R.string.lite_setup_nvidia_skip))
+                    }
                 }
-
-                SetupPage.ManualModels -> ManualModelsPage(
-                    provider = manualProvider,
-                    models = manualModels,
-                    selected = selectedModels,
-                    onToggle = { model ->
-                        haptics.perform(HapticPattern.Pop)
-                        if (selectedModels.any { it.id == model.id }) {
-                            selectedModels.removeAll { it.id == model.id }
-                        } else {
-                            selectedModels.add(model)
-                        }
-                    },
-                    onSkip = {
-                        haptics.perform(HapticPattern.Pop)
-                        selectedModels.clear()
-                        vm.saveManualProvider(
-                            provider = manualProvider ?: return@ManualModelsPage,
-                            selectedModels = emptyList(),
-                            roleModels = SetupRoleModels(),
-                            onDone = { goTo(SetupPage.Success) },
-                        )
-                    },
-                    onContinue = {
-                        haptics.perform(HapticPattern.Pop)
-                        val firstModel = selectedModels.firstOrNull()
-                        val visionModel = selectedModels.firstOrNull { Modality.IMAGE in it.inputModalities }
-                        if (roleModels.chat == null) {
-                            roleModels = roleModels.copy(
-                                chat = firstModel?.id,
-                                title = roleModels.title ?: firstModel?.id,
-                                summarizer = roleModels.summarizer ?: firstModel?.id,
-                                ocr = roleModels.ocr ?: visionModel?.id,
-                            )
-                        }
-                        goTo(SetupPage.ManualDefaults)
-                    },
-                )
-
-                SetupPage.ManualDefaults -> ManualDefaultsPage(
-                    provider = manualProvider,
-                    models = selectedModels.toList(),
-                    roleModels = roleModels,
-                    onRoleModelsChange = { roleModels = it },
-                    onSkip = {
-                        haptics.perform(HapticPattern.Pop)
-                        vm.saveManualProvider(
-                            provider = manualProvider ?: return@ManualDefaultsPage,
-                            selectedModels = selectedModels.toList(),
-                            roleModels = roleModels,
-                        ) {
-                            goTo(SetupPage.Success)
-                        }
-                    },
-                    onContinue = {
-                        haptics.perform(HapticPattern.Pop)
-                        vm.saveManualProvider(
-                            provider = manualProvider ?: return@ManualDefaultsPage,
-                            selectedModels = selectedModels.toList(),
-                            roleModels = roleModels,
-                        ) {
-                            haptics.perform(HapticPattern.Success)
-                            goTo(SetupPage.Success)
-                        }
-                    },
-                )
-
-                SetupPage.Success -> SuccessPage(
-                    guided = selectedGuidedProvider != null,
-                    onDone = {
-                        haptics.perform(HapticPattern.Pop)
-                        finishToChat()
-                    },
-                )
             }
         }
     }
 }
 
 private val SetupEdgePadding = 16.dp
-
-@Composable
-private fun LocalModelSetupBottomBar(
-    canContinue: Boolean,
-    loading: Boolean,
-    onContinue: () -> Unit,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        tonalElevation = 3.dp,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = SetupEdgePadding, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = if (canContinue) {
-                    "Your local model is ready."
-                } else {
-                    "Download at least one chat model to continue."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-            Button(
-                onClick = onContinue,
-                enabled = canContinue && !loading,
-                shape = AppShapes.ButtonRounded,
-            ) {
-                if (loading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                    )
-                } else {
-                    Text("Continue")
-                    Spacer(Modifier.width(8.dp))
-                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null)
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun IntroPage(
@@ -1719,22 +1377,7 @@ private fun setupCardColor(): Color {
     return MaterialTheme.colorScheme.surfaceContainerLow
 }
 
-private enum class SetupPage {
-    Intro,
-    Permissions,
-    Bridge,
-    ProviderOverview,
-    GuidedChoice,
-    GuidedSignup,
-    GuidedKeyLink,
-    GuidedPasteKey,
-    LocalModels,
-    ManualKeyLink,
-    ManualKey,
-    ManualModels,
-    ManualDefaults,
-    Success,
-}
+private enum class SetupPage { Intro, Permissions, NvidiaKey }
 
 @Composable
 private fun CustomProviderKeyPage(
@@ -1840,24 +1483,5 @@ private fun CustomProviderKeyPage(
                 )
             }
         }
-    }
-}
-
-private fun previousPage(page: SetupPage): SetupPage? {
-    return when (page) {
-        SetupPage.Intro -> null
-        SetupPage.Permissions -> SetupPage.Intro
-        SetupPage.Bridge -> SetupPage.Permissions
-        SetupPage.ProviderOverview -> SetupPage.Bridge
-        SetupPage.GuidedChoice -> SetupPage.ProviderOverview
-        SetupPage.GuidedSignup -> SetupPage.GuidedChoice
-        SetupPage.GuidedKeyLink -> SetupPage.GuidedSignup
-        SetupPage.GuidedPasteKey -> SetupPage.GuidedKeyLink
-        SetupPage.LocalModels -> SetupPage.ProviderOverview
-        SetupPage.ManualKeyLink -> SetupPage.ProviderOverview
-        SetupPage.ManualKey -> SetupPage.ManualKeyLink
-        SetupPage.ManualModels -> SetupPage.ManualKey
-        SetupPage.ManualDefaults -> SetupPage.ManualModels
-        SetupPage.Success -> null
     }
 }

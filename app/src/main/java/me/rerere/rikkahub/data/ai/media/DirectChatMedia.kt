@@ -20,10 +20,11 @@ internal suspend fun directChatMedia(
     val text = (parts.single() as? UIMessagePart.Text)?.text ?: return null
     val req = MediaCreationIntent.parse(text) ?: return null
     fun note(message: String) = listOf(UIMessagePart.Text(message))
-    val command = if (req.type == CreationType.VIDEO) "/video" else "/image"
-    if (req.prompt.isBlank()) return note("What should I create? Send `$command` followed by the subject or scene.")
+    if (req.prompt.isBlank()) return note(
+        if (req.type == CreationType.IMAGE) "What should I draw? For example: \"किसान की 3D फोटो बनाओ\" or \"Create an image of a wheat field.\"" else
+        "What scene should I create? For example: \"मोर का वीडियो बनाओ\" or \"Make a video of rain.\"")
     if (!req.explicitCommand && !settings.imageGenerationAutoRouting) return note(
-        "Turn on Automatic creation under $MODELS_LINK → Image generation, or send `$command <description>` to use your chosen generator.")
+        "Enable Automatic creation and approve NVIDIA media access under $MODELS_LINK → Image generation. Then ask naturally, e.g. \"किसान की फोटो बनाओ\", without a command. Media access may have quota or charges.")
     return try {
         produce(req, settings)
     } catch (e: CancellationException) {
@@ -62,17 +63,17 @@ internal suspend fun createDirectChatMedia(
     return when (request.type) {
         CreationType.IMAGE -> {
             val route = resolveChatImageRoute(settings, request.explicitCommand) ?: throw MediaSetupRequired(
-                "No compatible chat image generator is approved. $MODELS_LINK → Image generation: enable a local workflow or explicitly allow an eligible NVIDIA media account. For another remote generator, select its image-output model and use /image <description>. Remote services may charge; vision-only chat models cannot create images.")
+                "Image creation is not enabled. $MODELS_LINK → Automatic image and video creation → Review media permission for your NVIDIA account. Account eligibility and usage limits apply. A model that reads photos cannot create them.")
             val items = generateConfiguredImages(manager, route, request.prompt, 1, ratio)
             val file = storeGeneratedImage(uploadDir, 0, items.first())
-            listOf(UIMessagePart.Image("file://${file.absolutePath}"), UIMessagePart.Text("Created with ${route.label}."))
+            listOf(UIMessagePart.Image("file://${file.absolutePath}"), UIMessagePart.Text("Image created."))
         }
         CreationType.VIDEO -> {
             val account = authorizedHostedMediaAccount(settings) ?: throw MediaSetupRequired(
-                "No video generator is enabled. $MODELS_LINK → Image generation → Allow NVIDIA media. Add an eligible hosted key in $NVIDIA_LINK first. A model that reads videos does not create them.")
+                "Video creation is not enabled. $MODELS_LINK → Automatic image and video creation → Review media permission. An eligible NVIDIA account is required. A model that reads videos cannot create them.")
             val result = submitVideo(account, CreationType.VIDEO, request.prompt, ratio)
             val file = storeGeneratedVideo(uploadDir, result)
-            listOf(UIMessagePart.Video("file://${file.absolutePath}"), UIMessagePart.Text("Created a short silent preview with NVIDIA Cosmos3 Nano. Tap the MP4 to open it."))
+            listOf(UIMessagePart.Video("file://${file.absolutePath}"), UIMessagePart.Text("Created a short silent video preview. Tap the MP4 to open it."))
         }
     }
 }

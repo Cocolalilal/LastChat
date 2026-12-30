@@ -63,14 +63,14 @@ class FarmToolsActivity : ComponentActivity() {
         setContent {
             val prefs by viewModel.prefs.collectAsStateWithLifecycle()
             RamAgroTheme(themeMode = prefs.themeMode) {
-                RamAgroAppRoot(vm = viewModel, onExit = ::finish)
+                RamAgroAppRoot(vm = viewModel, onExit = ::finish, initialRoute = FarmChatDestination.fromRoute(intent.getStringExtra(FarmChatDestination.EXTRA_ROUTE))?.route ?: FarmEntry.parse(intent.getStringExtra(FarmEntry.EXTRA)).route)
             }
         }
     }
 }
 
 @Composable
-private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
+private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit, initialRoute: String) {
     val context = LocalContext.current
     val c = AgroTheme.colors
     val prefs by vm.prefs.collectAsStateWithLifecycle()
@@ -78,6 +78,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
     val en = lang == "en"
 
     val farms by vm.farms.collectAsStateWithLifecycle()
+    val diary by vm.diary.collectAsStateWithLifecycle()
     val reports by vm.reports.collectAsStateWithLifecycle()
     val plots by vm.plots.collectAsStateWithLifecycle()
     val tokens by vm.tokens.collectAsStateWithLifecycle()
@@ -97,7 +98,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
     val backStack = rememberSaveable(saver = listSaver<SnapshotStateList<String>, String>(
         save = { it.toList().takeLast(64) },
         restore = { mutableStateListOf<String>().apply { addAll(FarmDestinations.restore(it)) } }
-    )) { mutableStateListOf("home") }
+    )) { mutableStateListOf<String>().apply { addAll(FarmDestinations.restore(listOf(initialRoute))) } }
     val currentRoute = backStack.lastOrNull() ?: "home"
 
     fun navigate(route: String) {
@@ -198,7 +199,6 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
                     initialName = prefs.farmerName,
                     onSetLang = { vm.setLang(it) },
                     onSaveName = { vm.saveFarmerName(it) },
-                    onRequestLocation = { requestGps() },
                     onComplete = { vm.completeOnboarding() }
                 )
             }
@@ -229,6 +229,7 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
             weather = FarmAskDraft.weatherSummary(weather, locationName),
             observation = FarmAskDraft.observationSummary(activeReport ?: reports.firstOrNull()),
             farms = FarmAskDraft.farmsSummary(farms),
+            diary = FarmAskDraft.diarySummary(diary),
             onDismiss = { showFarmAsk = false },
             onOpenDraft = { exact ->
                 if (FarmAskDraftContract.validDraft(exact) && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
@@ -344,7 +345,18 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
                                 backStack.removeLastOrNull()
                                 navigate("report")
                             },
-                            onShowToast = { vm.showToast(it) }
+                            onShowToast = { vm.showToast(it) },
+                            onVisionDraft = if (hostAskAvailable) ({ staged, prompt ->
+                                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) false else runCatching {
+                                    context.startActivity(farmAskHostIntent(context).apply {
+                                        action = FarmVisionContract.ACTION
+                                        putExtra(FarmAskDraftContract.EXTRA_TEXT, prompt)
+                                        putExtra(FarmVisionContract.EXTRA_PHOTO, android.net.Uri.fromFile(staged).toString())
+                                    })
+                                    onExit()
+                                    true
+                                }.getOrDefault(false)
+                            }) else null
                         )
 
                         "report" -> ReportScreen(
@@ -385,10 +397,15 @@ private fun RamAgroAppRoot(vm: MainViewModel, onExit: () -> Unit) {
                             onDeleteReport = { vm.deleteReport(it) }
                         )
 
-                        "farms" -> MyFarmsScreen(
+                        "calendar" -> FarmCalendarScreen(
+                            farms = farms, lang = lang, onBack = { goBack() }, onManage = { navigate("farms") }
+                        )
+
+                        "farms", "diary" -> MyFarmsScreen(
                             vm = vm,
                             lang = lang,
                             onBack = { goBack() },
+                            startOnDiary = currentRoute == "diary",
                             onOpenMapMeasure = {
                                 vm.mapStartMeasure = true
                                 navigate("map")

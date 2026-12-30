@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.data.datastore.withGlobalNvidiaPower
 import me.rerere.rikkahub.ui.context.LocalChatAnimationsEnabled
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.material.icons.rounded.Schedule
@@ -759,19 +760,12 @@ fun ChatPage(
     val scope = rememberCoroutineScope()
     val genericErrorMessage = context.getString(R.string.common_error)
 
-    // Handle Error
+    var replyStatus by remember(id) { mutableStateOf<String?>(null) }
     LaunchedEffect(vm) {
         vm.errorFlow.collect { error ->
-            val missing = generateSequence(error) { it.cause }.take(8)
-                .filterIsInstance<me.rerere.ai.provider.NvidiaDeploymentNotFound>().firstOrNull()
-            val sourceAssistantId = vm.conversation.value.assistantId.toString()
-            val recovery = missing?.let { failure ->
-                me.rerere.rikkahub.ui.components.ui.ToastAction(context.getString(R.string.nim_open_provider)) {
-                    navController.navigate(Screen.SettingProviderDetail(failure.providerId.toString(), sourceAssistantId))
-                }
-            }
-            toaster.show(error.toLocalInferenceUserMessage(context) ?: genericErrorMessage,
-                type = ToastType.Error, action = recovery)
+            // Auto intermediate model failures stay inside the provider's attempt history.
+            // Only a terminal error reaches this view; preserve it beside the saved reply.
+            replyStatus = error.toLocalInferenceUserMessage(context) ?: genericErrorMessage
             AvatarStage.Global.emit(AvatarStage.EventKind.Error)
         }
     }
@@ -782,17 +776,11 @@ fun ChatPage(
     val conversationAssistant by vm.conversationAssistant.collectAsStateWithLifecycle()
     val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
     val interruptedReplyIds by vm.interruptedReplyIds.collectAsStateWithLifecycle()
-    if (conversationInitialized && loadingJob == null && id in interruptedReplyIds) {
-        AlertDialog(
-            onDismissRequest = vm::dismissInterruptedReply,
-            title = { Text(stringResource(R.string.background_reply_recovery_title)) },
-            text = { Text(stringResource(R.string.background_reply_recovery_message)) },
-            confirmButton = {
-                TextButton(onClick = vm::dismissInterruptedReply) {
-                    Text(stringResource(R.string.background_reply_recovery_dismiss))
-                }
-            },
-        )
+    val interrupted = conversationInitialized && loadingJob == null && id in interruptedReplyIds
+    val inlineReplyStatus = when {
+        interrupted -> replyStatus ?: stringResource(R.string.background_reply_recovery_title)
+        loadingJob == null -> replyStatus
+        else -> null
     }
     val conversationPersistenceMode by vm.conversationPersistenceMode.collectAsStateWithLifecycle()
     val currentChatModel by vm.currentChatModel.collectAsStateWithLifecycle()
@@ -804,32 +792,6 @@ fun ChatPage(
         conversationPersistenceMode == ChatPersistenceMode.PERSIST_ON_REPLY -> ChatPersistenceMode.PERSIST_ON_REPLY
         else -> ChatPersistenceMode.NORMAL
     }
-    var liveVoiceOpen by remember(id) { mutableStateOf(false) }
-    var mutedRegularJob by remember(id) { mutableStateOf<Job?>(null) }
-    if (liveVoiceOpen) {
-        LiveVoiceDialog(
-            settings = setting,
-            assistant = conversationAssistant,
-            conversation = conversation,
-            loadingJob = loadingJob,
-            onSend = { transcript ->
-                if (currentChatModel != null && loadingJob == null && conversationInitialized) {
-                    vm.handleMessageSend(listOf(UIMessagePart.Text(transcript)), persistenceMode = activePersistenceMode)
-                    true
-                } else false
-            },
-            onInterrupt = { vm.stopGeneration(); loadingJob?.cancel() },
-            onManageModels = { navController.navigate(Screen.SettingLocalLlm) },
-            onDismiss = {
-                mutedRegularJob = loadingJob
-                liveVoiceOpen = false
-            },
-        )
-    } else if (loadingJob == null || loadingJob !== mutedRegularJob) {
-        ChatTtsAutoplayEffect(setting, conversationAssistant, conversation, loadingJob)
-    }
-
-
     LaunchedEffect(conversation.id) {
         manualTemporaryChat = false
     }
@@ -1224,7 +1186,7 @@ fun ChatPage(
                                     conversationPersistenceMode = conversationPersistenceMode,
                                     manualTemporaryChat = manualTemporaryChat,
                                     onManualTemporaryChatChange = { manualTemporaryChat = it },
-                                    onOpenLiveVoice = { liveVoiceOpen = true },
+                                    onOpenLiveVoice = {},
                                     bigScreen = true,
                                     contentMaxWidth = chatContentMaxWidth,
                                     inputMaxWidth = inputMaxWidth,
@@ -1291,7 +1253,7 @@ fun ChatPage(
                     conversationPersistenceMode = conversationPersistenceMode,
                     manualTemporaryChat = manualTemporaryChat,
                     onManualTemporaryChatChange = { manualTemporaryChat = it },
-                    onOpenLiveVoice = { liveVoiceOpen = true },
+                    onOpenLiveVoice = {},
                     bigScreen = false,
                     contentMaxWidth = Dp.Unspecified,
                     inputMaxWidth = Dp.Unspecified,
@@ -1588,6 +1550,7 @@ private fun ChatPageContent(
 
 
     LaunchedEffect(loadingJob) {
+        if (loadingJob != null) replyStatus = null
         inputState.loading = loadingJob != null
     }
 
@@ -1728,6 +1691,11 @@ private fun ChatPageContent(
                                     conversation = frameConversation,
                                     state = frameListState,
                                     loading = targetConversationId == conversation.id && loadingJob != null,
+                                    replyStatus = inlineReplyStatus.takeIf { targetConversationId == conversation.id },
+                                    onDismissReplyStatus = {
+                                        replyStatus = null
+                                        if (interrupted) vm.dismissInterruptedReply()
+                                    },
                                     previewMode = previewMode,
                                     settings = setting,
                                     recentlyRestoredNodeIds = recentlyRestoredNodeIds,
@@ -1886,7 +1854,7 @@ private fun ChatPageContent(
                 
                 val headerStyle = effectiveDisplaySetting.newChatHeaderStyle
                 val contentStyle = effectiveDisplaySetting.newChatContentStyle
-                val showNewChatContent = headerStyle != me.rerere.rikkahub.data.datastore.NewChatHeaderStyle.NONE || contentStyle != me.rerere.rikkahub.data.datastore.NewChatContentStyle.NONE
+                val showNewChatContent = true // Agriculture dashboard is the home tool directory.
                 val showModeComposer = previewMode || isChatShareSelecting
                 
                 // Detect keyboard visibility
@@ -1911,8 +1879,12 @@ private fun ChatPageContent(
                     enter = androidx.compose.animation.fadeIn(),
                     exit = androidx.compose.animation.fadeOut(),
                     modifier = Modifier
-                        .align(Alignment.Center)
-                        .offset(y = 28.dp)
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(
+                            top = chatListTopPadding(toolbarPlacement, statusBarTopPadding),
+                            bottom = chatListBottomPadding(toolbarPlacement)
+                        )
                 ) {
                     NewChatContent(
                         assistant = currentAssistant,
@@ -1929,7 +1901,9 @@ private fun ChatPageContent(
                         },
                         onAvatarClick = {
                             showHeaderAssistantPicker = true
-                        }
+                        },
+                        onWeather = { navController.navigate(Screen.Weather) { launchSingleTop = true } },
+                        onFarmEntry = { entry -> openFarmTools(context, entry) },
                     )
                 }
                 
@@ -2196,7 +2170,9 @@ private fun ChatPageContent(
                         vm.setChatModel(it)
                     },
                     onUpdateAssistant = {
-                        vm.updateConversationAssistant(it)
+                        if (it.thinkingBudget != currentAssistant.thinkingBudget) {
+                            vm.updateSettings { settings -> settings.withGlobalNvidiaPower(it.thinkingBudget ?: 0) }
+                        } else vm.updateConversationAssistant(it)
                     },
                     onUpdateSearchService = { index ->
                         vm.updateAssistantSearchMode(me.rerere.rikkahub.data.model.AssistantSearchMode.Provider(index))
@@ -2245,11 +2221,11 @@ private fun ChatPageContent(
             if (showAiPower) {
                 ReasoningPicker(
                     model = currentChatModel,
-                    reasoningTokens = currentAssistant.thinkingBudget ?: 0,
+                    reasoningTokens = setting.titleThinkingBudget,
                     onDismissRequest = { showAiPower = false },
                     onUpdateReasoningTokens = { tokens ->
                         if (currentChatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
-                            vm.updateConversationAssistant(currentAssistant.copy(thinkingBudget = tokens))
+                            vm.updateSettings { it.withGlobalNvidiaPower(tokens) }
                         }
                         showAiPower = false
                     },
@@ -2745,13 +2721,6 @@ private fun ChatToolbarOverflowMenu(
                         icon = Icons.Rounded.Share,
                         enabled = hasConversationContent,
                         onClick = onShareClick
-                    )
-                    ChatToolbarOverflowMenuItem(
-                        label = stringResource(R.string.live_voice_title),
-                        icon = Icons.Rounded.Mic,
-                        enabled = canStartVoice,
-                        subtitle = voiceHint,
-                        onClick = onVoiceClick,
                     )
                 }
             }

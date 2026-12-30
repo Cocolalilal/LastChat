@@ -496,19 +496,8 @@ val dataSourceModule = module {
             platformHttpClient = get(),
             platformMediaEncoder = AndroidPlatformMediaEncoder(),
             platformJwtSigner = AndroidPlatformJwtSigner(),
-        ).apply {
-            registerProvider("subscription", me.rerere.ai.provider.providers.SubscriptionProvider(
-                client = get<PlatformHttpClient>(named(MCP_PLATFORM_HTTP_CLIENT)),
-                fallbackClient = get(named(SUBSCRIPTION_FALLBACK_HTTP_CLIENT)),
-                mediaEncoder = AndroidPlatformMediaEncoder(),
-                tokens = get<me.rerere.rikkahub.data.ai.subscription.SubscriptionAuthManager>(),
-            ))
-            // The on-device provider lives in :local-llm, so register it here (see ProviderManager).
-            registerProvider(
-                me.rerere.locallm.litert.LiteRtProvider.NAME,
-                get<me.rerere.locallm.litert.LiteRtProvider>(),
-            )
-        }
+            nvidiaOnly = true,
+        )
     }
 
     single {

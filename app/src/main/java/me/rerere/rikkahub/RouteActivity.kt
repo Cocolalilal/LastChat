@@ -92,8 +92,6 @@ import me.rerere.rikkahub.ui.pages.setting.SettingPage
 import me.rerere.rikkahub.ui.pages.setting.SettingProviderDetailPage
 import me.rerere.rikkahub.ui.pages.setting.SettingProviderPage
 import me.rerere.rikkahub.ui.pages.setting.SettingSearchPage
-import me.rerere.rikkahub.ui.pages.setting.SettingTTSProviderDetailPage
-import me.rerere.rikkahub.ui.pages.setting.SettingTTSPage
 import me.rerere.rikkahub.ui.pages.setting.SettingWebPage
 import me.rerere.rikkahub.ui.pages.setting.SettingRpOptimizationsPage
 import me.rerere.rikkahub.ui.pages.setting.SettingPromptInjectionsPage
@@ -501,7 +499,8 @@ class RouteActivity : ComponentActivity() {
                 navBackStack.navigate(
                     Screen.ShareHandler(
                         text = currentShareData.text,
-                        files = currentShareData.attachmentUris()
+                        files = currentShareData.attachmentUris(),
+                        requiresFarmVision = currentShareData.requiresFarmVision
                     )
                 )
             }.onFailure { throwable ->
@@ -509,7 +508,8 @@ class RouteActivity : ComponentActivity() {
                 navBackStack.navigate(
                     Screen.ShareHandler(
                         text = currentShareData.text,
-                        files = currentShareData.attachmentUris()
+                        files = currentShareData.attachmentUris(),
+                        requiresFarmVision = currentShareData.requiresFarmVision
                     )
                 )
             }
@@ -882,7 +882,8 @@ class RouteActivity : ComponentActivity() {
                         val route = backStackEntry.toRoute<Screen.ShareHandler>()
                         ShareHandlerPage(
                             text = route.text,
-                            files = route.files
+                            files = route.files,
+                            requiresFarmVision = route.requiresFarmVision
                         )
                     }
 
@@ -932,30 +933,10 @@ class RouteActivity : ComponentActivity() {
                         }
                     }
 
-                    composable<Screen.Backup> { backStackEntry ->
-                        val route = backStackEntry.toRoute<Screen.Backup>()
-                        val initialTab = me.rerere.rikkahub.ui.pages.backup.BackupTab.fromRoute(route.tab)
-                        AdaptiveSettingsScaffold(
-                            selected = when (initialTab) {
-                                me.rerere.rikkahub.ui.pages.backup.BackupTab.WebDav -> SettingsDestination.BackupWebDav
-                                me.rerere.rikkahub.ui.pages.backup.BackupTab.Local -> SettingsDestination.BackupLocal
-                            }
-                        ) {
-                            BackupPage(initialTab = initialTab)
-                        }
-                    }
-
-                    composable<Screen.BackupWebDav> {
-                        AdaptiveSettingsScaffold(selected = SettingsDestination.BackupWebDav) {
-                            BackupPage(initialTab = me.rerere.rikkahub.ui.pages.backup.BackupTab.WebDav)
-                        }
-                    }
-
-                    composable<Screen.BackupLocal> {
-                        AdaptiveSettingsScaffold(selected = SettingsDestination.BackupLocal) {
-                            BackupPage(initialTab = me.rerere.rikkahub.ui.pages.backup.BackupTab.Local)
-                        }
-                    }
+                    // Keep old serialized routes navigable without instantiating removed services.
+                    composable<Screen.Backup> { SettingPage() }
+                    composable<Screen.BackupWebDav> { SettingPage() }
+                    composable<Screen.BackupLocal> { SettingPage() }
 
                     composable<Screen.SettingLocalLlm> {
                         AdaptiveSettingsScaffold(selected = SettingsDestination.Providers) {
@@ -963,9 +944,7 @@ class RouteActivity : ComponentActivity() {
                         }
                     }
 
-                    composable<Screen.ImageGen> {
-                        ImageGenPage()
-                    }
+                    composable<Screen.ImageGen> { SettingPage() }
 
                     composable<Screen.WebView> { backStackEntry ->
                         val route = backStackEntry.toRoute<Screen.WebView>()
@@ -1042,10 +1021,9 @@ class RouteActivity : ComponentActivity() {
                     }
 
                     composable<Screen.SettingTTSProviderDetail> {
-                        val route = it.toRoute<Screen.SettingTTSProviderDetail>()
-                        val id = Uuid.parse(route.providerId)
-                        AdaptiveSettingsScaffold(selected = SettingsDestination.Tts) {
-                            SettingTTSProviderDetailPage(id = id)
+                        // Preserve the old route for saved navigation state, not voice configuration.
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.Providers) {
+                            SettingProviderPage()
                         }
                     }
 
@@ -1168,40 +1146,16 @@ class RouteActivity : ComponentActivity() {
                             }
                         }
                     ) {
-                        AdaptiveSettingsScaffold(selected = SettingsDestination.Tts) {
-                            SettingProviderPage(initialTab = me.rerere.rikkahub.ui.pages.setting.ProvidersTab.Tts)
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.Providers) {
+                            SettingProviderPage()
                         }
                     }
 
-                    composable<Screen.SettingWeb> {
-                        AdaptiveSettingsScaffold(selected = SettingsDestination.Web) {
-                            SettingWebPage()
-                        }
-                    }
-
-                    composable<Screen.SettingMcp> {
-                        AdaptiveSettingsScaffold(selected = SettingsDestination.Mcp) {
-                            SettingMcpPage()
-                        }
-                    }
-
-                    composable<Screen.SettingRpOptimizations> {
-                        AdaptiveSettingsScaffold(selected = SettingsDestination.RpOptimizations) {
-                            SettingRpOptimizationsPage()
-                        }
-                    }
-
-                    composable<Screen.SettingPromptInjections> {
-                        AdaptiveSettingsScaffold(selected = SettingsDestination.PromptInjections) {
-                            SettingPromptInjectionsPage()
-                        }
-                    }
-
-                    composable<Screen.SettingAdditionalContext> {
-                        AdaptiveSettingsScaffold(selected = SettingsDestination.AdditionalContext) {
-                            SettingPromptInjectionsPage(initialPage = 1)
-                        }
-                    }
+                    composable<Screen.SettingWeb> { SettingPage() }
+                    composable<Screen.SettingMcp> { SettingPage() }
+                    composable<Screen.SettingRpOptimizations> { SettingPage() }
+                    composable<Screen.SettingPromptInjections> { SettingPage() }
+                    composable<Screen.SettingAdditionalContext> { SettingPage() }
 
                     composable<Screen.SettingLorebooks>(
                         enterTransition = {
@@ -1370,21 +1324,10 @@ class RouteActivity : ComponentActivity() {
                         }
                     }
 
-                    composable<Screen.Workspaces> {
-                        AdaptiveSettingsScaffold(selected = SettingsDestination.Workspaces) {
-                            WorkspacePage()
-                        }
-                    }
+                    composable<Screen.Workspaces> { SettingPage() }
+                    composable<Screen.WorkspaceDetail> { SettingPage() }
+                    composable<Screen.WorkspaceTerminal> { SettingPage() }
 
-                    composable<Screen.WorkspaceDetail> { backStackEntry ->
-                        val route = backStackEntry.toRoute<Screen.WorkspaceDetail>()
-                        WorkspaceDetailPage(route.id)
-                    }
-
-                    composable<Screen.WorkspaceTerminal> { backStackEntry ->
-                        val route = backStackEntry.toRoute<Screen.WorkspaceTerminal>()
-                        WorkspaceTerminalPage(route.id)
-                    }
                 }
                 // Toast host must be last so it renders on top of all content
                 AppToasterHost(state = toastState)
@@ -1406,7 +1349,7 @@ sealed interface Screen {
     ) : Screen
 
     @Serializable
-    data class ShareHandler(val text: String, val files: List<String> = emptyList()) : Screen
+    data class ShareHandler(val text: String, val files: List<String> = emptyList(), val requiresFarmVision: Boolean = false) : Screen
 
     @Serializable
     data object Setup : Screen

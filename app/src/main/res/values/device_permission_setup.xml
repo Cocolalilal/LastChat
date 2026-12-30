@@ -1,11 +1,9 @@
 <resources>
     <string name="device_permission_title">Permissions</string>
-    <string name="device_permission_explanation">Optional Android permissions for voice, task updates and phone control. Review each one separately. You can skip any of them or return to Settings → Android Integration later. Normal chat and model setup do not require these permissions.</string>
+    <string name="device_permission_explanation">Optional Android permissions for task updates, camera, approximate location, notification reading and phone control. Review each separately; skip any or return to Settings → Android Integration later. Ordinary chat and model setup do not require these. Screen sharing still requires Android confirmation when used.</string>
     <string name="device_permission_continue">Continue with selected permissions</string>
     <string name="device_permission_notifications">Notifications</string>
     <string name="device_permission_notifications_use">Task progress, scheduled results and other alerts.</string>
-    <string name="device_permission_microphone">Microphone</string>
-    <string name="device_permission_microphone_use">Record your voice during voice chat or voice input.</string>
     <string name="device_permission_enabled">Allowed in Android</string>
     <string name="device_permission_off">Not allowed</string>
     <string name="device_permission_request">Review permission</string>
@@ -18,4 +16,17 @@
     <string name="device_permission_review_done">Review complete. Check the actual status above. Optional permissions that remain off were not granted.</string>
     <string name="device_permission_open_failed">Could not open Android settings. Review permissions in Android Settings → Apps → LastChat.</string>
     <string name="device_permission_email_note">Email tasks use an installed mail app through phone control. Sign in yourself, verify the draft and authorize sending when requested. This does not connect your Gmail account or grant access to its data.</string>
+    <string name="device_permission_camera">Camera</string>
+    <string name="device_permission_camera_use">Take a photo when you choose to use the camera.</string>
+    <string name="device_permission_location">Approximate location</string>
+    <string name="device_permission_location_use">Find local weather and a nearby town when you request it. No background location is requested.</string>
+    <string name="device_permission_notification_access">Read device notifications</string>
+    <string name="device_permission_notification_access_use">Optional and separate from receiving alerts. This may expose private text from other apps to LastChat and to your selected AI model if you use notification tools. Enable only if you want this access.</string>
+    <string name="device_permission_manage_settings">Permission off. Manage in Settings → Android Integration.</string>
+    <string name="lite_setup_nvidia_title">Connect NVIDIA NIM</string>
+    <string name="lite_setup_nvidia_explanation">Save your NVIDIA API key to this device. A connection test is not required to save. The app discovers compatible models automatically when used; saving does not verify your key or guarantee free access.</string>
+    <string name="lite_setup_nvidia_label">NVIDIA API key</string>
+    <string name="lite_setup_nvidia_save">Save key and continue</string>
+    <string name="lite_setup_nvidia_skip">Set up later</string>
+    <string name="lite_setup_nvidia_save_error">Could not save. Check the key format and try again.</string>
 </resources>

@@ -1813,7 +1813,6 @@ class ChatService(
                             .lastOrNull { it.role == MessageRole.USER }
                             ?.toText()
                             .orEmpty()
-                        if (settings.enableRagLogging) Log.d("RAG", "Query: $lastUserMessage")
                         if (lastUserMessage.isNotBlank()) {
                             memoryRepository.retrieveRelevantMemories(
                                 assistantId = conversation.assistantId.toString(),
@@ -1825,9 +1824,7 @@ class ChatService(
                             ).also { results ->
                                 if (settings.enableRagLogging) {
                                     Log.d("RAG", "Retrieved ${results.size} memories")
-                                    results.forEach { memory ->
-                                        Log.d("RAG", " - [${memory.type}] ${memory.content.take(50)}...")
-                                    }
+
                                 }
                             }
                         } else {
@@ -2051,11 +2048,9 @@ class ChatService(
         }.onFailure {
             currentCoroutineContext()[me.rerere.rikkahub.phoneuse.PhoneGenerationProof]?.fail()
             if (it is CancellationException) throw it
-            it.printStackTrace()
             noteBackgroundReplyFailure(conversationId)
             _errorFlow.emit(it)
-            Logging.log(TAG, "handleMessageComplete: $it")
-            Logging.log(TAG, it.stackTraceToString())
+            Logging.log(TAG, "handleMessageComplete: generation failed")
         }.onSuccess {
             val finalConversation = getConversationFlow(conversationId).value
             saveConversation(
@@ -2258,8 +2253,9 @@ class ChatService(
         val tool = tools.find { it.name == toolCall.toolName }
         val result = runCatching {
             checkNotNull(tool) { "Tool ${toolCall.toolName} not found" }
-            tool.execute(parsedArguments)
+            me.rerere.rikkahub.data.ai.TechnicalToolHistory.track(tool.name) { tool.execute(parsedArguments) }
         }.getOrElse { throwable ->
+            if (throwable is kotlinx.coroutines.CancellationException) throw throwable
             buildJsonObject {
                 put(
                     "error",

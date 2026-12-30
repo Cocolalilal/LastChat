@@ -89,8 +89,8 @@ android {
         applicationId = "lastchat.rikkafork.cocolal"
         minSdk = 28
         targetSdk = 36
-        versionCode = 49
-        versionName = "1.4.15"
+        versionCode = 50
+        versionName = "1.4.16-lite"
 
         // Optional *public* client ID metadata URL approved by Canva for this app and callback.
         val canvaClientMetadataUrl = providers.gradleProperty("lastchat.canva.publicClientMetadataUrl").orNull.orEmpty()
@@ -281,7 +281,6 @@ tasks.register("buildAll") {
 
 tasks.named("preBuild") {
     dependsOn(buildWebUi)
-    dependsOn(":speech:downloadSherpaOnnxAar")
 }
 
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
@@ -392,9 +391,7 @@ dependencies {
     // zxing
     implementation(libs.zxing.core)
 
-    // quickie (qrcode scanner)
-    implementation(libs.quickie.bundled)
-    implementation(libs.barcode.scanning)
+    // Camera/photo capture stays available in Lite; native barcode scanner is omitted.
     implementation(libs.androidx.camera.core)
 
     // Room
@@ -438,9 +435,6 @@ dependencies {
     implementation(project(":search"))
     implementation(project(":tts"))
     implementation(project(":speech"))
-    // sherpa-onnx AAR must be provided at the app level because :speech uses compileOnly
-    // (AGP forbids direct local AAR deps inside library modules)
-    implementation(files(rootProject.file("speech/build/sherpa/sherpa-onnx-1.13.4.aar")))
     implementation(project(":common"))
     implementation(project(":workspace"))
     implementation(project(":local-llm"))

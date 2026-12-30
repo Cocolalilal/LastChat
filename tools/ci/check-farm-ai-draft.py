@@ -201,7 +201,7 @@ if adb("shell","getprop","ro.kernel.qemu") != "1" or adb("shell","getprop","ro.b
     raise SystemExit("Expected API35 hardware emulator")
 try:
     click(ROUTE,("Messages",))
-    click(ROUTE,("Farm Tools",),lambda r: contains(r,"Weather") and contains(r,"Statistics"))
+    click(ROUTE,("Farm Tools",),lambda r: contains(r,"Weather") and contains(r,"Search chats and messages"))
     # Earlier passive smoke backed out of onboarding without configuring anything.
     # Here choose English and skip setup; never click GPS, Continue or any permission action.
     click(FARM,("English",),lambda r: contains(r,"Choose Your Language") or contains(r,"अपनी भाषा चुनें"))

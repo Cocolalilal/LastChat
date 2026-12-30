@@ -20,6 +20,7 @@ import me.rerere.common.platform.PlatformHttpClient
 import me.rerere.common.platform.PlatformHttpRequest
 import me.rerere.common.platform.PlatformHttpResponse
 import me.rerere.common.platform.PlatformMediaEncoder
+import me.rerere.common.platform.PlatformJwtSigner
 import me.rerere.common.platform.PlatformServerEvent
 import org.junit.Assert.*
 import org.junit.Test
@@ -31,6 +32,24 @@ class NvidiaHostedEndpointTest {
         override fun encodeImage(url: String, withPrefix: Boolean) = Result.success(url)
         override fun encodeVideo(url: String, withPrefix: Boolean) = Result.success(url)
         override fun encodeAudio(url: String, withPrefix: Boolean) = Result.success(url)
+    }
+
+    @Test fun liteProviderManagerRejectsLegacyAndSpoofedEndpointsWithoutNetwork() {
+        val http = RecordingClient()
+        val signer = object : PlatformJwtSigner {
+            override fun signRs256(data: ByteArray, pkcs8PrivateKeyPem: String): ByteArray = error("Unexpected signature")
+        }
+        val manager = ProviderManager(http, media, signer, nvidiaOnly = true)
+        assertTrue(manager.getProviderByType(ProviderSetting.OpenAI(baseUrl = base)) is OpenAIProvider)
+        for (setting in listOf(
+            ProviderSetting.OpenAI(), ProviderSetting.OpenAI(baseUrl = base, enabled = false),
+            ProviderSetting.OpenAI(baseUrl = "https://integrate.api.nvidia.com.evil.invalid/v1"),
+            ProviderSetting.OpenAI(baseUrl = base, subscriptionAccount = SubscriptionAccountType.CHATGPT),
+            ProviderSetting.Google(), ProviderSetting.Claude(), ProviderSetting.LiteRtLocal()
+        )) {
+            assertTrue(runCatching { manager.getProviderByType(setting) }.isFailure)
+        }
+        assertTrue(http.requests.isEmpty())
     }
 
     @Test fun normalizesKnownHostedUrlOnly() {
@@ -57,7 +76,7 @@ class NvidiaHostedEndpointTest {
         }
     }
 
-    @Test fun serverSpellingRetainsPreferredSavedCapabilitiesAndDropsStaleIds() {
+    @Test fun serverSpellingRetainsPreferredSavedNameButFreshModalitiesAndDropsStaleIds() {
         val saved = Model(modelId = "NVIDIA/Model", displayName = "My configured vision model",
             inputModalities = listOf(Modality.TEXT, Modality.IMAGE))
         val p = ProviderSetting.OpenAI(baseUrl = base,
@@ -67,7 +86,7 @@ class NvidiaHostedEndpointTest {
         assertEquals(1, current.models.size)
         assertEquals("nvidia/model", current.models.single().modelId)
         assertEquals(saved.displayName, current.models.single().displayName)
-        assertTrue(Modality.IMAGE in current.models.single().inputModalities)
+        assertFalse(Modality.IMAGE in current.models.single().inputModalities)
         assertFalse(p.copy(baseUrl = "https://integrate.api.nvidia.com:9999/v1").isNvidiaNim())
     }
 

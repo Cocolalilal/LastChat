@@ -319,7 +319,8 @@ class SettingsStore(
                 selectedTTSVoiceId = selectedTtsVoiceId,
             ).normalizeWebServerSettings().normalizeFontSettings().normalizeTtsSettings()
                 .normalizeLocalProvider().normalizeAccountProviderNames().normalizeSearchServices()
-                .normalizeMemorySettings().normalizeContextManagement()
+                .normalizeLiteNvidiaProviders().clearMissingModelReferences()
+                .normalizeMemorySettings().normalizeContextManagement().normalizeLiteAgricultureCapabilities()
         }
         .map { settings ->
             // 去重并清理无效引用
@@ -663,10 +664,12 @@ class SettingsStore(
             .normalizeThemeId()
             .normalizeTtsSettings()
             .normalizeLocalProvider()
+            .normalizeLiteNvidiaProviders()
             .normalizeAccountProviderNames()
             .normalizeSearchServices()
             .normalizeMemorySettings().normalizeContextManagement()
             .clearMissingModelReferences()
+            .normalizeLiteAgricultureCapabilities()
 
         // Handle explicit secret deletions (user cleared a field that had a value)
         // This must be called BEFORE migration to remove deleted secrets from SecureStore

@@ -3,6 +3,7 @@ package me.rerere.ai.provider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
@@ -85,6 +86,38 @@ class NvidiaResponseStreamTest {
             else flowOf("alternate")
         }.toList()
         assertEquals(listOf("alternate"), recovered)
+    }
+
+    @Test fun serviceUnavailableFallsBackWithoutVisibleErrorOrDuplicateAttempts() = runBlocking {
+        val failed = mutableListOf<Int>()
+        val attempted = mutableListOf<Int>()
+        val result = stream(listOf(1, 1, 2), failed, mutableListOf()) { model ->
+            attempted.add(model)
+            if (model == 1) flow { error("HTTP 503") } else flowOf("alternate")
+        }.toList()
+        assertEquals(listOf("alternate"), result)
+        assertEquals(listOf(1, 2), attempted)
+        assertEquals(listOf(1), failed)
+    }
+
+    @Test fun globalBudgetStopsEvenAContinuouslyStreamingReplyWithoutReplaying() = runBlocking {
+        val tried = mutableListOf<Int>()
+        val received = mutableListOf<String>()
+        val error = runCatching {
+            nvidiaResponseStream(
+                listOf(1, 2), { value: String -> value.isNotBlank() }, { false },
+                { _, _ -> }, {}, firstResponseMs = 500, idleMs = 500, totalMs = 180
+            ) { model ->
+                tried.add(model)
+                flow {
+                    emit("partial")
+                    while (true) { delay(30); emit("token") }
+                }
+            }.toList(received)
+        }.exceptionOrNull()
+        assertTrue(error is NvidiaStreamTimeout)
+        assertTrue(received.isNotEmpty())
+        assertEquals(listOf(1), tried)
     }
 
 }

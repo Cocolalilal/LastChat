@@ -56,4 +56,25 @@ class MediaCreationIntentTest {
         assertNull(MediaCreationIntent.parse("notes: /video a kite"))
         assertNull(MediaCreationIntent.parse("/images a kite"))
     }
+    @Test fun naturalPhotoGenerationDoesNotNeedSlashCommand() {
+        direct("Ek photo bnao: Indian farmer in a wheat field", CreationType.IMAGE, "Indian farmer in a wheat field")
+        direct("मुझे एक तस्वीर बनाओ: हरा खेत", CreationType.IMAGE, "हरा खेत")
+        direct("image generate karo: farmer", CreationType.IMAGE, "farmer")
+        direct("kisan ki image generate kar ke do", CreationType.IMAGE, "kisan")
+        direct("किसान की इमेज जनरेट करो", CreationType.IMAGE, "किसान")
+        direct("Create a poster of a sunflower", CreationType.IMAGE, "a sunflower")
+        direct("photo bnao 4k", CreationType.IMAGE, "")
+        direct("video generate karo: sunrise at wheat field", CreationType.VIDEO, "sunrise at wheat field")
+        direct("मोर का वीडियो जनरेट करो", CreationType.VIDEO, "मोर")
+    }
+
+    @Test fun naturalImageSearchAndOcrNeverSubmitAGenerationJob() {
+        for (text in listOf(
+            "google se mor ki photo bnao", "photo bnao google search se", "search image of paddy",
+            "OCR photo bnao", "scan this photo", "read this image", "identify wheat rust from photo",
+            "फोटो स्कैन करो", "गूगल से गेंहू की तस्वीर बनाओ", "रोग की फोटो खोजो",
+            "make a poster generator", "photo bnao aur upload karo"
+        )) assertNull(text, MediaCreationIntent.parse(text))
+    }
+
 }

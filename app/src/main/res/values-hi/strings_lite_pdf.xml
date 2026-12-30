@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lite_pdf_unsupported">LastChat Lite में PDF की प्रोसेसिंग उपलब्ध नहीं है: %1$s। पेज की फोटो या टेक्स्ट जोड़ें।</string>
+</resources>

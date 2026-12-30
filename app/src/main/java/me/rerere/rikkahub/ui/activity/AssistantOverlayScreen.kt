@@ -357,21 +357,6 @@ fun AssistantOverlayScreen(
         inputState.clearInput()
     }
 
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) stt.start(::applySttTranscript)
-    }
-    LaunchedEffect(Unit) {
-        if (autoStartListening && config.autoStartStt) {
-            val granted = ContextCompat.checkSelfPermission(
-                context, Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (granted) stt.start(::applySttTranscript)
-            else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
     LaunchedEffect(compactPhone, panelCompactSettled, inputHidden, conversationId) {
         if (compactPhone && !returnPose && panelCompactSettled && inputHidden) {
             if (sttState.isRecording) stt.stop()
@@ -623,10 +608,6 @@ fun AssistantOverlayScreen(
                     AssistantStartingBar(assistant, sttState.isRecording,
                         personalizedAvatar = !lastChatBehind,
                         horizontalPadding = if (floatingContent) 0.dp else 16.dp) {
-                        if (sttState.isRecording) stt.stop()
-                        else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                            PackageManager.PERMISSION_GRANTED) stt.start(::applySttTranscript)
-                        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 }
             }
@@ -674,10 +655,6 @@ internal fun AssistantStartingBar(
             Text(assistant.name, Modifier.weight(1f).padding(horizontal = 12.dp),
                 style = MaterialTheme.typography.labelLarge, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            androidx.compose.material3.IconButton(onClick = onToggleMicrophone) {
-                Icon(if (recording) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                    if (recording) "Stop listening" else "Start listening")
-            }
         }
     }
 }
@@ -1072,11 +1049,6 @@ private fun AssistantActionsRow(
         if (showRegenerate) {
             ActionIcon(Icons.Rounded.Refresh, stringResource(R.string.regenerate), onRegenerate)
         }
-        ActionIcon(
-            if (isSpeaking) Icons.Rounded.StopCircle else Icons.AutoMirrored.Rounded.VolumeUp,
-            stringResource(R.string.tts),
-            onToggleTts,
-        )
     }
 }
 

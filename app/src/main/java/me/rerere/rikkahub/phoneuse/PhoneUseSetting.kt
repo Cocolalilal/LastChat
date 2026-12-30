@@ -5,8 +5,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.res.stringResource
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.ui.components.ui.HapticSwitch
@@ -16,13 +16,17 @@ import org.koin.compose.koinInject
 @Composable
 fun PhoneUseSetting(assistant: Assistant, onUpdate: (Assistant) -> Unit) {
     val manager = koinInject<PhoneUseManager>()
-    val controller by manager.controller.collectAsStateWithLifecycle()
+    val permissionStatus = rememberPhonePermissionStatus()
     val enabled = LocalToolOption.PhoneUse in assistant.localTools
-    val context = LocalContext.current
     var showDisclosure by remember { mutableStateOf(false) }
     SettingGroupItem(
         title = "Phone use",
-        subtitle = if (PhoneUseManager.isSupported) "Smart screen understanding and app control" else "Requires Android 11 or later",
+        subtitle = when (permissionStatus) {
+            PhonePermissionStatus.UNSUPPORTED -> stringResource(R.string.phone_permission_unsupported)
+            PhonePermissionStatus.OFF -> stringResource(R.string.device_permission_manage_settings)
+            PhonePermissionStatus.WAITING -> stringResource(R.string.phone_permission_enabled_waiting)
+            PhonePermissionStatus.CONNECTED -> "Smart screen understanding and app control"
+        },
         trailing = {
             HapticSwitch(checked = enabled, enabled = PhoneUseManager.isSupported, onCheckedChange = { checked ->
                 if (checked) showDisclosure = true
@@ -33,7 +37,6 @@ fun PhoneUseSetting(assistant: Assistant, onUpdate: (Assistant) -> Unit) {
             })
         },
     )
-    PhoneAccessibilityPermissionCard()
     if (showDisclosure) AlertDialog(
         onDismissRequest = { showDisclosure = false },
         title = { Text("Enable phone use?") },
@@ -44,7 +47,6 @@ fun PhoneUseSetting(assistant: Assistant, onUpdate: (Assistant) -> Unit) {
         confirmButton = { TextButton(onClick = {
             showDisclosure = false
             onUpdate(assistant.copy(localTools = (assistant.localTools + LocalToolOption.PhoneUse).distinct()))
-            if (controller == null) openPhoneAccessibilitySettings(context)
         }) { Text("Enable") } },
         dismissButton = { TextButton(onClick = { showDisclosure = false }) { Text("Cancel") } },
     )

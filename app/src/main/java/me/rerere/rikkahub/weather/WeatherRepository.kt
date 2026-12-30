@@ -46,6 +46,25 @@ internal class WeatherRepository(private val wire: WeatherTransport, private val
         private const val MIN_REFRESH_MS = 30 * 1000L
     }
     fun selectedPlace() = store.selected()
+    /** Home reads a recent, explicitly selected city's cache only. No transport call. */
+    fun recentHomeSnapshot(): WeatherSnapshot? {
+        val now = clock()
+        val place = store.selected() ?: return null
+        val entry = store.read()?.takeIf { it.place == place && it.receivedAt in (now - FRESH_MS)..now } ?: return null
+        return try { WeatherSnapshot(place, WeatherJson.forecast(entry.body), entry.receivedAt, WeatherOrigin.RecentCache) }
+        catch (_: WeatherFailure) { null }
+    }
+
+    /** Refresh only a previously selected public/coarse place, while the caller is in the foreground. */
+    suspend fun refreshSelectedHome(): WeatherSnapshot? {
+        val place = store.selected() ?: return null
+        recentHomeSnapshot()?.let { return it }
+        return try {
+            val snapshot = load(place)
+            snapshot.takeIf { store.selected() == place && it.origin != WeatherOrigin.OfflineCache }
+        } catch (_: WeatherFailure) { null }
+    }
+
     fun choose(place: WeatherPlace) = store.select(place)
     fun forget() = store.clear()
 

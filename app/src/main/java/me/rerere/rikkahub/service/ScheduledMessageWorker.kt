@@ -119,7 +119,7 @@ class ScheduledMessageWorker(
                     params = TextGenerationParams(
                         model = model,
                         temperature = 0.7f,
-                        thinkingBudget = 0
+                        thinkingBudget = settings.titleThinkingBudget
                     )
                 )
                 result.choices.firstOrNull()?.message?.toContentText()?.trim()

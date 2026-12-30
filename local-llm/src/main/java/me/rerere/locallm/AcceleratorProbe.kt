@@ -1,12 +1,10 @@
 package me.rerere.locallm
 
-import com.google.ai.edge.litertlm.Backend
-
 /** Resolved set of backends for one engine load. */
 data class ResolvedBackends(
-    val main: Backend,
-    val vision: Backend?,
-    val audio: Backend?,
+    val main: LocalAccelerator,
+    val vision: LocalAccelerator?,
+    val audio: LocalAccelerator?,
     /** The effective accelerator actually chosen (after AUTO resolution + crash fallback). */
     val effective: LocalAccelerator,
     val usingGpu: Boolean,
@@ -23,14 +21,14 @@ object AcceleratorProbe {
             LocalAccelerator.AUTO -> prefersGpu && !gpuBlocked
         }
 
-        val main: Backend = if (useGpu) Backend.GPU() else Backend.CPU()
-        val vision: Backend? = if (model.supportsImage && !model.runtimeFlags.visionUnavailable) {
+        val main: LocalAccelerator = if (useGpu) LocalAccelerator.GPU else LocalAccelerator.CPU
+        val vision: LocalAccelerator? = if (model.supportsImage && !model.runtimeFlags.visionUnavailable) {
             val visionPrefersGpu =
                 model.defaultConfig.visionAccelerator?.equals("gpu", ignoreCase = true) == true
-            if (useGpu && visionPrefersGpu) Backend.GPU() else Backend.CPU()
+            if (useGpu && visionPrefersGpu) LocalAccelerator.GPU else LocalAccelerator.CPU
         } else null
-        val audio: Backend? = if (model.supportsAudio) {
-            if (useGpu) Backend.GPU() else Backend.CPU()
+        val audio: LocalAccelerator? = if (model.supportsAudio) {
+            if (useGpu) LocalAccelerator.GPU else LocalAccelerator.CPU
         } else null
 
         return ResolvedBackends(

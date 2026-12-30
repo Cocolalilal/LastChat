@@ -426,7 +426,7 @@ class MainViewModel(application: Application, private val saved: androidx.lifecy
         }
         _speakingId.value = id
         tts.speak(text, prefs.value.lang, unavailable = {
-            showToast(if (prefs.value.lang == "en") "An installed offline voice is required. No online voice was used." else "इंस्टॉल की गई ऑफ़लाइन आवाज़ चाहिए। ऑनलाइन आवाज़ उपयोग नहीं हुई।")
+            showToast(if (prefs.value.lang == "en") "Voice is unavailable in LastChat Lite." else "LastChat Lite में आवाज़ उपलब्ध नहीं है।")
         }) {
             _speakingId.value = null
         }

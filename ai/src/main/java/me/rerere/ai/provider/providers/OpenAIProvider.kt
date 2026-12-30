@@ -313,7 +313,13 @@ class OpenAIProvider(
                 endpoints.none { it == "/v1/chat/completions" || it == "/chat/completions" }) return@mapNotNull null
             if (hostedNvidia && !embeddingEndpoint && !id.contains("embed", true) &&
                 id.isNvidiaSpecialist()) return@mapNotNull null
-            val supportsVision = hostedNvidia && modelObj["model_type"]?.jsonPrimitive?.contentOrNull == "vlm"
+            // Official hosted model cards document photo input for these current exact IDs.
+            // Only supplement compact listings lacking explicit modality information; do not
+            // fabricate availability, override an explicitly text-only entry, or guess aliases.
+            val supportsVision = hostedNvidia && (modelObj["model_type"]?.jsonPrimitive?.contentOrNull == "vlm" ||
+                id.lowercase() in setOf("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "nvidia/nemotron-3.5-super-vl-120b-a12b",
+                    "minimaxai/minimax-m3.1-flash", "z-ai/glm-5.3-flash", "moonshotai/kimi-k3.1-pro",
+                    "thinkingmachines/inkling-2-mini", "thinkingmachines/inkling-2-small", "stepfun-ai/step-5-preview"))
             val inputModalities = inputModalitiesRaw.toModalities().ifEmpty {
                 if (supportsVision) listOf(Modality.TEXT, Modality.IMAGE) else listOf(Modality.TEXT)
             }

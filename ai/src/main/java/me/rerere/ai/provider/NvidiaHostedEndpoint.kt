@@ -49,7 +49,9 @@ internal fun ProviderSetting.OpenAI.withCurrentNvidiaModels(
                 // An explicit no-tools result is authoritative, even for an older saved model.
                 abilities = if (ModelAbility.TOOL !in discovered.abilities) saved.abilities - ModelAbility.TOOL
                     else saved.abilities,
-                inputModalities = (saved.inputModalities + discovered.inputModalities).distinct(),
+                // Current discovery, including exact known VLM metadata, is authoritative. A saved
+                // or manually edited capability must not broaden where crop photos are sent.
+                inputModalities = discovered.inputModalities,
             )
             else null
         }.distinctBy { it.modelId }

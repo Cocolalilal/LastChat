@@ -195,6 +195,9 @@ class AndroidLocalToolNotificationPlatform(
     }
 
     override fun getRecentNotifications(limit: Int): List<LocalToolNotificationSnapshot> {
+        check(me.rerere.rikkahub.utils.PermissionChecker.hasNotificationListenerAccess(context)) {
+            "Notification access is disabled. Review Settings → Android Integration."
+        }
         return AssistantNotificationListener.notifications.value.take(limit).map { notification ->
             LocalToolNotificationSnapshot(
                 packageName = notification.packageName,

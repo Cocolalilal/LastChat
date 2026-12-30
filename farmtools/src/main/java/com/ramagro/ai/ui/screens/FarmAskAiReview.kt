@@ -20,28 +20,30 @@ internal fun hasFarmAskHost(context: Context): Boolean = farmAskHostIntent(conte
 
 /** Review the exact immutable draft before a local, never-auto-sent handoff to the host. */
 @Composable
-internal fun FarmAskAiReview(lang: String, weather: String?, observation: String?, farms: String?, onDismiss: () -> Unit, onOpenDraft: (String) -> Unit) {
+internal fun FarmAskAiReview(lang: String, weather: String?, observation: String?, farms: String?, diary: String? = null, onDismiss: () -> Unit, onOpenDraft: (String) -> Unit) {
     val en = lang == "en"
     fun t(hi: String, english: String) = if (en) english else hi
     var question by remember { mutableStateOf("") }
     var useWeather by remember { mutableStateOf(false) }
     var useReport by remember { mutableStateOf(false) }
     var useFarms by remember { mutableStateOf(false) }
+    var useDiary by remember { mutableStateOf(false) }
     var reviewed by remember { mutableStateOf<String?>(null) }
-    val draft = FarmAskDraft.build(question, weather.takeIf { useWeather }, observation.takeIf { useReport }, farms.takeIf { useFarms })
+    val draft = FarmAskDraft.build(question, weather.takeIf { useWeather }, observation.takeIf { useReport }, farms.takeIf { useFarms }, diary.takeIf { useDiary })
     AlertDialog(onDismissRequest = onDismiss,
         title = { Text(t("LastChat AI से पूछें", "Ask in LastChat")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (reviewed == null) {
-                    Text(t("सिर्फ़ चुना गया सारांश चैट ड्राफ्ट में जाएगा। अपने LastChat में मॉडल चुनकर Send दबाएँ। अभी कोई नेटवर्क अनुरोध नहीं है।", "Only selected summaries enter a local chat draft. Choose your assistant/model and press Send in LastChat. No network request is made here."))
+                    Text(t("सिर्फ़ चुना गया सारांश चैट ड्राफ्ट में जाएगा। LastChat में Automatic NVIDIA मॉडल चुनेगा। ड्राफ्ट पढ़कर Send दबाएँ। अभी कोई नेटवर्क अनुरोध नहीं है।", "Only selected summaries enter a local chat draft. Automatic NVIDIA selects a compatible model. Review and press Send in LastChat. No network request is made here."))
                     OutlinedTextField(question, { question = it.take(FarmAskDraftContract.MAX_QUESTION_LENGTH) }, label = { Text(t("खेती का सवाल", "Farm question")) }, minLines = 3, modifier = Modifier.fillMaxWidth().testTag("farm_ai_question"))
                     FarmAskOption(t("सार्वजनिक नगर का मौसम", "Public-town forecast"), weather != null, useWeather, { useWeather = it })
                     FarmAskOption(t("हाल का सहेजा अवलोकन", "Recent saved observation"), observation != null, useReport, { useReport = it })
                     FarmAskOption(t("खेतों का कुल क्षेत्रफलों वाला सारांश", "Aggregate saved farm areas"), farms != null, useFarms, { useFarms = it })
+                    FarmAskOption(t("डायरी का केवल कुल रिकॉर्ड और फ़सल सारांश", "Aggregate diary count and crops only"), diary != null, useDiary, { useDiary = it })
                     Text(t("फ़ोटो, निजी GPS, खेत का नाम, सीमा, API key व पूरी डायरी नहीं जोड़ी जाती।", "Photos, exact GPS, farm names, boundaries, API keys and full diaries are never attached."), style = MaterialTheme.typography.bodySmall)
                 } else {
-                    Text(t("गंतव्य: इसी फ़ोन की LastChat चैट ड्राफ्ट स्क्रीन। Send से पहले आप मॉडल चुन और पाठ बदल सकते हैं।", "Destination: LastChat's chat draft on this phone. Choose a model and edit the text before sending."), style = MaterialTheme.typography.titleSmall)
+                    Text(t("गंतव्य: इसी फ़ोन की LastChat चैट ड्राफ्ट स्क्रीन। Automatic NVIDIA मॉडल चुनेगा; Send से पहले आप पाठ बदल सकते हैं।", "Destination: LastChat's chat draft on this phone. Automatic NVIDIA selects the model; edit the text before sending."), style = MaterialTheme.typography.titleSmall)
                     Text(reviewed.orEmpty(), modifier = Modifier.testTag("farm_ai_exact_preview"), style = MaterialTheme.typography.bodyMedium)
                 }
             }

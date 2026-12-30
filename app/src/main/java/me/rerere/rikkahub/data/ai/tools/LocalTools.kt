@@ -168,21 +168,7 @@ fun LocalToolOption.toDefinitionPreviews(): List<LocalToolDefinitionPreview> = w
         schema = phoneUseInputSchema(),
     ))
     LocalToolOption.PythonEngine -> emptyList()
-    LocalToolOption.Tts -> listOf(
-        LocalToolDefinitionPreview(
-            name = "text_to_speech",
-            description = "Read text aloud using the currently selected LastChat TTS provider. Use this when the user explicitly wants spoken output.",
-            schema = InputSchema.Obj(
-                properties = buildJsonObject {
-                    put("text", buildJsonObject {
-                        put("type", "string")
-                        put("description", "The text to speak aloud")
-                    })
-                },
-                required = listOf("text")
-            )
-        )
-    )
+    LocalToolOption.Tts -> emptyList()
     LocalToolOption.AskUser -> listOf(
         LocalToolDefinitionPreview(
             name = ASK_USER_TOOL_NAME,
@@ -411,50 +397,6 @@ class LocalTools(
                 }
                 buildJsonObject {
                     put("result", resultText)
-                }
-            }
-        )
-    }
-
-    private val ttsController by lazy { TtsController(ttsManager, AudioPlayer(context)) }
-
-    val ttsTool by lazy {
-        Tool(
-            name = "text_to_speech",
-            description = "Read text aloud using the currently selected LastChat TTS provider. Use this when the user explicitly wants spoken output.",
-            parameters = {
-                InputSchema.Obj(
-                    properties = buildJsonObject {
-                        put("text", buildJsonObject {
-                            put("type", "string")
-                            put("description", "The text to speak aloud")
-                        })
-                    },
-                    required = listOf("text")
-                )
-            },
-            execute = {
-                val rawText = it.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val provider = settingsStore.settingsFlow.value.getEffectiveTTSProvider()
-                if (provider == null) {
-                    buildJsonObject {
-                        put("success", false)
-                        put("error", "No TTS provider selected")
-                    }
-                } else {
-                    val processedText = prepareTtsText(rawText)
-                    if (processedText.isBlank()) {
-                        buildJsonObject {
-                            put("success", false)
-                            put("error", "Nothing left to speak after TTS filtering")
-                        }
-                    } else {
-                        ttsController.speakWithProvider(processedText, provider, true)
-                        buildJsonObject {
-                            put("success", true)
-                            put("provider", provider.name.ifBlank { "TTS" })
-                        }
-                    }
                 }
             }
         )
@@ -700,9 +642,6 @@ class LocalTools(
         // PythonEngine is kept only for backwards-compatible settings deserialization.
         // Linux workspace tools replace the old Chaquopy sandbox and are wired through
         // createWorkspaceTools when an assistant has a bound workspace.
-        if (options.contains(LocalToolOption.Tts)) {
-            tools.add(ttsTool)
-        }
         if (options.contains(LocalToolOption.AskUser)) {
             tools.add(askUserTool)
         }

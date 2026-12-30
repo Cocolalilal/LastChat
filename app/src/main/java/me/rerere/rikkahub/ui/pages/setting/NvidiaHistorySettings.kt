@@ -89,6 +89,7 @@ private fun NvidiaAttemptRow(entry: NvidiaAttemptEntry) {
             color = if (entry.outcome == NvidiaAttemptOutcome.FAILED)
                 MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Text(stringResource(R.string.nvidia_attempt_elapsed, (entry.finishedAt - entry.startedAt).coerceAtLeast(0L) / 1000.0), style = MaterialTheme.typography.bodySmall)
         entry.error?.let {
             Text(stringResource(when (it) {
                 NvidiaAttemptError.AUTHORIZATION -> R.string.nvidia_attempt_auth

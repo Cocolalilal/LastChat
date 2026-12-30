@@ -360,39 +360,10 @@ fun SearchBar(
     }
 }
 
+/** Retained call signature for existing farm layouts; no voice controls in Lite. */
+@Suppress("UNUSED_PARAMETER")
 @Composable
-fun AudioControls(
-    speaking: Boolean,
-    onToggle: () -> Unit,
-    labelListen: String = "सुनें",
-    labelStop: String = "रोकें"
-) {
-    val c = AgroTheme.colors
-    Surface(
-        onClick = onToggle,
-        shape = RoundedCornerShape(999.dp),
-        color = if (speaking) c.primary else c.greenTint,
-        contentColor = if (speaking) (c.btnDarkFg) else c.primary,
-        modifier = Modifier.minimumInteractiveComponentSize()
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Icon(
-                imageVector = if (speaking) Icons.Rounded.Stop else Icons.AutoMirrored.Filled.VolumeUp,
-                contentDescription = if (speaking) labelStop else labelListen,
-                modifier = Modifier.size(15.dp)
-            )
-            Text(
-                text = if (speaking) labelStop else labelListen,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-    }
-}
+fun AudioControls(speaking: Boolean, onToggle: () -> Unit, labelListen: String = "सुनें", labelStop: String = "रोकें") = Unit
 
 @Composable
 fun SegmentedToggle(

@@ -16,7 +16,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,6 +52,7 @@ import me.rerere.rikkahub.phoneuse.PhoneAccessibilityPermissionCard
 import me.rerere.rikkahub.phoneuse.openPhoneAccessibilitySettings
 import me.rerere.rikkahub.phoneuse.rememberPhonePermissionStatus
 import me.rerere.rikkahub.ui.theme.AppShapes
+import me.rerere.rikkahub.utils.PermissionChecker
 
 private fun Context.granted(permission: String): Boolean =
     ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
@@ -80,7 +82,6 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val microphoneGranted = remember(context, revision) { context.granted(Manifest.permission.RECORD_AUDIO) }
     val notificationRuntimeSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val notificationsGranted = remember(context, revision) {
         !notificationRuntimeSupported || context.granted(Manifest.permission.POST_NOTIFICATIONS)
@@ -89,22 +90,28 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
         notificationsGranted && NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
     val phoneStatus = rememberPhonePermissionStatus()
+    val cameraGranted = remember(context, revision) { context.granted(Manifest.permission.CAMERA) }
+    val locationGranted = remember(context, revision) {
+        context.granted(Manifest.permission.ACCESS_COARSE_LOCATION) || context.granted(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+    val notificationAccessGranted = remember(context, revision) { PermissionChecker.hasNotificationListenerAccess(context) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { revision++ }
 
-    var microphoneAttempted by rememberSaveable { mutableStateOf(false) }
     var notificationsAttempted by rememberSaveable { mutableStateOf(false) }
+    var cameraAttempted by rememberSaveable { mutableStateOf(false) }
+    var locationAttempted by rememberSaveable { mutableStateOf(false) }
+    var notificationDisclosure by rememberSaveable { mutableStateOf(false) }
     var guiding by rememberSaveable { mutableStateOf(false) }
     var reviewedNames by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var phoneDisclosure by rememberSaveable { mutableStateOf(false) }
     val reviewed = DeviceSetupPermission.entries.filter { it.name in reviewedNames }.toSet()
-    val next = nextDeviceSetupPermission(notificationsEnabled, microphoneGranted, phoneStatus, reviewed)
-    val allPending = nextDeviceSetupPermission(notificationsEnabled, microphoneGranted, phoneStatus)
+    val next = nextDeviceSetupPermission(notificationsEnabled, phoneStatus, reviewed, cameraGranted, locationGranted, notificationAccessGranted)
+    val allPending = nextDeviceSetupPermission(notificationsEnabled, phoneStatus, emptySet(), cameraGranted, locationGranted, notificationAccessGranted)
     fun markReviewed(step: DeviceSetupPermission) {
         if (guiding && step.name !in reviewedNames) reviewedNames = ArrayList(reviewedNames + step.name)
     }
 
     val requestNotifications = shouldRequestDevicePermission(notificationRuntimeSupported, notificationsGranted, notificationsAttempted)
-    val requestMicrophone = shouldRequestDevicePermission(true, microphoneGranted, microphoneAttempted)
     fun setupNotifications() {
         if (requestNotifications) {
             notificationsAttempted = true
@@ -114,14 +121,25 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
         } else openPermissionSettings(context, notifications = true)
         markReviewed(DeviceSetupPermission.NOTIFICATIONS)
     }
-    fun setupMicrophone() {
-        if (requestMicrophone) {
-            microphoneAttempted = true
-            runCatching { launcher.launch(Manifest.permission.RECORD_AUDIO) }.onFailure {
+    val requestCamera = shouldRequestDevicePermission(true, cameraGranted, cameraAttempted)
+    val requestLocation = shouldRequestDevicePermission(true, locationGranted, locationAttempted)
+    fun setupCamera() {
+        if (requestCamera) {
+            cameraAttempted = true
+            runCatching { launcher.launch(Manifest.permission.CAMERA) }.onFailure {
                 openPermissionSettings(context, notifications = false)
             }
         } else openPermissionSettings(context, notifications = false)
-        markReviewed(DeviceSetupPermission.MICROPHONE)
+        markReviewed(DeviceSetupPermission.CAMERA)
+    }
+    fun setupLocation() {
+        if (requestLocation) {
+            locationAttempted = true
+            runCatching { launcher.launch(Manifest.permission.ACCESS_COARSE_LOCATION) }.onFailure {
+                openPermissionSettings(context, notifications = false)
+            }
+        } else openPermissionSettings(context, notifications = false)
+        markReviewed(DeviceSetupPermission.LOCATION)
     }
 
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -137,12 +155,28 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
             onSetup = ::setupNotifications,
         )
         DevicePermissionCard(
-            icon = Icons.Rounded.Mic,
-            title = stringResource(R.string.device_permission_microphone),
-            description = stringResource(R.string.device_permission_microphone_use),
-            granted = microphoneGranted,
-            request = requestMicrophone,
-            onSetup = ::setupMicrophone,
+            icon = Icons.Rounded.CameraAlt,
+            title = stringResource(R.string.device_permission_camera),
+            description = stringResource(R.string.device_permission_camera_use),
+            granted = cameraGranted,
+            request = requestCamera,
+            onSetup = ::setupCamera,
+        )
+        DevicePermissionCard(
+            icon = Icons.Rounded.LocationOn,
+            title = stringResource(R.string.device_permission_location),
+            description = stringResource(R.string.device_permission_location_use),
+            granted = locationGranted,
+            request = requestLocation,
+            onSetup = ::setupLocation,
+        )
+        DevicePermissionCard(
+            icon = Icons.Rounded.Notifications,
+            title = stringResource(R.string.device_permission_notification_access),
+            description = stringResource(R.string.device_permission_notification_access_use),
+            granted = notificationAccessGranted,
+            request = false,
+            onSetup = { notificationDisclosure = true },
         )
         if (!guiding) {
             Button(
@@ -162,15 +196,19 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
                     if (next != null) {
                         val title = stringResource(when (next) {
                             DeviceSetupPermission.NOTIFICATIONS -> R.string.device_permission_notifications
-                            DeviceSetupPermission.MICROPHONE -> R.string.device_permission_microphone
                             DeviceSetupPermission.PHONE_CONTROL -> R.string.phone_permission_title
+                            DeviceSetupPermission.CAMERA -> R.string.device_permission_camera
+                            DeviceSetupPermission.LOCATION -> R.string.device_permission_location
+                            DeviceSetupPermission.NOTIFICATION_ACCESS -> R.string.device_permission_notification_access
                         })
                         Button(
                             onClick = {
                                 when (next) {
                                     DeviceSetupPermission.NOTIFICATIONS -> setupNotifications()
-                                    DeviceSetupPermission.MICROPHONE -> setupMicrophone()
                                     DeviceSetupPermission.PHONE_CONTROL -> phoneDisclosure = true
+                                    DeviceSetupPermission.CAMERA -> setupCamera()
+                                    DeviceSetupPermission.LOCATION -> setupLocation()
+                                    DeviceSetupPermission.NOTIFICATION_ACCESS -> notificationDisclosure = true
                                 }
                             },
                             shape = AppShapes.ButtonRounded,
@@ -195,6 +233,27 @@ internal fun DevicePermissionSetupPanel(modifier: Modifier = Modifier) {
         }
         Text(stringResource(R.string.device_permission_email_note), style = MaterialTheme.typography.bodySmall)
     }
+
+    if (notificationDisclosure) AlertDialog(
+        onDismissRequest = { notificationDisclosure = false },
+        title = { Text(stringResource(R.string.device_permission_notification_access)) },
+        text = { Text(stringResource(R.string.device_permission_notification_access_use)) },
+        confirmButton = {
+            TextButton(onClick = {
+                notificationDisclosure = false
+                markReviewed(DeviceSetupPermission.NOTIFICATION_ACCESS)
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.onFailure { Toast.makeText(context, R.string.device_permission_open_failed, Toast.LENGTH_LONG).show() }
+            }) { Text(stringResource(R.string.device_permission_settings)) }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                notificationDisclosure = false
+                markReviewed(DeviceSetupPermission.NOTIFICATION_ACCESS)
+            }) { Text(stringResource(R.string.device_permission_skip_step)) }
+        },
+    )
 
     // Display the same disclosure as the original card before opening Android Accessibility.
     if (phoneDisclosure) AlertDialog(
@@ -251,5 +310,24 @@ private fun DevicePermissionCard(
                 }
             }
         }
+    }
+}
+
+/** Real status for the tool list; granting remains in the shared permission review. */
+@Composable
+internal fun rememberNotificationSetupIncomplete(): Boolean {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var revision by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) revision++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return remember(context, revision) {
+        !NotificationManagerCompat.from(context).areNotificationsEnabled() ||
+            !PermissionChecker.hasNotificationListenerAccess(context)
     }
 }

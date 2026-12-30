@@ -34,14 +34,15 @@ fun MyFarmsScreen(
     lang: String,
     onBack: () -> Unit,
     onOpenMapMeasure: () -> Unit,
-    onOpenCalculatorWithArea: (Double) -> Unit
+    onOpenCalculatorWithArea: (Double) -> Unit,
+    startOnDiary: Boolean = false
 ) {
     val c = AgroTheme.colors
     val en = lang == "en"
     val farms by vm.farms.collectAsState()
     val diary by vm.diary.collectAsState()
 
-    var tab by remember { mutableIntStateOf(0) } // 0 = farms, 1 = diary
+    var tab by remember(startOnDiary) { mutableIntStateOf(if (startOnDiary) 1 else 0) } // 0 = farms, 1 = diary
     var showAddFarm by remember { mutableStateOf(false) }
     var farmName by remember { mutableStateOf("") }
     var farmCrop by remember { mutableStateOf("गेहूँ") }

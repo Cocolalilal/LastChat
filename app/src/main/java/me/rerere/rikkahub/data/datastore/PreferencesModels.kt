@@ -6,6 +6,9 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.withInheritedCredentials
+import me.rerere.ai.provider.isNvidiaNim
+import me.rerere.ai.provider.isNvidiaAuto
+import me.rerere.ai.provider.nvidiaAutoModel
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_LEARNING_MODE_PROMPT
@@ -368,14 +371,14 @@ internal fun Settings.normalizeAccountProviderNames(): Settings = copy(providers
  */
 internal fun Settings.normalizeLocalProvider(): Settings {
     val locals = providers.filterIsInstance<ProviderSetting.LiteRtLocal>()
-    if (locals.size <= 1) return this
+    if (locals.isEmpty()) return this
     val kept = locals.first()
     var seen = false
     val normalized = providers.mapNotNull { provider ->
         if (provider is ProviderSetting.LiteRtLocal) {
             if (seen) null else {
                 seen = true
-                kept
+                kept.copy(enabled = false)
             }
         } else provider
     }
@@ -698,15 +701,91 @@ internal fun Settings.ensureBuiltInProviders(): Settings {
     }
 }
 
+/** Retain the legacy provider records (including references to encrypted keys), but make them
+ * non-selectable. A clean installation receives a virtual Automatic NVIDIA route without a key. */
+/** One Automatic NVIDIA route for all compatible text and vision tasks. */
+internal fun Settings.liteAutomaticProvider(): ProviderSetting.OpenAI? {
+    val enabled = providers.filterIsInstance<ProviderSetting.OpenAI>().filter {
+        it.enabled && it.isNvidiaNim() && it.subscriptionAccount == null && it.models.any { model -> model.isNvidiaAuto() }
+    }
+    return enabled.firstOrNull { p -> p.models.any { it.id == chatModelId && it.isNvidiaAuto() } } ?: enabled.firstOrNull()
+}
+
+internal fun Settings.liteAutomaticProviders(): List<ProviderSetting> = listOfNotNull(liteAutomaticProvider()?.let { provider ->
+    provider.copy(models = provider.models.filter { it.isNvidiaAuto() }.take(1)).also { it.resolvedApiKeyPool = provider.resolvedApiKeyPool }
+})
+
+/** Single persistent power choice; each real deployment still interprets only its supported reasoning controls. */
+internal fun Settings.withGlobalNvidiaPower(budget: Int): Settings {
+    val value = budget.coerceIn(-1, 65_536)
+    return copy(titleThinkingBudget = value, summarizerThinkingBudget = value,
+        subagentThinkingBudget = value, suggestionThinkingBudget = value, ocrThinkingBudget = value,
+        assistants = assistants.map { it.copy(thinkingBudget = value) })
+}
+
+/** Old service records and local files remain for compatibility, but disabled services cannot run. */
+internal fun Settings.normalizeLiteAgricultureCapabilities(): Settings {
+    val owner = liteAutomaticProvider()
+    val auto = owner?.models?.firstOrNull { it.isNvidiaAuto() }?.id ?: DISABLED_MODEL_ID
+    // Retain only consent already given to this exact account. Key entry never grants consent.
+    val consented = nvidiaMediaAccountId?.takeIf { it == owner?.id }
+    return copy(
+        webServerEnabled = false,
+        enableRagLogging = false,
+        mcpServers = mcpServers.map { it.clone(commonOptions = it.commonOptions.copy(enable = false)) },
+        chatModelId = auto, titleModelId = auto, summarizerModelId = auto,
+        subagentModelId = auto, suggestionModelId = auto, translateModeId = auto,
+        ocrModelId = auto, embeddingModelId = DISABLED_MODEL_ID,
+        imageGenerationAutoRouting = consented != null,
+        imageGenerationModelId = consented?.let { me.rerere.rikkahub.data.ai.media.cosmosImageModelId(it) } ?: DISABLED_MODEL_ID,
+        nvidiaMediaAccountId = consented,
+        ttsAutoplayMode = TtsAutoplayMode.OFF,
+        sttModelId = null,
+        displaySetting = displaySetting.copy(keepRepliesRunningInBackground = false, sttReplaceModelIcon = false),
+        assistants = assistants.map { assistant -> assistant.copy(
+            chatModelId = auto, backgroundModelId = auto, summarizerModelId = auto,
+            workspaceId = null,
+            ttsAutoplayMode = TtsAutoplayMode.OFF,
+            enableSpontaneous = false,
+            enableRagLogging = false,
+            useRagMemoryRetrieval = false,
+            enableMemoryConsolidation = false,
+            enableMemorySearchTool = false,
+            enableAutomaticSkillInvocation = false,
+            localTools = assistant.localTools.filter { it == me.rerere.rikkahub.data.ai.tools.LocalToolOption.PhoneUse ||
+                it == me.rerere.rikkahub.data.ai.tools.LocalToolOption.AskUser ||
+                it == me.rerere.rikkahub.data.ai.tools.LocalToolOption.Notifications },
+        ) },
+    ).withGlobalNvidiaPower(titleThinkingBudget)
+}
+
+/** Retain disabled legacy provider records without offering their services. */
+internal fun Settings.normalizeLiteNvidiaProviders(): Settings {
+    val existing = providers.map { provider ->
+        if (provider is ProviderSetting.OpenAI && provider.isNvidiaNim() && provider.subscriptionAccount == null) {
+            if (provider.models.any { it.isNvidiaAuto() }) provider
+            else provider.copy(models = listOf(nvidiaAutoModel()) + provider.models).also {
+                it.resolvedApiKeyPool = provider.resolvedApiKeyPool
+            }
+        } else if (provider.enabled) provider.copyProvider(enabled = false).also {
+            it.resolvedApiKeyPool = provider.resolvedApiKeyPool
+        } else provider
+    }
+    val retained = if (existing.any { it.isNvidiaNim() && (it as? ProviderSetting.OpenAI)?.subscriptionAccount == null }) existing
+        else DEFAULT_PROVIDERS + existing
+    return copy(providers = retained)
+}
+
 internal fun Settings.clearMissingModelReferences(): Settings {
-    val allModels = providers.flatMap { it.models }
+    val allModels = providers.filter { it.enabled && it.isNvidiaNim() }.flatMap { it.models }.filter { it.providerOverwrite == null && it.type in setOf(ModelType.CHAT, ModelType.IMAGE) }
     val allModelIds = allModels.map { it.id }.toSet()
-    val chatFallback = allModels.firstOrNull { it.type == ModelType.CHAT }?.id ?: Uuid.random()
+    val chatFallback = allModels.firstOrNull { it.isNvidiaAuto() }?.id ?: allModels.firstOrNull { it.type == ModelType.CHAT }?.id ?: DISABLED_MODEL_ID
     val imageFallback = allModels.firstOrNull { it.type == ModelType.IMAGE }?.id ?: Uuid.random()
-    val embeddingFallback = allModels.firstOrNull { it.type == ModelType.EMBEDDING }?.id ?: DISABLED_MODEL_ID
-    val multimodalFallback = allModels.firstOrNull {
+    val embeddingFallback = DISABLED_MODEL_ID
+    val multimodalModels = allModels.filter {
         it.type == ModelType.CHAT && it.inputModalities.contains(me.rerere.ai.provider.Modality.IMAGE)
-    }?.id ?: chatFallback
+    }
+    val multimodalFallback = multimodalModels.firstOrNull { it.isNvidiaAuto() }?.id ?: multimodalModels.firstOrNull()?.id ?: DISABLED_MODEL_ID
 
     fun Uuid.ensureValid(fallback: Uuid): Uuid {
         return if (this in allModelIds) this else fallback
@@ -724,7 +803,9 @@ internal fun Settings.clearMissingModelReferences(): Settings {
         assistant.copy(
             chatModelId = assistant.chatModelId.ensureValidOrNull(),
             backgroundModelId = assistant.backgroundModelId.ensureValidOrNull(),
-            embeddingModelId = assistant.embeddingModelId.ensureValidOrNull(),
+            embeddingModelId = DISABLED_MODEL_ID,
+            // Lexical fallback retrieves only relevant memory; never inject all saved memories.
+            useRagMemoryRetrieval = true,
             summarizerModelId = assistant.summarizerModelId.ensureValidOrNull(),
         )
     }
@@ -739,8 +820,8 @@ internal fun Settings.clearMissingModelReferences(): Settings {
             providers.any { it.id == nvidiaMediaAccountId }) imageGenerationModelId else imageGenerationModelId.ensureValid(imageFallback),
         translateModeId = translateModeId.ensureValid(chatFallback),
         suggestionModelId = suggestionModelId.ensureValidOrDisabled(chatFallback),
-        ocrModelId = ocrModelId.ensureValid(multimodalFallback),
-        embeddingModelId = embeddingModelId.ensureValidOrDisabled(embeddingFallback),
+        ocrModelId = ocrModelId.takeIf { id -> multimodalModels.any { it.id == id } } ?: multimodalFallback,
+        embeddingModelId = embeddingFallback,
         favoriteModels = favoriteModels.filter { it in allModelIds },
         assistants = updatedAssistants,
         textSelectionConfig = textSelectionConfig.copy(

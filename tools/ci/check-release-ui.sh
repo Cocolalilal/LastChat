@@ -59,12 +59,15 @@ def find(root,p,labels):
             if all(has(t) for t in ("Concise","Detailed","Model default")): return True
         elif l=="@integration":
             if has("Android Integration") and not has("Settings") and (phone_card or has("Try It","Digital Assistant")): return True
+        elif l=="@farmer_home":
+            if has("Messages") and has("Scan Field / Ask AI") and has("Weather") and has("Farm Tools"): return True
         elif l=="@home":
+            if has("Messages") and has("Scan Field / Ask AI") and has("Weather","Farm Tools"): return True
             if has("Temporary Chat","Make Normal Chat","New Message") or (has("Messages") and has("Chat Model")): return True
         elif l=="@drawer":
-            if has("Statistics") and has("Imagine","Search chats and messages"): return True
+            if has("Search chats and messages") and all(has(t) for t in ("Weather","Farm Tools")): return True
         elif l=="@farm_sidebar":
-            if has("Statistics") and has("Imagine","Search chats and messages") and all(has(t) for t in ("Weather","Farm Tools")): return True
+            if has("Search chats and messages") and all(has(t) for t in ("Weather","Farm Tools")): return True
         elif l=="@farm_onboarding":
             if has("LastChat") and has("Choose Your Language","अपनी भाषा चुनें") and has("Skip","छोड़ें","Continue","आगे बढ़ें"): return True
         elif l=="@weather_home":
@@ -80,9 +83,17 @@ def find(root,p,labels):
             # Clickable Compose rows may merge title and disabled hint in one text node.
             def row(title):
                 return any(local(e,p) and any(v==title or v.startswith((title+"\n",title+", ",title+". ",title+" ")) for v in (e.get("text",""),e.get("content-desc",""))) for e in root.iter("node"))
-            if has("AI Power") and row("Scheduled tasks") and row("Live voice"): return True
+            if has("AI Power") and row("Scheduled tasks") and not row("Live voice"): return True
         elif l=="@ai_power":
             if has("AI Power") and has("Choose speed or deeper reasoning. Available modes depend on your AI model and provider; Max may be slower.","This model does not expose adjustable reasoning power.","Choose a chat model first."): return True
+        elif l=="@lite_permissions":
+            if has("Permissions") and has("Continue with selected permissions") and has("Notifications","Camera","Approximate location"): return True
+        elif l=="@lite_setup_key":
+            if has("Connect NVIDIA NIM") and has("NVIDIA API key") and has("Set up later"): return True
+        elif l=="@lite_models":
+            if has("Automatic · NVIDIA") and has("AI Power") and has("Automatic image and video creation"): return True
+        elif l=="@lite_provider":
+            if has("NVIDIA NIM") and has("Automatic · NVIDIA") and has("Manage key and connection diagnostics"): return True
         elif l=="@background_replies":
             title="Keep replies running when minimized"
             detail="With notifications allowed, keep user-started replies active for up to 10 minutes. No background microphone."
@@ -165,19 +176,21 @@ if cmd=="self-test":
         return tree
     root_settings=fixture("Settings","General Settings","Providers","Default Models")
     root_home=fixture("Messages","Chat Model")
-    root_drawer=fixture("Statistics","Imagine")
+    root_drawer=fixture("Search chats and messages","Weather","Farm Tools")
     assert find(root_settings,p,["@settings_root"])
     assert not find(fixture("Settings","Providers"),p,["@settings_root"])
+    assert find(fixture("Messages","Scan Field / Ask AI","Weather","Farm Tools"),p,["@farmer_home"])
+    assert not find(root_home,p,["@farmer_home"])
     assert find(root_home,p,["@home"]) and not find(fixture("Messages"),p,["@home"])
     assert find(root_drawer,p,["@drawer"]) and not find(root_drawer,p,["@home"])
-    assert find(fixture("Statistics","Imagine","Weather","Farm Tools"),p,["@farm_sidebar"])
-    assert not find(fixture("Statistics","Imagine","Weather"),p,["@farm_sidebar"])
+    assert find(fixture("Search chats and messages","Weather","Farm Tools"),p,["@farm_sidebar"])
+    assert not find(fixture("Search chats and messages","Weather"),p,["@farm_sidebar"])
     assert not find(fixture("LastChat Weather","Farm Tools"),p,["@farm_sidebar"])
     assert find(fixture("LastChat","Choose Your Language","Skip"),p,["@farm_onboarding"])
     assert find(fixture("LastChat","अपनी भाषा चुनें","छोड़ें"),p,["@farm_onboarding"])
     assert not find(fixture("LastChat","Choose Your Language"),p,["@farm_onboarding"])
     assert signature(root_settings,p)!=signature(root_home,p)
-    assert signature(root_drawer,p)==signature(fixture("Statistics","Imagine"),p)
+    assert signature(root_drawer,p)==signature(fixture("Search chats and messages","Weather","Farm Tools"),p)
     assert find(fixture("Weather & Farm Tools","Weather options","Farm Tools"),p,["@weather_home"])
     assert not find(fixture("LastChat Weather","Hourly Forecast"),p,["@weather_home"])
     assert find(fixture("Use my location","Use once","Enter a town instead",
@@ -187,11 +200,18 @@ if cmd=="self-test":
     assert not find(fixture("Choose a location","Cancel"),p,["@weather_picker"])
     assert find(fixture("Crop Calendar","Kharif","Rabi","Zaid"),p,["@weather_calendar"])
     other=ET.SubElement(root_drawer,"node",{"package":"com.android.systemui","text":"01:01","bounds":"[0,0][100,20]"})
-    assert signature(root_drawer,p)==signature(fixture("Statistics","Imagine"),p)
+    assert signature(root_drawer,p)==signature(fixture("Search chats and messages","Weather","Farm Tools"),p)
     assert not signature(fixture(),p)
-    menu=fixture("AI Power","Scheduled tasks\nSend a message in this normal chat first.","Live voice, Choose a chat model first.")
+    menu=fixture("AI Power","Scheduled tasks\nSend a message in this normal chat first.")
     assert find(menu,p,["@chat_options"])
     assert not find(fixture("AI Power","Live voice"),p,["@chat_options"])
+    assert not find(fixture("AI Power","Scheduled tasks","Live voice"),p,["@chat_options"])
+    assert find(fixture("Permissions","Notifications","Continue with selected permissions"),p,["@lite_permissions"])
+    assert not find(fixture("Permissions","Notifications"),p,["@lite_permissions"])
+    assert find(fixture("Connect NVIDIA NIM","NVIDIA API key","Set up later"),p,["@lite_setup_key"])
+    assert find(fixture("Automatic · NVIDIA","AI Power","Automatic image and video creation"),p,["@lite_models"])
+    assert not find(fixture("AI Power","Automatic image and video creation"),p,["@lite_models"])
+    assert find(fixture("NVIDIA NIM","Automatic · NVIDIA","Manage key and connection diagnostics"),p,["@lite_provider"])
     assert find(fixture("AI Power","Choose a chat model first."),p,["@ai_power"])
     assert not find(fixture("AI Power"),p,["@ai_power"])
     bg_title="Keep replies running when minimized"
@@ -341,9 +361,9 @@ show() {
 tap_here() {
   local l="$1" p x y
   # Exhaustive allow-list of passive navigation. Never allow Connect, Generate,
-  # Send, Test, permissions, purchases, logins, account setup or external links.
+  # Send, Test, grants, purchases, logins, entering API credentials or external links.
   case "$l" in
-    "Skip intro"|"Messages"|"Settings"|"Providers"|"NVIDIA NIM"|"@history_count"|"More Options"|"AI Power"|"Cancel"|\
+    "Skip intro"|"Permissions"|"Continue with selected permissions"|"Set up later"|"Manage key and connection diagnostics"|"Messages"|"Settings"|"Providers"|"NVIDIA NIM"|"@history_count"|"More Options"|"AI Power"|"Cancel"|\
     "Advanced Settings"|"Characters"|"Add-ons"|"Default Models"|"Plugins"|"Web Access"|"Android Integration"|\
     "Workspace"|"Chat Storage"|"About"|"Statistics"|"Imagine"|"Weather"|"Farm Tools"|"Choose a location"|"Use my location"|"Enter a town instead"|"Next 12 hours"|"Next 24 hours"|"@permission_row"|"Generical"|"@prompt_row"|"@style_anchor") ;;
     *) return 1;;
@@ -464,46 +484,40 @@ settings_page() {
   fi
 }
 providers() {
-  if ! seek_tap @settings_root "Providers" ||
-    ! show providers "Model Providers" "Search providers..." "No providers yet"; then
-    die providers "Release must expose the verified Model Providers page"
-  fi
-  # Do not import a provider to make screenshots, fetch a model list or add a key.
-  if tap_from "Model Providers" "NVIDIA NIM"; then
-    if show nvidia-detail "NVIDIA model history" "Configuration"; then
-      if seek_tap "NVIDIA NIM" "@history_count"; then
-        if show model-history "No model attempts recorded yet." "Clear history"; then
-          tap_here "Cancel" || back_expect "Configuration" || die model-history-return "History dialog did not close"
-        else skip model-history "History dialog not verified; no mutation attempted"; fi
-      else skip model-history "History button not accessible on this clean installation"; fi
-      if expect "Test all text models"; then record model-health "NOT OPENED" "Test control visible; no API request"
-      else skip model-health "Test control not visible; no API request"; fi
-    else skip nvidia-detail "Provider detail not verified"; fi
-    if ! expect "Model Providers"; then
-      back_expect "Model Providers" || die provider-return "Could not safely return to providers"
-    fi
-  else
-    skip nvidia-detail "No existing selectable NVIDIA NIM provider; no provider was added"
-    skip model-history "Provider detail prerequisite absent"
-    skip model-health "No live probe or provider configuration"
-  fi
+  seek_tap @settings_root "Providers" && show providers @lite_provider ||
+    die providers "NVIDIA-only provider route was not verified"
+  tap_here "Manage key and connection diagnostics" && show nvidia-detail "Configuration" "NVIDIA model history" ||
+    die nvidia-detail "NVIDIA detail did not open"
+  seek_tap "NVIDIA NIM" "@history_count" &&
+    show model-history "No model attempts recorded yet." "Clear history" ||
+      die model-history "Model history must open even without an API key"
+  tap_here "Cancel" || back_expect "Configuration" || die model-history-return "History dialog did not close"
+  back_expect @lite_provider || die provider-return "Could not return to NVIDIA-only provider route"
   back_expect @settings_root || die providers-return "Settings did not return"
 }
 
 # The source cold-start screenshot may precede onboarding. Name it from the
 # observed page instead of reporting a home picture as an onboarding picture.
-expect "Skip intro" @home || die cold-start "No foreground onboarding/chat UI"
+expect "Skip intro" @lite_permissions @home || die cold-start "No foreground onboarding/chat UI"
 if ui find "$LAST" "$app" "Skip intro"; then
   show onboarding "Skip intro" || die onboarding "No stable onboarding capture"
-  tap_here "Skip intro" || die onboarding-skip "Skip intro not uniquely actionable"
+  tap_here "Permissions" || die onboarding-permissions "Permission review entry not uniquely actionable"
 fi
-show home-chat @home || die home-chat "No stable home chat capture"
+if expect @lite_permissions; then
+  show first-launch-permissions @lite_permissions || die onboarding-permissions "First-launch review unavailable"
+  tap_here "Continue with selected permissions" && show first-launch-nvidia @lite_setup_key ||
+    die onboarding-nvidia "NVIDIA direct-save screen missing"
+  tap_here "Set up later" || die onboarding-later "Could not continue without API key"
+else
+  die onboarding-permissions "Fresh install must expose optional Android permission review before model setup"
+fi
+show home-chat @farmer_home || die home-chat "Combined farming home greeting, weather and crop scanner were not verified"
 # New chats expose the overflow as well. Record the actual menu now so a later
 # optional settings page cannot consume the entire evidence budget.
 tap_from @home "More Options" && show chat-options @chat_options ||
-  die chat-options "Fresh chat must expose the menu, AI Power, schedule and voice entries"
+  die chat-options "Fresh chat must expose the menu, AI Power and schedule without voice"
 record schedule "NOT OPENED" "Visible entry; no chat sent or task queued"
-record live-voice "NOT OPENED" "Visible entry; no microphone or recording started"
+record live-voice PASS "Removed voice entry not present"
 tap_here "AI Power" && show ai-power @ai_power ||
   die ai-power "AI Power must open its explanatory sheet on the fresh installation"
 back_expect @home || die ai-power-return "Could not return to fresh chat"
@@ -514,17 +528,11 @@ capture_phone_permission @settings_root
 # the named entry pages; never touch their configuration switches, external links,
 # backup/import/export buttons, device permissions, server or generation buttons.
 settings_page advanced-settings "Advanced Settings" "Theme Settings" "Color Mode" "UI Customization"
-settings_page characters "Characters" "Search characters..." "Default Character" "Import Character Card"
-settings_page add-ons "Add-ons" "Skills" "Lorebooks"
-settings_page default-models "Default Models" "Global default chat model" "Processing" "Conversation"
+seek_tap @settings_root "Default Models" && show automatic-models @lite_models ||
+  die automatic-models "Single Automatic NVIDIA route and global power not verified"
+back_expect @settings_root || die automatic-models-return "Could not return to Settings"
 providers
-settings_page plugins "Plugins" "No MCP servers found" "Add one to get started"
-settings_page web-access "Web Access" "LastChat in a browser" "Server is offline"
 settings_page android-integration "Android Integration" @integration
-settings_page workspace "Workspace" "No workspaces found" "Create Workspace" "Click + to create your first workspace"
-# BackupVM loads the remote WebDAV listing in init; do not instantiate it even
-# with the unconfigured disposable profile.
-record data-management "NOT OPENED" "Opening Backup initializes a WebDAV listing; no remote I/O requested"
 settings_page chat-storage "Chat Storage" "App storage" "Memory embeddings"
 settings_page about "About" "Source Code" "Architecture" "Device"
 back_expect @home @drawer || die settings-return "Cannot safely return to the original chat or drawer"
@@ -557,11 +565,11 @@ farm_host_entry() {
 }
 if [[ "$flavor" == stable ]]; then farm_host_entry; fi
 
-for row in "Weather" "Statistics" "Imagine"; do
+for row in "Weather"; do
   if ! ui find "$LAST" "$app" @drawer; then
-    if ! tap_from @home "Messages" || ! expect @drawer; then skip "$row" "Drawer unavailable"; continue; fi
+    if ! tap_from @home "Messages" || ! expect @drawer; then die "$row" "Drawer unavailable"; fi
   fi
-  if ! tap_here "$row"; then skip "$row" "Drawer entry not uniquely actionable"; continue; fi
+  if ! tap_here "$row"; then die "$row" "Drawer entry not uniquely actionable"; fi
   if [[ "$row" == Weather ]]; then
     show weather-home @weather_home || die weather-home "Selected native Weather page did not appear"
     if tap_here "Choose a location" && show weather-location @weather_picker; then
@@ -574,10 +582,6 @@ for row in "Weather" "Statistics" "Imagine"; do
     else die weather-picker "Location picker was not verified (no search or live API access attempted)"; fi
     seek_tap @weather_home "Next 12 hours" && expect "Next 24 hours" && tap_here "Next 24 hours" &&
       show weather-hour-range "Next 24 hours" || die weather-range "12/24 hour selector did not change"
-  elif [[ "$row" == Statistics ]]; then
-    show statistics "Conversations" "Activity Timeline" || skip statistics "Statistics page not verified"
-  else
-    show imagine "Describe the image you want to generate..." "Generate Image" "No generated images" || skip imagine "Gallery not verified"
   fi
   back_expect @home @drawer || die drawer-page-return "Could not return after a passive drawer page"
 done
