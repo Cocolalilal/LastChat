@@ -1,1 +1,1 @@
-<resources><string name="chat_drawer_farm_tools">Farm Tools</string></resources>
+<resources><string name="chat_drawer_farm_tools">Farm Tools</string><string name="farm_vision_automatic_required">Crop photo review needs Automatic NVIDIA. Set up NVIDIA first; no diagnosis was attempted.</string></resources>

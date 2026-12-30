@@ -775,6 +775,9 @@ fun ChatPage(
     val conversationInitialized by vm.conversationInitialized.collectAsStateWithLifecycle()
     val conversationAssistant by vm.conversationAssistant.collectAsStateWithLifecycle()
     val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
+    LaunchedEffect(loadingJob) {
+        if (loadingJob != null) replyStatus = null
+    }
     val interruptedReplyIds by vm.interruptedReplyIds.collectAsStateWithLifecycle()
     val interrupted = conversationInitialized && loadingJob == null && id in interruptedReplyIds
     val inlineReplyStatus = when {
@@ -1170,6 +1173,11 @@ fun ChatPage(
                                 ChatPageContent(
                                     inputState = inputState,
                                     loadingJob = loadingJob,
+                                    inlineReplyStatus = inlineReplyStatus,
+                                    onDismissReplyStatus = {
+                                        replyStatus = null
+                                        if (interrupted) vm.dismissInterruptedReply()
+                                    },
                                     setting = setting,
                                     currentAssistant = conversationAssistant,
                                     conversationInitialized = conversationInitialized,
@@ -1237,6 +1245,11 @@ fun ChatPage(
                 ChatPageContent(
                     inputState = inputState,
                     loadingJob = loadingJob,
+                    inlineReplyStatus = inlineReplyStatus,
+                    onDismissReplyStatus = {
+                        replyStatus = null
+                        if (interrupted) vm.dismissInterruptedReply()
+                    },
                     setting = setting,
                     currentAssistant = conversationAssistant,
                     conversationInitialized = conversationInitialized,
@@ -1272,6 +1285,8 @@ fun ChatPage(
 private fun ChatPageContent(
     inputState: ChatInputState,
     loadingJob: Job?,
+    inlineReplyStatus: String?,
+    onDismissReplyStatus: () -> Unit,
     setting: Settings,
     currentAssistant: Assistant,
     conversationInitialized: Boolean,
@@ -1550,7 +1565,6 @@ private fun ChatPageContent(
 
 
     LaunchedEffect(loadingJob) {
-        if (loadingJob != null) replyStatus = null
         inputState.loading = loadingJob != null
     }
 
@@ -1692,10 +1706,7 @@ private fun ChatPageContent(
                                     state = frameListState,
                                     loading = targetConversationId == conversation.id && loadingJob != null,
                                     replyStatus = inlineReplyStatus.takeIf { targetConversationId == conversation.id },
-                                    onDismissReplyStatus = {
-                                        replyStatus = null
-                                        if (interrupted) vm.dismissInterruptedReply()
-                                    },
+                                    onDismissReplyStatus = onDismissReplyStatus,
                                     previewMode = previewMode,
                                     settings = setting,
                                     recentlyRestoredNodeIds = recentlyRestoredNodeIds,

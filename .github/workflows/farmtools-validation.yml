@@ -139,7 +139,7 @@ jobs:
           # require its explicit successful JUnit result as well as all PNGs.
           result="$evidence/navigation-instrumentation.txt"
           if [[ "$test_rc" != 0 || "$collect_rc" != 0 || "$png_rc" != 0 ]] || \
-             ! grep -Eq '^[[:space:]]*OK \(1 test\)[[:space:]]*$' "$result" || \
+             ! grep -Eq '^[[:space:]]*OK \(3 tests\)[[:space:]]*$' "$result" || \
              ! grep -Eq '^INSTRUMENTATION_CODE: -1[[:space:]]*$' "$result" || \
              grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]' "$result"; then
             echo '::error::Farm navigation tests or the 21 required screenshots failed.'

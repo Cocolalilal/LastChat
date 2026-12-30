@@ -1,1 +1,1 @@
-<resources><string name="chat_drawer_farm_tools">खेती के औज़ार</string></resources>
+<resources><string name="chat_drawer_farm_tools">खेती के औज़ार</string><string name="farm_vision_automatic_required">फ़सल की फ़ोटो की जाँच के लिए Automatic NVIDIA चाहिए। पहले NVIDIA सेट करें; कोई निदान नहीं किया गया है।</string></resources>
