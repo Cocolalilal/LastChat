@@ -682,7 +682,7 @@ class MemorySummaryService(
         onProgress?.invoke("Preparing ${memories.size} raw memories for synthesis...", "", "")
         val rawFull = llmExecutor.completeJson(
             assistantId = assistantId,
-            systemPrompt = DEFAULT_MEMORY_SUMMARY_SYSTEM_PROMPT,
+            systemPrompt = resolveSummarySystemPrompt(assistantId, DEFAULT_MEMORY_SUMMARY_SYSTEM_PROMPT),
             userPrompt = buildFullSynthesisPrompt(memories),
             onProgress = onProgress,
         )
@@ -748,7 +748,7 @@ class MemorySummaryService(
         } else {
             val rawFull = llmExecutor.completeJson(
                 assistantId = assistantId,
-                systemPrompt = DEFAULT_MEMORY_SUMMARY_SYSTEM_PROMPT,
+                systemPrompt = resolveSummarySystemPrompt(assistantId, DEFAULT_MEMORY_SUMMARY_SYSTEM_PROMPT),
                 userPrompt = buildFullSynthesisPrompt(memories),
             )
             MemoryPointerParser.hydrateProvenance(parseSummaryJson(rawFull))
@@ -878,6 +878,15 @@ class MemorySummaryService(
             section.copy(content = text)
         }
         return MemoryPointerParser.hydrateProvenance(data.copy(sections = cleanedSections))
+    }
+
+    private suspend fun resolveSummarySystemPrompt(assistantId: String, basePrompt: String): String {
+        val custom = settingsStore.settingsFlow.first()
+            .getAssistantById(assistantId)
+            ?.customMemorySummaryPrompt
+            ?.trim()
+            .orEmpty()
+        return if (custom.isBlank()) basePrompt else "$custom\n\n$basePrompt"
     }
 
     private fun buildFullSynthesisPrompt(memories: List<MemoryEntity>): String = buildString {
