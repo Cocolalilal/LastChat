@@ -16,6 +16,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -107,6 +108,8 @@ private const val MAX_POINTER_BATCH_SIZE = 25
 private const val MAX_POINTER_RESPONSE_CHARS = 16_000
 private const val POINTER_ENVELOPE_RESERVE_CHARS = 400
 private const val NO_SOURCE_RECORDED = "no source recorded"
+private const val MAX_IGNORED_INVALID_INPUTS = 10
+private const val MAX_INVALID_INPUT_CHARS = 40
 
 private val SMART_CONTEXT_PROTECTED_BODY_KEYS = setOf(
     "messages",
@@ -2675,6 +2678,8 @@ class GenerationHandler(
             val recordBudget = (MAX_POINTER_RESPONSE_CHARS - POINTER_ENVELOPE_RESERVE_CHARS).coerceAtLeast(1)
             var budgetUsed = 0
             var responseTrimmed = false
+            var firstRecordExceedsBudget = false
+            var firstRecordChars = 0
 
             buildJsonObject {
                 put("ok", true)
@@ -2709,28 +2714,27 @@ class GenerationHandler(
                             null
                         }
 
+                        val missingProvenance = rawConvId == null || rawMsgId == null || resolvedConv == null
                         val recordObj = buildJsonObject {
                             put("id", entity.id)
                             put("content", content)
                             put("type", entity.type)
                             put("created_at_ms", entity.createdAt)
                             put("created_at_iso", formatIsoTimestamp(entity.createdAt))
-                            put("conv_id", rawConvId ?: NO_SOURCE_RECORDED)
-                            if (resolvedConvIndex != null) {
-                                put("conv_index", resolvedConvIndex)
-                            } else {
-                                put("conv_index", NO_SOURCE_RECORDED)
-                            }
-                            put("conv_name", resolvedConvName ?: NO_SOURCE_RECORDED)
-                            put("msg_id", rawMsgId ?: NO_SOURCE_RECORDED)
-                            if (resolvedMsgIndex != null) {
-                                put("msg_index", resolvedMsgIndex)
-                            } else {
-                                put("msg_index", NO_SOURCE_RECORDED)
+                            if (rawConvId != null) put("conv_id", rawConvId) else put("conv_id", JsonNull)
+                            if (resolvedConvIndex != null) put("conv_index", resolvedConvIndex) else put("conv_index", JsonNull)
+                            if (resolvedConvName != null) put("conv_name", resolvedConvName) else put("conv_name", JsonNull)
+                            if (rawMsgId != null) put("msg_id", rawMsgId) else put("msg_id", JsonNull)
+                            if (resolvedMsgIndex != null) put("msg_index", resolvedMsgIndex) else put("msg_index", JsonNull)
+                            if (missingProvenance) {
+                                put("provenance", NO_SOURCE_RECORDED)
                             }
                         }
                         val recordChars = recordObj.toString().length + if (budgetUsed > 0) 1 else 0
-                        if (budgetUsed + recordChars > recordBudget && budgetUsed > 0) {
+                        if (budgetUsed == 0 && recordChars > recordBudget) {
+                            firstRecordExceedsBudget = true
+                            firstRecordChars = recordChars
+                        } else if (budgetUsed + recordChars > recordBudget && budgetUsed > 0) {
                             responseTrimmed = true
                             break
                         }
@@ -2746,7 +2750,28 @@ class GenerationHandler(
                     )
                 }
                 if (invalidTokens.isNotEmpty()) {
-                    putJsonArray("ignored_invalid_inputs") { invalidTokens.forEach { add(JsonPrimitive(it)) } }
+                    val keptInvalid = invalidTokens.take(MAX_IGNORED_INVALID_INPUTS)
+                    putJsonArray("ignored_invalid_inputs") {
+                        keptInvalid.forEach { token ->
+                            add(
+                                JsonPrimitive(
+                                    if (token.length > MAX_INVALID_INPUT_CHARS) {
+                                        token.take(MAX_INVALID_INPUT_CHARS)
+                                    } else {
+                                        token
+                                    }
+                                )
+                            )
+                        }
+                    }
+                    val droppedInvalid = invalidTokens.size - keptInvalid.size
+                    if (droppedInvalid > 0) {
+                        put("ignored_invalid_inputs_truncated", droppedInvalid)
+                    }
+                }
+                if (firstRecordExceedsBudget) {
+                    put("first_record_exceeds_budget", true)
+                    put("first_record_chars", firstRecordChars)
                 }
                 if (responseTrimmed) {
                     put("response_trimmed_for_budget", true)
