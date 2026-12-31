@@ -2640,7 +2640,25 @@ class GenerationHandler(
                     put("ok", false)
                     put("error", "No valid positive integer memory IDs provided.")
                     if (invalidTokens.isNotEmpty()) {
-                        putJsonArray("invalid_inputs") { invalidTokens.forEach { add(JsonPrimitive(it)) } }
+                        val keptInvalid = invalidTokens.take(MAX_IGNORED_INVALID_INPUTS)
+                        putJsonArray("invalid_inputs") {
+                            keptInvalid.forEach { token ->
+                                val unquoted = token.removePrefix("\"").removeSuffix("\"")
+                                add(
+                                    JsonPrimitive(
+                                        if (unquoted.length > MAX_INVALID_INPUT_CHARS) {
+                                            unquoted.take(MAX_INVALID_INPUT_CHARS)
+                                        } else {
+                                            unquoted
+                                        }
+                                    )
+                                )
+                            }
+                        }
+                        val droppedInvalid = invalidTokens.size - keptInvalid.size
+                        if (droppedInvalid > 0) {
+                            put("invalid_inputs_truncated", droppedInvalid)
+                        }
                     }
                 }
             }
