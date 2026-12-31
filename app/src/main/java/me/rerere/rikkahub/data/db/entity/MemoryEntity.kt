@@ -2,9 +2,14 @@ package me.rerere.rikkahub.data.db.entity
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity
+@Entity(
+    indices = [
+        Index(value = ["conversation_id", "message_id"]),
+    ],
+)
 data class MemoryEntity(
     @PrimaryKey(true)
     val id: Int = 0,
@@ -24,6 +29,10 @@ data class MemoryEntity(
     val lastAccessedAt: Long = System.currentTimeMillis(),
     @ColumnInfo(name = "created_at", defaultValue = "0")
     val createdAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(name = "conversation_id")
+    val conversationId: String? = null,
+    @ColumnInfo(name = "message_id")
+    val messageId: String? = null,
 )
 
 object MemoryType {

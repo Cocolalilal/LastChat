@@ -77,7 +77,7 @@ import kotlinx.serialization.json.put
         MemoryProjectionEntity::class,
         MemorySummaryEntity::class,
     ],
-    version = 44,
+    version = 45,
     autoMigrations = [
         AutoMigration(from = 30, to = 31),
         AutoMigration(from = 1, to = 2),
@@ -668,6 +668,34 @@ abstract class AppDatabase : RoomDatabase() {
                     db.execSQL("ALTER TABLE `GenMediaEntity` ADD COLUMN `assistant_id` TEXT DEFAULT NULL")
                 }
                 Log.i(TAG, "migrate: migrate from 43 to 44 success")
+            }
+        }
+
+        val MIGRATION_44_45 = object : Migration(44, 45) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                Log.i(TAG, "migrate: start migrate from 44 to 45")
+                val existingCols = mutableSetOf<String>()
+                val cursor = db.query("PRAGMA table_info(`MemoryEntity`)")
+                try {
+                    val nameIdx = cursor.getColumnIndex("name")
+                    while (cursor.moveToNext()) {
+                        if (nameIdx >= 0) {
+                            existingCols.add(cursor.getString(nameIdx))
+                        }
+                    }
+                } finally {
+                    cursor.close()
+                }
+                if ("conversation_id" !in existingCols) {
+                    db.execSQL("ALTER TABLE `MemoryEntity` ADD COLUMN `conversation_id` TEXT")
+                }
+                if ("message_id" !in existingCols) {
+                    db.execSQL("ALTER TABLE `MemoryEntity` ADD COLUMN `message_id` TEXT")
+                }
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_MemoryEntity_conversation_id_message_id` ON `MemoryEntity` (`conversation_id`, `message_id`)"
+                )
+                Log.i(TAG, "migrate: migrate from 44 to 45 success")
             }
         }
     }
