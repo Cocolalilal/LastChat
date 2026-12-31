@@ -7,6 +7,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -104,6 +105,8 @@ private const val SKILL_MANAGEMENT_TOOL_NAME = "manage_skills"
 internal const val MEMORY_SEARCH_TOOL_NAME = "search_memory"
 private const val MAX_POINTER_BATCH_SIZE = 25
 private const val MAX_POINTER_RESPONSE_CHARS = 16_000
+private const val POINTER_ENVELOPE_RESERVE_CHARS = 400
+private const val NO_SOURCE_RECORDED = "no source recorded"
 
 private val SMART_CONTEXT_PROTECTED_BODY_KEYS = setOf(
     "messages",
@@ -729,7 +732,15 @@ class GenerationHandler(
                         memoryDAO = memoryDAO,
                         memorySummaryService = memorySummaryService,
                         onCreation = { content ->
-                            memoryRepo.addMemory(assistant.id.toString(), content)
+                            val sourceConversationId = activeConversationId?.toString()
+                            val sourceMessageId = messages.lastOrNull { it.role == MessageRole.USER }?.id?.toString()
+                                ?: messages.lastOrNull()?.id?.toString()
+                            memoryRepo.addMemory(
+                                assistantId = assistant.id.toString(),
+                                content = content,
+                                conversationId = sourceConversationId,
+                                messageId = sourceMessageId,
+                            )
                         },
                         onUpdate = { id, content ->
                             memoryRepo.updateContent(id, content)
@@ -2641,6 +2652,27 @@ class GenerationHandler(
             val byId = rows.associateBy { it.id }
             val missingIds = boundedIds.filter { it !in byId }
 
+            val needsConversationLookup = rows.any { !it.conversationId.isNullOrBlank() }
+            val assistantConversations = if (needsConversationLookup) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        runCatching { Uuid.parse(assistantId) }.getOrNull()
+                            ?.let { conversationRepo.getConversationsOfAssistant(it).first() }
+                            .orEmpty()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+            val conversationIndexById = assistantConversations
+                .withIndex()
+                .associate { (idx, conv) -> conv.id.toString() to (idx to conv) }
+
+            val recordBudget = (MAX_POINTER_RESPONSE_CHARS - POINTER_ENVELOPE_RESERVE_CHARS).coerceAtLeast(1)
             var budgetUsed = 0
             var responseTrimmed = false
 
@@ -2656,20 +2688,54 @@ class GenerationHandler(
                     for (id in boundedIds) {
                         val entity = byId[id] ?: continue
                         val content = entity.content
-                        if (budgetUsed + content.length > MAX_POINTER_RESPONSE_CHARS && budgetUsed > 0) {
+                        val rawConvId = entity.conversationId?.takeIf { it.isNotBlank() }
+                        val rawMsgId = entity.messageId?.takeIf { it.isNotBlank() }
+                        val resolvedConvPair = rawConvId?.let { conversationIndexById[it] }
+                        val resolvedConvIndex = resolvedConvPair?.first
+                        val resolvedConv = resolvedConvPair?.second
+                        val resolvedConvName = resolvedConv?.let { conv ->
+                            conv.title.trim().ifBlank { "Untitled" }
+                        }
+                        val resolvedMsgIndex = if (resolvedConv != null && rawMsgId != null) {
+                            val currentIdx = resolvedConv.currentMessages.indexOfFirst { it.id.toString() == rawMsgId }
+                            if (currentIdx >= 0) {
+                                currentIdx
+                            } else {
+                                resolvedConv.messageNodes.indexOfFirst { node ->
+                                    node.messages.any { it.id.toString() == rawMsgId }
+                                }.takeIf { it >= 0 }
+                            }
+                        } else {
+                            null
+                        }
+
+                        val recordObj = buildJsonObject {
+                            put("id", entity.id)
+                            put("content", content)
+                            put("type", entity.type)
+                            put("created_at_ms", entity.createdAt)
+                            put("created_at_iso", formatIsoTimestamp(entity.createdAt))
+                            put("conv_id", rawConvId ?: NO_SOURCE_RECORDED)
+                            if (resolvedConvIndex != null) {
+                                put("conv_index", resolvedConvIndex)
+                            } else {
+                                put("conv_index", NO_SOURCE_RECORDED)
+                            }
+                            put("conv_name", resolvedConvName ?: NO_SOURCE_RECORDED)
+                            put("msg_id", rawMsgId ?: NO_SOURCE_RECORDED)
+                            if (resolvedMsgIndex != null) {
+                                put("msg_index", resolvedMsgIndex)
+                            } else {
+                                put("msg_index", NO_SOURCE_RECORDED)
+                            }
+                        }
+                        val recordChars = recordObj.toString().length + if (budgetUsed > 0) 1 else 0
+                        if (budgetUsed + recordChars > recordBudget && budgetUsed > 0) {
                             responseTrimmed = true
                             break
                         }
-                        budgetUsed += content.length
-                        add(
-                            buildJsonObject {
-                                put("id", entity.id)
-                                put("content", content)
-                                put("type", entity.type)
-                                put("created_at_ms", entity.createdAt)
-                                put("created_at_iso", formatIsoTimestamp(entity.createdAt))
-                            }
-                        )
+                        budgetUsed += recordChars
+                        add(recordObj)
                     }
                 }
                 if (missingIds.isNotEmpty()) {

@@ -386,7 +386,12 @@ class MemoryRepository(
         )
     }
 
-    suspend fun addMemory(assistantId: String, content: String): AssistantMemory {
+    suspend fun addMemory(
+        assistantId: String,
+        content: String,
+        conversationId: String? = null,
+        messageId: String? = null,
+    ): AssistantMemory {
         val chunks = MemoryChunker.chunkText(content)
         val embeddingResult = try {
             embeddingService.embedBatch(chunks, assistantId)
@@ -406,7 +411,9 @@ class MemoryRepository(
             embeddingModelId = embeddingResult?.modelId,
             type = MemoryType.CORE,
             createdAt = System.currentTimeMillis(),
-            lastAccessedAt = System.currentTimeMillis()
+            lastAccessedAt = System.currentTimeMillis(),
+            conversationId = conversationId,
+            messageId = messageId,
         )
 
         val id = memoryDAO.insertMemory(entity)
