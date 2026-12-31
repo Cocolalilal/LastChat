@@ -29,6 +29,9 @@ import kotlin.uuid.Uuid
 internal const val FETCH_TURN_TOOL_NAME = "fetch_turn"
 internal const val FETCH_RANGE_TOOL_NAME = "fetch_range"
 internal const val LIST_CONVERSATIONS_TOOL_NAME = "list_conversations"
+internal const val SEARCH_CONVERSATIONS_TOOL_NAME = "search_conversations"
+internal const val DEFAULT_SNIPPET_TOKENS = 50
+internal const val MAX_SNIPPET_TOKENS = 150
 internal const val DEFAULT_PAGE_LIMIT = 10
 internal const val MAX_PAGE_LIMIT = 25
 internal const val MAX_FETCH_WINDOW = 5
@@ -417,6 +420,257 @@ internal fun buildListConversationsTool(
             throw e
         } catch (e: Exception) {
             conversationToolError("list_conversations failed: ${e.message ?: "unknown error"}")
+        }
+    }
+)
+
+
+private data class ConversationSearchHit(
+    val convId: String,
+    val convIndex: Int,
+    val convName: String?,
+    val msgId: String,
+    val msgIndex: Int,
+    val role: String,
+    val snippet: String,
+    val score: Int,
+    val timestampMs: Long,
+)
+
+private val WORD_SPLIT_REGEX = Regex("\\S+")
+
+internal fun buildMergedLexicalSnippet(
+    text: String,
+    query: String,
+    queryTerms: List<String>,
+    snippetTokens: Int,
+): Pair<String, Int>? {
+    if (text.isBlank() || queryTerms.isEmpty()) return null
+    val words = WORD_SPLIT_REGEX.findAll(text).map { it.value }.toList()
+    if (words.isEmpty()) return null
+
+    val lowerText = text.lowercase()
+    val lowerQuery = query.trim().lowercase()
+    val exactPhraseMatches = if (lowerQuery.isNotEmpty()) {
+        Regex.escape(lowerQuery).toRegex().findAll(lowerText).count()
+    } else 0
+
+    val matchedWordIndices = mutableListOf<Int>()
+    val matchedDistinctTerms = mutableSetOf<String>()
+    words.forEachIndexed { idx, word ->
+        val lw = word.lowercase()
+        var wordMatched = false
+        for (term in queryTerms) {
+            if (lw.contains(term)) {
+                matchedDistinctTerms.add(term)
+                wordMatched = true
+            }
+        }
+        if (wordMatched) matchedWordIndices.add(idx)
+    }
+
+    if (exactPhraseMatches == 0 && matchedWordIndices.isEmpty()) return null
+    // Require exact phrase match or all query terms present in the message
+    if (exactPhraseMatches == 0 && matchedDistinctTerms.size < queryTerms.size) return null
+
+    val score = (exactPhraseMatches * 10) + (matchedDistinctTerms.size * 4) + matchedWordIndices.size
+
+    // Build half-window intervals around matched words and merge overlapping/adjacent intervals
+    val halfWindow = (snippetTokens / 2).coerceAtLeast(1)
+    val rawIntervals = matchedWordIndices.map { idx ->
+        (idx - halfWindow).coerceAtLeast(0)..(idx + halfWindow).coerceAtMost(words.lastIndex)
+    }
+    val mergedIntervals = mutableListOf<IntRange>()
+    for (interval in rawIntervals) {
+        if (mergedIntervals.isEmpty()) {
+            mergedIntervals.add(interval)
+        } else {
+            val last = mergedIntervals.last()
+            if (interval.first <= last.last + 1) {
+                mergedIntervals[mergedIntervals.lastIndex] = last.first..maxOf(last.last, interval.last)
+            } else {
+                mergedIntervals.add(interval)
+            }
+        }
+    }
+
+    // Emit merged non-overlapping spans up to snippetTokens total words
+    val parts = mutableListOf<String>()
+    var remainingWords = snippetTokens
+    for (range in mergedIntervals) {
+        if (remainingWords <= 0) break
+        val takeEnd = minOf(range.last, range.first + remainingWords - 1)
+        val prefix = if (range.first > 0) "..." else ""
+        val suffix = if (takeEnd < words.lastIndex) "..." else ""
+        parts.add(prefix + words.subList(range.first, takeEnd + 1).joinToString(" ") + suffix)
+        remainingWords -= (takeEnd - range.first + 1)
+    }
+
+    return parts.joinToString(" ") to score
+}
+
+internal fun buildSearchConversationsTool(
+    assistantId: String,
+    conversationRepo: ConversationRepository,
+): Tool = Tool(
+    name = SEARCH_CONVERSATIONS_TOOL_NAME,
+    description = "Exact lexical search across this assistant's past conversation messages. Returns ranked, paginated, merged raw snippets. Separate from semantic search_memory.",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                putJsonObject("query") {
+                    put("type", "string")
+                    put("description", "Exact word or phrase to search for in past conversation messages.")
+                }
+                putJsonObject("limit") {
+                    put("type", "integer")
+                    put("description", "Max hits to return (default $DEFAULT_PAGE_LIMIT, max $MAX_PAGE_LIMIT).")
+                }
+                putJsonObject("offset") {
+                    put("type", "integer")
+                    put("description", "0-based pagination offset (default 0).")
+                }
+                putJsonObject("conv_id") {
+                    put("type", "string")
+                    put("description", "Optional conversation UUID to restrict search to one conversation.")
+                }
+                putJsonObject("date_from") {
+                    put("type", "string")
+                    put("description", "Optional inclusive lower date bound (YYYY-MM-DD or ISO-8601) on message timestamp.")
+                }
+                putJsonObject("date_to") {
+                    put("type", "string")
+                    put("description", "Optional inclusive upper date bound (YYYY-MM-DD or ISO-8601) on message timestamp.")
+                }
+                putJsonObject("role") {
+                    put("type", "string")
+                    put("description", "Optional role filter: 'user' or 'assistant'.")
+                }
+                putJsonObject("snippet_tokens") {
+                    put("type", "integer")
+                    put("description", "Approximate words per merged snippet (default $DEFAULT_SNIPPET_TOKENS, max $MAX_SNIPPET_TOKENS).")
+                }
+            },
+            required = listOf("query"),
+        )
+    },
+    execute = { args ->
+        val obj = args as? JsonObject ?: return@Tool conversationToolError("Expected JSON object arguments.")
+        val query = obj["query"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+            ?: return@Tool conversationToolError("Missing required parameter 'query'.")
+        val limit = (obj["limit"]?.jsonPrimitive?.intOrNull ?: DEFAULT_PAGE_LIMIT).coerceIn(1, MAX_PAGE_LIMIT)
+        val offset = (obj["offset"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
+        val convIdFilter = obj["conv_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        val rawDateFrom = obj["date_from"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        val rawDateTo = obj["date_to"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        val roleFilter = obj["role"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val snippetTokens = (obj["snippet_tokens"]?.jsonPrimitive?.intOrNull ?: DEFAULT_SNIPPET_TOKENS)
+            .coerceIn(1, MAX_SNIPPET_TOKENS)
+
+        if (roleFilter != null && roleFilter != "user" && roleFilter != "assistant") {
+            return@Tool conversationToolError("Invalid 'role': must be 'user' or 'assistant'.")
+        }
+        val dateFromMs = if (rawDateFrom != null) {
+            parseIsoDateBoundMs(rawDateFrom, endOfDay = false)
+                ?: return@Tool conversationToolError("Invalid 'date_from': expected YYYY-MM-DD or ISO-8601 timestamp.")
+        } else null
+        val dateToMs = if (rawDateTo != null) {
+            parseIsoDateBoundMs(rawDateTo, endOfDay = true)
+                ?: return@Tool conversationToolError("Invalid 'date_to': expected YYYY-MM-DD or ISO-8601 timestamp.")
+        } else null
+        if (dateFromMs != null && dateToMs != null && dateFromMs > dateToMs) {
+            return@Tool conversationToolError("Invalid date range: 'date_from' must be <= 'date_to'.")
+        }
+
+        val queryTerms = query.lowercase()
+            .split(Regex("\\s+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        try {
+            val assistantUuid = runCatching { Uuid.parse(assistantId) }.getOrNull()
+                ?: return@Tool conversationToolError("Invalid assistant ID.")
+            val allConversations = withContext(Dispatchers.IO) {
+                conversationRepo.getConversationsOfAssistant(assistantUuid).first()
+            }
+
+            val indexedConversations = if (convIdFilter != null) {
+                val idx = allConversations.indexOfFirst { it.id.toString() == convIdFilter }
+                if (idx < 0) return@Tool conversationToolError("conversation not found")
+                listOf(idx to allConversations[idx])
+            } else {
+                allConversations.mapIndexed { idx, conv -> idx to conv }
+            }
+
+            val tz = TimeZone.currentSystemDefault()
+            val hits = mutableListOf<ConversationSearchHit>()
+
+            for ((convIdx, conv) in indexedConversations) {
+                val convName = conv.title.trim().takeIf { it.isNotBlank() }
+                val messages = conv.currentMessages
+                messages.forEachIndexed { msgIdx, msg ->
+                    val roleName = msg.role.name.lowercase()
+                    if (roleFilter != null && roleName != roleFilter) return@forEachIndexed
+                    val msgMs = msg.createdAt.toInstant(tz).toEpochMilliseconds()
+                    if (dateFromMs != null && msgMs < dateFromMs) return@forEachIndexed
+                    if (dateToMs != null && msgMs > dateToMs) return@forEachIndexed
+
+                    val text = msg.toText()
+                    val matched = buildMergedLexicalSnippet(text, query, queryTerms, snippetTokens)
+                        ?: return@forEachIndexed
+                    hits.add(
+                        ConversationSearchHit(
+                            convId = conv.id.toString(),
+                            convIndex = convIdx,
+                            convName = convName,
+                            msgId = msg.id.toString(),
+                            msgIndex = msgIdx,
+                            role = roleName,
+                            snippet = matched.first,
+                            score = matched.second,
+                            timestampMs = msgMs,
+                        )
+                    )
+                }
+            }
+
+            hits.sortWith(
+                compareByDescending<ConversationSearchHit> { it.score }
+                    .thenByDescending { it.timestampMs }
+            )
+
+            val total = hits.size
+            val page = hits.drop(offset).take(limit)
+
+            buildJsonObject {
+                put("ok", true)
+                put("query", query)
+                put("total", total)
+                put("offset", offset)
+                put("limit", limit)
+                put("showing", formatSliceLabel(total, offset, page.size))
+                putJsonArray("hits") {
+                    page.forEachIndexed { i, hit ->
+                        add(
+                            buildJsonObject {
+                                put("conv_id", hit.convId)
+                                put("conv_index", hit.convIndex)
+                                if (hit.convName != null) put("conv_name", hit.convName) else put("conv_name", JsonNull)
+                                put("msg_id", hit.msgId)
+                                put("msg_index", hit.msgIndex)
+                                put("role", hit.role)
+                                put("snippet", hit.snippet)
+                                put("rank", offset + i + 1)
+                            }
+                        )
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            conversationToolError("search_conversations failed: ${e.message ?: "unknown error"}")
         }
     }
 )
