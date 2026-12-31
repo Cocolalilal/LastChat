@@ -79,6 +79,7 @@ val repositoryModule = module {
             settingsStore = get(),
             scheduler = get(),
             llmExecutor = get(),
+            memoryRepository = memoryRepo,
         )
         memoryRepo.onMemoryChange = { assistantId, changeType, content ->
             summaryService.onMemoryChanged(assistantId, changeType, content)

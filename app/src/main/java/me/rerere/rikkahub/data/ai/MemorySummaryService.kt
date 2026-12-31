@@ -54,6 +54,7 @@ import me.rerere.rikkahub.data.memory.parseMemorySectionPatch
 import me.rerere.rikkahub.data.memory.parseMemorySummaryJson
 import me.rerere.rikkahub.data.memory.sanitizeMemorySummaryData
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.worker.MemorySummaryScheduler
 import java.time.Instant
 import java.time.ZoneOffset
@@ -273,6 +274,7 @@ class MemorySummaryService(
     private val settingsStore: SettingsStore,
     private val scheduler: MemorySummaryScheduler,
     private val llmExecutor: SummaryLlmExecutor,
+    private val memoryRepository: MemoryRepository,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val assistantMutexes = ConcurrentHashMap<String, Mutex>()
@@ -390,12 +392,11 @@ class MemorySummaryService(
             }
 
             return@runCatching mutexFor(assistantId).withLock {
+                val deletedIds = applyRawMemoryUpdates(assistantId, patch.rawMemoryUpdates)
                 database.withTransaction {
                     val latestEntity = memorySummaryDao.getSummaryOnce(assistantId)
                     val latestData = latestEntity?.let(::decodeSummaryEntity) ?: snapshot.data
                     val baseRevision = latestEntity?.revision ?: 0L
-
-                    val deletedIds = applyRawMemoryUpdates(assistantId, patch.rawMemoryUpdates)
 
                     var applyResult = SummaryPatchEngine.applyPatch(
                         current = latestData,
@@ -836,18 +837,22 @@ class MemorySummaryService(
             for (item in actions) {
                 when (item.action.lowercase()) {
                     "create" -> item.content?.takeIf { it.isNotBlank() }?.let { content ->
-                        memoryDAO.insert(MemoryEntity(assistantId = assistantId, content = content))
+                        memoryRepository.addMemory(assistantId, content)
                     }
                     "update" -> {
                         val id = item.id
                         val content = item.content
-                        if (id != null && !content.isNullOrBlank()) {
-                            memoryDAO.updateContentById(assistantId, id, content)
+                        if (id != null && id > 0 && !content.isNullOrBlank()) {
+                            if (memoryDAO.getMemoryById(id)?.assistantId == assistantId) {
+                                memoryRepository.updateContent(id, content)
+                            }
                         }
                     }
                     "delete" -> item.id?.let { id ->
-                        memoryDAO.deleteById(assistantId, id)
-                        deletedIds.add(id)
+                        if (id > 0 && memoryDAO.getMemoryById(id)?.assistantId == assistantId) {
+                            memoryRepository.deleteMemory(id)
+                            deletedIds.add(id)
+                        }
                     }
                 }
             }
