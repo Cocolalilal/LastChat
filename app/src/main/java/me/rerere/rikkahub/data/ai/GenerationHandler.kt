@@ -32,6 +32,7 @@ import kotlinx.serialization.json.putJsonObject
 import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.ai.tools.buildFetchRangeTool
 import me.rerere.rikkahub.data.ai.tools.buildFetchTurnTool
+import me.rerere.rikkahub.data.ai.tools.buildListConversationsTool
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
@@ -2541,6 +2542,7 @@ class GenerationHandler(
         }
         add(buildFetchTurnTool(assistantId, conversationRepo))
         add(buildFetchRangeTool(assistantId, conversationRepo))
+        add(buildListConversationsTool(assistantId, conversationRepo))
         if (onSearch != null) {
             add(Tool(
                 name = MEMORY_SEARCH_TOOL_NAME,

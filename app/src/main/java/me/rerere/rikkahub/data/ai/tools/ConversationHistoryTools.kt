@@ -4,6 +4,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -23,6 +28,9 @@ import kotlin.uuid.Uuid
 
 internal const val FETCH_TURN_TOOL_NAME = "fetch_turn"
 internal const val FETCH_RANGE_TOOL_NAME = "fetch_range"
+internal const val LIST_CONVERSATIONS_TOOL_NAME = "list_conversations"
+internal const val DEFAULT_PAGE_LIMIT = 10
+internal const val MAX_PAGE_LIMIT = 25
 internal const val MAX_FETCH_WINDOW = 5
 internal const val MAX_FETCH_MESSAGES = 10
 internal const val MAX_FETCH_CONTENT_CHARS = 2_000
@@ -284,6 +292,131 @@ internal fun buildFetchRangeTool(
             throw e
         } catch (e: Exception) {
             conversationToolError("fetch_range failed: ${e.message ?: "unknown error"}")
+        }
+    }
+)
+
+
+internal fun parseIsoDateBoundMs(raw: String, endOfDay: Boolean): Long? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    runCatching { return Instant.parse(trimmed).toEpochMilli() }
+    val date = runCatching { LocalDate.parse(trimmed) }.getOrNull() ?: return null
+    val zone = ZoneId.systemDefault()
+    return if (endOfDay) {
+        date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+    } else {
+        date.atStartOfDay(zone).toInstant().toEpochMilli()
+    }
+}
+
+internal fun conversationFirstMessageEpochMs(conversation: Conversation): Long {
+    val firstMsg = conversation.currentMessages.firstOrNull()
+    return if (firstMsg != null) {
+        firstMsg.createdAt.toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds()
+    } else {
+        conversation.createAt.toEpochMilli()
+    }
+}
+
+internal fun formatSliceLabel(total: Int, offset: Int, count: Int): String {
+    if (total == 0 || count == 0) return "showing 0-0 of $total"
+    val start = offset + 1
+    val end = offset + count
+    return "showing $start-$end of $total"
+}
+
+internal fun buildListConversationsTool(
+    assistantId: String,
+    conversationRepo: ConversationRepository,
+): Tool = Tool(
+    name = LIST_CONVERSATIONS_TOOL_NAME,
+    description = "Browse this assistant's past conversations with pagination and optional date filtering (by first message timestamp). Returns metadata only, never message content.",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                putJsonObject("limit") {
+                    put("type", "integer")
+                    put("description", "Max conversations to return (default $DEFAULT_PAGE_LIMIT, max $MAX_PAGE_LIMIT).")
+                }
+                putJsonObject("offset") {
+                    put("type", "integer")
+                    put("description", "0-based pagination offset (default 0).")
+                }
+                putJsonObject("from_date") {
+                    put("type", "string")
+                    put("description", "Optional inclusive lower bound (YYYY-MM-DD or ISO-8601 instant) filtered on first message timestamp.")
+                }
+                putJsonObject("to_date") {
+                    put("type", "string")
+                    put("description", "Optional inclusive upper bound (YYYY-MM-DD or ISO-8601 instant) filtered on first message timestamp.")
+                }
+            },
+            required = emptyList(),
+        )
+    },
+    execute = { args ->
+        val obj = args as? JsonObject ?: buildJsonObject {}
+        val limit = (obj["limit"]?.jsonPrimitive?.intOrNull ?: DEFAULT_PAGE_LIMIT).coerceIn(1, MAX_PAGE_LIMIT)
+        val offset = (obj["offset"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
+        val rawFrom = obj["from_date"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        val rawTo = obj["to_date"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+
+        val fromMs = if (rawFrom != null) {
+            parseIsoDateBoundMs(rawFrom, endOfDay = false)
+                ?: return@Tool conversationToolError("Invalid 'from_date': expected YYYY-MM-DD or ISO-8601 timestamp.")
+        } else null
+        val toMs = if (rawTo != null) {
+            parseIsoDateBoundMs(rawTo, endOfDay = true)
+                ?: return@Tool conversationToolError("Invalid 'to_date': expected YYYY-MM-DD or ISO-8601 timestamp.")
+        } else null
+
+        if (fromMs != null && toMs != null && fromMs > toMs) {
+            return@Tool conversationToolError("Invalid date range: 'from_date' must be <= 'to_date'.")
+        }
+
+        try {
+            val assistantUuid = runCatching { Uuid.parse(assistantId) }.getOrNull()
+                ?: return@Tool conversationToolError("Invalid assistant ID.")
+            val allConversations = withContext(Dispatchers.IO) {
+                conversationRepo.getConversationsOfAssistant(assistantUuid).first()
+            }
+
+            val indexedFiltered = allConversations.mapIndexedNotNull { pos, conv ->
+                val firstMs = conversationFirstMessageEpochMs(conv)
+                if (fromMs != null && firstMs < fromMs) return@mapIndexedNotNull null
+                if (toMs != null && firstMs > toMs) return@mapIndexedNotNull null
+                Triple(pos, conv, firstMs)
+            }
+
+            val total = indexedFiltered.size
+            val page = indexedFiltered.drop(offset).take(limit)
+
+            buildJsonObject {
+                put("ok", true)
+                put("total", total)
+                put("offset", offset)
+                put("limit", limit)
+                put("showing", formatSliceLabel(total, offset, page.size))
+                putJsonArray("conversations") {
+                    for ((pos, conv, firstMs) in page) {
+                        add(
+                            buildJsonObject {
+                                val title = conv.title.trim().takeIf { it.isNotBlank() }
+                                if (title != null) put("name", title) else put("name", JsonNull)
+                                put("conv_id", conv.id.toString())
+                                put("position", pos)
+                                put("created_at", Instant.ofEpochMilli(firstMs).toString())
+                                put("message_count", conv.currentMessages.size)
+                            }
+                        )
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            conversationToolError("list_conversations failed: ${e.message ?: "unknown error"}")
         }
     }
 )
