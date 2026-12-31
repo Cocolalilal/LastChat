@@ -18,6 +18,7 @@ object MemoryContextPlanner {
     fun buildHierarchicalSummarySystemBlock(
         summaryEntity: MemorySummaryEntity,
         parsedSummary: MemorySummaryData?,
+        tokenBudget: Int? = null,
     ): String {
         val rawText = when {
             parsedSummary != null && parsedSummary.sections.isNotEmpty() ->
@@ -27,7 +28,8 @@ object MemoryContextPlanner {
             else -> return ""
         }
 
-        val boundedSummary = TokenEstimator.truncateToTokenBudget(rawText, MAX_SUMMARY_CONTEXT_TOKENS)
+        val effectiveBudget = tokenBudget?.takeIf { it > 0 } ?: MAX_SUMMARY_CONTEXT_TOKENS
+        val boundedSummary = truncateByWholeSections(rawText, effectiveBudget)
 
         return buildString {
             appendLine("<memory_summary_index>")
@@ -42,6 +44,64 @@ object MemoryContextPlanner {
             appendLine("5. SUMMARY MAINTENANCE: When the user asks to inspect, amend, or reorganize their memory summary during chat, use `manage_memory_summary` (prefer `update_section` over `replace_summary`). When storing a brand-new persistent fact, continue using `create_memory` first so it receives a database ID.")
             appendLine("</memory_pointer_protocol>")
         }.trim()
+    }
+    internal fun truncateByWholeSections(rawText: String, maxTokens: Int): String {
+        if (TokenEstimator.estimate(rawText) <= maxTokens) return rawText
+
+        val lines = rawText.lines()
+        val preambleLines = mutableListOf<String>()
+        val sections = mutableListOf<String>()
+        var currentSection = mutableListOf<String>()
+        var seenHeading = false
+
+        for (line in lines) {
+            if (line.trimStart().startsWith("## ")) {
+                if (seenHeading && currentSection.isNotEmpty()) {
+                    sections.add(currentSection.joinToString("\n").trimEnd())
+                    currentSection = mutableListOf()
+                }
+                seenHeading = true
+                currentSection.add(line)
+            } else if (!seenHeading) {
+                preambleLines.add(line)
+            } else {
+                currentSection.add(line)
+            }
+        }
+        if (seenHeading && currentSection.isNotEmpty()) {
+            sections.add(currentSection.joinToString("\n").trimEnd())
+        }
+
+        if (sections.isEmpty()) {
+            val marker = "[summary truncated to $maxTokens tokens, 0 sections omitted — use manage_memory_summary with action=list_sections to read them]"
+            return "$rawText\n$marker"
+        }
+
+        val preamble = preambleLines.joinToString("\n").trimEnd()
+        val kept = sections.toMutableList()
+        var omitted = 0
+
+        fun assemble(keptSections: List<String>, omittedCount: Int): String {
+            val body = buildString {
+                if (preamble.isNotBlank()) {
+                    append(preamble)
+                    if (keptSections.isNotEmpty()) append("\n\n")
+                }
+                append(keptSections.joinToString("\n\n"))
+            }.trimEnd()
+            val marker = "[summary truncated to $maxTokens tokens, $omittedCount sections omitted — use manage_memory_summary with action=list_sections to read them]"
+            return if (body.isNotEmpty()) "$body\n$marker" else marker
+        }
+
+        while (kept.isNotEmpty()) {
+            val candidate = assemble(kept, omitted)
+            if (TokenEstimator.estimate(candidate) <= maxTokens && omitted > 0) {
+                return candidate
+            }
+            kept.removeAt(kept.lastIndex)
+            omitted++
+        }
+        return assemble(emptyList(), omitted)
     }
 }
 

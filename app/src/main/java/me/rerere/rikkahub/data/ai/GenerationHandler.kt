@@ -1471,7 +1471,7 @@ class GenerationHandler(
             if (assistant.enableMemory) {
                 val memorySummary = if (assistant.enableMemorySummary) {
                     memoryRepo.getMemorySummary(assistant.id.toString())
-                        ?.let { MemoryContextPlanner.buildHierarchicalSummarySystemBlock(it, null) }
+                        ?.let { MemoryContextPlanner.buildHierarchicalSummarySystemBlock(it, null, assistant.memorySummaryTokenBudget) }
                         ?.takeIf { it.isNotBlank() }
                 } else null
                 activeMemorySummary = memorySummary
@@ -1589,7 +1589,7 @@ class GenerationHandler(
         if (assistant.enableMemory && selectedMemoryPromptText.isBlank()) {
             val memorySummary = if (assistant.enableMemorySummary) {
                 memoryRepo.getMemorySummary(assistant.id.toString())
-                    ?.let { MemoryContextPlanner.buildHierarchicalSummarySystemBlock(it, null) }
+                    ?.let { MemoryContextPlanner.buildHierarchicalSummarySystemBlock(it, null, assistant.memorySummaryTokenBudget) }
                     ?.takeIf { it.isNotBlank() }
             } else null
             activeMemorySummary = memorySummary

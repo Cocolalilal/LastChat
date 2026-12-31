@@ -3903,9 +3903,9 @@ private fun rememberContextMeterUsage(
             studioItems = studioHubItems,
         )
     }
-    val memorySummaryText = remember(memoryContextEnabled, assistant.enableMemorySummary, memorySummary) {
+    val memorySummaryText = remember(memoryContextEnabled, assistant.enableMemorySummary, memorySummary, assistant.memorySummaryTokenBudget) {
         if (memoryContextEnabled && assistant.enableMemorySummary) {
-            memorySummary?.let { MemoryContextPlanner.buildHierarchicalSummarySystemBlock(it, null) }.orEmpty()
+            memorySummary?.let { MemoryContextPlanner.buildHierarchicalSummarySystemBlock(it, null, assistant.memorySummaryTokenBudget) }.orEmpty()
         } else {
             ""
         }
