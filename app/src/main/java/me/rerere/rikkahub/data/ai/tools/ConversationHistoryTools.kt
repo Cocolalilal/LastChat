@@ -22,6 +22,7 @@ import me.rerere.rikkahub.data.repository.ConversationRepository
 import kotlin.uuid.Uuid
 
 internal const val FETCH_TURN_TOOL_NAME = "fetch_turn"
+internal const val FETCH_RANGE_TOOL_NAME = "fetch_range"
 internal const val MAX_FETCH_WINDOW = 5
 internal const val MAX_FETCH_MESSAGES = 10
 internal const val MAX_FETCH_CONTENT_CHARS = 2_000
@@ -200,6 +201,89 @@ internal fun buildFetchTurnTool(
             throw e
         } catch (e: Exception) {
             conversationToolError("fetch_turn failed: ${e.message ?: "unknown error"}")
+        }
+    }
+)
+
+
+internal fun buildFetchRangeTool(
+    assistantId: String,
+    conversationRepo: ConversationRepository,
+): Tool = Tool(
+    name = FETCH_RANGE_TOOL_NAME,
+    description = "Fetch an inclusive range of turns [from_turn..to_turn] from a past conversation by conv_id.",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                putJsonObject("conv_id") {
+                    put("type", "string")
+                    put("description", "Conversation UUID.")
+                }
+                putJsonObject("from_turn") {
+                    put("type", "integer")
+                    put("description", "Inclusive starting 0-based turn number.")
+                }
+                putJsonObject("to_turn") {
+                    put("type", "integer")
+                    put("description", "Inclusive ending 0-based turn number.")
+                }
+            },
+            required = listOf("conv_id", "from_turn", "to_turn"),
+        )
+    },
+    execute = { args ->
+        val obj = args as? JsonObject ?: return@Tool conversationToolError("Expected JSON object arguments.")
+        val convId = obj["conv_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+            ?: return@Tool conversationToolError("Missing required parameter 'conv_id'.")
+        val fromTurn = obj["from_turn"]?.jsonPrimitive?.intOrNull
+            ?: return@Tool conversationToolError("Missing or invalid integer parameter 'from_turn'.")
+        val toTurn = obj["to_turn"]?.jsonPrimitive?.intOrNull
+            ?: return@Tool conversationToolError("Missing or invalid integer parameter 'to_turn'.")
+
+        if (fromTurn > toTurn) {
+            return@Tool conversationToolError("Invalid range: 'from_turn' ($fromTurn) must be <= 'to_turn' ($toTurn).")
+        }
+        if (fromTurn < 0) {
+            return@Tool conversationToolError("Invalid range: 'from_turn' ($fromTurn) must be >= 0.")
+        }
+
+        try {
+            val resolved = resolveAssistantConversationWithPosition(assistantId, convId, conversationRepo)
+                ?: return@Tool conversationToolError("conversation not found")
+            val (convPosition, conversation) = resolved
+            val messages = conversation.currentMessages
+
+            if (messages.isEmpty() || fromTurn > messages.lastIndex) {
+                return@Tool conversationToolError("message not found")
+            }
+
+            val end = toTurn.coerceAtMost(messages.lastIndex)
+            val slice = (fromTurn..end).map { idx -> idx to messages[idx] }
+            val capped = buildCappedMessageSlice(slice)
+
+            buildJsonObject {
+                put("ok", true)
+                put("conv_id", conversation.id.toString())
+                val title = conversation.title.trim().takeIf { it.isNotBlank() }
+                if (title != null) put("conv_name", title) else put("conv_name", JsonNull)
+                put("conv_position", convPosition)
+                put("from_turn", fromTurn)
+                put("to_turn", end)
+                putJsonArray("messages") {
+                    capped.items.forEach { add(it) }
+                }
+                if (capped.capped) {
+                    put("capped", true)
+                    put("dropped_count", capped.droppedCount)
+                    if (capped.contentTruncated) {
+                        put("content_truncated", true)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            conversationToolError("fetch_range failed: ${e.message ?: "unknown error"}")
         }
     }
 )
