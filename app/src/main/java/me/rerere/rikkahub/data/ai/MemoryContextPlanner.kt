@@ -121,15 +121,6 @@ internal fun selectSmartMemoryContext(
     return MemoryContextSelection(selected, rendered, renderedTokens, allocation)
 }
 
-internal fun renderMemorySummarySection(memorySummary: String?): String {
-    if (memorySummary.isNullOrBlank()) return ""
-    return buildString {
-        append("## User Memory Baseline Profile\n")
-        append("This is a synthesized, high-level understanding of the user across all past interactions:\n")
-        append(memorySummary.trim())
-    }
-}
-
 internal fun renderMemoryRecordsAndToolPrompt(
     model: Model,
     memories: List<AssistantMemory>,
@@ -199,7 +190,7 @@ internal fun renderMemoryContextPrompt(
     memorySummary: String? = null,
     includeWriteTools: Boolean = true,
 ): String {
-    val summarySection = renderMemorySummarySection(memorySummary)
+    val summarySection = memorySummary.orEmpty().trim()
     val recordsAndToolSection = renderMemoryRecordsAndToolPrompt(
         model = model,
         memories = memories,

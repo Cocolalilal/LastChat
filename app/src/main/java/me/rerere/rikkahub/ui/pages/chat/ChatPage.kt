@@ -181,7 +181,7 @@ import me.rerere.rikkahub.data.ai.computePreRequestToolAccounting
 import me.rerere.rikkahub.data.ai.contextUsageSourceKey
 import me.rerere.rikkahub.data.repository.StudioHubItem
 import me.rerere.rikkahub.data.ai.formatSkillsAccountingText
-import me.rerere.rikkahub.data.ai.renderMemorySummarySection
+import me.rerere.rikkahub.data.ai.MemoryContextPlanner
 import me.rerere.rikkahub.data.ai.resolveActiveSkillIds
 import me.rerere.rikkahub.data.ai.buildTimeAwarenessBlock
 import me.rerere.rikkahub.data.ai.tools.toDefinitionPreviews
@@ -3905,7 +3905,7 @@ private fun rememberContextMeterUsage(
     }
     val memorySummaryText = remember(memoryContextEnabled, assistant.enableMemorySummary, memorySummary) {
         if (memoryContextEnabled && assistant.enableMemorySummary) {
-            renderMemorySummarySection(memorySummary?.rawMarkdown)
+            memorySummary?.let { MemoryContextPlanner.buildHierarchicalSummarySystemBlock(it, null) }.orEmpty()
         } else {
             ""
         }

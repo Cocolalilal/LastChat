@@ -1470,7 +1470,9 @@ class GenerationHandler(
             selectedMessages.addAll(imageArchivedMessages)
             if (assistant.enableMemory) {
                 val memorySummary = if (assistant.enableMemorySummary) {
-                    memoryRepo.getMemorySummary(assistant.id.toString())?.rawMarkdown?.takeIf { it.isNotBlank() }
+                    memoryRepo.getMemorySummary(assistant.id.toString())
+                        ?.let { MemoryContextPlanner.buildHierarchicalSummarySystemBlock(it, null) }
+                        ?.takeIf { it.isNotBlank() }
                 } else null
                 activeMemorySummary = memorySummary
 
@@ -1586,7 +1588,9 @@ class GenerationHandler(
 
         if (assistant.enableMemory && selectedMemoryPromptText.isBlank()) {
             val memorySummary = if (assistant.enableMemorySummary) {
-                memoryRepo.getMemorySummary(assistant.id.toString())?.rawMarkdown?.takeIf { it.isNotBlank() }
+                memoryRepo.getMemorySummary(assistant.id.toString())
+                    ?.let { MemoryContextPlanner.buildHierarchicalSummarySystemBlock(it, null) }
+                    ?.takeIf { it.isNotBlank() }
             } else null
             activeMemorySummary = memorySummary
 
@@ -1817,7 +1821,7 @@ class GenerationHandler(
                 val skillText = formatSkillsAccountingText(skillsRoot, enabledSkills)
                 val lorebookText = activatedEntries.joinToString("\n") { entry -> entry.prompt }
                 val memorySummaryText = if (assistant.enableMemory && selectedMemoryPromptText.isNotBlank()) {
-                    renderMemorySummarySection(activeMemorySummary)
+                    activeMemorySummary.orEmpty()
                 } else {
                     ""
                 }
