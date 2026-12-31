@@ -108,6 +108,7 @@ private const val MAX_POINTER_BATCH_SIZE = 25
 private const val MAX_POINTER_RESPONSE_CHARS = 16_000
 private const val POINTER_ENVELOPE_RESERVE_CHARS = 400
 private const val NO_SOURCE_RECORDED = "no source recorded"
+private const val SOURCE_UNRESOLVED = "source unresolved"
 private const val MAX_IGNORED_INVALID_INPUTS = 10
 private const val MAX_INVALID_INPUT_CHARS = 40
 
@@ -2698,9 +2699,7 @@ class GenerationHandler(
                         val resolvedConvPair = rawConvId?.let { conversationIndexById[it] }
                         val resolvedConvIndex = resolvedConvPair?.first
                         val resolvedConv = resolvedConvPair?.second
-                        val resolvedConvName = resolvedConv?.let { conv ->
-                            conv.title.trim().ifBlank { "Untitled" }
-                        }
+                        val resolvedConvName = resolvedConv?.title?.trim()?.takeIf { it.isNotBlank() }
                         val resolvedMsgIndex = if (resolvedConv != null && rawMsgId != null) {
                             val currentIdx = resolvedConv.currentMessages.indexOfFirst { it.id.toString() == rawMsgId }
                             if (currentIdx >= 0) {
@@ -2714,7 +2713,11 @@ class GenerationHandler(
                             null
                         }
 
-                        val missingProvenance = rawConvId == null || rawMsgId == null || resolvedConv == null
+                        val provenanceStatus = when {
+                            rawConvId == null || rawMsgId == null -> NO_SOURCE_RECORDED
+                            resolvedConv == null || resolvedMsgIndex == null -> SOURCE_UNRESOLVED
+                            else -> null
+                        }
                         val recordObj = buildJsonObject {
                             put("id", entity.id)
                             put("content", content)
@@ -2726,8 +2729,8 @@ class GenerationHandler(
                             if (resolvedConvName != null) put("conv_name", resolvedConvName) else put("conv_name", JsonNull)
                             if (rawMsgId != null) put("msg_id", rawMsgId) else put("msg_id", JsonNull)
                             if (resolvedMsgIndex != null) put("msg_index", resolvedMsgIndex) else put("msg_index", JsonNull)
-                            if (missingProvenance) {
-                                put("provenance", NO_SOURCE_RECORDED)
+                            if (provenanceStatus != null) {
+                                put("provenance", provenanceStatus)
                             }
                         }
                         val recordChars = recordObj.toString().length + if (budgetUsed > 0) 1 else 0
@@ -2753,12 +2756,13 @@ class GenerationHandler(
                     val keptInvalid = invalidTokens.take(MAX_IGNORED_INVALID_INPUTS)
                     putJsonArray("ignored_invalid_inputs") {
                         keptInvalid.forEach { token ->
+                            val unquoted = token.removePrefix("\"").removeSuffix("\"")
                             add(
                                 JsonPrimitive(
-                                    if (token.length > MAX_INVALID_INPUT_CHARS) {
-                                        token.take(MAX_INVALID_INPUT_CHARS)
+                                    if (unquoted.length > MAX_INVALID_INPUT_CHARS) {
+                                        unquoted.take(MAX_INVALID_INPUT_CHARS)
                                     } else {
-                                        token
+                                        unquoted
                                     }
                                 )
                             )
