@@ -1002,13 +1002,18 @@ fun ChatPage(
         if (chatListReady) {
             return@LaunchedEffect
         }
+        val pendingJumpToMessage = !scrollToMessageId.isNullOrBlank() &&
+            consumedScrollToMessageId != scrollToMessageId
         val savedPosition = vm.chatListScrollPosition
         when {
             conversation.messageNodes.isEmpty() -> {
-                chatListReady = true
+                // Do not reveal or consume initial scroll before messages arrive when jumping to a source message.
+                if (!pendingJumpToMessage) {
+                    chatListReady = true
+                }
             }
 
-            !scrollToMessageId.isNullOrBlank() && consumedScrollToMessageId != scrollToMessageId -> {
+            pendingJumpToMessage -> {
                 vm.chatListInitialized = true
                 chatListReady = true
             }
@@ -1038,18 +1043,25 @@ fun ChatPage(
         }
     }
 
-    LaunchedEffect(scrollToMessageId, conversation.id, conversation.messageNodes.isNotEmpty(), chatListReady) {
+    LaunchedEffect(scrollToMessageId, conversation.id, conversation.messageNodes.size, chatListReady) {
         if (
             chatListReady &&
             !scrollToMessageId.isNullOrBlank() &&
             consumedScrollToMessageId != scrollToMessageId &&
             conversation.messageNodes.isNotEmpty()
         ) {
-            consumedScrollToMessageId = scrollToMessageId
-            val matchIndex = conversation.messageNodes.groupIntoTurns().indexOfFirst { group ->
-                group.nodes.any { node -> node.messages.any { it.id.toString() == scrollToMessageId } }
+            fun findTargetTurnIndex(): Int =
+                conversation.messageNodes.groupIntoTurns().indexOfFirst { group ->
+                    group.nodes.any { node -> node.messages.any { it.id.toString() == scrollToMessageId } }
+                }
+
+            var matchIndex = findTargetTurnIndex()
+            if (matchIndex < 0) {
+                delay(150)
+                matchIndex = findTargetTurnIndex()
             }
             if (matchIndex >= 0) {
+                consumedScrollToMessageId = scrollToMessageId
                 delay(100)
                 chatListState.animateScrollToItem(matchIndex)
             }
