@@ -1450,15 +1450,18 @@ class GenerationHandler(
                     // The active conversation is normally the newest result, so fetch one
                     // extra before excluding it to retain up to three prior conversations.
                     limit = 4,
-                ).filter { conversation ->
-                    conversation.id != activeConversationId &&
-                        conversation.title.isNotBlank() &&
-                        runtimeInfo.isToday(conversation.updateAt)
-                }.take(3)
-                recentConversations.map { conversation ->
+                ).withIndex()
+                    .filter { (_, conversation) ->
+                        conversation.id != activeConversationId &&
+                            conversation.title.isNotBlank() &&
+                            runtimeInfo.isToday(conversation.updateAt)
+                    }
+                    .take(3)
+                recentConversations.map { (position, conversation) ->
+                    val compactTitle = conversation.title.trim().take(60)
                     AssistantMemory(
                         id = -1,
-                        content = "Participated in conversation: ${conversation.title}",
+                        content = "Chat #$position (${conversation.id}): $compactTitle",
                         type = 1,
                         timestamp = conversation.updateAt.toEpochMilli()
                     )
