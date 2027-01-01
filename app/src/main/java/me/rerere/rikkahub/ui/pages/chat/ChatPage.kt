@@ -163,6 +163,7 @@ import me.rerere.ai.ui.MessageNode
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.currentVersionMessages
+import me.rerere.rikkahub.ui.components.chat.groupIntoTurns
 import kotlin.math.roundToInt
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -1733,9 +1734,11 @@ private fun ChatPageContent(
             conversation.messageNodes.isNotEmpty()
         ) {
             consumedInitialSearchQuery = initialSearchQuery
-            // Find the first message containing the search query
-            val matchIndex = conversation.messageNodes.indexOfFirst { node ->
-                node.currentMessage.toText().contains(initialSearchQuery, ignoreCase = true)
+            // Find the first turn group in displayGroups (turnGroups prefix) containing the search query
+            val matchIndex = conversation.messageNodes.groupIntoTurns().indexOfFirst { group ->
+                group.nodes.any { node ->
+                    node.currentMessage.toText().contains(initialSearchQuery, ignoreCase = true)
+                }
             }
             if (matchIndex >= 0) {
                 // Small delay to let the UI settle
@@ -1755,8 +1758,8 @@ private fun ChatPageContent(
             conversation.messageNodes.isNotEmpty()
         ) {
             consumedScrollToMessageId = scrollToMessageId
-            val matchIndex = conversation.messageNodes.indexOfFirst { node ->
-                node.messages.any { it.id.toString() == scrollToMessageId }
+            val matchIndex = conversation.messageNodes.groupIntoTurns().indexOfFirst { group ->
+                group.nodes.any { node -> node.messages.any { it.id.toString() == scrollToMessageId } }
             }
             if (matchIndex >= 0) {
                 delay(100)
