@@ -986,11 +986,15 @@ fun ChatPage(
         chatAnimationsEnabled = true
     }
     var consumedFocusLatestMessageKey by remember(conversation.id) { mutableStateOf<String?>(null) }
+    var consumedScrollToMessageId by rememberSaveable(conversation.id.toString()) {
+        mutableStateOf<String?>(null)
+    }
     LaunchedEffect(
         conversation.id,
         conversationInitialized,
         conversation.messageNodes.size,
         chatListState,
+        scrollToMessageId,
     ) {
         if (!conversationInitialized) {
             return@LaunchedEffect
@@ -1001,6 +1005,11 @@ fun ChatPage(
         val savedPosition = vm.chatListScrollPosition
         when {
             conversation.messageNodes.isEmpty() -> {
+                chatListReady = true
+            }
+
+            !scrollToMessageId.isNullOrBlank() && consumedScrollToMessageId != scrollToMessageId -> {
+                vm.chatListInitialized = true
                 chatListReady = true
             }
 
@@ -1025,6 +1034,24 @@ fun ChatPage(
 
             else -> {
                 chatListReady = true
+            }
+        }
+    }
+
+    LaunchedEffect(scrollToMessageId, conversation.id, conversation.messageNodes.isNotEmpty(), chatListReady) {
+        if (
+            chatListReady &&
+            !scrollToMessageId.isNullOrBlank() &&
+            consumedScrollToMessageId != scrollToMessageId &&
+            conversation.messageNodes.isNotEmpty()
+        ) {
+            consumedScrollToMessageId = scrollToMessageId
+            val matchIndex = conversation.messageNodes.groupIntoTurns().indexOfFirst { group ->
+                group.nodes.any { node -> node.messages.any { it.id.toString() == scrollToMessageId } }
+            }
+            if (matchIndex >= 0) {
+                delay(100)
+                chatListState.animateScrollToItem(matchIndex)
             }
         }
     }
@@ -1748,25 +1775,6 @@ private fun ChatPageContent(
         }
     }
 
-    var consumedScrollToMessageId by rememberSaveable(conversation.id.toString()) {
-        mutableStateOf<String?>(null)
-    }
-    LaunchedEffect(scrollToMessageId, conversation.id, conversation.messageNodes.isNotEmpty()) {
-        if (
-            !scrollToMessageId.isNullOrBlank() &&
-            consumedScrollToMessageId != scrollToMessageId &&
-            conversation.messageNodes.isNotEmpty()
-        ) {
-            consumedScrollToMessageId = scrollToMessageId
-            val matchIndex = conversation.messageNodes.groupIntoTurns().indexOfFirst { group ->
-                group.nodes.any { node -> node.messages.any { it.id.toString() == scrollToMessageId } }
-            }
-            if (matchIndex >= 0) {
-                delay(100)
-                chatListState.animateScrollToItem(matchIndex)
-            }
-        }
-    }
     
     // Track the last selected search provider index so we can restore it when toggling on
     var lastProviderIndex by rememberSaveable { mutableStateOf(0) }
