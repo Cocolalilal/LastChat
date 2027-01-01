@@ -12,18 +12,21 @@ data class MessageNode(
     val selectIndex: Int = 0,
     val forceTurnBreakBefore: Boolean = false,
 ) {
-    val currentMessage get() = if (messages.isEmpty() || selectIndex !in messages.indices) {
-        if (messages.isNotEmpty()) {
-            messages[selectIndex.coerceIn(messages.indices)]
-        } else {
-            UIMessage(
-                role = MessageRole.USER,
-                parts = emptyList()
-            )
+    val currentMessage: UIMessage
+        get() {
+            if (messages.isEmpty()) {
+                return UIMessage(
+                    role = MessageRole.USER,
+                    parts = emptyList()
+                )
+            }
+            val clampedIndex = selectIndex.coerceIn(messages.indices)
+            val selected = messages[clampedIndex]
+            if (!selected.deleted) return selected
+            val nearestLiveIndex = cachedVersionSelectionIndices
+                .minByOrNull { kotlin.math.abs(it - clampedIndex) }
+            return if (nearestLiveIndex != null) messages[nearestLiveIndex] else selected
         }
-    } else {
-        messages[selectIndex]
-    }
 
     val role get() = messages.firstOrNull()?.role ?: MessageRole.USER
 
@@ -32,7 +35,9 @@ data class MessageNode(
         if (messages.isEmpty()) return@lazy emptyList()
         val latestIndexByTag = linkedMapOf<String?, Int>()
         messages.forEachIndexed { index, message ->
-            latestIndexByTag[message.versionTag] = index
+            if (!message.deleted) {
+                latestIndexByTag[message.versionTag] = index
+            }
         }
         latestIndexByTag.values.toList()
     }
