@@ -101,6 +101,7 @@ import me.rerere.rikkahub.data.model.ModeAttachmentType
 import me.rerere.rikkahub.data.repository.ChatAttachmentRepository
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.repository.resolveMemoryProvenance
 import me.rerere.rikkahub.utils.applyPlaceholders
 import me.rerere.rikkahub.utils.SkillExportImport
 import java.io.File
@@ -113,8 +114,6 @@ internal const val MEMORY_SEARCH_TOOL_NAME = "search_memory"
 private const val MAX_POINTER_BATCH_SIZE = 25
 private const val MAX_POINTER_RESPONSE_CHARS = 16_000
 private const val POINTER_ENVELOPE_RESERVE_CHARS = 400
-private const val NO_SOURCE_RECORDED = "no source recorded"
-private const val SOURCE_UNRESOLVED = "source unresolved"
 private const val MAX_IGNORED_INVALID_INPUTS = 10
 private const val MAX_INVALID_INPUT_CHARS = 40
 
@@ -2705,6 +2704,26 @@ class GenerationHandler(
                 .withIndex()
                 .associate { (idx, conv) -> conv.id.toString() to (idx to conv) }
 
+            val fallbackConvCache = HashMap<Uuid, me.rerere.rikkahub.data.model.Conversation?>()
+            val resolvedProvenanceById = HashMap<Int, me.rerere.rikkahub.data.repository.ResolvedMemoryProvenance>(rows.size)
+            for (id in boundedIds) {
+                val entity = byId[id] ?: continue
+                val rawConvId = entity.conversationId?.takeIf { it.isNotBlank() }
+                val rawMsgId = entity.messageId?.takeIf { it.isNotBlank() }
+                resolvedProvenanceById[id] = resolveMemoryProvenance(
+                    assistantId = assistantId,
+                    rawConvId = rawConvId,
+                    rawMsgId = rawMsgId,
+                    loadConversationById = { uuid ->
+                        conversationIndexById[uuid.toString()]?.second
+                            ?: fallbackConvCache.getOrPut(uuid) {
+                                withContext(Dispatchers.IO) {
+                                    conversationRepo.getConversationById(uuid)
+                                }
+                            }
+                    },
+                )
+            }
             val recordBudget = (MAX_POINTER_RESPONSE_CHARS - POINTER_ENVELOPE_RESERVE_CHARS).coerceAtLeast(1)
             var budgetUsed = 0
             var responseTrimmed = false
@@ -2727,28 +2746,10 @@ class GenerationHandler(
                         val rawMsgId = entity.messageId?.takeIf { it.isNotBlank() }
                         val resolvedConvPair = rawConvId?.let { conversationIndexById[it] }
                         val resolvedConvIndex = resolvedConvPair?.first
-                        val resolvedConv = resolvedConvPair?.second
-                        val resolvedConvName = resolvedConv?.title?.trim()?.takeIf { it.isNotBlank() }
-                        val resolvedMsgIndex = if (resolvedConv != null && rawMsgId != null) {
-                            val allBranchMsgs = resolvedConv.messageNodes.currentVersionMessagesIncludingDeleted()
-                            val branchIdx = allBranchMsgs.indexOfFirst { it.id.toString() == rawMsgId }
-                            if (branchIdx >= 0) {
-                                canonicalTurnNo(allBranchMsgs[branchIdx], branchIdx)
-                            } else {
-                                resolvedConv.messageNodes.withIndex().firstNotNullOfOrNull { (nodeIdx, node) ->
-                                    node.messages.firstOrNull { it.id.toString() == rawMsgId }
-                                        ?.let { matchedMsg -> canonicalTurnNo(matchedMsg, nodeIdx) }
-                                }
-                            }
-                        } else {
-                            null
-                        }
-
-                        val provenanceStatus = when {
-                            rawConvId == null || rawMsgId == null -> NO_SOURCE_RECORDED
-                            resolvedConv == null || resolvedMsgIndex == null -> SOURCE_UNRESOLVED
-                            else -> null
-                        }
+                        val resolved = resolvedProvenanceById[id]
+                        val resolvedConvName = resolvedConvPair?.second?.title?.trim()?.takeIf { it.isNotBlank() }
+                        val resolvedMsgIndex = resolved?.messageIndex
+                        val provenanceStatus = resolved?.status
                         val recordObj = buildJsonObject {
                             put("id", entity.id)
                             put("content", content)

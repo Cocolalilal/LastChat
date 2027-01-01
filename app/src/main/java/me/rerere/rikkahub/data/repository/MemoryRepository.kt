@@ -29,8 +29,73 @@ import me.rerere.common.platform.PlatformLog
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import me.rerere.ai.ui.MessageNode
+import me.rerere.ai.ui.canonicalTurnNo
 import me.rerere.ai.ui.currentVersionMessagesIncludingDeleted
+import me.rerere.rikkahub.data.model.Conversation
+import kotlin.uuid.Uuid
 import me.rerere.rikkahub.data.db.AppDatabase
+
+const val PROVENANCE_NO_SOURCE_RECORDED = "no source recorded"
+const val PROVENANCE_SOURCE_DELETED = "source deleted"
+const val PROVENANCE_SOURCE_UNRESOLVED = "source unresolved"
+
+data class ResolvedMemoryProvenance(
+    val conversation: Conversation? = null,
+    val messageIndex: Int? = null,
+    val status: String? = null,
+)
+
+/**
+ * Canonical 4-state provenance resolver shared by `get_memories` and `inspectMemoryReceipt`:
+ * - `null`: live conversation & live message on the current version branch
+ * - [PROVENANCE_NO_SOURCE_RECORDED]: conversation_id or message_id missing
+ * - [PROVENANCE_SOURCE_DELETED]: conversation soft-deleted or matched message tombstoned
+ * - [PROVENANCE_SOURCE_UNRESOLVED]: conversation/message missing or owned by another assistant
+ */
+suspend fun resolveMemoryProvenance(
+    assistantId: String,
+    rawConvId: String?,
+    rawMsgId: String?,
+    loadConversationById: suspend (Uuid) -> Conversation?,
+): ResolvedMemoryProvenance {
+    if (rawConvId.isNullOrBlank() || rawMsgId.isNullOrBlank()) {
+        return ResolvedMemoryProvenance(status = PROVENANCE_NO_SOURCE_RECORDED)
+    }
+    val convUuid = runCatching { Uuid.parse(rawConvId) }.getOrNull()
+        ?: return ResolvedMemoryProvenance(status = PROVENANCE_SOURCE_UNRESOLVED)
+    val conv = loadConversationById(convUuid)
+        ?: return ResolvedMemoryProvenance(status = PROVENANCE_SOURCE_UNRESOLVED)
+    if (conv.assistantId.toString() != assistantId) {
+        return ResolvedMemoryProvenance(status = PROVENANCE_SOURCE_UNRESOLVED)
+    }
+    if (conv.deletedAt != null) {
+        return ResolvedMemoryProvenance(conversation = conv, status = PROVENANCE_SOURCE_DELETED)
+    }
+    val allBranchMsgs = conv.messageNodes.currentVersionMessagesIncludingDeleted()
+    val branchIdx = allBranchMsgs.indexOfFirst { it.id.toString() == rawMsgId }
+    if (branchIdx >= 0) {
+        val msg = allBranchMsgs[branchIdx]
+        val turnNo = canonicalTurnNo(msg, branchIdx)
+        return ResolvedMemoryProvenance(
+            conversation = conv,
+            messageIndex = turnNo,
+            status = if (msg.deleted) PROVENANCE_SOURCE_DELETED else null,
+        )
+    }
+    val altBranchMatch = conv.messageNodes.withIndex().firstNotNullOfOrNull { (nodeIdx, node) ->
+        node.messages.firstOrNull { it.id.toString() == rawMsgId }
+            ?.let { msg -> msg to canonicalTurnNo(msg, nodeIdx) }
+    }
+    return if (altBranchMatch != null && altBranchMatch.first.deleted) {
+        ResolvedMemoryProvenance(
+            conversation = conv,
+            messageIndex = altBranchMatch.second,
+            status = PROVENANCE_SOURCE_DELETED,
+        )
+    } else {
+        ResolvedMemoryProvenance(conversation = conv, status = PROVENANCE_SOURCE_UNRESOLVED)
+    }
+}
 
 data class ProvenanceBackfillMatch(
     val memoryId: Int,

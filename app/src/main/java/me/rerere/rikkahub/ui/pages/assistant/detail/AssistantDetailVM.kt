@@ -29,12 +29,13 @@ import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.db.entity.ChatEpisodeEntity
 import me.rerere.rikkahub.data.db.entity.MemoryEntity
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.ai.ui.currentVersionMessagesIncludingDeleted
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Tag
 import me.rerere.rikkahub.data.repository.AppStorageRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.repository.PROVENANCE_NO_SOURCE_RECORDED
+import me.rerere.rikkahub.data.repository.resolveMemoryProvenance
 import me.rerere.rikkahub.data.repository.ProvenanceAuditResult
 import me.rerere.rikkahub.data.repository.ProvenanceBackfillApplyResult
 import me.rerere.rikkahub.data.repository.ProvenanceBackfillPlan
@@ -323,35 +324,21 @@ class AssistantDetailVM(
         viewModelScope.launch(Dispatchers.IO) {
             val row = memoryDAO?.getMemoriesByIds(assistantId, listOf(memoryId))?.firstOrNull()
             val provenanceState = if (row == null) {
-                ReceiptProvenanceState(status = "no source recorded")
+                ReceiptProvenanceState(status = PROVENANCE_NO_SOURCE_RECORDED)
             } else {
                 val rawConvId = row.conversationId?.takeIf { it.isNotBlank() }
                 val rawMsgId = row.messageId?.takeIf { it.isNotBlank() }
-                if (rawConvId == null || rawMsgId == null) {
-                    ReceiptProvenanceState(status = "no source recorded")
-                } else {
-                    val convUuid = runCatching { Uuid.parse(rawConvId) }.getOrNull()
-                    val conv = convUuid?.let { conversationRepository.getConversationById(it) }
-                    when {
-                        conv == null || conv.assistantId.toString() != assistantId ->
-                            ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = "source unresolved")
-                        conv.deletedAt != null ->
-                            ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = "source deleted")
-                        else -> {
-                            val matchedMsg = conv.messageNodes
-                                .currentVersionMessagesIncludingDeleted()
-                                .firstOrNull { it.id.toString() == rawMsgId }
-                            when {
-                                matchedMsg == null ->
-                                    ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = "source unresolved")
-                                matchedMsg.deleted ->
-                                    ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = "source deleted")
-                                else ->
-                                    ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = null)
-                            }
-                        }
-                    }
-                }
+                val resolved = resolveMemoryProvenance(
+                    assistantId = assistantId,
+                    rawConvId = rawConvId,
+                    rawMsgId = rawMsgId,
+                    loadConversationById = { uuid -> conversationRepository.getConversationById(uuid) },
+                )
+                ReceiptProvenanceState(
+                    convId = rawConvId,
+                    msgId = rawMsgId,
+                    status = resolved.status,
+                )
             }
             if (_inspectedMemoryId.value == memoryId) {
                 _inspectedMemory.value = row
