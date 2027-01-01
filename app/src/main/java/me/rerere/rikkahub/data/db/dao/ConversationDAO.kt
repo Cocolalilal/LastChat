@@ -2,7 +2,6 @@ package me.rerere.rikkahub.data.db.dao
 
 import androidx.paging.PagingSource
 import androidx.room.Dao
-import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Update
@@ -84,8 +83,6 @@ interface ConversationDAO {
     @Query("UPDATE conversationentity SET deleted_at = :deletedAt WHERE id = :id")
     suspend fun softDeleteById(id: String, deletedAt: Long)
 
-    @Delete
-    suspend fun delete(conversation: ConversationEntity)
 
     @Query("UPDATE conversationentity SET is_pinned = :isPinned WHERE id = :id")
     suspend fun updatePinStatus(id: String, isPinned: Boolean)
