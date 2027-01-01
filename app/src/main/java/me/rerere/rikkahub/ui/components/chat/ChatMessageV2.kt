@@ -279,7 +279,7 @@ fun List<MessageNode>.groupIntoTurns(
     }
 
     fun finishCurrentGroup() {
-        if (currentGroup.isNotEmpty() && currentGroupRole != null) {
+        if (currentGroup.isNotEmpty() && currentGroupRole != null && currentGroup.any { n -> n.messages.any { !it.deleted } }) {
             val role = currentGroupRole!!
             val groupIdx = groups.size
             val prev = previousGroups?.getOrNull(groupIdx)
@@ -297,6 +297,7 @@ fun List<MessageNode>.groupIntoTurns(
     }
     
     forEach { node ->
+        if (node.messages.all { it.deleted }) return@forEach
         val nodeRole = node.currentMessage.role
         val logicalRole = getGroupingRole(nodeRole)
         
