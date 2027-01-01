@@ -801,8 +801,21 @@ internal fun buildSearchConversationsTool(
                     .thenByDescending { it.timestampMs }
             )
 
-            val total = hits.size
-            val page = hits.drop(offset).take(limit)
+            // Deduplicate hits by msg_id across forked/duplicated conversations.
+            // Preserve the highest-ranked hit as primary and attach other conversations containing the same msg_id.
+            val dedupedPrimary = mutableListOf<ConversationSearchHit>()
+            val alsoInByMsgId = linkedMapOf<String, MutableList<ConversationSearchHit>>()
+            val seenMsgIds = hashSetOf<String>()
+            for (hit in hits) {
+                if (seenMsgIds.add(hit.msgId)) {
+                    dedupedPrimary.add(hit)
+                } else {
+                    alsoInByMsgId.getOrPut(hit.msgId) { mutableListOf() }.add(hit)
+                }
+            }
+
+            val total = dedupedPrimary.size
+            val page = dedupedPrimary.drop(offset).take(limit)
 
             buildJsonObject {
                 put("ok", true)
@@ -813,6 +826,7 @@ internal fun buildSearchConversationsTool(
                 put("showing", formatSliceLabel(total, offset, page.size))
                 putJsonArray("hits") {
                     page.forEachIndexed { i, hit ->
+                        val duplicates = alsoInByMsgId[hit.msgId].orEmpty()
                         add(
                             buildJsonObject {
                                 put("conv_id", hit.convId)
@@ -823,6 +837,17 @@ internal fun buildSearchConversationsTool(
                                 put("role", hit.role)
                                 put("snippet", hit.snippet)
                                 put("rank", offset + i + 1)
+                                putJsonArray("also_in_conversations") {
+                                    duplicates.forEach { dup ->
+                                        add(
+                                            buildJsonObject {
+                                                put("conv_id", dup.convId)
+                                                if (dup.convName != null) put("conv_name", dup.convName) else put("conv_name", JsonNull)
+                                                put("conv_index", dup.convIndex)
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         )
                     }
