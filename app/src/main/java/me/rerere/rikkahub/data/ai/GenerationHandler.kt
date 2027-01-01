@@ -62,6 +62,8 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.canonicalTurnNo
+import me.rerere.ai.ui.currentVersionMessagesIncludingDeleted
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
@@ -2728,13 +2730,15 @@ class GenerationHandler(
                         val resolvedConv = resolvedConvPair?.second
                         val resolvedConvName = resolvedConv?.title?.trim()?.takeIf { it.isNotBlank() }
                         val resolvedMsgIndex = if (resolvedConv != null && rawMsgId != null) {
-                            val currentIdx = resolvedConv.currentMessages.indexOfFirst { it.id.toString() == rawMsgId }
-                            if (currentIdx >= 0) {
-                                currentIdx
+                            val allBranchMsgs = resolvedConv.messageNodes.currentVersionMessagesIncludingDeleted()
+                            val branchIdx = allBranchMsgs.indexOfFirst { it.id.toString() == rawMsgId }
+                            if (branchIdx >= 0) {
+                                canonicalTurnNo(allBranchMsgs[branchIdx], branchIdx)
                             } else {
-                                resolvedConv.messageNodes.indexOfFirst { node ->
-                                    node.messages.any { it.id.toString() == rawMsgId }
-                                }.takeIf { it >= 0 }
+                                resolvedConv.messageNodes.withIndex().firstNotNullOfOrNull { (nodeIdx, node) ->
+                                    node.messages.firstOrNull { it.id.toString() == rawMsgId }
+                                        ?.let { matchedMsg -> canonicalTurnNo(matchedMsg, nodeIdx) }
+                                }
                             }
                         } else {
                             null
