@@ -142,6 +142,111 @@ internal fun buildCappedMessageSlice(
     )
 }
 
+internal data class TargetPrioritizedSlice(
+    val items: List<JsonObject>,
+    val capped: Boolean,
+    val droppedCount: Int,
+    val contentTruncated: Boolean,
+    val targetExceedsBudget: Boolean,
+    val targetChars: Int,
+)
+
+internal fun buildTargetPrioritizedMessageSlice(
+    messages: List<UIMessage>,
+    targetIndex: Int,
+    window: Int,
+    maxMessages: Int = MAX_FETCH_MESSAGES,
+    maxContentChars: Int = MAX_FETCH_CONTENT_CHARS,
+): TargetPrioritizedSlice {
+    val start = (targetIndex - window).coerceAtLeast(0)
+    val end = (targetIndex + window).coerceAtMost(messages.lastIndex)
+    val totalWindowCount = (end - start + 1).coerceAtLeast(1)
+
+    fun renderMessage(idx: Int, contentOverride: String? = null): Pair<Int, JsonObject> {
+        val msg = messages[idx]
+        val effectiveTurnNo = msg.turnIndex ?: idx
+        val rawContent = if (msg.deleted) {
+            "this message was deleted at turn $effectiveTurnNo"
+        } else {
+            msg.toText()
+        }
+        val finalContent = contentOverride ?: rawContent
+        return effectiveTurnNo to buildJsonObject {
+            put("role", msg.role.name.lowercase())
+            put("content", finalContent)
+            put("timestamp", msg.createdAt.toString())
+            put("turn_no", effectiveTurnNo)
+            put("msg_id", msg.id.toString())
+            if (msg.deleted) put("deleted", true)
+        }
+    }
+
+    val targetMsg = messages[targetIndex]
+    val targetTurnNo = targetMsg.turnIndex ?: targetIndex
+    val targetRawContent = if (targetMsg.deleted) {
+        "this message was deleted at turn $targetTurnNo"
+    } else {
+        targetMsg.toText()
+    }
+    val targetChars = targetRawContent.length
+    val targetExceedsBudget = targetChars > maxContentChars
+
+    // 1. Target message is ALWAYS included, in full, regardless of budget.
+    val selected = mutableListOf(renderMessage(targetIndex))
+    var remainingChars = (maxContentChars - targetChars).coerceAtLeast(0)
+    var capped = false
+    var contentTruncated = false
+
+    // 2. Window context added outward from target, nearest first: target-1, target+1, target-2, target+2, ...
+    if (!targetExceedsBudget) {
+        outer@ for (d in 1..window) {
+            val candidates = listOf(targetIndex - d, targetIndex + d)
+            for (candIdx in candidates) {
+                if (candIdx !in start..end) continue
+                if (selected.size >= maxMessages) {
+                    capped = true
+                    break@outer
+                }
+                val candMsg = messages[candIdx]
+                val candTurnNo = candMsg.turnIndex ?: candIdx
+                val candContent = if (candMsg.deleted) {
+                    "this message was deleted at turn $candTurnNo"
+                } else {
+                    candMsg.toText()
+                }
+                if (candContent.length <= remainingChars) {
+                    selected.add(renderMessage(candIdx))
+                    remainingChars -= candContent.length
+                } else if (remainingChars > 0) {
+                    selected.add(renderMessage(candIdx, contentOverride = candContent.take(remainingChars)))
+                    contentTruncated = true
+                    capped = true
+                    remainingChars = 0
+                    break@outer
+                } else {
+                    capped = true
+                    break@outer
+                }
+            }
+        }
+    } else if (totalWindowCount > 1) {
+        capped = true
+    }
+
+    // 3. Sort returned messages by turn_no before returning.
+    val sortedItems = selected.sortedBy { it.first }.map { it.second }
+    val droppedCount = (totalWindowCount - sortedItems.size).coerceAtLeast(0)
+
+    return TargetPrioritizedSlice(
+        items = sortedItems,
+        capped = capped || droppedCount > 0,
+        droppedCount = droppedCount,
+        contentTruncated = contentTruncated,
+        targetExceedsBudget = targetExceedsBudget,
+        targetChars = targetChars,
+    )
+}
+
 internal fun buildFetchTurnTool(
     assistantId: String,
     conversationRepo: ConversationRepository,
@@ -224,10 +329,11 @@ internal fun buildFetchTurnTool(
                 return@Tool conversationToolError("this message was deleted at turn $targetTurnNo")
             }
 
-            val start = (targetIndex - window).coerceAtLeast(0)
-            val end = (targetIndex + window).coerceAtMost(messages.lastIndex)
-            val slice = (start..end).map { idx -> (messages[idx].turnIndex ?: idx) to messages[idx] }
-            val capped = buildCappedMessageSlice(slice)
+            val capped = buildTargetPrioritizedMessageSlice(
+                messages = messages,
+                targetIndex = targetIndex,
+                window = window,
+            )
 
             buildJsonObject {
                 put("ok", true)
@@ -240,12 +346,16 @@ internal fun buildFetchTurnTool(
                 putJsonArray("messages") {
                     capped.items.forEach { add(it) }
                 }
+                if (capped.targetExceedsBudget) {
+                    put("target_exceeds_budget", true)
+                    put("target_chars", capped.targetChars)
+                }
                 if (capped.capped) {
                     put("capped", true)
                     put("dropped_count", capped.droppedCount)
-                    if (capped.contentTruncated) {
-                        put("content_truncated", true)
-                    }
+                }
+                if (capped.contentTruncated) {
+                    put("content_truncated", true)
                 }
             }
         } catch (e: CancellationException) {
