@@ -152,6 +152,10 @@
   <string name="assistant_memory_mode_basic_rag_desc">استرجاع الذاكرة الذكية على أساس سياق المحادثة</string>
   <string name="assistant_memory_mode_advanced">متقدم</string>
   <string name="assistant_memory_mode_advanced_desc">يشكل ذكريات عرضية مع الدمج التلقائي</string>
+  <string name="assistant_memory_system_title">نظام الذاكرة</string>
+  <string name="assistant_memory_system_dialog_title">اختر نظام الذاكرة</string>
+  <string name="assistant_memory_undo">تراجع</string>
+  <string name="assistant_memory_undo_last_edit">تراجع عن آخر تعديل للذاكرة</string>
   <string name="assistant_memory_sort_newest">الأحدث أولاً</string>
   <string name="assistant_memory_sort_oldest">الأقدم أولاً</string>
   <string name="assistant_memory_sort_alpha">أبجديا</string>

@@ -66,6 +66,10 @@ val viewModelModule = module {
             providerManager = get(),
             appStorageRepository = get(),
             embeddingService = get(),
+            memoryProviderManager = get(),
+            memoryWriteJournal = get(),
+            undoLog = get(),
+            legacyUndoApplier = get(),
         )
     }
     viewModel<ShareHandlerVM> {

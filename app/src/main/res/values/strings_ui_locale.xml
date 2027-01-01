@@ -180,6 +180,10 @@
     <string name="assistant_memory_mode_basic_rag_desc">Smart memory retrieval based on conversation context</string>
     <string name="assistant_memory_mode_advanced">Advanced</string>
     <string name="assistant_memory_mode_advanced_desc">Forms episodic memories with automatic consolidation</string>
+    <string name="assistant_memory_system_title">Memory system</string>
+    <string name="assistant_memory_system_dialog_title">Choose memory system</string>
+    <string name="assistant_memory_undo">Undo</string>
+    <string name="assistant_memory_undo_last_edit">Undo last memory edit</string>
     <string name="assistant_memory_sort_newest">Newest First</string>
     <string name="assistant_memory_sort_oldest">Oldest First</string>
     <string name="assistant_memory_sort_alpha">Alphabetical</string>

@@ -1305,6 +1305,10 @@
   <string name="assistant_memory_mode_basic_rag_desc">基于对话上下文的智能记忆检索</string>
   <string name="assistant_memory_mode_advanced">先进的</string>
   <string name="assistant_memory_mode_advanced_desc">通过自动巩固形成情景记忆</string>
+  <string name="assistant_memory_system_title">记忆系统</string>
+  <string name="assistant_memory_system_dialog_title">选择记忆系统</string>
+  <string name="assistant_memory_undo">撤销</string>
+  <string name="assistant_memory_undo_last_edit">撤销上次记忆编辑</string>
   <string name="assistant_memory_sort_newest">最新第一</string>
   <string name="assistant_memory_sort_oldest">最旧的在前</string>
   <string name="assistant_memory_sort_alpha">按字母顺序</string>

@@ -1,6 +1,15 @@
 package me.rerere.rikkahub.di
 
 import android.content.Context
+import me.rerere.memory.android.db.MemoryPluginsDbHelper
+import me.rerere.memory.android.db.SqliteMemoryWriteJournal
+import me.rerere.memory.android.legacy.LegacyMemoryProviderRegistrar
+import me.rerere.memory.legacy.LegacyMemoryBridge
+import me.rerere.memory.legacy.LegacyUndoApplier
+import me.rerere.memory.provider.MemoryProviderManager
+import me.rerere.memory.store.MemoryWriteJournal
+import me.rerere.memory.store.UndoLog
+import me.rerere.rikkahub.data.ai.memory.RoomLegacyMemoryBridge
 import me.rerere.rikkahub.data.ai.rag.EmbeddingService
 import me.rerere.rikkahub.data.ai.MemorySearchService
 import me.rerere.rikkahub.data.repository.AppStorageRepository
@@ -50,6 +59,39 @@ val repositoryModule = module {
 
     single {
         MemorySearchService(get(), get(), get(), get())
+    }
+
+    single {
+        MemoryPluginsDbHelper(context = get())
+    }
+
+    single<MemoryWriteJournal> {
+        SqliteMemoryWriteJournal(dbHelper = get())
+    }
+
+    single {
+        UndoLog(journal = get())
+    }
+
+    single<LegacyMemoryBridge> {
+        RoomLegacyMemoryBridge(
+            context = get(),
+            memoryRepository = get(),
+            conversationRepository = get(),
+            memorySearchService = get(),
+            settingsStore = get(),
+        )
+    }
+
+    single {
+        LegacyUndoApplier(bridge = get())
+    }
+
+    single {
+        LegacyMemoryProviderRegistrar.registerLegacyPresets(
+            manager = MemoryProviderManager(),
+            bridge = get(),
+        )
     }
 
     single {

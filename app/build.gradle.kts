@@ -433,6 +433,8 @@ dependencies {
     implementation(project(":common"))
     implementation(project(":workspace"))
     implementation(project(":local-llm"))
+    implementation(project(":memory-core"))
+    implementation(project(":memory-android"))
     implementation(libs.jsoup)
     implementation(kotlin("reflect"))
     implementation(libs.termux.terminal.view)

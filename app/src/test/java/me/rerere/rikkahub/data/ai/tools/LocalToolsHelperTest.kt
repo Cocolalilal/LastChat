@@ -42,4 +42,45 @@ class LocalToolsHelperTest {
         assertEquals("Content", first?.jsonObject?.get("content")?.jsonPrimitive?.content)
         assertEquals("123", first?.jsonObject?.get("time")?.jsonPrimitive?.content)
     }
+
+    @Test
+    fun `evaluateJavascriptSafely rejects empty and oversized scripts`() {
+        val emptyResult = evaluateJavascriptSafely("") { "unused" }
+        assertEquals(
+            "JavaScript code must not be empty",
+            emptyResult["error"]?.jsonPrimitive?.content,
+        )
+
+        val hugeResult = evaluateJavascriptSafely("1+1", maxCodeLength = 2) { "unused" }
+        assertEquals(
+            true,
+            hugeResult["error"]?.jsonPrimitive?.content?.contains("exceeds maximum allowed length"),
+        )
+    }
+
+    @Test
+    fun `evaluateJavascriptSafely enforces timeout and truncates large outputs`() {
+        val timedOut = evaluateJavascriptSafely(
+            code = "while(true){}",
+            timeoutMillis = 50L,
+            evaluator = {
+                Thread.sleep(500L)
+                "never"
+            },
+        )
+        assertEquals(
+            true,
+            timedOut["error"]?.jsonPrimitive?.content?.contains("timed out"),
+        )
+
+        val truncated = evaluateJavascriptSafely(
+            code = "'a'.repeat(100)",
+            maxOutputLength = 10,
+            evaluator = { "a".repeat(50) },
+        )
+        assertEquals(
+            "aaaaaaaaaa... [truncated]",
+            truncated["result"]?.jsonPrimitive?.content,
+        )
+    }
 }

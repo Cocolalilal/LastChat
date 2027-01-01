@@ -291,6 +291,81 @@ internal fun notificationsToolJson(notifications: List<LocalToolNotificationSnap
     }
 }
 
+internal const val DEFAULT_JS_MEMORY_LIMIT_BYTES = 16 * 1024 * 1024
+internal const val DEFAULT_JS_MAX_STACK_BYTES = 512 * 1024
+internal const val DEFAULT_JS_TIMEOUT_MS = 5_000L
+internal const val DEFAULT_JS_MAX_CODE_LENGTH = 64 * 1024
+internal const val DEFAULT_JS_MAX_OUTPUT_LENGTH = 64 * 1024
+
+/**
+ * Bounded, crash-safe wrapper around QuickJS execution (§0 / §2.1):
+ * enforces code-size limits, memory/stack caps, wall-clock timeout, output truncation,
+ * and structured error responses so runaway scripts cannot hang or crash the app.
+ */
+internal fun evaluateJavascriptSafely(
+    code: String?,
+    timeoutMillis: Long = DEFAULT_JS_TIMEOUT_MS,
+    maxCodeLength: Int = DEFAULT_JS_MAX_CODE_LENGTH,
+    maxOutputLength: Int = DEFAULT_JS_MAX_OUTPUT_LENGTH,
+    evaluator: (String) -> String = ::runBoundedQuickJs,
+): JsonObject {
+    if (code.isNullOrBlank()) {
+        return buildJsonObject {
+            put("error", "JavaScript code must not be empty")
+        }
+    }
+    if (code.length > maxCodeLength) {
+        return buildJsonObject {
+            put("error", "JavaScript code exceeds maximum allowed length ($maxCodeLength chars)")
+        }
+    }
+
+    val executor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "lastchat-eval-js").apply { isDaemon = true }
+    }
+    return try {
+        val future = executor.submit(java.util.concurrent.Callable { evaluator(code) })
+        val rawResult = future.get(timeoutMillis.coerceAtLeast(1L), java.util.concurrent.TimeUnit.MILLISECONDS)
+        val bounded = if (rawResult.length > maxOutputLength) {
+            rawResult.take(maxOutputLength) + "... [truncated]"
+        } else {
+            rawResult
+        }
+        buildJsonObject {
+            put("result", bounded)
+        }
+    } catch (_: java.util.concurrent.TimeoutException) {
+        executor.shutdownNow()
+        buildJsonObject {
+            put("error", "JavaScript execution timed out after ${timeoutMillis}ms")
+        }
+    } catch (e: java.util.concurrent.ExecutionException) {
+        val cause = e.cause ?: e
+        buildJsonObject {
+            put("error", cause.message ?: cause::class.simpleName ?: "JavaScript execution failed")
+        }
+    } catch (e: Throwable) {
+        buildJsonObject {
+            put("error", e.message ?: e::class.simpleName ?: "JavaScript execution failed")
+        }
+    } finally {
+        executor.shutdownNow()
+    }
+}
+
+private fun runBoundedQuickJs(code: String): String {
+    QuickJSLoader.init()
+    return QuickJSContext.create().use { context ->
+        context.setMemoryLimit(DEFAULT_JS_MEMORY_LIMIT_BYTES)
+        context.setMaxStackSize(DEFAULT_JS_MAX_STACK_BYTES)
+        when (val result = context.evaluate(code)) {
+            null -> "undefined"
+            is QuickJSObject -> result.stringify()
+            else -> result.toString()
+        }
+    }
+}
+
 private fun sanitizeSandboxBaseName(rawName: String): String {
     val cleaned = rawName
         .replace(Regex("[^A-Za-z0-9._-]+"), "-")
@@ -401,18 +476,11 @@ class LocalTools(
                     },
                 )
             },
-            execute = {
-                val code = it.jsonObject["code"]?.jsonPrimitive?.contentOrNull
-                QuickJSLoader.init()
-                val resultText = QuickJSContext.create().use { context ->
-                    when (val result = context.evaluate(code)) {
-                        is QuickJSObject -> result.stringify()
-                        else -> result.toString()
-                    }
+            execute = { args ->
+                val code = (args as? JsonObject)?.get("code")?.let { element ->
+                    (element as? JsonPrimitive)?.contentOrNull
                 }
-                buildJsonObject {
-                    put("result", resultText)
-                }
+                evaluateJavascriptSafely(code)
             }
         )
     }

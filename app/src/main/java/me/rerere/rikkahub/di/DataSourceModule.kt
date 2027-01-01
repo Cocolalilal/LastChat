@@ -265,6 +265,7 @@ val dataSourceModule = module {
             embeddingService = get(),
             memorySearchService = get(),
             secretKeyManager = get(),
+            memoryWriteJournal = get(),
         )
     }
 

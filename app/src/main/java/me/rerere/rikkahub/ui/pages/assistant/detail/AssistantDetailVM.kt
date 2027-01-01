@@ -15,7 +15,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
+import me.rerere.memory.legacy.BaseLegacyMemoryProvider
+import me.rerere.memory.legacy.LegacyMemoryRecord
+import me.rerere.memory.legacy.LegacyMemoryRecordType
+import me.rerere.memory.legacy.LegacyUndoApplier
+import me.rerere.memory.provider.MemoryProviderManager
+import me.rerere.memory.provider.PresetEntry
+import me.rerere.memory.provider.PresetRegistry
+import me.rerere.memory.store.JournalEntry
+import me.rerere.memory.store.JournalOperation
+import me.rerere.memory.store.MemoryWriteJournal
+import me.rerere.memory.store.UndoLog
+import me.rerere.memory.store.UndoResult
+import me.rerere.rikkahub.data.ai.memory.resolvedMemorySystemId
 import me.rerere.rikkahub.data.ai.rag.EmbeddingAvailability
+import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.data.ai.rag.EmbeddingService
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -56,6 +70,10 @@ class AssistantDetailVM(
     private val providerManager: me.rerere.ai.provider.ProviderManager,
     private val appStorageRepository: AppStorageRepository,
     private val embeddingService: EmbeddingService,
+    private val memoryProviderManager: MemoryProviderManager? = null,
+    private val memoryWriteJournal: MemoryWriteJournal? = null,
+    private val undoLog: UndoLog? = null,
+    private val legacyUndoApplier: LegacyUndoApplier? = null,
 ) : ViewModel() {
     private val assistantId = runCatching { Uuid.parse(id) }
         .onFailure { Log.w(TAG, "Invalid assistant id route parameter: $id", it) }
@@ -292,11 +310,42 @@ class AssistantDetailVM(
         settingsStore.enqueueUpdate { it.withLorebookAssignment(lorebookId, assistantId, enabled) }
     }
 
+    val availableMemoryPresets: List<PresetEntry>
+        get() = memoryProviderManager?.availablePresets() ?: PresetRegistry.availablePresets()
+
+    private val _lastUndoableEdit = MutableStateFlow<JournalEntry?>(null)
+    val canUndoMemoryEdit: StateFlow<Boolean> = _lastUndoableEdit
+        .map { it != null }
+        .stateIn(viewModelScope, SharingStarted.Lazily, false)
+    val lastUndoSummary: StateFlow<String?> = _lastUndoableEdit
+        .map { it?.summary?.takeIf(String::isNotBlank) }
+        .stateIn(viewModelScope, SharingStarted.Lazily, null)
+
+    init {
+        refreshUndoState()
+    }
+
+    private fun refreshUndoState() {
+        val journal = memoryWriteJournal ?: return
+        viewModelScope.launch {
+            _lastUndoableEdit.value = runCatching {
+                journal.latestUndoable(scopeKey = assistantId.toString())
+            }.getOrNull()
+        }
+    }
+
     fun addMemory(memory: AssistantMemory) {
         viewModelScope.launch {
-            memoryRepository.addMemory(
+            val created = memoryRepository.addMemory(
                 assistantId = assistantId.toString(),
                 content = memory.content
+            )
+            recordMemoryEdit(
+                op = JournalOperation.CREATE,
+                itemRef = BaseLegacyMemoryProvider.coreItemRef(created.id),
+                before = null,
+                after = created.toLegacyRecord(),
+                summary = "Added memory",
             )
         }
     }
@@ -304,9 +353,37 @@ class AssistantDetailVM(
     fun updateMemory(memory: AssistantMemory) {
         viewModelScope.launch {
             if (memory.id < 0) {
-                memoryRepository.updateEpisodeContent(id = -memory.id, content = memory.content)
+                val episodeId = -memory.id
+                val before = memoryRepository.getEpisodeById(episodeId)?.let { ep ->
+                    LegacyMemoryRecord(
+                        id = -ep.id,
+                        content = ep.content,
+                        type = LegacyMemoryRecordType.EPISODIC,
+                        hasEmbedding = !ep.embedding.isNullOrBlank() || ep.embeddingBlob != null,
+                        embeddingModelId = ep.embeddingModelId,
+                        timestampMillis = ep.startTime,
+                        significance = ep.significance,
+                        conversationId = ep.conversationId,
+                    )
+                }
+                val updated = memoryRepository.updateEpisodeContent(id = episodeId, content = memory.content)
+                recordMemoryEdit(
+                    op = JournalOperation.UPDATE,
+                    itemRef = BaseLegacyMemoryProvider.episodeItemRef(episodeId),
+                    before = before,
+                    after = updated.toLegacyRecord(),
+                    summary = "Edited episodic memory",
+                )
             } else {
-                memoryRepository.updateContent(id = memory.id, content = memory.content)
+                val before = memoryRepository.getMemoryById(memory.id)?.toLegacyRecord()
+                val updated = memoryRepository.updateContent(id = memory.id, content = memory.content)
+                recordMemoryEdit(
+                    op = JournalOperation.UPDATE,
+                    itemRef = BaseLegacyMemoryProvider.coreItemRef(memory.id),
+                    before = before,
+                    after = updated.toLegacyRecord(),
+                    summary = "Edited memory",
+                )
             }
         }
     }
@@ -314,12 +391,102 @@ class AssistantDetailVM(
     fun deleteMemory(memory: AssistantMemory) {
         viewModelScope.launch {
             if (memory.id < 0) {
-                memoryRepository.deleteEpisode(id = -memory.id)
+                val episodeId = -memory.id
+                val before = memoryRepository.getEpisodeById(episodeId)?.let { ep ->
+                    LegacyMemoryRecord(
+                        id = -ep.id,
+                        content = ep.content,
+                        type = LegacyMemoryRecordType.EPISODIC,
+                        hasEmbedding = !ep.embedding.isNullOrBlank() || ep.embeddingBlob != null,
+                        embeddingModelId = ep.embeddingModelId,
+                        timestampMillis = ep.startTime,
+                        significance = ep.significance,
+                        conversationId = ep.conversationId,
+                    )
+                }
+                memoryRepository.deleteEpisode(id = episodeId)
+                recordMemoryEdit(
+                    op = JournalOperation.DELETE,
+                    itemRef = BaseLegacyMemoryProvider.episodeItemRef(episodeId),
+                    before = before,
+                    after = null,
+                    summary = "Deleted episodic memory",
+                )
             } else if (memory.id > 0) {
+                val before = memoryRepository.getMemoryById(memory.id)?.toLegacyRecord()
                 memoryRepository.deleteMemory(id = memory.id)
+                recordMemoryEdit(
+                    op = JournalOperation.DELETE,
+                    itemRef = BaseLegacyMemoryProvider.coreItemRef(memory.id),
+                    before = before,
+                    after = null,
+                    summary = "Deleted memory",
+                )
             }
         }
     }
+
+    fun undoLastMemoryEdit() {
+        val log = undoLog ?: return
+        val applier = legacyUndoApplier ?: return
+        viewModelScope.launch {
+            when (val result = log.undoLatest(scopeKey = assistantId.toString(), applier = applier)) {
+                is UndoResult.Applied -> {
+                    _snackbarMessage.value = "Undone: ${result.message}"
+                }
+                is UndoResult.BatchApplied -> {
+                    _snackbarMessage.value = result.message
+                }
+                UndoResult.NothingToUndo -> {
+                    _snackbarMessage.value = "Nothing to undo"
+                }
+                is UndoResult.Failed -> {
+                    _snackbarMessage.value = "Undo failed: ${result.reason}"
+                }
+            }
+            refreshUndoState()
+        }
+    }
+
+    private suspend fun recordMemoryEdit(
+        op: JournalOperation,
+        itemRef: String,
+        before: LegacyMemoryRecord?,
+        after: LegacyMemoryRecord?,
+        summary: String,
+    ) {
+        val journal = memoryWriteJournal ?: return
+        val now = System.currentTimeMillis()
+        runCatching {
+            val appended = journal.append(
+                JournalEntry(
+                    jobId = "manual:$assistantId:$now",
+                    pluginId = assistant.value.resolvedMemorySystemId(),
+                    scopeKey = assistantId.toString(),
+                    op = op,
+                    itemRef = itemRef,
+                    beforeJson = before?.let { JsonInstant.encodeToString(LegacyMemoryRecord.serializer(), it) },
+                    afterJson = after?.let { JsonInstant.encodeToString(LegacyMemoryRecord.serializer(), it) },
+                    summary = summary,
+                    createdAtMillis = now,
+                )
+            )
+            _lastUndoableEdit.value = appended
+        }.onFailure { throwable ->
+            if (throwable is CancellationException) throw throwable
+            Log.w(TAG, "Failed to record memory journal entry", throwable)
+        }
+    }
+
+    private fun AssistantMemory.toLegacyRecord(): LegacyMemoryRecord = LegacyMemoryRecord(
+        id = id,
+        content = content,
+        type = type,
+        hasEmbedding = hasEmbedding,
+        embeddingModelId = embeddingModelId,
+        timestampMillis = timestamp,
+        significance = significance,
+    )
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage = _snackbarMessage.asStateFlow()

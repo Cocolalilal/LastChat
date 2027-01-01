@@ -67,6 +67,7 @@ import me.rerere.rikkahub.data.ai.transformers.onGenerationFinish
 import me.rerere.rikkahub.data.ai.transformers.transformInput
 import me.rerere.rikkahub.data.ai.transformers.transforms
 import me.rerere.rikkahub.data.ai.transformers.visualTransforms
+import me.rerere.rikkahub.data.ai.memory.resolvedMemorySystemId
 import me.rerere.rikkahub.data.datastore.SecretKeyManager
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
@@ -589,6 +590,7 @@ class GenerationHandler(
     private val memorySearchService: MemorySearchService,
     private val secretKeyManager: SecretKeyManager,
     private val runtimeInfo: GenerationRuntimeInfo = AndroidGenerationRuntimeInfo(),
+    private val memoryWriteJournal: me.rerere.memory.store.MemoryWriteJournal? = null,
 ) {
     fun generateText(
         settings: Settings,
@@ -640,15 +642,50 @@ class GenerationHandler(
                 Log.i(TAG, "generateInternal: build tools($assistant)")
                 // Add memory tools if memory is enabled for this assistant
                 if (assistant.enableMemory) {
+                    val activePluginId = assistant.resolvedMemorySystemId()
                     buildMemoryTools(
                         onCreation = { content ->
-                            memoryRepo.addMemory(assistant.id.toString(), content)
+                            val created = memoryRepo.addMemory(assistant.id.toString(), content)
+                            journalLegacyCoreWrite(
+                                assistantId = assistant.id.toString(),
+                                pluginId = activePluginId,
+                                conversationId = activeConversationId?.toString(),
+                                op = me.rerere.memory.store.JournalOperation.CREATE,
+                                memoryId = created.id,
+                                before = null,
+                                after = created,
+                                summary = "Model added memory",
+                            )
+                            created
                         },
                         onUpdate = { id, content ->
-                            memoryRepo.updateContent(id, content)
+                            val before = memoryRepo.getMemoryById(id)
+                            val updated = memoryRepo.updateContent(id, content)
+                            journalLegacyCoreWrite(
+                                assistantId = assistant.id.toString(),
+                                pluginId = activePluginId,
+                                conversationId = activeConversationId?.toString(),
+                                op = me.rerere.memory.store.JournalOperation.UPDATE,
+                                memoryId = id,
+                                before = before,
+                                after = updated,
+                                summary = "Model edited memory #$id",
+                            )
+                            updated
                         },
                         onDelete = { id ->
+                            val before = memoryRepo.getMemoryById(id)
                             memoryRepo.deleteMemory(id)
+                            journalLegacyCoreWrite(
+                                assistantId = assistant.id.toString(),
+                                pluginId = activePluginId,
+                                conversationId = activeConversationId?.toString(),
+                                op = me.rerere.memory.store.JournalOperation.DELETE,
+                                memoryId = id,
+                                before = before,
+                                after = null,
+                                summary = "Model deleted memory #$id",
+                            )
                         },
                         onSearch = if (shouldRegisterMemorySearchTool(assistant)) {
                             { query, limit, timeRange ->
@@ -2071,6 +2108,64 @@ class GenerationHandler(
                     Log.w(TAG, "Failed to persist token usage", e)
                 }
             }
+        }
+    }
+
+    private suspend fun journalLegacyCoreWrite(
+        assistantId: String,
+        pluginId: String,
+        conversationId: String?,
+        op: me.rerere.memory.store.JournalOperation,
+        memoryId: Int,
+        before: AssistantMemory?,
+        after: AssistantMemory?,
+        summary: String,
+    ) {
+        val journal = memoryWriteJournal ?: return
+        val now = System.currentTimeMillis()
+        runCatching {
+            journal.append(
+                me.rerere.memory.store.JournalEntry(
+                    jobId = "tool:${conversationId ?: assistantId}:$now",
+                    pluginId = pluginId,
+                    scopeKey = assistantId,
+                    op = op,
+                    itemRef = me.rerere.memory.legacy.BaseLegacyMemoryProvider.coreItemRef(memoryId),
+                    beforeJson = before?.let { mem ->
+                        json.encodeToString(
+                            me.rerere.memory.legacy.LegacyMemoryRecord.serializer(),
+                            me.rerere.memory.legacy.LegacyMemoryRecord(
+                                id = mem.id,
+                                content = mem.content,
+                                type = mem.type,
+                                hasEmbedding = mem.hasEmbedding,
+                                embeddingModelId = mem.embeddingModelId,
+                                timestampMillis = mem.timestamp,
+                                significance = mem.significance,
+                            ),
+                        )
+                    },
+                    afterJson = after?.let { mem ->
+                        json.encodeToString(
+                            me.rerere.memory.legacy.LegacyMemoryRecord.serializer(),
+                            me.rerere.memory.legacy.LegacyMemoryRecord(
+                                id = mem.id,
+                                content = mem.content,
+                                type = mem.type,
+                                hasEmbedding = mem.hasEmbedding,
+                                embeddingModelId = mem.embeddingModelId,
+                                timestampMillis = mem.timestamp,
+                                significance = mem.significance,
+                            ),
+                        )
+                    },
+                    summary = summary,
+                    createdAtMillis = now,
+                )
+            )
+        }.onFailure { throwable ->
+            if (throwable is CancellationException) throw throwable
+            Log.w(TAG, "Failed to journal memory tool edit", throwable)
         }
     }
 

@@ -96,6 +96,10 @@ class MemoryRepository(
         )
     }
 
+    suspend fun getEpisodeById(id: Int): ChatEpisodeEntity? {
+        return chatEpisodeDAO.getEpisodeById(id)
+    }
+
     suspend fun getMemoryEntitiesOfAssistantLimited(assistantId: String, limit: Int): List<MemoryEntity> {
         return memoryDAO.getMemoriesOfAssistantLimited(assistantId, limit)
     }
@@ -431,6 +435,121 @@ class MemoryRepository(
             embeddingCacheDAO.deleteByMemoryId(id, MemoryType.CORE)
         }
         removeCachedEmbeddings(listOf(id), MemoryType.CORE)
+    }
+
+    /**
+     * Restores a previously deleted Core memory (used by Journal Undo), preserving its original
+     * timestamp when provided and attempting to re-embed cleanly.
+     */
+    suspend fun restoreCoreMemory(
+        assistantId: String,
+        content: String,
+        createdAt: Long = System.currentTimeMillis(),
+    ): AssistantMemory {
+        val chunks = MemoryChunker.chunkText(content)
+        val embeddingResult = try {
+            embeddingService.embedBatch(chunks, assistantId)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            PlatformLog.w(TAG, "Restored core memory saved without an embedding: ${e.message}")
+            null
+        }
+        val floatArrays = embeddingResult?.embeddings?.map { it.toFloatArray() }
+        val blob = floatArrays?.toByteArray()
+        val effectiveCreatedAt = if (createdAt > 0L) createdAt else System.currentTimeMillis()
+        val entity = MemoryEntity(
+            assistantId = assistantId,
+            content = content,
+            embedding = null,
+            embeddingBlob = blob,
+            embeddingModelId = embeddingResult?.modelId,
+            type = MemoryType.CORE,
+            createdAt = effectiveCreatedAt,
+            lastAccessedAt = System.currentTimeMillis(),
+        )
+        val id = memoryDAO.insertMemory(entity).toInt()
+        if (embeddingResult != null) {
+            val modelId = embeddingResult.modelId
+            embeddingCacheDAO.insertEmbedding(
+                EmbeddingCacheEntity(
+                    memoryId = id,
+                    memoryType = MemoryType.CORE,
+                    modelId = modelId,
+                    embedding = "",
+                    embeddingBlob = blob,
+                )
+            )
+            embeddingCache["${MemoryType.CORE}:$id:$modelId"] =
+                embeddingResult.embeddings.map { it.toFloatArray() }
+        }
+        return AssistantMemory(
+            id = id,
+            content = content,
+            type = MemoryType.CORE,
+            hasEmbedding = embeddingResult != null,
+            embeddingModelId = embeddingResult?.modelId,
+            timestamp = effectiveCreatedAt,
+        )
+    }
+
+    /**
+     * Restores a previously deleted Episodic memory (used by Journal Undo).
+     */
+    suspend fun restoreEpisode(
+        assistantId: String,
+        content: String,
+        startTime: Long,
+        endTime: Long = startTime,
+        significance: Int = 5,
+        conversationId: String? = null,
+    ): AssistantMemory {
+        val chunks = MemoryChunker.chunkText(content)
+        val embeddingResult = try {
+            embeddingService.embedBatch(chunks, assistantId)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            PlatformLog.w(TAG, "Restored episodic memory saved without an embedding: ${e.message}")
+            null
+        }
+        val floatArrays = embeddingResult?.embeddings?.map { it.toFloatArray() }
+        val blob = floatArrays?.toByteArray()
+        val now = System.currentTimeMillis()
+        val entity = ChatEpisodeEntity(
+            assistantId = assistantId,
+            content = content,
+            embedding = null,
+            embeddingBlob = blob,
+            embeddingModelId = embeddingResult?.modelId,
+            startTime = if (startTime > 0L) startTime else now,
+            endTime = if (endTime > 0L) endTime else now,
+            lastAccessedAt = now,
+            significance = significance.coerceIn(1, 10),
+            conversationId = conversationId,
+        )
+        val id = chatEpisodeDAO.insertEpisode(entity).toInt()
+        if (embeddingResult != null) {
+            val modelId = embeddingResult.modelId
+            embeddingCacheDAO.insertEmbedding(
+                EmbeddingCacheEntity(
+                    memoryId = id,
+                    memoryType = MemoryType.EPISODIC,
+                    modelId = modelId,
+                    embedding = "",
+                    embeddingBlob = blob,
+                )
+            )
+            embeddingCache["${MemoryType.EPISODIC}:$id:$modelId"] =
+                embeddingResult.embeddings.map { it.toFloatArray() }
+        }
+        return AssistantMemory(
+            id = -id,
+            content = content,
+            type = MemoryType.EPISODIC,
+            hasEmbedding = embeddingResult != null,
+            embeddingModelId = embeddingResult?.modelId,
+            timestamp = entity.startTime,
+            significance = entity.significance,
+        )
     }
 
     /**

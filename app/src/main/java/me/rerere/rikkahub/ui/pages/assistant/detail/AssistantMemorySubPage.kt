@@ -32,7 +32,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
@@ -40,6 +42,12 @@ import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.Undo
+import me.rerere.memory.provider.PresetEntry
+import me.rerere.memory.provider.PresetIds
+import me.rerere.memory.provider.PresetRegistry
+import me.rerere.rikkahub.data.ai.memory.resolvedMemorySystemId
+import me.rerere.rikkahub.data.ai.memory.withMemoryPreset
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -144,9 +152,17 @@ fun AssistantMemorySettings(
     embeddingStatus: String? = null,
     initialMemoryTab: Int? = null,  // 0 = Core, 1 = Episodic
     scrollToMemoryId: Int? = null,
-    onNavigateToSummarizerSettings: () -> Unit = {}
+    onNavigateToSummarizerSettings: () -> Unit = {},
+    availableMemoryPresets: List<PresetEntry> = PresetRegistry.availablePresets(),
+    canUndoMemoryEdit: Boolean = false,
+    lastUndoSummary: String? = null,
+    onUndoMemoryEdit: (() -> Unit)? = null,
 ) {
     var showReembedConfirmation by remember { mutableStateOf(false) }
+    var showMemorySystemPicker by remember { mutableStateOf(false) }
+    val activePresetId = assistant.resolvedMemorySystemId()
+    val activePreset = availableMemoryPresets.firstOrNull { it.descriptor.id == activePresetId }
+        ?: PresetRegistry.findPreset(activePresetId)
     val requestEmbeddingRegeneration = onRegenerateEmbeddings?.let {
         { showReembedConfirmation = true }
     }
@@ -156,6 +172,18 @@ fun AssistantMemorySettings(
         } else {
             onUpdateMemory(it)
         }
+    }
+
+    if (showMemorySystemPicker) {
+        MemorySystemPickerDialog(
+            presets = availableMemoryPresets,
+            selectedPresetId = if (assistant.enableMemory) activePresetId else null,
+            onSelectPreset = { presetId ->
+                showMemorySystemPicker = false
+                onUpdateAssistant(assistant.withMemoryPreset(presetId))
+            },
+            onDismiss = { showMemorySystemPicker = false },
+        )
     }
 
     if (showReembedConfirmation) {
@@ -266,7 +294,7 @@ fun AssistantMemorySettings(
             MemorySettingsItem(
                 title = stringResource(R.string.assistant_page_memory),
                 subtitle = stringResource(R.string.assistant_page_memory_desc),
-                position = if (!assistant.enableMemory) "ONLY" else "FIRST",
+                position = "FIRST",
                 trailing = {
                     HapticSwitch(
                         checked = assistant.enableMemory,
@@ -277,6 +305,44 @@ fun AssistantMemorySettings(
                             ))
                         }
                     )
+                }
+            )
+
+            // Memory System Preset Picker row (P0)
+            MemorySettingsItem(
+                title = stringResource(R.string.assistant_memory_system_title),
+                subtitle = if (!assistant.enableMemory) {
+                    stringResource(R.string.assistant_memory_mode_off)
+                } else {
+                    activePreset?.let { preset ->
+                        "${preset.descriptor.name} · ${preset.descriptor.profile.extraAiCallsSummary}"
+                    } ?: activePresetId
+                },
+                position = if (!assistant.enableMemory) "LAST" else "MIDDLE",
+                onClick = { showMemorySystemPicker = true },
+                trailing = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (!assistant.enableMemory) {
+                                stringResource(R.string.assistant_memory_mode_off)
+                            } else {
+                                activePreset?.descriptor?.name ?: activePresetId
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             )
 
@@ -341,7 +407,8 @@ fun AssistantMemorySettings(
                                 if (!enabled) {
                                     onUpdateAssistant(assistant.copy(
                                         useRagMemoryRetrieval = false,
-                                        enableMemoryConsolidation = false
+                                        enableMemoryConsolidation = false,
+                                        memorySystemId = PresetIds.LASTCHAT_BASIC,
                                     ))
                                 } else {
                                     onUpdateAssistant(assistant.copy(useRagMemoryRetrieval = true))
@@ -364,7 +431,8 @@ fun AssistantMemorySettings(
                             onCheckedChange = { enabled ->
                                 if (!enabled) {
                                     onUpdateAssistant(assistant.copy(
-                                        enableMemoryConsolidation = false
+                                        enableMemoryConsolidation = false,
+                                        memorySystemId = PresetIds.LASTCHAT_BASIC,
                                     ))
                                 } else {
                                     onUpdateAssistant(assistant.copy(
@@ -375,6 +443,7 @@ fun AssistantMemorySettings(
                                         ragIncludeCore = true,
                                         ragIncludeEpisodes = true,
                                         ragLimit = assistant.ragLimit.coerceAtLeast(1),
+                                        memorySystemId = PresetIds.LASTCHAT_ADVANCED,
                                     ))
                                 }
                             }
@@ -483,7 +552,10 @@ fun AssistantMemorySettings(
                 scrollToMemoryId = scrollToMemoryId,
                 onRegenerateEmbeddings = requestEmbeddingRegeneration,
                 embeddingProgress = embeddingProgress,
-                needsEmbeddingRegeneration = needsEmbeddingRegeneration
+                needsEmbeddingRegeneration = needsEmbeddingRegeneration,
+                canUndoMemoryEdit = canUndoMemoryEdit,
+                lastUndoSummary = lastUndoSummary,
+                onUndoMemoryEdit = onUndoMemoryEdit,
             )
         }
 
@@ -931,8 +1003,12 @@ private fun ManageMemoriesSection(
     scrollToMemoryId: Int? = null,
     onRegenerateEmbeddings: (() -> Unit)? = null,
     embeddingProgress: EmbeddingProgress? = null,
-    needsEmbeddingRegeneration: Boolean = false
+    needsEmbeddingRegeneration: Boolean = false,
+    canUndoMemoryEdit: Boolean = false,
+    lastUndoSummary: String? = null,
+    onUndoMemoryEdit: (() -> Unit)? = null,
 ) {
+    val haptics = rememberPremiumHaptics()
     // Use initialMemoryTab if provided, otherwise default to 0
     var selectedTab by remember { mutableIntStateOf(initialMemoryTab ?: 0) }
     var sortOrder by remember { mutableStateOf(MemorySortOrder.NEWEST_FIRST) }
@@ -990,6 +1066,20 @@ private fun ManageMemoriesSection(
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (canUndoMemoryEdit && onUndoMemoryEdit != null) {
+                    IconButton(
+                        onClick = {
+                            haptics.perform(HapticPattern.Pop)
+                            onUndoMemoryEdit()
+                        }
+                    ) {
+                        Icon(
+                            Icons.Rounded.Undo,
+                            contentDescription = stringResource(R.string.assistant_memory_undo_last_edit),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
                 // Regenerate button
                 if (onRegenerateEmbeddings != null && assistant.useRagMemoryRetrieval) {
                     IconButton(
@@ -1049,6 +1139,45 @@ private fun ManageMemoriesSection(
                         Icons.Rounded.Add,
                         contentDescription = stringResource(R.string.assistant_memory_add_memory)
                     )
+                }
+            }
+        }
+
+        ExpandableContent(visible = canUndoMemoryEdit && onUndoMemoryEdit != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = AppShapes.ListItem,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = lastUndoSummary ?: stringResource(R.string.assistant_memory_undo_last_edit),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            haptics.perform(HapticPattern.Pop)
+                            onUndoMemoryEdit?.invoke()
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Undo,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.assistant_memory_undo))
+                    }
                 }
             }
         }
@@ -1451,4 +1580,93 @@ private fun MemoryDebugger(
             }
         }
     }
+}
+
+@Composable
+private fun MemorySystemPickerDialog(
+    presets: List<PresetEntry>,
+    selectedPresetId: String?,
+    onSelectPreset: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val haptics = rememberPremiumHaptics()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.assistant_memory_system_dialog_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                presets.forEach { preset ->
+                    val isSelected = preset.descriptor.id == selectedPresetId
+                    Surface(
+                        onClick = {
+                            haptics.perform(HapticPattern.Pop)
+                            onSelectPreset(preset.descriptor.id)
+                        },
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        shape = AppShapes.ListItem,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = preset.descriptor.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                                Text(
+                                    text = preset.descriptor.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                                Text(
+                                    text = preset.descriptor.profile.extraAiCallsSummary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.assistant_page_cancel))
+            }
+        },
+    )
 }

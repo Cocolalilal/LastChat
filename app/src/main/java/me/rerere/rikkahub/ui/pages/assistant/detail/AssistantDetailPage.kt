@@ -462,6 +462,8 @@ fun AssistantDetailPage(
                 val needsEmbeddingRegeneration by vm.needsEmbeddingRegeneration.collectAsStateWithLifecycle()
                 val embeddingStatus by vm.embeddingStatus.collectAsStateWithLifecycle()
                 val retrievalDebugState by vm.retrievalDebugState.collectAsStateWithLifecycle()
+                val canUndoMemoryEdit by vm.canUndoMemoryEdit.collectAsStateWithLifecycle()
+                val lastUndoSummary by vm.lastUndoSummary.collectAsStateWithLifecycle()
                 AssistantMemorySettings(
                     assistant = assistant,
                     hasSummarizerModelConfigured = settings.summarizerModelId != null,
@@ -480,7 +482,11 @@ fun AssistantDetailPage(
                     embeddingStatus = embeddingStatus,
                     initialMemoryTab = initialMemoryTab,
                     scrollToMemoryId = scrollToMemoryId,
-                    onNavigateToSummarizerSettings = { rootNavController.navigate(Screen.SettingModels) }
+                    onNavigateToSummarizerSettings = { rootNavController.navigate(Screen.SettingModels) },
+                    availableMemoryPresets = vm.availableMemoryPresets,
+                    canUndoMemoryEdit = canUndoMemoryEdit,
+                    lastUndoSummary = lastUndoSummary,
+                    onUndoMemoryEdit = { vm.undoLastMemoryEdit() },
                 )
             }
 
