@@ -139,6 +139,7 @@ import me.rerere.rikkahub.data.model.getInitialMessageNodes
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.ai.ui.MessageNode
 import me.rerere.ai.ui.currentVersionMessages
+import me.rerere.ai.ui.nextTurnIndex
 import me.rerere.rikkahub.data.model.replaceRegexes
 import me.rerere.rikkahub.data.model.shouldAutoSummarizeMessages
 import me.rerere.ai.ui.toMessageNode
@@ -2847,6 +2848,7 @@ class ChatService(
             .let { if (it == -1) conversation.messageNodes.size else nodeIndex + it }
 
         // Hard deletes are forbidden. No cleanup job may remove a tombstone row.
+        var nextTurn = conversation.messageNodes.nextTurnIndex()
         val updatedNodes = conversation.messageNodes.mapIndexed { index, messageNode ->
             val canDeleteByVersionTag = deleteVersionTag != null &&
                 index in turnStartIndex until turnEndIndex &&
@@ -2858,7 +2860,7 @@ class ChatService(
                 if (shouldTombstone) {
                     currentMessage.copy(
                         deleted = true,
-                        turnIndex = currentMessage.turnIndex ?: index,
+                        turnIndex = currentMessage.turnIndex ?: nextTurn++,
                     )
                 } else {
                     currentMessage
