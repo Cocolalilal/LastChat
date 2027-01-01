@@ -16,6 +16,7 @@ data class ChatRouteTarget(
     val persistenceMode: String? = null,
     val focusLatestMessageKey: String? = null,
     val scrollToMessageId: String? = null,
+    val scrollRequestId: Long = 0L,
 ) : Serializable {
     val uuid: Uuid
         get() = Uuid.parse(id)
@@ -33,5 +34,6 @@ fun Screen.Chat.toChatRouteTarget(): ChatRouteTarget {
         persistenceMode = persistenceMode,
         focusLatestMessageKey = focusLatestMessageKey,
         scrollToMessageId = scrollToMessageId,
+        scrollRequestId = scrollRequestId,
     )
 }

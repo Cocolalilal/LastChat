@@ -255,6 +255,7 @@ fun MemorySummaryPage(
                 Screen.Chat(
                     id = convId,
                     scrollToMessageId = msgId,
+                    scrollRequestId = System.currentTimeMillis(),
                 )
             )
         },

@@ -1578,6 +1578,7 @@ sealed interface Screen {
         val persistenceMode: String? = null,
         val focusLatestMessageKey: String? = null,
         val scrollToMessageId: String? = null,
+        val scrollRequestId: Long = 0L,
     ) : Screen
 
     @Serializable

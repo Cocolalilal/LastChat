@@ -806,6 +806,7 @@ fun ChatPage(
     val persistenceMode = target.persistenceMode
     val focusLatestMessageKey = target.focusLatestMessageKey
     val scrollToMessageId = target.scrollToMessageId
+    val scrollRequestKey = scrollToMessageId?.takeIf { it.isNotBlank() }?.let { "$it:${target.scrollRequestId}" }
     val vm: ChatVM = koinViewModel(
         key = id.toString(),
         parameters = {
@@ -986,7 +987,7 @@ fun ChatPage(
         chatAnimationsEnabled = true
     }
     var consumedFocusLatestMessageKey by remember(conversation.id) { mutableStateOf<String?>(null) }
-    var consumedScrollToMessageId by rememberSaveable(conversation.id.toString()) {
+    var consumedScrollRequestKey by rememberSaveable(conversation.id.toString()) {
         mutableStateOf<String?>(null)
     }
     LaunchedEffect(
@@ -994,26 +995,40 @@ fun ChatPage(
         conversationInitialized,
         conversation.messageNodes.size,
         chatListState,
-        scrollToMessageId,
+        scrollRequestKey,
     ) {
         if (!conversationInitialized) {
             return@LaunchedEffect
         }
-        if (chatListReady) {
+        val pendingJumpToMessage = scrollRequestKey != null &&
+            consumedScrollRequestKey != scrollRequestKey
+        if (chatListReady && !pendingJumpToMessage) {
             return@LaunchedEffect
         }
-        val pendingJumpToMessage = !scrollToMessageId.isNullOrBlank() &&
-            consumedScrollToMessageId != scrollToMessageId
         val savedPosition = vm.chatListScrollPosition
         when {
             conversation.messageNodes.isEmpty() -> {
-                // Do not reveal or consume initial scroll before messages arrive when jumping to a source message.
                 if (!pendingJumpToMessage) {
                     chatListReady = true
                 }
             }
 
             pendingJumpToMessage -> {
+                val targetMsgId = scrollToMessageId!!
+                fun findTargetTurnIndex(): Int =
+                    conversation.messageNodes.groupIntoTurns().indexOfFirst { group ->
+                        group.nodes.any { node -> node.messages.any { it.id.toString() == targetMsgId } }
+                    }
+
+                var matchIndex = findTargetTurnIndex()
+                if (matchIndex < 0) {
+                    delay(150)
+                    matchIndex = findTargetTurnIndex()
+                }
+                if (matchIndex >= 0) {
+                    chatListState.scrollToItem(matchIndex)
+                    consumedScrollRequestKey = scrollRequestKey
+                }
                 vm.chatListInitialized = true
                 chatListReady = true
             }
@@ -1039,31 +1054,6 @@ fun ChatPage(
 
             else -> {
                 chatListReady = true
-            }
-        }
-    }
-
-    LaunchedEffect(scrollToMessageId, conversation.id, conversation.messageNodes.size, chatListReady) {
-        if (
-            chatListReady &&
-            !scrollToMessageId.isNullOrBlank() &&
-            consumedScrollToMessageId != scrollToMessageId &&
-            conversation.messageNodes.isNotEmpty()
-        ) {
-            fun findTargetTurnIndex(): Int =
-                conversation.messageNodes.groupIntoTurns().indexOfFirst { group ->
-                    group.nodes.any { node -> node.messages.any { it.id.toString() == scrollToMessageId } }
-                }
-
-            var matchIndex = findTargetTurnIndex()
-            if (matchIndex < 0) {
-                delay(150)
-                matchIndex = findTargetTurnIndex()
-            }
-            if (matchIndex >= 0) {
-                consumedScrollToMessageId = scrollToMessageId
-                delay(100)
-                chatListState.animateScrollToItem(matchIndex)
             }
         }
     }
