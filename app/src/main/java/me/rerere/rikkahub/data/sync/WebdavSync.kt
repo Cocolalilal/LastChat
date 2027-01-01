@@ -499,7 +499,8 @@ class WebdavSync(
                 }
 
                 sanitizedSettings?.let { (cleanedSettings, _) ->
-                    settingsStore.update(cleanedSettings)
+                    val rebasedSettings = cleanedSettings.rebaseOwnedFileUrls(context.filesDir)
+                    settingsStore.update(rebasedSettings)
                     LogUtil.i(
                         TAG,
                         "restoreFromBackupFile: Settings restored before file commit",
