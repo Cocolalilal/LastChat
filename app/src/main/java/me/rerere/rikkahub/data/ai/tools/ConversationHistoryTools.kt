@@ -37,7 +37,8 @@ internal const val DEFAULT_PAGE_LIMIT = 10
 internal const val MAX_PAGE_LIMIT = 25
 internal const val MAX_FETCH_WINDOW = 5
 internal const val MAX_FETCH_MESSAGES = 10
-internal const val MAX_FETCH_CONTENT_CHARS = 2_000
+internal const val DEFAULT_FETCH_CONTENT_CHARS = 6_000
+internal const val MAX_FETCH_CONTENT_CHARS = 20_000
 
 internal fun conversationToolError(message: String): JsonObject = buildJsonObject {
     put("ok", false)
@@ -83,7 +84,7 @@ internal data class CappedMessageSlice(
 internal fun buildCappedMessageSlice(
     indexedMessages: List<Pair<Int, UIMessage>>,
     maxMessages: Int = MAX_FETCH_MESSAGES,
-    maxContentChars: Int = MAX_FETCH_CONTENT_CHARS,
+    maxContentChars: Int = DEFAULT_FETCH_CONTENT_CHARS,
 ): CappedMessageSlice {
     val items = mutableListOf<JsonObject>()
     var contentCharsUsed = 0
@@ -156,7 +157,7 @@ internal fun buildTargetPrioritizedMessageSlice(
     targetIndex: Int,
     window: Int,
     maxMessages: Int = MAX_FETCH_MESSAGES,
-    maxContentChars: Int = MAX_FETCH_CONTENT_CHARS,
+    maxContentChars: Int = DEFAULT_FETCH_CONTENT_CHARS,
 ): TargetPrioritizedSlice {
     val start = (targetIndex - window).coerceAtLeast(0)
     val end = (targetIndex + window).coerceAtMost(messages.lastIndex)
@@ -272,6 +273,10 @@ internal fun buildFetchTurnTool(
                     put("type", "integer")
                     put("description", "Optional number of messages before and after the target to include (default 0, max $MAX_FETCH_WINDOW).")
                 }
+                putJsonObject("content_budget") {
+                    put("type", "integer")
+                    put("description", "Optional character budget for returned content (default $DEFAULT_FETCH_CONTENT_CHARS, max $MAX_FETCH_CONTENT_CHARS).")
+                }
             },
             required = listOf("conv_id"),
         )
@@ -294,6 +299,8 @@ internal fun buildFetchTurnTool(
         }
 
         val window = (obj["window"]?.jsonPrimitive?.intOrNull ?: 0).coerceIn(0, MAX_FETCH_WINDOW)
+        val contentBudget = (obj["content_budget"]?.jsonPrimitive?.intOrNull ?: DEFAULT_FETCH_CONTENT_CHARS)
+            .coerceIn(1, MAX_FETCH_CONTENT_CHARS)
 
         try {
             val (convPosition, conversation) = when (
@@ -333,6 +340,7 @@ internal fun buildFetchTurnTool(
                 messages = messages,
                 targetIndex = targetIndex,
                 window = window,
+                maxContentChars = contentBudget,
             )
 
             buildJsonObject {
@@ -388,6 +396,10 @@ internal fun buildFetchRangeTool(
                     put("type", "integer")
                     put("description", "Inclusive ending 0-based turn number.")
                 }
+                putJsonObject("content_budget") {
+                    put("type", "integer")
+                    put("description", "Optional character budget for returned content (default $DEFAULT_FETCH_CONTENT_CHARS, max $MAX_FETCH_CONTENT_CHARS).")
+                }
             },
             required = listOf("conv_id", "from_turn", "to_turn"),
         )
@@ -429,9 +441,13 @@ internal fun buildFetchRangeTool(
                 return@Tool conversationToolError("this message was deleted at turn $deletedTurn")
             }
 
+            val contentBudget = (obj["content_budget"]?.jsonPrimitive?.intOrNull ?: DEFAULT_FETCH_CONTENT_CHARS)
+                .coerceIn(1, MAX_FETCH_CONTENT_CHARS)
             val end = indexedMessages.last().first
             val slice = indexedMessages
-            val capped = buildCappedMessageSlice(slice)
+            val capped = buildCappedMessageSlice(slice, maxContentChars = contentBudget)
+            val returnedFromTurn = capped.items.firstOrNull()?.get("turn_no")?.jsonPrimitive?.intOrNull
+            val returnedToTurn = capped.items.lastOrNull()?.get("turn_no")?.jsonPrimitive?.intOrNull
 
             buildJsonObject {
                 put("ok", true)
@@ -441,6 +457,8 @@ internal fun buildFetchRangeTool(
                 put("conv_position", convPosition)
                 put("from_turn", fromTurn)
                 put("to_turn", end)
+                if (returnedFromTurn != null) put("returned_from_turn", returnedFromTurn) else put("returned_from_turn", JsonNull)
+                if (returnedToTurn != null) put("returned_to_turn", returnedToTurn) else put("returned_to_turn", JsonNull)
                 putJsonArray("messages") {
                     capped.items.forEach { add(it) }
                 }
