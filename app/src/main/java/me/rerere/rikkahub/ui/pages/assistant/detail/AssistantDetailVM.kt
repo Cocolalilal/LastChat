@@ -29,6 +29,7 @@ import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.db.entity.ChatEpisodeEntity
 import me.rerere.rikkahub.data.db.entity.MemoryEntity
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.ai.ui.currentVersionMessagesIncludingDeleted
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Tag
@@ -323,14 +324,24 @@ class AssistantDetailVM(
                 } else {
                     val convUuid = runCatching { Uuid.parse(rawConvId) }.getOrNull()
                     val conv = convUuid?.let { conversationRepository.getConversationById(it) }
-                    val msgExists = conv != null &&
-                        conv.deletedAt == null &&
-                        conv.assistantId.toString() == assistantId &&
-                        conv.currentMessages.any { it.id.toString() == rawMsgId }
-                    if (msgExists) {
-                        ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = null)
-                    } else {
-                        ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = "source unresolved")
+                    when {
+                        conv == null || conv.assistantId.toString() != assistantId ->
+                            ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = "source unresolved")
+                        conv.deletedAt != null ->
+                            ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = "source deleted")
+                        else -> {
+                            val matchedMsg = conv.messageNodes
+                                .currentVersionMessagesIncludingDeleted()
+                                .firstOrNull { it.id.toString() == rawMsgId }
+                            when {
+                                matchedMsg == null ->
+                                    ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = "source unresolved")
+                                matchedMsg.deleted ->
+                                    ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = "source deleted")
+                                else ->
+                                    ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = null)
+                            }
+                        }
                     }
                 }
             }

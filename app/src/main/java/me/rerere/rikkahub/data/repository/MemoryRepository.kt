@@ -29,7 +29,7 @@ import me.rerere.common.platform.PlatformLog
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import me.rerere.ai.ui.MessageNode
-import me.rerere.ai.ui.currentVersionMessages
+import me.rerere.ai.ui.currentVersionMessagesIncludingDeleted
 import me.rerere.rikkahub.data.db.AppDatabase
 
 data class ProvenanceBackfillMatch(
@@ -1020,7 +1020,7 @@ class MemoryRepository(
                 val nodes = runCatching {
                     JsonInstant.decodeFromString<List<MessageNode>>(entity.nodes)
                 }.getOrNull().orEmpty()
-                val messages = nodes.currentVersionMessages()
+                val messages = nodes.currentVersionMessagesIncludingDeleted()
                 for ((msgIdx, msg) in messages.withIndex()) {
                     val msgMs = msg.createdAt.toInstant(tz).toEpochMilliseconds()
                     if (oldestMessageMs == null || msgMs < oldestMessageMs) {
