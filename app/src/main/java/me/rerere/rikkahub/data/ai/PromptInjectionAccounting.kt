@@ -23,6 +23,7 @@ import me.rerere.rikkahub.data.ai.prompts.DEFAULT_LEARNING_MODE_PROMPT
 import me.rerere.rikkahub.data.ai.tools.LocalToolDefinitionPreview
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.ai.tools.toDefinitionPreviews
+import me.rerere.rikkahub.data.ai.tools.conversationHistoryToolDefinitionPreviews
 import me.rerere.rikkahub.data.ai.tools.workspaceToolDefinitionPreviews
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
@@ -608,6 +609,7 @@ internal fun memoryToolDefinitionPreviews(
             )
         )
     }
+    addAll(conversationHistoryToolDefinitionPreviews())
     if (includeSearchTool) {
         add(
             LocalToolDefinitionPreview(

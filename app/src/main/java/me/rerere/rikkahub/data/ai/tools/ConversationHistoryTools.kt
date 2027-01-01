@@ -880,3 +880,126 @@ internal fun buildSearchConversationsTool(
         }
     }
 )
+
+internal fun conversationHistoryToolDefinitionPreviews(): List<LocalToolDefinitionPreview> = listOf(
+    LocalToolDefinitionPreview(
+        name = FETCH_TURN_TOOL_NAME,
+        description = "Fetch a specific message (and optional surrounding window) from a past conversation by conv_id plus either msg_id or turn_no.",
+        schema = InputSchema.Obj(
+            properties = buildJsonObject {
+                putJsonObject("conv_id") {
+                    put("type", "string")
+                    put("description", "Conversation UUID.")
+                }
+                putJsonObject("msg_id") {
+                    put("type", "string")
+                    put("description", "Message UUID. Supply exactly one of msg_id or turn_no.")
+                }
+                putJsonObject("turn_no") {
+                    put("type", "integer")
+                    put("description", "0-based turn number in the conversation. Supply exactly one of msg_id or turn_no.")
+                }
+                putJsonObject("window") {
+                    put("type", "integer")
+                    put("description", "Optional number of messages before and after the target to include (default 0, max $MAX_FETCH_WINDOW).")
+                }
+                putJsonObject("content_budget") {
+                    put("type", "integer")
+                    put("description", "Optional character budget for returned content (default $DEFAULT_FETCH_CONTENT_CHARS, max $MAX_FETCH_CONTENT_CHARS).")
+                }
+            },
+            required = listOf("conv_id"),
+        ),
+    ),
+    LocalToolDefinitionPreview(
+        name = FETCH_RANGE_TOOL_NAME,
+        description = "Fetch an inclusive range of turns [from_turn..to_turn] from a past conversation by conv_id.",
+        schema = InputSchema.Obj(
+            properties = buildJsonObject {
+                putJsonObject("conv_id") {
+                    put("type", "string")
+                    put("description", "Conversation UUID.")
+                }
+                putJsonObject("from_turn") {
+                    put("type", "integer")
+                    put("description", "Inclusive starting 0-based turn number.")
+                }
+                putJsonObject("to_turn") {
+                    put("type", "integer")
+                    put("description", "Inclusive ending 0-based turn number.")
+                }
+                putJsonObject("content_budget") {
+                    put("type", "integer")
+                    put("description", "Optional character budget for returned content (default $DEFAULT_FETCH_CONTENT_CHARS, max $MAX_FETCH_CONTENT_CHARS).")
+                }
+            },
+            required = listOf("conv_id", "from_turn", "to_turn"),
+        ),
+    ),
+    LocalToolDefinitionPreview(
+        name = LIST_CONVERSATIONS_TOOL_NAME,
+        description = "Browse this assistant's past conversations with pagination and optional date filtering (by first message timestamp). Returns metadata only, never message content.",
+        schema = InputSchema.Obj(
+            properties = buildJsonObject {
+                putJsonObject("limit") {
+                    put("type", "integer")
+                    put("description", "Max conversations to return (default $DEFAULT_PAGE_LIMIT, max $MAX_PAGE_LIMIT).")
+                }
+                putJsonObject("offset") {
+                    put("type", "integer")
+                    put("description", "0-based pagination offset (default 0).")
+                }
+                putJsonObject("from_date") {
+                    put("type", "string")
+                    put("description", "Optional inclusive lower bound (YYYY-MM-DD or ISO-8601 instant) filtered on first message timestamp.")
+                }
+                putJsonObject("to_date") {
+                    put("type", "string")
+                    put("description", "Optional inclusive upper bound (YYYY-MM-DD or ISO-8601 instant) filtered on first message timestamp.")
+                }
+            },
+            required = emptyList(),
+        ),
+    ),
+    LocalToolDefinitionPreview(
+        name = SEARCH_CONVERSATIONS_TOOL_NAME,
+        description = "Exact lexical search across this assistant's past conversation messages. Returns ranked, paginated, merged raw snippets. Separate from semantic search_memory.",
+        schema = InputSchema.Obj(
+            properties = buildJsonObject {
+                putJsonObject("query") {
+                    put("type", "string")
+                    put("description", "Exact word or phrase to search for in past conversation messages.")
+                }
+                putJsonObject("limit") {
+                    put("type", "integer")
+                    put("description", "Max hits to return (default $DEFAULT_PAGE_LIMIT, max $MAX_PAGE_LIMIT).")
+                }
+                putJsonObject("offset") {
+                    put("type", "integer")
+                    put("description", "0-based pagination offset (default 0).")
+                }
+                putJsonObject("conv_id") {
+                    put("type", "string")
+                    put("description", "Optional conversation UUID to restrict search to one conversation.")
+                }
+                putJsonObject("date_from") {
+                    put("type", "string")
+                    put("description", "Optional inclusive lower date bound (YYYY-MM-DD or ISO-8601) on message timestamp.")
+                }
+                putJsonObject("date_to") {
+                    put("type", "string")
+                    put("description", "Optional inclusive upper date bound (YYYY-MM-DD or ISO-8601) on message timestamp.")
+                }
+                putJsonObject("role") {
+                    put("type", "string")
+                    put("description", "Optional role filter: 'user' or 'assistant'.")
+                }
+                putJsonObject("snippet_tokens") {
+                    put("type", "integer")
+                    put("description", "Approximate words per merged snippet (default $DEFAULT_SNIPPET_TOKENS, max $MAX_SNIPPET_TOKENS).")
+                }
+            },
+            required = listOf("query"),
+        ),
+    ),
+)
