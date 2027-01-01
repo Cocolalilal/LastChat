@@ -83,6 +83,9 @@ interface ConversationDAO {
     @Query("UPDATE conversationentity SET deleted_at = :deletedAt WHERE id = :id")
     suspend fun softDeleteById(id: String, deletedAt: Long)
 
+    @Query("UPDATE conversationentity SET nodes = :newNodes WHERE id = :id AND nodes = :expectedNodes")
+    suspend fun updateNodesIfUnchanged(id: String, expectedNodes: String, newNodes: String): Int
+
 
     @Query("UPDATE conversationentity SET is_pinned = :isPinned WHERE id = :id")
     suspend fun updatePinStatus(id: String, isPinned: Boolean)

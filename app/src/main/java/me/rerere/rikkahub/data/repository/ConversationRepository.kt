@@ -139,10 +139,18 @@ class ConversationRepository(
     }
 
     suspend fun getConversationById(uuid: Uuid): Conversation? {
-        val entity = conversationDAO.getConversationById(uuid.toString())
-        return if (entity != null) {
-            conversationEntityToConversation(entity)
-        } else null
+        val entity = conversationDAO.getConversationById(uuid.toString()) ?: return null
+        val conversation = conversationEntityToConversation(entity)
+        val backfilled = assignInitialTurnIndices(conversation)
+        if (backfilled !== conversation) {
+            val newNodesJson = JsonInstant.encodeToString(backfilled.messageNodes)
+            conversationDAO.updateNodesIfUnchanged(
+                id = entity.id,
+                expectedNodes = entity.nodes,
+                newNodes = newNodesJson,
+            )
+        }
+        return backfilled
     }
 
     suspend fun insertConversation(conversation: Conversation) {
