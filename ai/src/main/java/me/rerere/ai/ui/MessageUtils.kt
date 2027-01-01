@@ -808,6 +808,27 @@ sealed class UIMessageAnnotation {
             PDF,
         }
     }
+
+    @Serializable
+    @SerialName("group_sender")
+    data class GroupSender(
+        val assistantId: String,
+    ) : UIMessageAnnotation()
+}
+
+fun UIMessage.groupSenderId(): Uuid? {
+    val raw = annotations
+        .filterIsInstance<UIMessageAnnotation.GroupSender>()
+        .firstOrNull()
+        ?.assistantId
+        ?: return null
+    return runCatching { Uuid.parse(raw) }.getOrNull()
+}
+
+fun UIMessage.withGroupSender(assistantId: Uuid): UIMessage {
+    val target = UIMessageAnnotation.GroupSender(assistantId.toString())
+    val filtered = annotations.filterNot { it is UIMessageAnnotation.GroupSender }
+    return copy(annotations = filtered + target)
 }
 
 @Serializable

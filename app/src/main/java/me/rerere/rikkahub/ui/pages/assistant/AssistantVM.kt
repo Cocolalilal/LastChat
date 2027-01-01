@@ -133,6 +133,22 @@ class AssistantVM(
         return true
     }
 
+    fun groupsReferencing(assistantId: kotlin.uuid.Uuid): List<Assistant> {
+        return settings.value.assistants.filter { it.isGroup && assistantId in it.memberIds }
+    }
+
+    fun renameAssistant(assistantId: kotlin.uuid.Uuid, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return
+        settingsStore.enqueueUpdate { current ->
+            current.copy(
+                assistants = current.assistants.map { assistant ->
+                    if (assistant.id == assistantId) assistant.copy(name = trimmed) else assistant
+                }
+            )
+        }
+    }
+
     fun copyAssistant(assistant: Assistant) {
         viewModelScope.launch {
             val settings = settings.value

@@ -1,3 +1,5 @@
+// TODO(group-chat): Render stacked member avatars, per-message GroupSender speaker attribution,
+// and the GroupMemberBar / Auto toggle in the web UI in a future phase.
 import * as React from "react";
 
 import { useTranslation } from "react-i18next";

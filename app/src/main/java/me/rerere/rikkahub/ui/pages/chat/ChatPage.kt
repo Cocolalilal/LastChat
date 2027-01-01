@@ -159,14 +159,20 @@ import me.rerere.ai.ui.currentVersionMessages
 import kotlin.math.roundToInt
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.layout.onGloballyPositioned
+import me.rerere.ai.ui.groupSenderId
+import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.TtsAutoplayMode
 import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getEffectiveTTSProvider
 import me.rerere.rikkahub.data.datastore.getEffectiveTtsAutoplayMode
+import me.rerere.rikkahub.data.datastore.resolveGroupMembers
+import me.rerere.rikkahub.ui.components.ui.GroupAvatar
+import me.rerere.rikkahub.ui.components.ui.StackedMemberAvatars
 import me.rerere.rikkahub.data.ai.contextUsageSourceKey
 import me.rerere.rikkahub.data.ai.buildTimeAwarenessBlock
 import me.rerere.rikkahub.data.ai.tools.toDefinitionPreviews
@@ -538,6 +544,7 @@ internal data class AssistantSpeechIdentity(
 internal data class AssistantSpeechTarget(
     val identity: AssistantSpeechIdentity,
     val text: String,
+    val senderAssistantId: Uuid? = null,
 )
 
 internal data class TtsAutoplayCommand(
@@ -577,6 +584,7 @@ internal fun latestAssistantSpeechTarget(conversation: Conversation): AssistantS
             firstMessageId = firstMessage.id,
         ),
         text = text,
+        senderAssistantId = firstMessage.groupSenderId(),
     )
 }
 
@@ -709,13 +717,18 @@ private fun ChatTtsAutoplayEffect(
 ) {
     val tts = LocalTTSState.current
     val mode = settings.getEffectiveTtsAutoplayMode(assistant)
+    val latestSpeechTarget = latestAssistantSpeechTarget(conversation)
+    val replyingSender = remember(latestSpeechTarget?.senderAssistantId, settings.assistants) {
+        latestSpeechTarget?.senderAssistantId?.let { settings.getAssistantById(it) }
+    }
     val provider = remember(
         settings.ttsProviders,
         settings.selectedTTSVoiceId,
         settings.selectedTTSProviderId,
+        replyingSender?.ttsVoiceId,
         assistant.ttsVoiceId,
     ) {
-        settings.getEffectiveTTSProvider(assistant)
+        settings.getEffectiveTTSProvider(sender = replyingSender, fallbackAssistant = assistant)
     }
     val autoplayState = remember(conversation.id) { ChatTtsAutoplayState() }
 
@@ -726,7 +739,7 @@ private fun ChatTtsAutoplayEffect(
     val speechTriggerKey = if (activeProvider == null || mode == TtsAutoplayMode.AFTER_GENERATION) {
         null
     } else {
-        latestAssistantSpeechTarget(conversation)?.let { it.identity to it.text.length }
+        latestSpeechTarget?.let { it.identity to it.text.length }
     }
 
     LaunchedEffect(conversation.id, isGenerating, speechTriggerKey, mode, activeProvider) {
@@ -1332,6 +1345,11 @@ private fun ChatPageContent(
     var showExportSheet by remember { mutableStateOf(false) }
     var chatSearchQuery by rememberSaveable(conversation.id) { mutableStateOf(initialSearchQuery.orEmpty()) }
     var consumedInitialSearchQuery by remember(conversation.id) { mutableStateOf<String?>(null) }
+    var groupAutoMode by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    val groupMembers = remember(currentAssistant.isGroup, currentAssistant.memberIds, setting.assistants) {
+        if (currentAssistant.isGroup) setting.resolveGroupMembers(currentAssistant) else emptyList()
+    }
+    val groupPickMemberHint = stringResource(R.string.group_member_bar_pick_member_hint)
     val toolbarPlacement = chatTopBarPlacement(setting)
     val reduceMotion = LocalMotionPolicy.current.reduceMotion
     val isGenerating = loadingJob != null
@@ -1715,7 +1733,7 @@ private fun ChatPageContent(
                                             pendingUserRegenerateMessage = message
                                             showUserRegenerateConfirmDialog = true
                                         } else {
-                                            vm.regenerateAtMessage(message)
+                                            vm.regenerateAtMessage(message, groupAutoMode = groupAutoMode)
                                         }
                                     },
                                     onEdit = {
@@ -1927,7 +1945,7 @@ private fun ChatPageContent(
                             TextButton(
                                 onClick = {
                                     pendingUserRegenerateMessage?.let { message ->
-                                        vm.regenerateAtMessage(message)
+                                        vm.regenerateAtMessage(message, groupAutoMode = groupAutoMode)
                                     }
                                     showUserRegenerateConfirmDialog = false
                                     pendingUserRegenerateMessage = null
@@ -2112,6 +2130,25 @@ private fun ChatPageContent(
                                 parts = inputState.getContents(),
                                 messageId = inputState.editingMessage!!,
                             )
+                        } else if (currentAssistant.isGroup) {
+                            val contents = inputState.getContents()
+                            if (!contents.isEmptyInputMessage()) {
+                                if (groupAutoMode) {
+                                    vm.handleMessageSend(
+                                        content = contents,
+                                        answer = true,
+                                        persistenceMode = activePersistenceMode,
+                                        groupAutoMode = true,
+                                    )
+                                } else {
+                                    vm.handleMessageSend(
+                                        content = contents,
+                                        answer = false,
+                                        persistenceMode = activePersistenceMode,
+                                    )
+                                    toaster.show(groupPickMemberHint, type = ToastType.Info)
+                                }
+                            }
                         } else {
                             if (currentChatModel == null) {
                                 toaster.show(modelRequiredMessage, type = ToastType.Error)
@@ -2131,7 +2168,7 @@ private fun ChatPageContent(
                                 messageId = inputState.editingMessage!!,
                             )
                         } else {
-                            if (currentChatModel == null) {
+                            if (!currentAssistant.isGroup && currentChatModel == null) {
                                 toaster.show(modelRequiredMessage, type = ToastType.Error)
                                 return@MinimalChatInput
                             }
@@ -2142,6 +2179,28 @@ private fun ChatPageContent(
                             )
                         }
                         inputState.clearInput()
+                    },
+                    groupMembers = groupMembers,
+                    groupAutoMode = groupAutoMode,
+                    onToggleGroupAutoMode = { groupAutoMode = !groupAutoMode },
+                    onSelectGroupMember = { member ->
+                        if (loadingJob != null) return@MinimalChatInput
+                        val draftContents = inputState.getContents()
+                        if (!draftContents.isEmptyInputMessage()) {
+                            vm.handleMessageSend(
+                                content = draftContents,
+                                answer = true,
+                                persistenceMode = activePersistenceMode,
+                                groupTargetMemberId = member.id,
+                                groupAutoMode = false,
+                            )
+                            inputState.clearInput()
+                        } else if (conversation.messageNodes.isNotEmpty()) {
+                            vm.triggerGroupMemberReply(
+                                targetMemberId = member.id,
+                                autoMode = false,
+                            )
+                        }
                     },
                     onUpdateChatModel = {
                         vm.setChatModel(it)
@@ -3122,14 +3181,63 @@ private fun ChatToolbar(
             }
 
             val compressionStatus by vm.contextCompressionStatus.collectAsStateWithLifecycle()
-            ContextMeterAnchor(
-                usage = contextUsage,
-                status = compressionStatus,
-                onClick = onContextMeterClick,
-                modifier = Modifier.padding(start = if (bigScreen) 0.dp else 8.dp),
-            )
+            if (!currentAssistant.isGroup) {
+                ContextMeterAnchor(
+                    usage = contextUsage,
+                    status = compressionStatus,
+                    onClick = onContextMeterClick,
+                    modifier = Modifier.padding(start = if (bigScreen) 0.dp else 8.dp),
+                )
+            }
 
             Spacer(Modifier.weight(1f))
+
+            if (currentAssistant.isGroup) {
+                val headerMembers = remember(currentAssistant.memberIds, settings.assistants) {
+                    settings.resolveGroupMembers(currentAssistant)
+                }
+                Surface(
+                    shape = buttonShape,
+                    color = blurredContainerColor(topContainerColor),
+                    border = topContainerBorder,
+                    modifier = Modifier
+                        .height(topPillSize)
+                        .clip(buttonShape)
+                        .lastChatBlurEffect(topContainerColor, buttonShape)
+                        .clickable { showAssistantPicker = true },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (headerMembers.isNotEmpty()) {
+                            StackedMemberAvatars(
+                                members = headerMembers,
+                                avatarSize = 24.dp,
+                                overlap = 8.dp,
+                                maxVisible = 3,
+                                borderColor = topContainerColor,
+                            )
+                        } else {
+                            GroupAvatar(
+                                group = currentAssistant,
+                                members = headerMembers,
+                                size = 24.dp,
+                                borderColor = topContainerColor,
+                            )
+                        }
+                        Text(
+                            text = currentAssistant.name.ifBlank { "Group" },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 160.dp),
+                        )
+                    }
+                }
+            }
             
             val isForcedCheck by vm.isForcedCheck.collectAsStateWithLifecycle()
             val context = LocalContext.current

@@ -264,6 +264,10 @@ fun MinimalChatInput(
     applyBottomInsets: Boolean = true,
     horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
     onInputFocusChanged: (Boolean) -> Unit = {},
+    groupMembers: List<Assistant> = emptyList(),
+    groupAutoMode: Boolean = false,
+    onToggleGroupAutoMode: () -> Unit = {},
+    onSelectGroupMember: (Assistant) -> Unit = {},
 ) {
     val context = LocalContext.current
     val toaster = LocalToaster.current
@@ -654,12 +658,14 @@ fun MinimalChatInput(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val showSuggestions = !isQuestionnaireActive && !isToolApprovalActive && chatSuggestions.isNotEmpty()
+            val isGroupChat = assistant.isGroup
+            val showGroupMemberBar = isGroupChat && !isQuestionnaireActive && !isToolApprovalActive
+            val showSuggestions = !isGroupChat && !isQuestionnaireActive && !isToolApprovalActive && chatSuggestions.isNotEmpty()
             val showScrollToBottom = !isQuestionnaireActive && !isToolApprovalActive && showScrollToBottomButton
 
-            // Suggestions and scroll-to-bottom affordance share a row so they never overlap.
+            // Member bar (group chats) or suggestions (single chats) + scroll-to-bottom share a row so they never overlap.
             androidx.compose.animation.AnimatedVisibility(
-                visible = showSuggestions || showScrollToBottom,
+                visible = showGroupMemberBar || showSuggestions || showScrollToBottom,
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically()
             ) {
@@ -670,7 +676,16 @@ fun MinimalChatInput(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (showSuggestions) {
+                    if (showGroupMemberBar) {
+                        GroupMemberBar(
+                            members = groupMembers,
+                            autoMode = groupAutoMode,
+                            loading = state.loading,
+                            onToggleAuto = onToggleGroupAutoMode,
+                            onSelectMember = onSelectGroupMember,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else if (showSuggestions) {
                         ChatSuggestionsRow(
                             modifier = Modifier.weight(1f),
                             suggestions = chatSuggestions,

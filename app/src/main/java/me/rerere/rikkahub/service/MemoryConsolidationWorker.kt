@@ -105,7 +105,7 @@ class MemoryConsolidationWorker(
         val settings = settingsStore.settingsFlow.value
         settings.assistants
             .asSequence()
-            .filter { it.enableMemory && it.enableMemoryConsolidation }
+            .filter { !it.isGroup && it.enableMemory && it.enableMemoryConsolidation }
             .forEach { assistant ->
                 val repairResult = try {
                     memoryRepository.embedMissingMemories(assistant.id.toString())
@@ -153,6 +153,9 @@ class MemoryConsolidationWorker(
         val settings = settingsStore.settingsFlow.value
         val assistant = settings.getAssistantById(conversation.assistantId)
             ?: return ConsolidationOutcome.NOT_APPLICABLE
+        if (assistant.isGroup) {
+            return ConsolidationOutcome.NOT_APPLICABLE
+        }
         if (!assistant.enableMemory || !assistant.enableMemoryConsolidation) {
             return ConsolidationOutcome.NOT_APPLICABLE
         }

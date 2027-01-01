@@ -83,8 +83,11 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.groupSenderId
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.data.datastore.getAssistantById
+import me.rerere.rikkahub.data.datastore.resolveGroupMembers
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.ChatAttachmentState
@@ -270,6 +273,7 @@ fun List<MessageNode>.groupIntoTurns(
     val groups = mutableListOf<MessageTurnGroup>()
     var currentGroup = mutableListOf<MessageNode>()
     var currentGroupRole: MessageRole? = null  // The "logical" role for grouping
+    var currentGroupSenderId: kotlin.uuid.Uuid? = null
     
     // Helper to determine the logical role for grouping:
     // TOOL messages belong to ASSISTANT turn, others are their own role
@@ -293,19 +297,33 @@ fun List<MessageNode>.groupIntoTurns(
                 groups.add(MessageTurnGroup(currentGroup.toList(), role))
             }
             currentGroup = mutableListOf()
+            currentGroupSenderId = null
         }
     }
     
     forEach { node ->
         val nodeRole = node.currentMessage.role
         val logicalRole = getGroupingRole(nodeRole)
+        val nodeSenderId = if (nodeRole == MessageRole.ASSISTANT) {
+            node.currentMessage.groupSenderId()
+        } else {
+            null
+        }
+        val senderChanged = nodeRole == MessageRole.ASSISTANT &&
+            currentGroupRole == MessageRole.ASSISTANT &&
+            nodeSenderId != null &&
+            currentGroupSenderId != null &&
+            nodeSenderId != currentGroupSenderId
         
-        // Start a new group if logical role changes
-        if (currentGroup.isNotEmpty() && (logicalRole != currentGroupRole || node.forceTurnBreakBefore)) {
+        // Start a new group if logical role changes, forced break, or group sender changes
+        if (currentGroup.isNotEmpty() && (logicalRole != currentGroupRole || node.forceTurnBreakBefore || senderChanged)) {
             finishCurrentGroup()
         }
         currentGroup.add(node)
         currentGroupRole = logicalRole
+        if (nodeRole == MessageRole.ASSISTANT && nodeSenderId != null) {
+            currentGroupSenderId = nodeSenderId
+        }
     }
     
     finishCurrentGroup()
@@ -1201,13 +1219,24 @@ fun ChatMessageTurn(
     val navController = LocalNavController.current
     val colorScheme = MaterialTheme.colorScheme
     val effectiveDisplay = settings.getEffectiveDisplaySetting(assistant)
+    val senderAssistantId = remember(group.allAnnotations) {
+        group.allAnnotations
+            .filterIsInstance<UIMessageAnnotation.GroupSender>()
+            .firstOrNull()
+            ?.assistantId
+            ?.let { runCatching { kotlin.uuid.Uuid.parse(it) }.getOrNull() }
+    }
+    val senderAssistant = remember(senderAssistantId, settings.assistants) {
+        senderAssistantId?.let { settings.getAssistantById(it) }
+    }
     val ttsProviderOverride = remember(
         settings.ttsProviders,
         settings.selectedTTSVoiceId,
         settings.selectedTTSProviderId,
+        senderAssistant?.ttsVoiceId,
         assistant?.ttsVoiceId,
     ) {
-        settings.getEffectiveTTSProvider(assistant)
+        settings.getEffectiveTTSProvider(sender = senderAssistant, fallbackAssistant = assistant)
     }
     val textStyle = LocalTextStyle.current.copy(
         fontSize = LocalTextStyle.current.fontSize * effectiveDisplay.fontSizeRatio,
@@ -1628,9 +1657,30 @@ private fun AssistantMessageTurn(
         onBubbleClick()
     }
     
+    // Resolve group sender from GroupSender annotation (falls back to group assistant for legacy rows)
+    val isGroupChat = assistant?.isGroup == true
+    val senderAssistantId = remember(group.allAnnotations) {
+        group.allAnnotations
+            .filterIsInstance<UIMessageAnnotation.GroupSender>()
+            .firstOrNull()
+            ?.assistantId
+            ?.let { runCatching { kotlin.uuid.Uuid.parse(it) }.getOrNull() }
+    }
+    val senderAssistant = remember(senderAssistantId, settings.assistants) {
+        senderAssistantId?.let { settings.getAssistantById(it) }
+    }
+    val effectiveAssistant = senderAssistant ?: assistant
+    val groupFallbackMembers = remember(isGroupChat, senderAssistant, assistant?.memberIds, settings.assistants) {
+        if (isGroupChat && senderAssistant == null && assistant != null) {
+            settings.resolveGroupMembers(assistant)
+        } else {
+            emptyList()
+        }
+    }
+
     // Get avatar info
-    val avatarName = assistant?.name?.ifEmpty { null } ?: model?.displayName ?: defaultAssistantName
-    val avatarValue = assistant?.avatar ?: Avatar.Dummy
+    val avatarName = effectiveAssistant?.name?.ifEmpty { null } ?: model?.displayName ?: defaultAssistantName
+    val avatarValue = effectiveAssistant?.avatar ?: Avatar.Dummy
     
     // Check if there's interesting activity (reasoning or tools)
     val hasInterestingActivity = activityState !is ActivityState.Hidden
@@ -1726,14 +1776,17 @@ private fun AssistantMessageTurn(
         spacing = if (showAssistantBubbles) elementSpacing else 3.dp,
     ) {
         AssistantTurnHeader(
-            showIcon = showIcon,
-            avatarVisible = avatarVisible,
+            showIcon = showIcon || isGroupChat,
+            avatarVisible = if (isGroupChat) true else avatarVisible,
             avatarName = avatarName,
             avatarValue = avatarValue,
             loading = loading,
             showModelName = showModelName,
             nameAlpha = nameAlpha,
             pill = assistantPill,
+            showGroupSenderLabel = isGroupChat,
+            groupFallbackAssistant = if (isGroupChat && senderAssistant == null) assistant else null,
+            groupFallbackMembers = groupFallbackMembers,
         )
         val a2uiEnvironment = remember(
             assistant?.background,
@@ -2358,7 +2411,47 @@ internal fun AssistantTurnHeader(
     pill: (@Composable () -> Unit)?,
     /** Harness only: freeze the avatar slot at this progress. */
     avatarProgressOverride: Float? = null,
+    showGroupSenderLabel: Boolean = false,
+    groupFallbackAssistant: Assistant? = null,
+    groupFallbackMembers: List<Assistant> = emptyList(),
 ) {
+    // Group chats always render [member avatar] [member name] (+ optional pill) above every bubble.
+    if (showGroupSenderLabel) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(bottom = 2.dp),
+        ) {
+            if (groupFallbackAssistant != null) {
+                me.rerere.rikkahub.ui.components.ui.GroupAvatar(
+                    group = groupFallbackAssistant,
+                    members = groupFallbackMembers,
+                    size = 28.dp,
+                )
+            } else {
+                UIAvatar(
+                    name = avatarName,
+                    modifier = Modifier.size(28.dp),
+                    value = avatarValue,
+                    loading = loading,
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = avatarName,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                pill?.invoke()
+            }
+        }
+        return
+    }
+
     // No name label above assistant replies: just [avatar] [pill]. ([showModelName] /
     // [nameAlpha] are kept for callers but no longer draw a label.)
     if (!showIcon && pill == null) return

@@ -614,9 +614,46 @@ fun Settings.getEffectiveTTSVoice(assistant: Assistant? = null): Pair<TTSProvide
     return assistantVoice ?: getSelectedTTSVoice()
 }
 
+fun Settings.getEffectiveTTSVoice(
+    sender: Assistant?,
+    fallbackAssistant: Assistant?,
+): Pair<TTSProviderSetting, TTSVoice>? {
+    val senderVoice = sender?.ttsVoiceId?.let { ttsProviders.findTtsVoice(it) }
+    if (senderVoice != null) return senderVoice
+    val fallbackVoice = fallbackAssistant?.ttsVoiceId?.let { ttsProviders.findTtsVoice(it) }
+    return fallbackVoice ?: getSelectedTTSVoice()
+}
+
 fun Settings.getEffectiveTTSProvider(assistant: Assistant? = null): TTSProviderSetting? {
     val (provider, voice) = getEffectiveTTSVoice(assistant) ?: return getSelectedTTSProvider()
     return provider.withVoiceApplied(voice)
+}
+
+fun Settings.getEffectiveTTSProvider(
+    sender: Assistant?,
+    fallbackAssistant: Assistant?,
+): TTSProviderSetting? {
+    val (provider, voice) = getEffectiveTTSVoice(sender, fallbackAssistant)
+        ?: return getSelectedTTSProvider()
+    return provider.withVoiceApplied(voice)
+}
+
+fun Settings.resolveGroupMembers(
+    group: Assistant,
+    onMissingMember: ((Uuid) -> Unit)? = null,
+): List<Assistant> {
+    if (!group.isGroup) return emptyList()
+    val byId = assistants.associateBy { it.id }
+    val resolved = mutableListOf<Assistant>()
+    for (memberId in group.memberIds) {
+        val candidate = byId[memberId]
+        if (candidate != null && !candidate.isGroup) {
+            resolved.add(candidate)
+        } else {
+            onMissingMember?.invoke(memberId)
+        }
+    }
+    return resolved
 }
 
 fun Settings.getEffectiveTtsAutoplayMode(assistant: Assistant? = null): TtsAutoplayMode {

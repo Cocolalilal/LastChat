@@ -905,6 +905,17 @@ class RouteActivity : ComponentActivity() {
                         }
                     }
 
+                    composable<Screen.GroupDetail> { backStackEntry ->
+                        val route = backStackEntry.toRoute<Screen.GroupDetail>()
+                        CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {
+                            AdaptiveSettingsScaffold(selected = SettingsDestination.Assistants) {
+                                me.rerere.rikkahub.ui.pages.assistant.detail.GroupDetailPage(
+                                    id = route.id,
+                                )
+                            }
+                        }
+                    }
+
                     composable<Screen.Menu> {
                         MenuPage()
                     }
@@ -1407,6 +1418,11 @@ sealed interface Screen {
         val startRoute: String? = null,  // Navigate directly to a sub-route (e.g., "memory")
         val initialMemoryTab: Int? = null,  // 0 = Core, 1 = Episodic
         val scrollToMemoryId: Int? = null  // Memory ID to scroll to
+    ) : Screen
+
+    @Serializable
+    data class GroupDetail(
+        val id: String? = null,
     ) : Screen
 
     @Serializable

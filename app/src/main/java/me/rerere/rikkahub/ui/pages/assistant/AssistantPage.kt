@@ -65,18 +65,26 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.resolveGroupMembers
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.nav.OneUITopAppBar
 import me.rerere.rikkahub.ui.components.ui.FormItem
+import me.rerere.rikkahub.ui.components.ui.GroupAvatar
 import me.rerere.rikkahub.ui.components.ui.Tag
 import me.rerere.rikkahub.ui.components.ui.TagType
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
@@ -117,6 +125,10 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
 
     var pendingAssistantDelete by remember { mutableStateOf<Assistant?>(null) }
     var pendingAssistantImpact by remember { mutableStateOf<AssistantDeleteImpact?>(null) }
+    var pendingAssistantRename by remember { mutableStateOf<Assistant?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    // 0 = Characters, 1 = Groups
+    var selectedTabIndex by remember { mutableStateOf(0) }
 
     fun showAssistantDeletedToast(assistant: Assistant) {
         toaster.show(
@@ -172,31 +184,32 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
     // Tag filter state
     var selectedTagIds by remember { mutableStateOf(emptySet<kotlin.uuid.Uuid>()) }
     
-    // Filter assistants by both search query and tags
+    // Filter assistants by tab, search query, and tags
     val assistantOrder = rememberReorderableItems(settings.assistants, key = { it.id }) { order ->
         vm.updateSettings { latest -> latest.copy(assistants = latest.assistants.reorderedByKeys(order) { it.id }) }
     }
-    val filteredAssistants = remember(assistantOrder.items, searchQuery, selectedTagIds) {
-        var result = assistantOrder.items
-        
+    val showGroupsTab = selectedTabIndex == 1
+    val filteredAssistants = remember(assistantOrder.items, showGroupsTab, searchQuery, selectedTagIds) {
+        var result = assistantOrder.items.filter { it.isGroup == showGroupsTab }
+
         // Filter by search query
         if (searchQuery.isNotBlank()) {
             result = result.filter { assistant ->
                 assistant.name.contains(searchQuery, ignoreCase = true)
             }
         }
-        
-        // Filter by tags
-        if (selectedTagIds.isNotEmpty()) {
+
+        // Filter by tags (characters tab only)
+        if (!showGroupsTab && selectedTagIds.isNotEmpty()) {
             result = result.filter { assistant ->
                 assistant.tags.containsAll(selectedTagIds)
             }
         }
-        
+
         result
     }
-    
-    val isFiltering = selectedTagIds.isNotEmpty() || searchQuery.isNotBlank()
+
+    val isFiltering = (!showGroupsTab && selectedTagIds.isNotEmpty()) || searchQuery.isNotBlank() || showGroupsTab
     
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     
@@ -214,7 +227,11 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
                 actions = {
                     IconButton(
                         onClick = {
-                            createState.open(Assistant())
+                            if (showGroupsTab) {
+                                navController.navigate(Screen.GroupDetail(id = null))
+                            } else {
+                                createState.open(Assistant())
+                            }
                         }
                     ) {
                         Icon(Icons.Rounded.Add, stringResource(R.string.assistant_page_add))
@@ -249,9 +266,33 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
                     }
                 } else null
             )
-            
-            // Tag filter row - only show when there are tags
-            if (settings.assistantTags.isNotEmpty()) {
+
+            // Characters / Groups tab switcher
+            val tabLabels = listOf(
+                stringResource(R.string.assistant_tab_characters),
+                stringResource(R.string.assistant_tab_groups),
+            )
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp),
+            ) {
+                tabLabels.forEachIndexed { index, label ->
+                    SegmentedButton(
+                        selected = selectedTabIndex == index,
+                        onClick = { selectedTabIndex = index },
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = index,
+                            count = tabLabels.size,
+                        ),
+                        label = { Text(label) },
+                    )
+                }
+            }
+
+            // Tag filter row - only show on Characters tab when there are tags
+            if (!showGroupsTab && settings.assistantTags.isNotEmpty()) {
                 AssistantTagsFilterRow(
                     settings = settings,
                     vm = vm,
@@ -261,11 +302,53 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
                     }
                 )
             }
-            
-            val haptics = rememberPremiumHaptics(enabled = settings.displaySetting.enableUIHaptics)
-            val canDelete = settings.assistants.size > 1
 
-            androidx.compose.runtime.key(useWideSettingsLayout) {
+            val haptics = rememberPremiumHaptics(enabled = settings.displaySetting.enableUIHaptics)
+            val nonGroupCount = remember(settings.assistants) { settings.assistants.count { !it.isGroup } }
+            val canDeleteItem: (Assistant) -> Boolean = { item ->
+                if (item.isGroup) true else nonGroupCount > 1
+            }
+
+            if (showGroupsTab && filteredAssistants.isEmpty() && searchQuery.isBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Group,
+                        contentDescription = null,
+                        modifier = Modifier.size(56.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(R.string.group_empty_title),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.group_empty_desc),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Button(
+                        onClick = {
+                            haptics.perform(HapticPattern.Pop)
+                            navController.navigate(Screen.GroupDetail(id = null))
+                        },
+                        shape = me.rerere.rikkahub.ui.theme.AppShapes.ButtonPill,
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(stringResource(R.string.group_create_title))
+                    }
+                }
+            } else androidx.compose.runtime.key(useWideSettingsLayout, showGroupsTab) {
                 if (useWideSettingsLayout) {
                     LazyColumn(
                         modifier = Modifier
@@ -288,7 +371,7 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
 
                             PhysicsSwipeToDelete(
                                 position = position,
-                                deleteEnabled = canDelete,
+                                deleteEnabled = canDeleteItem(assistant),
                                 onDelete = {
                                     requestDeleteAssistant(assistant)
                                 },
@@ -301,8 +384,18 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
                                     position = position,
                                     haptics = haptics,
                                     onClick = {
-                                        navController.navigate(Screen.AssistantDetail(id = assistant.id.toString()))
+                                        if (assistant.isGroup) {
+                                            navController.navigate(Screen.GroupDetail(id = assistant.id.toString()))
+                                        } else {
+                                            navController.navigate(Screen.AssistantDetail(id = assistant.id.toString()))
+                                        }
                                     },
+                                    onRename = if (assistant.isGroup) {
+                                        {
+                                            renameText = assistant.name
+                                            pendingAssistantRename = assistant
+                                        }
+                                    } else null,
                                     onCopy = {
                                         vm.copyAssistant(assistant)
                                     },
@@ -310,7 +403,11 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
                                         IconButton(
                                             onClick = {
                                                 haptics.perform(HapticPattern.Pop)
-                                                navController.navigate(Screen.AssistantDetail(id = assistant.id.toString()))
+                                                if (assistant.isGroup) {
+                                                    navController.navigate(Screen.GroupDetail(id = assistant.id.toString()))
+                                                } else {
+                                                    navController.navigate(Screen.AssistantDetail(id = assistant.id.toString()))
+                                                }
                                             }
                                         ) {
                                             Icon(
@@ -361,7 +458,7 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
                     ) { isDragging ->
                         PhysicsSwipeToDelete(
                             position = position,
-                            deleteEnabled = canDelete,
+                            deleteEnabled = canDeleteItem(assistant),
                             neighborOffset = neighborOffset,
                             onDragProgress = { offset, unlocked -> swipeNeighbors.update(assistant.id, offset, unlocked) },
                             onDragEnd = { swipeNeighbors.end(assistant.id) },
@@ -377,8 +474,18 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
                             memories = memories,
                             haptics = haptics,
                             onClick = {
-                                navController.navigate(Screen.AssistantDetail(id = assistant.id.toString()))
+                                if (assistant.isGroup) {
+                                    navController.navigate(Screen.GroupDetail(id = assistant.id.toString()))
+                                } else {
+                                    navController.navigate(Screen.AssistantDetail(id = assistant.id.toString()))
+                                }
                             },
+                            onRename = if (assistant.isGroup) {
+                                {
+                                    renameText = assistant.name
+                                    pendingAssistantRename = assistant
+                                }
+                            } else null,
                             onCopy = {
                                 vm.copyAssistant(assistant)
                             },
@@ -415,6 +522,20 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
 
     pendingAssistantDelete?.let { assistant ->
         val impact = pendingAssistantImpact
+        val referencingGroups = remember(assistant.id, settings.assistants) {
+            if (assistant.isGroup) emptyList() else vm.groupsReferencing(assistant.id)
+        }
+        val baseMessage = stringResource(
+            R.string.assistant_delete_confirm_message,
+            impact?.conversationCount ?: 0,
+            impact?.memoryCount ?: 0,
+        )
+        val groupWarning = if (referencingGroups.isNotEmpty()) {
+            val groupNames = referencingGroups.joinToString(", ") { it.name.ifBlank { "Group" } }
+            stringResource(R.string.group_delete_member_warning, groupNames)
+        } else {
+            ""
+        }
         AlertDialog(
             onDismissRequest = {
                 pendingAssistantDelete = null
@@ -422,13 +543,7 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
             },
             title = { Text(stringResource(R.string.assistant_delete_confirm_title)) },
             text = {
-                Text(
-                    stringResource(
-                        R.string.assistant_delete_confirm_message,
-                        impact?.conversationCount ?: 0,
-                        impact?.memoryCount ?: 0,
-                    )
-                )
+                Text(baseMessage + groupWarning)
             },
             confirmButton = {
                 TextButton(
@@ -449,6 +564,39 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
                         pendingAssistantImpact = null
                     }
                 ) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    pendingAssistantRename?.let { groupToRename ->
+        AlertDialog(
+            onDismissRequest = { pendingAssistantRename = null },
+            title = { Text(stringResource(R.string.group_rename_title)) },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.group_name_placeholder)) },
+                    shape = me.rerere.rikkahub.ui.theme.AppShapes.InputField,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameText.isNotBlank(),
+                    onClick = {
+                        vm.renameAssistant(groupToRename.id, renameText)
+                        pendingAssistantRename = null
+                    }
+                ) {
+                    Text(stringResource(R.string.assistant_page_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingAssistantRename = null }) {
                     Text(stringResource(R.string.cancel))
                 }
             }
@@ -575,10 +723,14 @@ private fun AssistantItemContent(
     position: ItemPosition = ItemPosition.ONLY,
     haptics: me.rerere.rikkahub.ui.hooks.PremiumHaptics,
     onClick: () -> Unit,
+    onRename: (() -> Unit)? = null,
     onCopy: () -> Unit,
     dragHandle: @Composable () -> Unit
 ) {
     val useWideSettingsLayout = LocalSettingsWideLayout.current
+    val groupMembers = remember(assistant.isGroup, assistant.memberIds, settings.assistants) {
+        if (assistant.isGroup) settings.resolveGroupMembers(assistant) else emptyList()
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -592,19 +744,28 @@ private fun AssistantItemContent(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        UIAvatar(
-            name = assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) },
-            value = assistant.avatar,
-            modifier = Modifier
-                .size(40.dp)
-                .let { modifier ->
-                    if (useWideSettingsLayout) {
-                        modifier
-                    } else {
-                        modifier.heroAnimation(key = "assistant_avatar_${assistant.id}")
+        if (assistant.isGroup) {
+            GroupAvatar(
+                group = assistant,
+                members = groupMembers,
+                size = 40.dp,
+                borderColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            )
+        } else {
+            UIAvatar(
+                name = assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) },
+                value = assistant.avatar,
+                modifier = Modifier
+                    .size(40.dp)
+                    .let { modifier ->
+                        if (useWideSettingsLayout) {
+                            modifier
+                        } else {
+                            modifier.heroAnimation(key = "assistant_avatar_${assistant.id}")
+                        }
                     }
-                }
-        )
+            )
+        }
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.Center,
@@ -615,61 +776,91 @@ private fun AssistantItemContent(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            // Only show tag row when there are tags or memory
-            val hasContent = assistant.enableMemory || assistant.tags.isNotEmpty()
-            if (hasContent) {
-                Spacer(modifier = Modifier.height(8.dp))
-                // Non-interactive tag row with fixed height - fades to card background at right edge
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(24.dp)
-                        .clipToBounds()
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.wrapContentWidth(align = Alignment.Start, unbounded = true)
+            if (assistant.isGroup) {
+                val defaultName = stringResource(R.string.assistant_page_default_assistant)
+                val memberSummary = if (groupMembers.isNotEmpty()) {
+                    groupMembers.joinToString(", ") { it.name.ifBlank { defaultName } }
+                } else {
+                    stringResource(R.string.group_members_count, 0)
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = memberSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                // Only show tag row when there are tags or memory
+                val hasContent = assistant.enableMemory || assistant.tags.isNotEmpty()
+                if (hasContent) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    // Non-interactive tag row with fixed height - fades to card background at right edge
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(24.dp)
+                            .clipToBounds()
                     ) {
-                        if (assistant.enableMemory) {
-                            Tag(type = TagType.SUCCESS) {
-                                Text(stringResource(R.string.assistant_page_memory_count, memories.size))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.wrapContentWidth(align = Alignment.Start, unbounded = true)
+                        ) {
+                            if (assistant.enableMemory) {
+                                Tag(type = TagType.SUCCESS) {
+                                    Text(stringResource(R.string.assistant_page_memory_count, memories.size))
+                                }
                             }
-                        }
-                        if (assistant.tags.isNotEmpty()) {
-                            assistant.tags.fastForEach { tagId ->
-                                val tag = settings.assistantTags.find { it.id == tagId } ?: return@fastForEach
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                                ) {
-                                    Text(
-                                        text = tag.name,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
+                            if (assistant.tags.isNotEmpty()) {
+                                assistant.tags.fastForEach { tagId ->
+                                    val tag = settings.assistantTags.find { it.id == tagId } ?: return@fastForEach
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    ) {
+                                        Text(
+                                            text = tag.name,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                    // Fade gradient overlay to card background color
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .size(width = 40.dp, height = 24.dp)
-                            .background(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        MaterialTheme.colorScheme.surfaceContainerLow
+                        // Fade gradient overlay to card background color
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .size(width = 40.dp, height = 24.dp)
+                                .background(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            MaterialTheme.colorScheme.surfaceContainerLow
+                                        )
                                     )
                                 )
-                            )
-                    )
+                        )
+                    }
                 }
             }
         }
-        // Copy button only
+        if (onRename != null) {
+            Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = stringResource(R.string.group_rename_action),
+                modifier = Modifier
+                    .onClick {
+                        haptics.perform(HapticPattern.Pop)
+                        onRename()
+                    }
+                    .size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        // Copy button
         Icon(
             imageVector = Icons.Rounded.ContentCopy,
             contentDescription = stringResource(R.string.assistant_page_clone),

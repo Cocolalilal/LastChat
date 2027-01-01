@@ -66,7 +66,9 @@ import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.resolveGroupMembers
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.ui.components.ui.GroupAvatar
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.hooks.rememberAssistantState
@@ -157,11 +159,18 @@ fun AssistantPickerSheet(
     }
     val pickerItems = remember(settings.assistants, defaultAssistantName) {
         settings.assistants.map { assistant ->
+            val subtitle = if (assistant.isGroup) {
+                val members = settings.resolveGroupMembers(assistant)
+                members.joinToString(", ") { it.name.ifBlank { defaultAssistantName } }
+            } else {
+                assistant.systemPrompt
+            }
             LastChatAssistantPickerItem(
                 id = assistant.id.toString(),
                 name = assistant.name.ifEmpty { defaultAssistantName },
-                systemPrompt = assistant.systemPrompt,
+                systemPrompt = subtitle,
                 tagIds = assistant.tags.mapTo(linkedSetOf()) { it.toString() },
+                isGroup = assistant.isGroup,
             )
         }
     }
@@ -176,20 +185,44 @@ fun AssistantPickerSheet(
         title = stringResource(R.string.assistant_page_title),
         noSystemPromptLabel = noSystemPromptLabel,
         tags = pickerTags,
+        showGroupTabs = true,
+        charactersTabLabel = stringResource(R.string.assistant_tab_characters),
+        groupsTabLabel = stringResource(R.string.assistant_tab_groups),
+        emptyGroupsLabel = stringResource(R.string.group_empty_title),
         onAssistantSelected = { id -> assistantsById[id]?.let(onAssistantSelected) },
         onNavigate = { id -> assistantsById[id]?.let(onNavigate) },
-        onEdit = { id -> navController.navigate(Screen.AssistantDetail(id)) },
+        onEdit = { id ->
+            val target = assistantsById[id]
+            if (target?.isGroup == true) {
+                navController.navigate(Screen.GroupDetail(id))
+            } else {
+                navController.navigate(Screen.AssistantDetail(id))
+            }
+        },
         onDismiss = onDismiss,
         onPopHaptic = { haptics.perform(HapticPattern.Pop) },
         onThudHaptic = { haptics.perform(HapticPattern.Thud) },
         avatar = { item, modifier ->
             val assistant = assistantsById[item.id]
             if (assistant != null) {
-                UIAvatar(
-                    name = item.name,
-                    value = assistant.avatar,
-                    modifier = modifier,
-                )
+                if (assistant.isGroup) {
+                    val members = remember(assistant.memberIds, settings.assistants) {
+                        settings.resolveGroupMembers(assistant)
+                    }
+                    GroupAvatar(
+                        group = assistant,
+                        members = members,
+                        size = 40.dp,
+                        borderColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = modifier,
+                    )
+                } else {
+                    UIAvatar(
+                        name = item.name,
+                        value = assistant.avatar,
+                        modifier = modifier,
+                    )
+                }
             }
         },
     )

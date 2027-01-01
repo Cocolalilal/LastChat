@@ -610,6 +610,7 @@ class GenerationHandler(
         onContextUsage: suspend (ContextUsageBreakdown) -> Unit = {},
         contextUsageSourceKey: Int? = null,
         contextBudgetScale: Double = 1.0,
+        allowMemoryMutationTools: Boolean = true,
     ): Flow<GenerationChunk> = channelFlow {
         // Older app-created skills predate package storage. Materialize their
         // canonical SKILL.md before a workspace starts so resource paths in the
@@ -640,7 +641,7 @@ class GenerationHandler(
                 Log.i(TAG, "generateInternal: build tools($assistant)")
                 // Add memory tools if memory is enabled for this assistant
                 if (assistant.enableMemory) {
-                    buildMemoryTools(
+                    val memoryTools = buildMemoryTools(
                         onCreation = { content ->
                             memoryRepo.addMemory(assistant.id.toString(), content)
                         },
@@ -663,7 +664,13 @@ class GenerationHandler(
                         } else {
                             null
                         }
-                    ).let(this::addAll)
+                    )
+                    if (allowMemoryMutationTools) {
+                        addAll(memoryTools)
+                    } else {
+                        // Group chats may read/search memories but must never mutate a member's memories.
+                        addAll(memoryTools.filter { it.name == MEMORY_SEARCH_TOOL_NAME })
+                    }
                 }
                 createSkillManagementTool(
                     state = buildSkillToolState(

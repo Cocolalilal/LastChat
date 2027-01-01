@@ -39,9 +39,12 @@ import androidx.compose.ui.unit.dp
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.NewChatContentStyle
 import me.rerere.rikkahub.data.datastore.NewChatHeaderStyle
+import me.rerere.rikkahub.data.datastore.resolveGroupMembers
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.ui.components.ui.Greeting
+import me.rerere.rikkahub.ui.components.ui.StackedMemberAvatars
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.modifier.blurredContainerColor
 import me.rerere.rikkahub.ui.modifier.lastChatBlurEffect
 import me.rerere.rikkahub.ui.modifier.lastChatSoftEdgeBorder
@@ -64,6 +67,10 @@ fun NewChatContent(
     val codePrompt = stringResource(R.string.new_chat_template_code_prompt) + " "
     val brainstormPrompt = stringResource(R.string.new_chat_template_brainstorm_prompt) + " "
     val learnPrompt = stringResource(R.string.new_chat_template_learn_prompt) + " "
+    val settings = LocalSettings.current
+    val groupMembers = androidx.compose.runtime.remember(assistant.isGroup, assistant.memberIds, settings.assistants) {
+        if (assistant.isGroup) settings.resolveGroupMembers(assistant) else emptyList()
+    }
 
     Column(
         modifier = modifier
@@ -72,7 +79,47 @@ fun NewChatContent(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        when (headerStyle) {
+        if (assistant.isGroup) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = if (onAvatarClick != null) Modifier.clickable { onAvatarClick() } else Modifier,
+            ) {
+                if (groupMembers.isNotEmpty()) {
+                    StackedMemberAvatars(
+                        members = groupMembers,
+                        avatarSize = 48.dp,
+                        overlap = 14.dp,
+                        maxVisible = 4,
+                        borderColor = MaterialTheme.colorScheme.background,
+                        onClick = onAvatarClick,
+                    )
+                } else {
+                    UIAvatar(
+                        name = assistant.name.ifBlank { "Group" },
+                        value = assistant.avatar,
+                        modifier = Modifier.size(64.dp),
+                        onClick = onAvatarClick,
+                    )
+                }
+                Text(
+                    text = assistant.name.ifBlank { "Group" },
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                )
+                if (groupMembers.isNotEmpty()) {
+                    Text(
+                        text = groupMembers.joinToString(", ") { it.name.ifBlank { "Character" } },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else when (headerStyle) {
             NewChatHeaderStyle.BIG_ICON -> {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,

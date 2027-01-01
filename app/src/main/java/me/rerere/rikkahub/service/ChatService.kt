@@ -65,9 +65,20 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishReasoning
+import me.rerere.ai.ui.groupSenderId
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.ai.ui.toTurnGroups
 import me.rerere.ai.ui.truncate
+import me.rerere.ai.ui.withGroupSender
+import me.rerere.rikkahub.data.ai.buildGroupMemberAssistant
+import me.rerere.rikkahub.data.ai.buildHostSelectionMessages
+import me.rerere.rikkahub.data.ai.createSelectMemberTool
+import me.rerere.rikkahub.data.ai.parseMemberSelection
+import me.rerere.rikkahub.data.ai.resolveSpeakerOrFallback
+import me.rerere.rikkahub.data.ai.resolveValidGroupMembers
+import me.rerere.rikkahub.data.ai.runAutoModeChain
+import me.rerere.rikkahub.data.ai.transformers.GroupChatInputTransformer
+import me.rerere.rikkahub.data.model.MAX_GROUP_CHAIN_LIMIT
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.ai.TOOL_RESULT_INJECT_USER_IMAGE_PARTS_KEY
@@ -382,6 +393,88 @@ internal fun mergeRegeneratedAssistantTurn(
             nodes[nodeIndex] = node.copy(messages = updatedMessages, selectIndex = selectedIndex)
         } else {
             nodes.add(nodeIndex, MessageNode.of(taggedMessage))
+        }
+    }
+
+    return conversation.copy(messageNodes = nodes)
+}
+
+internal fun mergeGroupMemberReplyNodes(
+    conversation: Conversation,
+    baseNodeCount: Int,
+    speakerId: Uuid,
+    versionTag: String,
+    generatedMessages: List<UIMessage>,
+): Conversation {
+    if (generatedMessages.isEmpty()) return conversation
+    val safeBaseCount = baseNodeCount.coerceIn(0, conversation.messageNodes.size)
+    val prefixNodes = conversation.messageNodes.subList(0, safeBaseCount)
+    val existingReplyNodes = conversation.messageNodes.subList(safeBaseCount, conversation.messageNodes.size)
+
+    val replyNodes = generatedMessages.mapIndexed { offset, rawMessage ->
+        val tagged = rawMessage
+            .let { msg -> if (msg.role == MessageRole.ASSISTANT) msg.withGroupSender(speakerId) else msg }
+            .copy(versionTag = versionTag)
+        val existingNode = existingReplyNodes.getOrNull(offset)
+        if (existingNode != null) {
+            existingNode.copy(
+                messages = listOf(tagged),
+                selectIndex = 0,
+                forceTurnBreakBefore = offset == 0,
+            )
+        } else {
+            MessageNode.of(tagged, forceTurnBreakBefore = offset == 0)
+        }
+    }
+
+    return conversation.copy(messageNodes = prefixNodes + replyNodes)
+}
+
+internal fun mergeRegeneratedGroupMemberTurn(
+    conversation: Conversation,
+    turnStartIndex: Int,
+    speakerId: Uuid,
+    versionTag: String,
+    generatedMessages: List<UIMessage>,
+): Conversation {
+    if (turnStartIndex !in 0..conversation.messageNodes.size) return conversation
+    if (generatedMessages.isEmpty()) return conversation
+
+    val nodes = conversation.messageNodes.toMutableList()
+
+    fun findSingleMemberTurnEnd(): Int {
+        var idx = turnStartIndex + 1
+        while (idx < nodes.size) {
+            val node = nodes[idx]
+            if (node.role == MessageRole.USER || node.forceTurnBreakBefore) break
+            val sender = node.currentMessage.groupSenderId()
+            if (node.role == MessageRole.ASSISTANT && sender != null && sender != speakerId) break
+            idx++
+        }
+        return idx
+    }
+
+    generatedMessages.forEachIndexed { offset, rawMessage ->
+        val taggedMessage = rawMessage
+            .let { msg -> if (msg.role == MessageRole.ASSISTANT) msg.withGroupSender(speakerId) else msg }
+            .copy(versionTag = versionTag)
+        val nodeIndex = turnStartIndex + offset
+        val currentTurnEnd = findSingleMemberTurnEnd()
+
+        if (nodeIndex < currentTurnEnd) {
+            val node = nodes[nodeIndex]
+            val existingIndex = node.messages.indexOfFirst { it.id == taggedMessage.id }
+            val updatedMessages = node.messages.toMutableList()
+            val selectedIndex = if (existingIndex >= 0) {
+                updatedMessages[existingIndex] = taggedMessage
+                existingIndex
+            } else {
+                updatedMessages += taggedMessage
+                updatedMessages.lastIndex
+            }
+            nodes[nodeIndex] = node.copy(messages = updatedMessages, selectIndex = selectedIndex)
+        } else {
+            nodes.add(nodeIndex, MessageNode.of(taggedMessage, forceTurnBreakBefore = false))
         }
     }
 
@@ -1418,6 +1511,8 @@ class ChatService(
         answer: Boolean = true,
         persistenceMode: ChatPersistenceMode = ChatPersistenceMode.NORMAL,
         suppressCompletionNotification: Boolean = false,
+        groupTargetMemberId: Uuid? = null,
+        groupAutoMode: Boolean = false,
     ) {
         // 标记为临时对话
         val currentMode = getConversationPersistenceMode(conversationId)
@@ -1505,9 +1600,38 @@ class ChatService(
                     handleMessageComplete(
                         conversationId = conversationId,
                         suppressCompletionNotification = suppressCompletionNotification,
+                        groupTargetMemberId = groupTargetMemberId,
+                        groupAutoMode = groupAutoMode,
                     )
                 }
 
+                emitGenerationDone(conversationId)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                e.printStackTrace()
+                _errorFlow.emit(e)
+            }
+        }
+    }
+
+    /**
+     * Triggers a group member reply (or Auto mode chain) against the existing conversation
+     * without appending a new user message (e.g. when tapping a member pill with an empty draft).
+     */
+    fun triggerGroupMemberReply(
+        conversationId: Uuid,
+        targetMemberId: Uuid? = null,
+        autoMode: Boolean = false,
+        suppressCompletionNotification: Boolean = false,
+    ) {
+        launchGeneration(conversationId) {
+            try {
+                handleMessageComplete(
+                    conversationId = conversationId,
+                    suppressCompletionNotification = suppressCompletionNotification,
+                    groupTargetMemberId = targetMemberId,
+                    groupAutoMode = autoMode,
+                )
                 emitGenerationDone(conversationId)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -1526,15 +1650,22 @@ class ChatService(
         message: UIMessage,
         regenerateAssistantMsg: Boolean = true,
         suppressCompletionNotification: Boolean = false,
+        groupAutoMode: Boolean = false,
     ) {
         launchGeneration(conversationId) {
             try {
                 val conversation = getConversationFlow(conversationId).value
+                val settings = settingsStore.settingsFlow.first()
+                val conversationAssistant = settings.resolveConversationContext(conversation).assistant
 
                 if (message.role == MessageRole.USER) {
                     // If user message, truncate to that message and regenerate
                     val node = conversation.getMessageNodeByMessage(message) ?: return@launchGeneration
                     val indexAt = conversation.messageNodes.indexOf(node)
+                    val previousNextSenderId = conversation.messageNodes
+                        .getOrNull(indexAt + 1)
+                        ?.currentMessage
+                        ?.groupSenderId()
                     val newConversation = conversation.copy(
                         messageNodes = conversation.messageNodes.subList(0, indexAt + 1)
                     )
@@ -1547,6 +1678,73 @@ class ChatService(
                         conversationId = conversationId,
                         preserveConsolidation = true,
                         suppressCompletionNotification = suppressCompletionNotification,
+                        groupTargetMemberId = if (conversationAssistant.isGroup && !groupAutoMode) {
+                            previousNextSenderId
+                        } else {
+                            null
+                        },
+                        groupAutoMode = conversationAssistant.isGroup && (groupAutoMode || previousNextSenderId == null),
+                    )
+                } else if (conversationAssistant.isGroup && regenerateAssistantMsg) {
+                    // PER-MEMBER REGENERATION in group chats: only regenerate this single member's
+                    // reply, preserving all other members' replies before and after it.
+                    val clickedNode = conversation.getMessageNodeByMessage(message) ?: return@launchGeneration
+                    val clickedIndex = conversation.messageNodes.indexOf(clickedNode)
+                    val clickedSenderId = clickedNode.currentMessage.groupSenderId()
+                    var turnStartIndex = clickedIndex
+                    while (turnStartIndex > 0) {
+                        val currentNode = conversation.messageNodes[turnStartIndex]
+                        if (currentNode.forceTurnBreakBefore) break
+                        val prevNode = conversation.messageNodes[turnStartIndex - 1]
+                        if (prevNode.role == MessageRole.USER) break
+                        val prevSenderId = prevNode.currentMessage.groupSenderId()
+                        if (prevNode.role == MessageRole.ASSISTANT && prevSenderId != clickedSenderId) break
+                        turnStartIndex--
+                    }
+
+                    val validMembers = resolveValidGroupMembers(conversationAssistant, settings.assistants) { missingId ->
+                        Log.w(TAG, "Skipping orphaned group member $missingId in group ${conversationAssistant.id}")
+                    }
+                    val targetMember = clickedSenderId?.let { id -> validMembers.firstOrNull { it.id == id } }
+                        ?: validMembers.firstOrNull()
+                    if (targetMember == null) {
+                        _errorFlow.emit(IllegalStateException(context.getString(R.string.group_error_no_members)))
+                        return@launchGeneration
+                    }
+
+                    val versionTag = kotlin.uuid.Uuid.random().toString()
+                    val anchorNode = conversation.messageNodes[turnStartIndex]
+                    val blankMessage = UIMessage(
+                        role = MessageRole.ASSISTANT,
+                        parts = emptyList(),
+                        versionTag = versionTag,
+                    ).withGroupSender(targetMember.id)
+                    val newMessages = anchorNode.messages + blankMessage
+                    val seededNodes = conversation.messageNodes.toMutableList().apply {
+                        this[turnStartIndex] = anchorNode.copy(
+                            messages = newMessages,
+                            selectIndex = newMessages.lastIndex,
+                        )
+                    }
+                    val inputMessages = conversation.messageNodes
+                        .subList(0, turnStartIndex)
+                        .currentVersionMessages()
+                    saveConversation(
+                        conversationId = conversationId,
+                        conversation = conversation.copy(messageNodes = seededNodes),
+                        preserveConsolidation = true,
+                    )
+                    handleMessageComplete(
+                        conversationId = conversationId,
+                        preserveConsolidation = true,
+                        suppressCompletionNotification = suppressCompletionNotification,
+                        assistantRegeneration = AssistantRegenerationContext(
+                            inputMessages = inputMessages,
+                            turnStartNodeIndex = turnStartIndex,
+                            versionTag = versionTag,
+                        ),
+                        groupTargetMemberId = targetMember.id,
+                        groupAutoMode = false,
                     )
                 } else {
                     // TURN-BASED REGENERATION for assistant messages
@@ -1633,6 +1831,8 @@ class ChatService(
         preserveConsolidation: Boolean = false,
         suppressCompletionNotification: Boolean = false,
         assistantRegeneration: AssistantRegenerationContext? = null,
+        groupTargetMemberId: Uuid? = null,
+        groupAutoMode: Boolean = false,
     ) {
         val settings = settingsStore.settingsFlow.first()
 
@@ -1649,6 +1849,19 @@ class ChatService(
             var conversation = normalizeConversation(getConversationFlow(conversationId).value)
             val conversationContext = settings.resolveConversationContext(conversation)
             val assistant = conversationContext.assistant
+            if (assistant.isGroup) {
+                handleGroupMessageComplete(
+                    conversationId = conversationId,
+                    groupAssistant = assistant,
+                    settings = settings,
+                    targetMemberId = groupTargetMemberId,
+                    autoMode = groupAutoMode,
+                    preserveConsolidation = preserveConsolidation,
+                    suppressCompletionNotification = suppressCompletionNotification,
+                    assistantRegeneration = assistantRegeneration,
+                )
+                return
+            }
             val model = conversationContext.chatModel ?: return
 
             // reset suggestions
@@ -1973,6 +2186,429 @@ class ChatService(
             }.invokeOnCompletion {
                 removeConversationReference(conversationId) // 移除引用
             }
+        }
+    }
+
+    private suspend fun handleGroupMessageComplete(
+        conversationId: Uuid,
+        groupAssistant: me.rerere.rikkahub.data.model.Assistant,
+        settings: Settings,
+        targetMemberId: Uuid?,
+        autoMode: Boolean,
+        preserveConsolidation: Boolean,
+        suppressCompletionNotification: Boolean,
+        assistantRegeneration: AssistantRegenerationContext?,
+    ) {
+        runCatching {
+            val validMembers = resolveValidGroupMembers(groupAssistant, settings.assistants) { missingId ->
+                Log.w(TAG, "Skipping missing group member id=$missingId in group=${groupAssistant.id}")
+            }
+            if (validMembers.isEmpty()) {
+                _errorFlow.emit(IllegalStateException(context.getString(R.string.group_error_no_members)))
+                return
+            }
+
+            // Always suppress quick-message suggestions in group chats
+            val initialConversation = normalizeConversation(getConversationFlow(conversationId).value)
+            updateConversation(conversationId, initialConversation.copy(chatSuggestions = emptyList()))
+            checkInvalidMessages(conversationId)
+
+            when {
+                assistantRegeneration != null -> {
+                    val speaker = targetMemberId?.let { id -> validMembers.firstOrNull { it.id == id } }
+                        ?: validMembers.first()
+                    generateGroupMemberReply(
+                        conversationId = conversationId,
+                        groupAssistant = groupAssistant,
+                        speaker = speaker,
+                        validMembers = validMembers,
+                        settings = settings,
+                        preserveConsolidation = preserveConsolidation,
+                        suppressCompletionNotification = suppressCompletionNotification,
+                        assistantRegeneration = assistantRegeneration,
+                    )
+                }
+
+                targetMemberId != null -> {
+                    val speaker = validMembers.firstOrNull { it.id == targetMemberId } ?: validMembers.first()
+                    generateGroupMemberReply(
+                        conversationId = conversationId,
+                        groupAssistant = groupAssistant,
+                        speaker = speaker,
+                        validMembers = validMembers,
+                        settings = settings,
+                        preserveConsolidation = preserveConsolidation,
+                        suppressCompletionNotification = suppressCompletionNotification,
+                        assistantRegeneration = null,
+                    )
+                }
+
+                autoMode -> {
+                    val hostModelId = groupAssistant.hostModelId ?: groupAssistant.chatModelId ?: settings.chatModelId
+                    val hostModel = settings.findModelById(hostModelId)
+                    val hostProvider = hostModel?.findProvider(settings.providers)
+                    if (hostModel == null || hostProvider == null) {
+                        _errorFlow.emit(IllegalStateException(context.getString(R.string.group_error_no_host_model)))
+                        return
+                    }
+                    val maxChain = groupAssistant.groupMaxChain.coerceIn(1, MAX_GROUP_CHAIN_LIMIT)
+                    runAutoModeChain(
+                        maxChain = maxChain,
+                        selectNextSpeaker = { step, cap ->
+                            currentCoroutineContext().ensureActive()
+                            val currentConv = getConversationFlow(conversationId).value
+                            selectNextGroupSpeaker(
+                                groupAssistant = groupAssistant,
+                                validMembers = validMembers,
+                                conversationMessages = currentConv.currentMessages,
+                                settings = settings,
+                                hostModel = hostModel,
+                                hostProvider = hostProvider,
+                                chainStep = step,
+                                maxChain = cap,
+                            )
+                        },
+                        onSpeakerTurn = { step, speaker ->
+                            currentCoroutineContext().ensureActive()
+                            generateGroupMemberReply(
+                                conversationId = conversationId,
+                                groupAssistant = groupAssistant,
+                                speaker = speaker,
+                                validMembers = validMembers,
+                                settings = settings,
+                                preserveConsolidation = preserveConsolidation,
+                                suppressCompletionNotification = suppressCompletionNotification || step < maxChain - 1,
+                                assistantRegeneration = null,
+                            )
+                            val updatedConv = getConversationFlow(conversationId).value
+                            !updatedConv.hasPendingToolApprovals()
+                        },
+                    )
+                }
+
+                else -> {
+                    // Manual mode without a selected member: nothing to generate.
+                    return
+                }
+            }
+        }.onFailure {
+            if (it is CancellationException) throw it
+            it.printStackTrace()
+            _errorFlow.emit(it)
+            Logging.log(TAG, "handleGroupMessageComplete: $it")
+            Logging.log(TAG, it.stackTraceToString())
+        }.onSuccess {
+            val finalConversation = getConversationFlow(conversationId).value
+            saveConversation(
+                conversationId = conversationId,
+                conversation = finalConversation.copy(chatSuggestions = emptyList()),
+                preserveConsolidation = preserveConsolidation,
+            )
+            if (finalConversation.hasPendingToolApprovals()) {
+                return@onSuccess
+            }
+
+            addConversationReference(conversationId)
+            appScope.launch {
+                coroutineScope {
+                    launch {
+                        val freshConversation = withContext(Dispatchers.IO) {
+                            conversationRepo.getConversationById(conversationId)
+                        }
+                        if (freshConversation != null) {
+                            generateTitle(conversationId, freshConversation)
+                        }
+                    }
+                    // Suggestions are suppressed in group chats.
+                }
+            }.invokeOnCompletion {
+                removeConversationReference(conversationId)
+            }
+        }
+    }
+
+    private suspend fun selectNextGroupSpeaker(
+        groupAssistant: me.rerere.rikkahub.data.model.Assistant,
+        validMembers: List<me.rerere.rikkahub.data.model.Assistant>,
+        conversationMessages: List<UIMessage>,
+        settings: Settings,
+        hostModel: Model,
+        hostProvider: me.rerere.ai.provider.ProviderSetting,
+        chainStep: Int,
+        maxChain: Int,
+    ): me.rerere.rikkahub.data.model.Assistant? {
+        val supportsTools = ModelAbility.TOOL in hostModel.abilities
+        val hostMessages = buildHostSelectionMessages(
+            group = groupAssistant,
+            members = validMembers,
+            conversationMessages = conversationMessages,
+            senderNameLookup = { id -> settings.getAssistantById(id)?.name },
+            supportsTools = supportsTools,
+            chainStep = chainStep,
+            maxChain = maxChain,
+        )
+        val hostTools = if (supportsTools) listOf(createSelectMemberTool()) else emptyList()
+        val providerHandler = providerManager.getProviderByType(hostProvider)
+        val response = providerHandler.generateText(
+            providerSetting = hostProvider,
+            messages = hostMessages,
+            params = TextGenerationParams(
+                model = hostModel,
+                temperature = 0.2f,
+                tools = hostTools,
+                maxTokens = 256,
+            ),
+        )
+        val responseMessage = response.choices.firstOrNull()?.message
+        val parsed = parseMemberSelection(responseMessage, validMembers)
+        val selected = resolveSpeakerOrFallback(parsed, validMembers)
+        Log.d(TAG, "Group host selection step=$chainStep parsed=$parsed -> speaker=${selected?.name}")
+        return selected
+    }
+
+    private suspend fun generateGroupMemberReply(
+        conversationId: Uuid,
+        groupAssistant: me.rerere.rikkahub.data.model.Assistant,
+        speaker: me.rerere.rikkahub.data.model.Assistant,
+        validMembers: List<me.rerere.rikkahub.data.model.Assistant>,
+        settings: Settings,
+        preserveConsolidation: Boolean,
+        suppressCompletionNotification: Boolean,
+        assistantRegeneration: AssistantRegenerationContext?,
+    ) {
+        val speakerModelId = speaker.chatModelId ?: groupAssistant.chatModelId ?: settings.chatModelId
+        val model = settings.findModelById(speakerModelId)
+        if (model == null) {
+            _errorFlow.emit(IllegalStateException(context.getString(R.string.group_error_no_model)))
+            return
+        }
+
+        val speakerForPrompt = buildGroupMemberAssistant(
+            member = speaker,
+            group = groupAssistant,
+            allMembers = validMembers,
+        )
+
+        var firstTokenTime: Long? = null
+        var lastStreamingPersistMs = 0L
+        var lastStreamingUiUpdateMs = 0L
+        var latestStreamingConversation: Conversation? = null
+        var contextOverflowAttempts = 0
+        var contextBudgetScale = 1.0
+
+        val baseConversation = getConversationFlow(conversationId).value
+        val baseNodeCount = baseConversation.messageNodes.size
+        val baseMessages = assistantRegeneration?.inputMessages ?: baseConversation.currentMessages
+        val replyVersionTag = assistantRegeneration?.versionTag ?: Uuid.random().toString()
+
+        val tools = buildConversationTools(
+            settings = settings,
+            assistant = speaker,
+            conversation = baseConversation,
+            model = model,
+        )
+
+        while (true) {
+            val conversation = getConversationFlow(conversationId).value
+            try {
+                // Load speaker's own memories read-only (group chats never mutate member memories)
+                val memoryContextEnabled = speaker.enableMemory &&
+                    getConversationPersistenceMode(conversationId) == ChatPersistenceMode.NORMAL
+                val memorySnapshot = if (memoryContextEnabled) {
+                    memoryRepository.getCombinedMemoriesFlow(speaker.id.toString()).first()
+                } else {
+                    emptyList()
+                }
+                val requestMemories = if (!memoryContextEnabled) {
+                    emptyList()
+                } else if (speaker.useRagMemoryRetrieval) {
+                    val lastUserMessage = baseMessages
+                        .lastOrNull { it.role == MessageRole.USER }
+                        ?.toText()
+                        .orEmpty()
+                    if (lastUserMessage.isNotBlank()) {
+                        memoryRepository.retrieveRelevantMemories(
+                            assistantId = speaker.id.toString(),
+                            query = lastUserMessage,
+                            limit = if (speaker.ragLimit > 50) 9999 else speaker.ragLimit,
+                            similarityThreshold = speaker.ragSimilarityThreshold,
+                            includeCore = speaker.ragIncludeCore,
+                            includeEpisodes = speaker.ragIncludeEpisodes,
+                        )
+                    } else {
+                        memorySnapshot.filter { it.type == 0 }.take(50)
+                    }
+                } else {
+                    memorySnapshot.filter { it.type == 0 }.take(50)
+                }
+
+                val groupInputTransformer = GroupChatInputTransformer(
+                    senderNameLookup = { id -> settings.getAssistantById(id)?.name },
+                )
+
+                generationHandler.generateText(
+                    settings = settings,
+                    model = model,
+                    messages = baseMessages,
+                    assistant = speakerForPrompt,
+                    memories = requestMemories,
+                    inputTransformers = buildList {
+                        add(groupInputTransformer)
+                        addAll(defaultChatInputTransformers)
+                        val cwd = getWorkspaceCwd(
+                            assistantName = speaker.name,
+                            chatTitle = conversation.title,
+                            chatId = conversation.id.toString(),
+                        )
+                        add(WorkspaceReminderTransformer(workspaceRepository, cwd))
+                        add(templateTransformer)
+                    },
+                    outputTransformers = defaultChatOutputTransformers,
+                    tools = tools,
+                    truncateIndex = conversation.truncateIndex,
+                    enabledModeIds = conversation.enabledModeIds,
+                    enabledLorebookIds = conversation.enabledLorebookIds,
+                    enabledAdditionalContextIds = conversation.enabledAdditionalContextIds,
+                    activeConversationId = conversation.id,
+                    contextSummary = conversation.contextSummary,
+                    contextSummaryUpToIndex = conversation.contextSummaryUpToIndex,
+                    contextBudgetScale = contextBudgetScale,
+                    allowMemoryMutationTools = false,
+                    onContextUsage = { usage ->
+                        val current = _contextUsage.value
+                        _contextUsage.value = current + (conversationId to usage)
+                    },
+                ).onCompletion { cause ->
+                    withContext(NonCancellable) {
+                        if (conversationDeletionLedger.isTombstoned(conversationId)) {
+                            return@withContext
+                        }
+                        val generationDurationMs = firstTokenTime?.let { System.currentTimeMillis() - it }
+                        val liveConversation = getConversationFlow(conversationId).value
+                        val currentConversation = latestStreamingConversation?.let {
+                            liveConversation.copy(messageNodes = it.messageNodes)
+                        } ?: liveConversation
+
+                        val updatedConversation = currentConversation.copy(
+                            messageNodes = currentConversation.messageNodes.mapIndexed { index, node ->
+                                node.copy(messages = node.messages.map { msg ->
+                                    val finishedMsg = msg.finishReasoning()
+                                    val isTarget = finishedMsg.versionTag == replyVersionTag &&
+                                        finishedMsg.role == MessageRole.ASSISTANT &&
+                                        finishedMsg.generationDurationMs == null &&
+                                        (assistantRegeneration != null || index >= baseNodeCount)
+                                    if (isTarget) {
+                                        finishedMsg
+                                            .withGroupSender(speaker.id)
+                                            .copy(generationDurationMs = generationDurationMs)
+                                    } else {
+                                        finishedMsg
+                                    }
+                                })
+                            },
+                            updateAt = Instant.now(),
+                        )
+                        val cleanedConversation = updatedConversation.removeTrailingEmptyOcrPlaceholder()
+                        updateConversation(conversationId, cleanedConversation)
+                        val completionPersisted = if (getConversationPersistenceMode(conversationId) == ChatPersistenceMode.NORMAL) {
+                            persistConversationToRepository(
+                                conversation = cleanedConversation,
+                                preserveConsolidation = preserveConsolidation,
+                            )
+                        } else {
+                            true
+                        }
+                        if (
+                            cause == null &&
+                            completionPersisted &&
+                            !cleanedConversation.hasPendingToolApprovals() &&
+                            cleanedConversation.currentMessages.lastOrNull()?.hasDurableAssistantProgress() == true &&
+                            !suppressCompletionNotification &&
+                            !isForeground.value &&
+                            settings.displaySetting.enableNotificationOnMessageGeneration
+                        ) {
+                            sendGenerationDoneNotification(conversationId)
+                        }
+                    }
+                }.collect { chunk ->
+                    currentCoroutineContext().ensureActive()
+                    val isFirstTokenArrival = firstTokenTime == null
+                    if (isFirstTokenArrival) {
+                        firstTokenTime = System.currentTimeMillis()
+                    }
+                    when (chunk) {
+                        is GenerationChunk.Messages -> {
+                            val generatedMessages = chunk.messages.drop(baseMessages.size)
+                            val liveConversation = getConversationFlow(conversationId).value
+                            val currentConversation = latestStreamingConversation?.let {
+                                liveConversation.copy(messageNodes = it.messageNodes)
+                            } ?: liveConversation
+
+                            val updatedConversation = if (assistantRegeneration != null) {
+                                mergeRegeneratedGroupMemberTurn(
+                                    conversation = currentConversation,
+                                    turnStartIndex = assistantRegeneration.turnStartNodeIndex,
+                                    speakerId = speaker.id,
+                                    versionTag = replyVersionTag,
+                                    generatedMessages = generatedMessages,
+                                )
+                            } else {
+                                mergeGroupMemberReplyNodes(
+                                    conversation = currentConversation,
+                                    baseNodeCount = baseNodeCount,
+                                    speakerId = speaker.id,
+                                    versionTag = replyVersionTag,
+                                    generatedMessages = generatedMessages,
+                                )
+                            }.copy(updateAt = Instant.now())
+                            latestStreamingConversation = updatedConversation
+
+                            val nowMs = System.currentTimeMillis()
+                            val hasPendingApproval = updatedConversation.hasPendingToolApprovals()
+                            val hasNewToolCall = generatedMessages.lastOrNull()?.getToolCalls()?.isNotEmpty() == true
+                            val shouldUpdateUi = isFirstTokenArrival || hasPendingApproval || hasNewToolCall ||
+                                (nowMs - lastStreamingUiUpdateMs >= STREAMING_UI_UPDATE_INTERVAL_MS)
+
+                            if (shouldUpdateUi) {
+                                updateConversation(conversationId, updatedConversation)
+                                lastStreamingUiUpdateMs = nowMs
+                            }
+
+                            if (
+                                getConversationPersistenceMode(conversationId) == ChatPersistenceMode.NORMAL &&
+                                shouldPersistStreamingCheckpoint(
+                                    conversation = updatedConversation,
+                                    nowMs = nowMs,
+                                    lastPersistMs = lastStreamingPersistMs,
+                                )
+                            ) {
+                                if (persistConversationToRepository(
+                                        conversation = updatedConversation,
+                                        preserveConsolidation = preserveConsolidation,
+                                        syncAttachments = false,
+                                    )
+                                ) {
+                                    lastStreamingPersistMs = nowMs
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                if (
+                    model.contextCapacityTokens != null &&
+                    contextOverflowAttempts < SMART_CONTEXT_OVERFLOW_RETRIES &&
+                    error.isContextWindowOverflow()
+                ) {
+                    contextOverflowAttempts++
+                    contextBudgetScale = (contextBudgetScale * 0.65).coerceAtLeast(0.08)
+                    firstTokenTime = null
+                    continue
+                }
+                throw error
+            }
+            break
         }
     }
 
@@ -2539,6 +3175,8 @@ class ChatService(
     ) {
         runCatching {
             val settings = settingsStore.settingsFlow.first()
+            val assistant = settings.getAssistantById(conversation.assistantId)
+            if (assistant?.isGroup == true) return
             val model = settings.findModelById(settings.suggestionModelId) ?: return
             val provider = model.findProvider(settings.providers) ?: return
 
@@ -2813,6 +3451,7 @@ class ChatService(
             ?: return
         val assistant = settingsStore.settingsFlow.value.getAssistantById(conversation.assistantId)
             ?: return
+        if (assistant.isGroup) return
         if (!assistant.enableMemory || !assistant.enableMemoryConsolidation) return
         MemoryConsolidationWorker.enqueueForConversation(
             context = context,

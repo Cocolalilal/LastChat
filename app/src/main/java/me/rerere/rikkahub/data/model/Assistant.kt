@@ -124,7 +124,18 @@ data class Assistant(
 
     // Per-assistant UI customization (null = use global setting)
     val uiSettings: AssistantUISettings = AssistantUISettings(),
+
+    // Group chat fields (defaults preserve backward compatibility for single characters)
+    val isGroup: Boolean = false,
+    val memberIds: List<Uuid> = emptyList(), // ordered — controls member pill order
+    val hostModelId: Uuid? = null, // model used for speaker selection in Auto mode
+    val hostInstructions: String? = null, // system prompt / routing instructions for host model
+    val groupMaxChain: Int = DEFAULT_GROUP_MAX_CHAIN, // max member replies per user turn in Auto mode
 )
+
+const val DEFAULT_GROUP_MAX_CHAIN = 5
+const val MIN_GROUP_MEMBERS = 2
+const val MAX_GROUP_CHAIN_LIMIT = 10
 
 private val initialGreetingMetadata = kotlinx.serialization.json.buildJsonObject {
     put("__lastchat_intro", kotlinx.serialization.json.JsonPrimitive(true))

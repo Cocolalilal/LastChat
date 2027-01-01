@@ -1656,4 +1656,45 @@
   <string name="additional_context_backup_desc">Always-on prompt snippets and character assignments</string>
   <string name="developer_overlay_blur">Overlay blur</string>
   <string name="developer_overlay_blur_empty">No overlay session yet</string>
+
+  <!-- Group Chats -->
+  <string name="assistant_tab_characters">Characters</string>
+  <string name="assistant_tab_groups">Groups</string>
+  <string name="group_create_title">New Group</string>
+  <string name="group_edit_title">Edit Group</string>
+  <string name="group_create_action">Create</string>
+  <string name="group_save_action">Save</string>
+  <string name="group_name_label">Group name</string>
+  <string name="group_name_placeholder">Enter group name</string>
+  <string name="group_avatar_reset">Use stacked member avatars</string>
+  <string name="group_avatar_tap_override">Tap avatar to set a custom icon</string>
+  <string name="group_section_profile">Profile</string>
+  <string name="group_section_members">Members</string>
+  <string name="group_members_desc">Pick at least 2 characters. Order controls the member bar in chat.</string>
+  <string name="group_members_min_warning">Select at least 2 characters to form a group.</string>
+  <string name="group_members_add">Add member</string>
+  <string name="group_members_picker_title">Add members</string>
+  <string name="group_members_picker_empty">All available characters are already in this group.</string>
+  <string name="group_members_count">%1$d members</string>
+  <string name="group_section_host">Auto Mode &amp; Host Model</string>
+  <string name="group_host_model_title">Host model</string>
+  <string name="group_host_model_desc">Model that decides which member speaks next when Auto mode is enabled. Leave empty to use the default chat model.</string>
+  <string name="group_host_instructions_title">Host instructions</string>
+  <string name="group_host_instructions_desc">Optional rules for speaker routing and group context.</string>
+  <string name="group_host_instructions_placeholder">e.g. Let the Programmer answer first, then the Reviewer…</string>
+  <string name="group_max_chain_title">Max chain length</string>
+  <string name="group_max_chain_desc">Maximum consecutive member replies per user turn in Auto mode: %1$d</string>
+  <string name="group_section_voice">Voice &amp; Appearance</string>
+  <string name="group_voice_fallback_title">Fallback voice</string>
+  <string name="group_voice_fallback_desc">Used when a replying member does not have their own TTS voice configured.</string>
+  <string name="group_empty_title">No groups yet</string>
+  <string name="group_empty_desc">Bundle 2 or more characters into a group chat so they can respond together.</string>
+  <string name="group_rename_title">Rename group</string>
+  <string name="group_rename_action">Rename</string>
+  <string name="group_delete_member_warning">\n\nWarning: this character is a member of %1$s. Deleting it will remove it from those group chats.</string>
+  <string name="group_member_bar_auto">Auto</string>
+  <string name="group_member_bar_pick_member_hint">Tap a member above to reply, or enable Auto</string>
+  <string name="group_error_no_members">This group has no valid members. Add at least one character in group settings.</string>
+  <string name="group_error_no_model">No chat model is configured for this member or group.</string>
+  <string name="group_error_no_host_model">No host model is available for Auto mode.</string>
 </resources>

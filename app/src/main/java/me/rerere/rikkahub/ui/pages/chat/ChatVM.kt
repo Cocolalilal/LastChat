@@ -442,6 +442,8 @@ class ChatVM(
         content: List<UIMessagePart>,
         answer: Boolean = true,
         persistenceMode: ChatPersistenceMode = ChatPersistenceMode.NORMAL,
+        groupTargetMemberId: Uuid? = null,
+        groupAutoMode: Boolean = false,
     ) {
         if (content.isEmptyInputMessage()) return
 
@@ -466,7 +468,25 @@ class ChatVM(
             content
         }
 
-        chatService.sendMessage(_conversationId, processedContent, answer, persistenceMode)
+        chatService.sendMessage(
+            conversationId = _conversationId,
+            content = processedContent,
+            answer = answer,
+            persistenceMode = persistenceMode,
+            groupTargetMemberId = groupTargetMemberId,
+            groupAutoMode = groupAutoMode,
+        )
+    }
+
+    fun triggerGroupMemberReply(
+        targetMemberId: Uuid? = null,
+        autoMode: Boolean = false,
+    ) {
+        chatService.triggerGroupMemberReply(
+            conversationId = _conversationId,
+            targetMemberId = targetMemberId,
+            autoMode = autoMode,
+        )
     }
 
     suspend fun executeGenerativeUiTurn(
@@ -577,8 +597,14 @@ class ChatVM(
     fun regenerateAtMessage(
         message: UIMessage,
         regenerateAssistantMsg: Boolean = true,
+        groupAutoMode: Boolean = false,
     ) {
-        chatService.regenerateAtMessage(_conversationId, message, regenerateAssistantMsg)
+        chatService.regenerateAtMessage(
+            conversationId = _conversationId,
+            message = message,
+            regenerateAssistantMsg = regenerateAssistantMsg,
+            groupAutoMode = groupAutoMode,
+        )
     }
 
     fun saveConversationAsync() {

@@ -76,6 +76,7 @@ import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.datastore.resolveGroupMembers
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.service.ChatPersistenceMode
@@ -396,7 +397,11 @@ fun ChatDrawerContent(
                             },
                             onAvatarClick = {
                                 haptics.perform(HapticPattern.Pop)
-                                navController.navigate(Screen.AssistantDetail(id = currentAssistant.id.toString()))
+                                if (currentAssistant.isGroup) {
+                                    navController.navigate(Screen.GroupDetail(id = currentAssistant.id.toString()))
+                                } else {
+                                    navController.navigate(Screen.AssistantDetail(id = currentAssistant.id.toString()))
+                                }
                                 dismissDrawerAfterSelection()
                             },
                             modifier = Modifier

@@ -30,6 +30,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -57,6 +60,7 @@ data class LastChatAssistantPickerItem(
     val name: String,
     val systemPrompt: String,
     val tagIds: Set<String> = emptySet(),
+    val isGroup: Boolean = false,
 )
 
 data class LastChatAssistantPickerTag(
@@ -80,15 +84,29 @@ fun LastChatAssistantPickerSheet(
     onThudHaptic: () -> Unit,
     avatar: @Composable (LastChatAssistantPickerItem, Modifier) -> Unit,
     tags: List<LastChatAssistantPickerTag> = emptyList(),
+    showGroupTabs: Boolean = false,
+    charactersTabLabel: String = "Characters",
+    groupsTabLabel: String = "Groups",
+    emptyGroupsLabel: String = "No groups yet",
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    val currentIsGroup = remember(assistants, currentAssistantId) {
+        assistants.firstOrNull { it.id == currentAssistantId }?.isGroup == true
+    }
+    var selectedTab by remember(currentAssistantId) { mutableStateOf(if (showGroupTabs && currentIsGroup) 1 else 0) }
     var selectedTagIds by remember { mutableStateOf(emptySet<String>()) }
     var transitioningAssistantId by remember { mutableStateOf<String?>(null) }
     val isTransitioning = transitioningAssistantId != null
-    val filteredAssistants = remember(assistants, selectedTagIds) {
-        if (selectedTagIds.isEmpty()) assistants
-        else assistants.filter { it.tagIds.containsAll(selectedTagIds) }
+    val showingGroups = showGroupTabs && selectedTab == 1
+    val filteredAssistants = remember(assistants, selectedTagIds, showGroupTabs, showingGroups) {
+        val byTab = if (showGroupTabs) {
+            assistants.filter { it.isGroup == showingGroups }
+        } else {
+            assistants
+        }
+        if (showingGroups || selectedTagIds.isEmpty()) byTab
+        else byTab.filter { it.tagIds.containsAll(selectedTagIds) }
     }
     var sheetHeight by remember { mutableStateOf(0.dp) }
     val density = LocalDensity.current
@@ -152,7 +170,28 @@ fun LastChatAssistantPickerSheet(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
 
-            if (tags.isNotEmpty()) {
+            if (showGroupTabs) {
+                val tabs = listOf(charactersTabLabel, groupsTabLabel)
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                ) {
+                    tabs.forEachIndexed { index, label ->
+                        SegmentedButton(
+                            selected = selectedTab == index,
+                            onClick = {
+                                onPopHaptic()
+                                selectedTab = index
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = tabs.size),
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+
+            if (!showingGroups && tags.isNotEmpty()) {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 8.dp),
@@ -176,7 +215,20 @@ fun LastChatAssistantPickerSheet(
                 Spacer(Modifier.height(8.dp))
             }
 
-            LazyColumn(
+            if (showingGroups && filteredAssistants.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = emptyGroupsLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else LazyColumn(
                 modifier = Modifier.weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
