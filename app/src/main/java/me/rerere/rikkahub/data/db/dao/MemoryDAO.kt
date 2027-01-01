@@ -100,4 +100,7 @@ interface MemoryDAO {
         conversationId: String,
         messageId: String,
     ): Int
+
+    @Query("UPDATE memoryentity SET conversation_id = NULL, message_id = NULL WHERE assistant_id = :assistantId")
+    suspend fun clearProvenanceOfAssistant(assistantId: String): Int
 }

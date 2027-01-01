@@ -45,6 +45,20 @@ data class ProvenanceBackfillMatch(
     val gapMs: Long get() = (memoryCreatedAtMs - messageTimestampMs).coerceAtLeast(0L)
 }
 
+data class ProvenanceCounts(
+    val totalCoreCount: Int = 0,
+    val withSourceCount: Int = 0,
+    val missingSourceCount: Int = 0,
+)
+
+data class ProvenanceGapHistogram(
+    val within1Minute: Int = 0,
+    val within1Hour: Int = 0,
+    val within6Hours: Int = 0,
+    val within24Hours: Int = 0,
+    val over24Hours: Int = 0,
+)
+
 data class ProvenanceBackfillPlan(
     val nullProvenanceCount: Int,
     val oldestMessageMs: Long?,
@@ -53,6 +67,7 @@ data class ProvenanceBackfillPlan(
     val sharedCreateAtMatchCount: Int,
     val matchedCount: Int,
     val orphanedCount: Int,
+    val gapHistogram: ProvenanceGapHistogram,
     val staleMatches: List<ProvenanceBackfillMatch>,
     val matches: List<ProvenanceBackfillMatch>,
 )
@@ -80,6 +95,21 @@ class MemoryRepository(
 
     suspend fun getMemorySummary(assistantId: String): MemorySummaryEntity? =
         database.memorySummaryDao().getSummary(assistantId)
+
+    fun getProvenanceCountsFlow(assistantId: String): Flow<ProvenanceCounts> =
+        memoryDAO.getMemoriesOfAssistantFlow(assistantId)
+            .map { entities ->
+                val missing = entities.count { it.conversationId == null }
+                val total = entities.size
+                ProvenanceCounts(
+                    totalCoreCount = total,
+                    withSourceCount = total - missing,
+                    missingSourceCount = missing,
+                )
+            }
+
+    suspend fun clearProvenanceOfAssistant(assistantId: String): Int =
+        memoryDAO.clearProvenanceOfAssistant(assistantId)
 
     fun getMemoriesOfAssistantFlow(assistantId: String): Flow<List<AssistantMemory>> =
         memoryDAO.getMemoriesOfAssistantFlow(assistantId)
@@ -1026,6 +1056,11 @@ class MemoryRepository(
         var olderThanOldestCount = 0
         var orphanedCount = 0
         var sharedCreateAtMatchCount = 0
+        var within1Minute = 0
+        var within1Hour = 0
+        var within6Hours = 0
+        var within24Hours = 0
+        var over24Hours = 0
 
         for (memory in nullMemories) {
             if (oldestMessageMs != null && memory.createdAt < oldestMessageMs) {
@@ -1055,8 +1090,15 @@ class MemoryRepository(
                 isSharedCreateAtConversation = isSharedCreateAt,
             )
             matches.add(match)
-            if (match.gapMs > STALE_PROVENANCE_GAP_MS) {
-                staleMatches.add(match)
+            when {
+                match.gapMs <= GAP_1_MINUTE_MS -> within1Minute++
+                match.gapMs <= GAP_1_HOUR_MS -> within1Hour++
+                match.gapMs <= GAP_6_HOURS_MS -> within6Hours++
+                match.gapMs <= STALE_PROVENANCE_GAP_MS -> within24Hours++
+                else -> {
+                    over24Hours++
+                    staleMatches.add(match)
+                }
             }
         }
 
@@ -1068,6 +1110,13 @@ class MemoryRepository(
             sharedCreateAtMatchCount = sharedCreateAtMatchCount,
             matchedCount = matches.size,
             orphanedCount = orphanedCount,
+            gapHistogram = ProvenanceGapHistogram(
+                within1Minute = within1Minute,
+                within1Hour = within1Hour,
+                within6Hours = within6Hours,
+                within24Hours = within24Hours,
+                over24Hours = over24Hours,
+            ),
             staleMatches = staleMatches,
             matches = matches,
         )
@@ -1125,6 +1174,9 @@ class MemoryRepository(
         const val MAX_RETRIEVAL_LIMIT = 1_000
         const val DURABLE_FALLBACK_LIMIT = 3
         const val PROVENANCE_CONVERSATION_BATCH_SIZE = 20
+        const val GAP_1_MINUTE_MS = 60L * 1000L
+        const val GAP_1_HOUR_MS = 60L * 60L * 1000L
+        const val GAP_6_HOURS_MS = 6L * 60L * 60L * 1000L
         const val STALE_PROVENANCE_GAP_MS = 24L * 60L * 60L * 1000L
         val MESSAGE_CANDIDATE_TIE_BREAKER = compareBy<MessageCandidate>(
             { it.isFork },

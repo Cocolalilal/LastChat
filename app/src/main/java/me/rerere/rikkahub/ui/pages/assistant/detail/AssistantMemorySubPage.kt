@@ -326,7 +326,36 @@ fun AssistantMemorySettings(
     val memorySearchQuery by assistantDetailVM.memorySearchQuery.collectAsState()
     val currentEmbeddingModelId by assistantDetailVM.currentEmbeddingModelId.collectAsState()
     val memorySummary by assistantDetailVM.memorySummary.collectAsStateWithLifecycle(null)
+    val provenanceCounts by assistantDetailVM.provenanceCounts.collectAsStateWithLifecycle()
     val provenanceBackfillState by assistantDetailVM.provenanceBackfillState.collectAsStateWithLifecycle()
+    var showClearProvenanceConfirmation by remember { mutableStateOf(false) }
+
+    if (showClearProvenanceConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showClearProvenanceConfirmation = false },
+            title = { Text("Clear backfill provenance?") },
+            text = {
+                Text(
+                    "This sets conversation_id and message_id back to NULL for all ${provenanceCounts.totalCoreCount} memories of this assistant. Memory text is untouched, and you can run Preview → Apply again."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearProvenanceConfirmation = false
+                        assistantDetailVM.clearProvenanceBackfill()
+                    }
+                ) {
+                    Text("Clear backfill")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearProvenanceConfirmation = false }) {
+                    Text(stringResource(R.string.assistant_page_cancel))
+                }
+            },
+        )
+    }
     val currentMode = getMemoryMode(assistant)
 
     CollapseSpacingColumn(
@@ -593,18 +622,25 @@ fun AssistantMemorySettings(
             MemoryStatisticsCard(
                 assistant = assistant,
                 memories = memories,
-                estimatedMemoryCapacity = estimatedMemoryCapacity
+                estimatedMemoryCapacity = estimatedMemoryCapacity,
+                provenanceCounts = provenanceCounts,
+                isClearingProvenance = provenanceBackfillState.isClearing,
+                onRequestClearBackfill = if (provenanceCounts.withSourceCount > 0) {
+                    { showClearProvenanceConfirmation = true }
+                } else null,
             )
         }
 
         // ═══════════════════════════════════════════════════════════════════
-        // PROVENANCE BACKFILL (when memory is enabled; manual Preview -> Apply)
+        // PROVENANCE BACKFILL (auto-hides when missingSourceCount == 0)
         // ═══════════════════════════════════════════════════════════════════
-        ExpandableContent(visible = assistant.enableMemory) {
+        if (assistant.enableMemory && provenanceCounts.missingSourceCount > 0) {
             ProvenanceBackfillCard(
                 state = provenanceBackfillState,
+                hasExistingSources = provenanceCounts.withSourceCount > 0,
                 onPreview = { assistantDetailVM.previewProvenanceBackfill() },
                 onApply = { assistantDetailVM.applyProvenanceBackfill() },
+                onRequestClearBackfill = { showClearProvenanceConfirmation = true },
             )
         }
 
@@ -962,7 +998,10 @@ private fun ConsolidationSettingsCard(
 private fun MemoryStatisticsCard(
     assistant: Assistant,
     memories: List<AssistantMemory>,
-    estimatedMemoryCapacity: Int
+    estimatedMemoryCapacity: Int,
+    provenanceCounts: me.rerere.rikkahub.data.repository.ProvenanceCounts,
+    isClearingProvenance: Boolean = false,
+    onRequestClearBackfill: (() -> Unit)? = null,
 ) {
     val coreMemories = memories.count { it.type == 0 }
     val episodicMemories = memories.count { it.type == 1 }
@@ -1033,6 +1072,27 @@ private fun MemoryStatisticsCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary
                 )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${provenanceCounts.withSourceCount} of ${provenanceCounts.totalCoreCount} memories have a source",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onRequestClearBackfill != null) {
+                    TextButton(
+                        onClick = onRequestClearBackfill,
+                        enabled = !isClearingProvenance,
+                    ) {
+                        Text("Clear backfill")
+                    }
+                }
             }
         }
     }
@@ -2014,11 +2074,19 @@ private fun formatGapDuration(gapMs: Long): String {
     return if (days > 0L) "${days}d ${hours}h" else "${hours}h"
 }
 
+private fun formatBucketCount(count: Int, total: Int): String {
+    if (total <= 0) return count.toString()
+    val pct = (count * 100.0 / total).toInt()
+    return "$count ($pct%)"
+}
+
 @Composable
 private fun ProvenanceBackfillCard(
     state: ProvenanceBackfillUiState,
+    hasExistingSources: Boolean,
     onPreview: () -> Unit,
     onApply: () -> Unit,
+    onRequestClearBackfill: () -> Unit,
 ) {
     val isDark = LocalDarkMode.current
     Surface(
@@ -2049,7 +2117,7 @@ private fun ProvenanceBackfillCard(
             ) {
                 FilledTonalButton(
                     onClick = onPreview,
-                    enabled = !state.isPreviewRunning && !state.isApplying,
+                    enabled = !state.isBusy,
                     modifier = Modifier.weight(1f),
                 ) {
                     if (state.isPreviewRunning) {
@@ -2076,6 +2144,24 @@ private fun ProvenanceBackfillCard(
                     }
                     Text("Apply")
                 }
+            }
+
+            if (hasExistingSources) {
+                TextButton(
+                    onClick = onRequestClearBackfill,
+                    enabled = !state.isBusy,
+                    modifier = Modifier.align(Alignment.End),
+                ) {
+                    Text("Clear backfill")
+                }
+            }
+
+            state.clearedCount?.let { cleared ->
+                Text(
+                    text = "Cleared source links for $cleared memories. Tap Preview to audit before re-applying.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             state.error?.let { errorMsg ->
@@ -2116,6 +2202,34 @@ private fun ProvenanceBackfillCard(
                         label = "Would match / would orphan",
                         value = "${plan.matchedCount} matched • ${plan.orphanedCount} orphaned",
                     )
+                }
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    thickness = 0.5.dp,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val h = plan.gapHistogram
+                    val totalMatched = plan.matchedCount
+                    Text(
+                        text = "Match gap histogram (memory created_at − message time)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    ProvenanceMetricRow("Within 1 minute", formatBucketCount(h.within1Minute, totalMatched))
+                    ProvenanceMetricRow("Within 1 hour", formatBucketCount(h.within1Hour, totalMatched))
+                    ProvenanceMetricRow("Within 6 hours", formatBucketCount(h.within6Hours, totalMatched))
+                    ProvenanceMetricRow("Within 24 hours", formatBucketCount(h.within24Hours, totalMatched))
+                    ProvenanceMetricRow("Over 24 hours", formatBucketCount(h.over24Hours, totalMatched))
+                    val hoursOutCount = h.within6Hours + h.within24Hours + h.over24Hours
+                    if (totalMatched > 0 && hoursOutCount * 5 >= totalMatched) {
+                        Text(
+                            text = "Warning: $hoursOutCount of $totalMatched matches land >1h before memory creation. Review before applying or clear a prior run.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
 
                 if (plan.staleMatches.isNotEmpty()) {

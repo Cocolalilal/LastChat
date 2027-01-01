@@ -36,6 +36,7 @@ import me.rerere.rikkahub.data.repository.AppStorageRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.ProvenanceBackfillApplyResult
 import me.rerere.rikkahub.data.repository.ProvenanceBackfillPlan
+import me.rerere.rikkahub.data.repository.ProvenanceCounts
 import me.rerere.rikkahub.data.ai.MemorySummaryService
 import me.rerere.rikkahub.data.db.entity.MemorySummaryEntity
 import me.rerere.rikkahub.data.memory.MemoryChangeType
@@ -93,12 +94,17 @@ data class MemorySummaryUiState(
 data class ProvenanceBackfillUiState(
     val isPreviewRunning: Boolean = false,
     val isApplying: Boolean = false,
+    val isClearing: Boolean = false,
     val preview: ProvenanceBackfillPlan? = null,
     val applyResult: ProvenanceBackfillApplyResult? = null,
+    val clearedCount: Int? = null,
     val error: String? = null,
 ) {
+    val isBusy: Boolean
+        get() = isPreviewRunning || isApplying || isClearing
+
     val canApply: Boolean
-        get() = !isPreviewRunning && !isApplying && preview != null && preview.matchedCount > 0 && applyResult == null
+        get() = !isBusy && preview != null && preview.matchedCount > 0 && applyResult == null
 }
 
 class AssistantDetailVM(
@@ -343,15 +349,20 @@ class AssistantDetailVM(
         _isLoadingReceipt.value = false
     }
 
+    val provenanceCounts: StateFlow<ProvenanceCounts> =
+        memoryRepository.getProvenanceCountsFlow(assistantId.toString())
+            .stateIn(viewModelScope, SharingStarted.Lazily, ProvenanceCounts())
+
     private val _provenanceBackfillState = MutableStateFlow(ProvenanceBackfillUiState())
     val provenanceBackfillState: StateFlow<ProvenanceBackfillUiState> = _provenanceBackfillState.asStateFlow()
 
     fun previewProvenanceBackfill() {
         val current = _provenanceBackfillState.value
-        if (current.isPreviewRunning || current.isApplying) return
+        if (current.isBusy) return
         _provenanceBackfillState.value = current.copy(
             isPreviewRunning = true,
             applyResult = null,
+            clearedCount = null,
             error = null,
         )
         viewModelScope.launch(Dispatchers.IO) {
@@ -360,8 +371,10 @@ class AssistantDetailVM(
                 _provenanceBackfillState.value = ProvenanceBackfillUiState(
                     isPreviewRunning = false,
                     isApplying = false,
+                    isClearing = false,
                     preview = plan,
                     applyResult = null,
+                    clearedCount = null,
                     error = null,
                 )
             } catch (e: CancellationException) {
@@ -389,6 +402,7 @@ class AssistantDetailVM(
                 _provenanceBackfillState.value = _provenanceBackfillState.value.copy(
                     isApplying = false,
                     applyResult = result,
+                    clearedCount = null,
                     error = null,
                 )
             } catch (e: CancellationException) {
@@ -397,6 +411,34 @@ class AssistantDetailVM(
                 _provenanceBackfillState.value = _provenanceBackfillState.value.copy(
                     isApplying = false,
                     error = e.message ?: "Failed to apply provenance backfill",
+                )
+            }
+        }
+    }
+
+    fun clearProvenanceBackfill() {
+        val current = _provenanceBackfillState.value
+        if (current.isBusy) return
+        _provenanceBackfillState.value = current.copy(
+            isClearing = true,
+            error = null,
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val cleared = memoryRepository.clearProvenanceOfAssistant(assistantId.toString())
+                _provenanceBackfillState.value = ProvenanceBackfillUiState(
+                    isClearing = false,
+                    preview = null,
+                    applyResult = null,
+                    clearedCount = cleared,
+                    error = null,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _provenanceBackfillState.value = _provenanceBackfillState.value.copy(
+                    isClearing = false,
+                    error = e.message ?: "Failed to clear provenance backfill",
                 )
             }
         }
