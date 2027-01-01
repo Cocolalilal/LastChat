@@ -6,6 +6,7 @@ import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 import me.rerere.rikkahub.data.db.entity.MemoryEntity
+import me.rerere.rikkahub.data.repository.ProvenanceCounts
 
 @Dao
 interface MemoryDAO {
@@ -103,4 +104,25 @@ interface MemoryDAO {
 
     @Query("UPDATE memoryentity SET conversation_id = NULL, message_id = NULL WHERE assistant_id = :assistantId")
     suspend fun clearProvenanceOfAssistant(assistantId: String): Int
+
+    @Query(
+        """
+        SELECT
+            COUNT(*) AS totalCoreCount,
+            COALESCE(SUM(CASE WHEN conversation_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS withSourceCount,
+            COALESCE(SUM(CASE WHEN conversation_id IS NULL THEN 1 ELSE 0 END), 0) AS missingSourceCount
+        FROM memoryentity
+        WHERE assistant_id = :assistantId
+        """
+    )
+    fun getProvenanceCountsFlow(assistantId: String): Flow<ProvenanceCounts>
+
+    @Query(
+        """
+        SELECT * FROM memoryentity
+        WHERE assistant_id = :assistantId AND conversation_id IS NOT NULL
+        ORDER BY created_at ASC, id ASC
+        """
+    )
+    suspend fun getMemoriesWithProvenance(assistantId: String): List<MemoryEntity>
 }

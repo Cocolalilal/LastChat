@@ -97,16 +97,7 @@ class MemoryRepository(
         database.memorySummaryDao().getSummary(assistantId)
 
     fun getProvenanceCountsFlow(assistantId: String): Flow<ProvenanceCounts> =
-        memoryDAO.getMemoriesOfAssistantFlow(assistantId)
-            .map { entities ->
-                val missing = entities.count { it.conversationId == null }
-                val total = entities.size
-                ProvenanceCounts(
-                    totalCoreCount = total,
-                    withSourceCount = total - missing,
-                    missingSourceCount = missing,
-                )
-            }
+        memoryDAO.getProvenanceCountsFlow(assistantId)
 
     suspend fun clearProvenanceOfAssistant(assistantId: String): Int =
         memoryDAO.clearProvenanceOfAssistant(assistantId)
