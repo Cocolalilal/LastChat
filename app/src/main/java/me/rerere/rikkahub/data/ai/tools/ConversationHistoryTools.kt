@@ -173,7 +173,7 @@ internal fun buildTargetPrioritizedMessageSlice(
             msg.toText()
         }
         val finalContent = contentOverride ?: rawContent
-        return effectiveTurnNo to buildJsonObject {
+        return idx to buildJsonObject {
             put("role", msg.role.name.lowercase())
             put("content", finalContent)
             put("timestamp", msg.createdAt.toString())
@@ -235,7 +235,7 @@ internal fun buildTargetPrioritizedMessageSlice(
         capped = true
     }
 
-    // 3. Sort returned messages by turn_no before returning.
+    // 3. Sort returned messages by list position before returning (turn_no kept as label).
     val sortedItems = selected.sortedBy { it.first }.map { it.second }
     val droppedCount = (totalWindowCount - sortedItems.size).coerceAtLeast(0)
 
