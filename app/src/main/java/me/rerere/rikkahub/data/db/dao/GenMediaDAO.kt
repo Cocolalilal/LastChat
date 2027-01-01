@@ -19,4 +19,10 @@ interface GenMediaDAO {
 
     @Query("DELETE FROM genmediaentity WHERE id = :id")
     suspend fun delete(id: Int)
+
+    @Query("UPDATE genmediaentity SET assistant_id = :assistantId WHERE id IN (:ids)")
+    suspend fun updateAssistantId(ids: List<Int>, assistantId: String)
+
+    @Query("SELECT * FROM genmediaentity WHERE assistant_id = :assistantId ORDER BY create_at DESC")
+    suspend fun getMediaByAssistant(assistantId: String): List<GenMediaEntity>
 }

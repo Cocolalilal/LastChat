@@ -200,6 +200,23 @@ fun AssistantToolsSubPage(
         SettingsGroup(title = stringResource(R.string.assistant_page_tab_local_tools)) {
             me.rerere.rikkahub.phoneuse.PhoneUseSetting(assistant, onUpdate)
 
+            // Additional Context Tools (opt-in, off by default)
+            SettingGroupItem(
+                title = "Additional Context Tools",
+                subtitle = "Allow this assistant to list, add, edit, enable/disable, and delete Additional Context snippets.",
+                trailing = {
+                    HapticSwitch(
+                        checked = assistant.enableAdditionalContextTools,
+                        onCheckedChange = { enabled ->
+                            onUpdate(assistant.copy(enableAdditionalContextTools = enabled))
+                        }
+                    )
+                },
+                onClick = {
+                    onUpdate(assistant.copy(enableAdditionalContextTools = !assistant.enableAdditionalContextTools))
+                }
+            )
+
             // JavaScript Engine
             SettingGroupItem(
                 title = stringResource(R.string.assistant_page_local_tools_javascript_engine_title),
@@ -334,6 +351,24 @@ fun AssistantToolsSubPage(
                                 assistant.localTools + LocalToolOption.ImageGeneration
                             } else {
                                 assistant.localTools - LocalToolOption.ImageGeneration
+                            }
+                            onUpdate(assistant.copy(localTools = newLocalTools))
+                        }
+                    )
+                }
+            )
+
+            SettingGroupItem(
+                title = stringResource(R.string.assistant_page_local_tools_browser_title),
+                subtitle = stringResource(R.string.assistant_page_local_tools_browser_desc),
+                trailing = {
+                    HapticSwitch(
+                        checked = assistant.localTools.contains(LocalToolOption.Browser),
+                        onCheckedChange = { enabled ->
+                            val newLocalTools = if (enabled) {
+                                (assistant.localTools + LocalToolOption.Browser).distinct()
+                            } else {
+                                assistant.localTools - LocalToolOption.Browser
                             }
                             onUpdate(assistant.copy(localTools = newLocalTools))
                         }

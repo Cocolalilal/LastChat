@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Chat
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Handyman
 import androidx.compose.material.icons.rounded.Hub
@@ -75,6 +76,7 @@ private fun BackupContentOption.icon(): ImageVector = when (this) {
     BackupContentOption.SKILLS -> Icons.Rounded.Handyman
     BackupContentOption.ADDITIONAL_CONTEXT -> Icons.Rounded.Notes
     BackupContentOption.LOREBOOKS -> Icons.Rounded.AutoStories
+    BackupContentOption.STUDIO -> Icons.Rounded.EditNote
     BackupContentOption.SETTINGS -> Icons.Rounded.Settings
 }
 

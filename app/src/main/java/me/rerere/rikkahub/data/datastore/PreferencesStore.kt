@@ -97,9 +97,11 @@ class SettingsStore(
         val TITLE_MODEL = stringPreferencesKey("title_model")
         val TITLE_THINKING_BUDGET = intPreferencesKey("title_thinking_budget")
         val SUMMARIZER_MODEL = stringPreferencesKey("summarizer_model")
+        val BACKGROUND_MODEL = stringPreferencesKey("background_model")
         val SUMMARIZER_THINKING_BUDGET = intPreferencesKey("summarizer_thinking_budget")
         val SUBAGENT_MODEL = stringPreferencesKey("subagent_model")
         val SUBAGENT_THINKING_BUDGET = intPreferencesKey("subagent_thinking_budget")
+        val STUDIO_ENHANCE_MODEL = stringPreferencesKey("studio_enhance_model")
         val TRANSLATE_MODEL = stringPreferencesKey("translate_model")
         val SUGGESTION_MODEL = stringPreferencesKey("suggestion_model")
         val SUGGESTION_THINKING_BUDGET = intPreferencesKey("suggestion_thinking_budget")
@@ -156,12 +158,29 @@ class SettingsStore(
         val MODES = stringPreferencesKey("modes")
         val LOREBOOKS = stringPreferencesKey("lorebooks")
         val SKILLS = stringPreferencesKey("skills")
+        val INSTRUCTIONS = stringPreferencesKey("instructions")
         val ADDITIONAL_CONTEXTS = stringPreferencesKey("additional_contexts")
         val CHAT_STORAGE = stringPreferencesKey("chat_storage")
 
         // Android Integration
         val TEXT_SELECTION_CONFIG = stringPreferencesKey("text_selection_config")
         val ASSISTANT_OVERLAY_CONFIG = stringPreferencesKey("assistant_overlay_config")
+
+        // Voice Memos & Smart Mic
+        val ENABLE_VOICE_MEMOS_MEMORY_BRIDGE = booleanPreferencesKey("enable_voice_memos_memory_bridge")
+        val ENABLE_STUDIO_HUB_BRIDGE = booleanPreferencesKey("enable_studio_hub_bridge")
+        val STUDIO_APPEARANCE = stringPreferencesKey("studio_appearance")
+        val SMART_MIC_PROFILES = stringPreferencesKey("smart_mic_profiles")
+        val SELECTED_SMART_MIC_PROFILE = stringPreferencesKey("selected_smart_mic_profile")
+
+        // TMDB
+        val TMDB_SETTING = stringPreferencesKey("tmdb_setting")
+
+        // Browser
+        val BROWSER_SETTING = stringPreferencesKey("browser_setting")
+
+        // Security & AppLock
+        val SECURITY_SETTINGS = stringPreferencesKey("security_settings")
 
         // Local Models
         val DEVICE_PERFORMANCE_PROFILE = stringPreferencesKey("device_performance_profile")
@@ -183,6 +202,49 @@ class SettingsStore(
             }
         }.map { preferences ->
             runCatching {
+                val decodedAssistants = decodePreferenceList<Assistant>(preferences[ASSISTANTS]) ?: emptyList()
+                val baseInst: List<me.rerere.rikkahub.data.model.InstructionItem> =
+                    decodePreferenceList(preferences[INSTRUCTIONS]) ?: emptyList()
+                val legacyAc: List<me.rerere.rikkahub.data.model.AdditionalContext> =
+                    decodePreferenceList(preferences[ADDITIONAL_CONTEXTS]) ?: emptyList()
+                val existingInstIds = baseInst.map { it.id }.toSet()
+                val migratedAc = legacyAc.filter { it.id !in existingInstIds && it.prompt.isNotBlank() }
+                val unifiedInstructions = if (migratedAc.isEmpty()) {
+                    baseInst
+                } else {
+                    baseInst + migratedAc.map { ctx ->
+                        me.rerere.rikkahub.data.model.InstructionItem(
+                            id = ctx.id,
+                            name = ctx.name,
+                            content = ctx.prompt,
+                            enabled = ctx.enabled,
+                            injectionPosition = ctx.injectionPosition,
+                            depth = ctx.depth,
+                            attachments = ctx.attachments,
+                        )
+                    }
+                }
+                val scopedAssistants = if (migratedAc.isEmpty()) {
+                    decodedAssistants
+                } else {
+                    decodedAssistants.map { assistant ->
+                        val addedIds = mutableSetOf<Uuid>()
+                        val excludedIds = mutableSetOf<Uuid>()
+                        migratedAc.forEach { ctx ->
+                            val matches = if (ctx.allAssistants) {
+                                assistant.id !in ctx.excludedAssistantIds
+                            } else {
+                                assistant.id in ctx.assistantIds
+                            }
+                            if (matches) addedIds.add(ctx.id) else excludedIds.add(ctx.id)
+                        }
+                        if (addedIds.isEmpty() && excludedIds.isEmpty()) assistant
+                        else assistant.copy(
+                            enabledInstructionIds = assistant.enabledInstructionIds + addedIds - excludedIds,
+                            excludedInstructionIds = assistant.excludedInstructionIds + excludedIds - addedIds,
+                        )
+                    }
+                }
                 Settings(
                     storeRevision = preferences[STORE_REVISION] ?: 0L,
                     setupCompleted = preferences[SETUP_COMPLETED] == true,
@@ -192,9 +254,11 @@ class SettingsStore(
                     titleModelId = decodeUuid(preferences[TITLE_MODEL], GEMINI_2_5_FLASH_ID),
                     titleThinkingBudget = preferences[TITLE_THINKING_BUDGET] ?: 0,
                     summarizerModelId = decodeUuidOrNull(preferences[SUMMARIZER_MODEL]),
+                    backgroundModelId = decodeUuidOrNull(preferences[BACKGROUND_MODEL]),
                     summarizerThinkingBudget = preferences[SUMMARIZER_THINKING_BUDGET] ?: 0,
                     subagentModelId = decodeUuidOrNull(preferences[SUBAGENT_MODEL]),
                     subagentThinkingBudget = preferences[SUBAGENT_THINKING_BUDGET] ?: 0,
+                    studioEnhanceModelId = decodeUuidOrNull(preferences[STUDIO_ENHANCE_MODEL]),
                     translateModeId = decodeUuid(preferences[TRANSLATE_MODEL], GEMINI_2_5_FLASH_ID),
                     suggestionModelId = decodeUuid(preferences[SUGGESTION_MODEL], GEMINI_2_5_FLASH_ID),
                     suggestionThinkingBudget = preferences[SUGGESTION_THINKING_BUDGET] ?: 0,
@@ -214,7 +278,7 @@ class SettingsStore(
                     assistantTags = decodePreferenceList(preferences[ASSISTANT_TAGS]) ?: emptyList(),
                     providerTags = decodePreferenceList(preferences[PROVIDER_TAGS]) ?: emptyList(),
                     providers = decodePreferenceList<ProviderSetting>(preferences[PROVIDERS]) ?: emptyList(),
-                    assistants = decodePreferenceList<Assistant>(preferences[ASSISTANTS]) ?: emptyList(),
+                    assistants = scopedAssistants,
                     recentlyUsedAssistants = decodePreferenceList(preferences[RECENTLY_USED_ASSISTANTS])
                         ?: emptyList(),
                     dynamicColor = preferences[DYNAMIC_COLOR] != false,
@@ -259,7 +323,8 @@ class SettingsStore(
                     modes = decodePreferenceList(preferences[MODES]) ?: emptyList(),
                     lorebooks = decodePreferenceList(preferences[LOREBOOKS]) ?: emptyList(),
                     skills = decodePreferenceList(preferences[SKILLS]) ?: emptyList(),
-                    additionalContexts = decodePreferenceList(preferences[ADDITIONAL_CONTEXTS]) ?: emptyList(),
+                    instructions = unifiedInstructions,
+                    additionalContexts = emptyList(),
                     chatStorage = decodePreferenceValue(
                         preferences[CHAT_STORAGE],
                         ChatStorageSettings(),
@@ -271,6 +336,23 @@ class SettingsStore(
                     assistantOverlayConfig = decodePreferenceValue(
                         preferences[ASSISTANT_OVERLAY_CONFIG],
                         AssistantOverlayConfig(),
+                    ),
+                    enableVoiceMemosMemoryBridge = preferences[ENABLE_VOICE_MEMOS_MEMORY_BRIDGE] ?: true,
+                    enableStudioHubBridge = preferences[ENABLE_STUDIO_HUB_BRIDGE] ?: true,
+                    studioAppearance = decodePreferenceValue(
+                        preferences[STUDIO_APPEARANCE],
+                        StudioAppearanceSettings(),
+                    ),
+                    smartMicProfiles = decodePreferenceList(preferences[SMART_MIC_PROFILES]) ?: DEFAULT_SMART_MIC_PROFILES,
+                    selectedSmartMicProfileId = preferences[SELECTED_SMART_MIC_PROFILE] ?: "raw_dictation",
+                    tmdbSetting = decodePreferenceValue(preferences[TMDB_SETTING], TmdbSetting()),
+                    browserSettings = decodePreferenceValue(
+                        preferences[BROWSER_SETTING],
+                        BrowserSettings(),
+                    ).normalized(),
+                    securitySettings = decodePreferenceValue(
+                        preferences[SECURITY_SETTINGS],
+                        me.rerere.rikkahub.ui.pages.security.SecuritySettings(),
                     ),
                 ).normalizeThemeId()
             }.getOrElse {
@@ -623,6 +705,9 @@ class SettingsStore(
             settings.summarizerModelId?.let {
                 preferences[SUMMARIZER_MODEL] = it.toString()
             } ?: preferences.remove(SUMMARIZER_MODEL)
+            settings.backgroundModelId?.let {
+                preferences[BACKGROUND_MODEL] = it.toString()
+            } ?: preferences.remove(BACKGROUND_MODEL)
             preferences[ASSISTANTS] = JsonInstant.encodeToString(settings.assistants)
         }
     }
@@ -678,11 +763,17 @@ class SettingsStore(
             normalizedSettings.summarizerModelId?.let {
                 preferences[SUMMARIZER_MODEL] = it.toString()
             } ?: preferences.remove(SUMMARIZER_MODEL)
+            normalizedSettings.backgroundModelId?.let {
+                preferences[BACKGROUND_MODEL] = it.toString()
+            } ?: preferences.remove(BACKGROUND_MODEL)
             preferences[SUMMARIZER_THINKING_BUDGET] = normalizedSettings.summarizerThinkingBudget
             normalizedSettings.subagentModelId?.let {
                 preferences[SUBAGENT_MODEL] = it.toString()
             } ?: preferences.remove(SUBAGENT_MODEL)
             preferences[SUBAGENT_THINKING_BUDGET] = normalizedSettings.subagentThinkingBudget
+            normalizedSettings.studioEnhanceModelId?.let {
+                preferences[STUDIO_ENHANCE_MODEL] = it.toString()
+            } ?: preferences.remove(STUDIO_ENHANCE_MODEL)
             preferences[TRANSLATE_MODEL] = normalizedSettings.translateModeId.toString()
             preferences[SUGGESTION_MODEL] = normalizedSettings.suggestionModelId.toString()
             preferences[SUGGESTION_THINKING_BUDGET] = normalizedSettings.suggestionThinkingBudget
@@ -734,10 +825,19 @@ class SettingsStore(
             preferences[MODES] = JsonInstant.encodeToString(normalizedSettings.modes)
             preferences[LOREBOOKS] = JsonInstant.encodeToString(normalizedSettings.lorebooks)
             preferences[SKILLS] = JsonInstant.encodeToString(normalizedSettings.skills)
+            preferences[INSTRUCTIONS] = JsonInstant.encodeToString(normalizedSettings.instructions)
             preferences[ADDITIONAL_CONTEXTS] = JsonInstant.encodeToString(normalizedSettings.additionalContexts)
             preferences[CHAT_STORAGE] = JsonInstant.encodeToString(normalizedSettings.chatStorage)
             preferences[TEXT_SELECTION_CONFIG] = JsonInstant.encodeToString(normalizedSettings.textSelectionConfig)
             preferences[ASSISTANT_OVERLAY_CONFIG] = JsonInstant.encodeToString(normalizedSettings.assistantOverlayConfig)
+            preferences[ENABLE_VOICE_MEMOS_MEMORY_BRIDGE] = normalizedSettings.enableVoiceMemosMemoryBridge
+            preferences[ENABLE_STUDIO_HUB_BRIDGE] = normalizedSettings.enableStudioHubBridge
+            preferences[STUDIO_APPEARANCE] = JsonInstant.encodeToString(normalizedSettings.studioAppearance)
+            preferences[SMART_MIC_PROFILES] = JsonInstant.encodeToString(normalizedSettings.smartMicProfiles)
+            preferences[SELECTED_SMART_MIC_PROFILE] = normalizedSettings.selectedSmartMicProfileId
+            preferences[TMDB_SETTING] = JsonInstant.encodeToString(normalizedSettings.tmdbSetting)
+            preferences[BROWSER_SETTING] = JsonInstant.encodeToString(normalizedSettings.browserSettings.normalized())
+            preferences[SECURITY_SETTINGS] = JsonInstant.encodeToString(normalizedSettings.securitySettings)
         }
         return saved
     }

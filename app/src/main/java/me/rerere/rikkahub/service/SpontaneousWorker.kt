@@ -101,7 +101,7 @@ class SpontaneousWorker(
                     return@mapNotNull null
                 }
 
-                val modelId = assistant.backgroundModelId ?: assistant.chatModelId ?: settings.chatModelId
+                val modelId = assistant.backgroundModelId ?: settings.backgroundModelId ?: assistant.chatModelId ?: settings.chatModelId
                 val model = settings.findModelById(modelId) ?: return@mapNotNull null
                 if (model.findProvider(settings.providers) == null) {
                     return@mapNotNull null
@@ -147,7 +147,7 @@ class SpontaneousWorker(
     ) {
         val assistant = context.assistant
         val conversation = context.conversation
-        val modelId = assistant.backgroundModelId ?: assistant.chatModelId ?: settings.chatModelId
+        val modelId = assistant.backgroundModelId ?: settings.backgroundModelId ?: assistant.chatModelId ?: settings.chatModelId
         val model = settings.findModelById(modelId) ?: return
         val provider = model.findProvider(settings.providers) ?: return
         val providerHandler = providerManager.getProviderByType(provider)

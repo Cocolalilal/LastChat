@@ -116,6 +116,7 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     var pendingAssistantDelete by remember { mutableStateOf<Assistant?>(null) }
+    var pendingLockedDeleteAssistant by remember { mutableStateOf<Assistant?>(null) }
     var pendingAssistantImpact by remember { mutableStateOf<AssistantDeleteImpact?>(null) }
 
     fun showAssistantDeletedToast(assistant: Assistant) {
@@ -413,6 +414,37 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
         }
     }
 
+    pendingLockedDeleteAssistant?.let { assistant ->
+        val idStr = assistant.id.toString()
+        val sec = settings.securitySettings
+        val cred = when {
+            sec.isAssistantLocked(idStr) -> sec.effectiveAssistantCredential(idStr)
+            sec.isAssistantSettingsLocked(idStr) -> sec.effectiveAssistantSettingsCredential(idStr)
+            else -> sec.effectiveAssistantMediaCredential(idStr)
+        }
+        me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate(
+            securitySettings = sec,
+            credential = cred,
+            title = "Unlock to delete ${assistant.name.ifBlank { "Assistant" }}",
+            subtitle = "Enter the lock assigned to this assistant to confirm deletion",
+            showCloseButton = true,
+            onClose = { pendingLockedDeleteAssistant = null },
+            onUnlocked = {
+                pendingLockedDeleteAssistant = null
+                vm.removeAssistant(assistant)
+                showAssistantDeletedToast(assistant)
+            },
+            avatarContent = {
+                me.rerere.rikkahub.ui.components.ui.UIAvatar(
+                    name = assistant.name.ifBlank { "Assistant" },
+                    value = assistant.avatar,
+                    modifier = Modifier.size(72.dp),
+                )
+            },
+        )
+        return
+    }
+
     pendingAssistantDelete?.let { assistant ->
         val impact = pendingAssistantImpact
         AlertDialog(
@@ -433,10 +465,19 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
             confirmButton = {
                 TextButton(
                     onClick = {
+                        val idStr = assistant.id.toString()
+                        val sec = settings.securitySettings
+                        val requiresLock = sec.isAssistantLocked(idStr) ||
+                            sec.isAssistantSettingsLocked(idStr) ||
+                            sec.isAssistantMediaLocked(idStr)
                         pendingAssistantDelete = null
                         pendingAssistantImpact = null
-                        vm.removeAssistant(assistant)
-                        showAssistantDeletedToast(assistant)
+                        if (requiresLock) {
+                            pendingLockedDeleteAssistant = assistant
+                        } else {
+                            vm.removeAssistant(assistant)
+                            showAssistantDeletedToast(assistant)
+                        }
                     }
                 ) {
                     Text(stringResource(R.string.delete))

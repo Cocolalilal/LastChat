@@ -152,10 +152,25 @@ fun AssistantModelSubPage(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    val settings = me.rerere.rikkahub.ui.context.LocalSettings.current
+                    val globalBgModelName = remember(settings.backgroundModelId, providers) {
+                        settings.backgroundModelId?.let { id ->
+                            providers.flatMap { it.models }.firstOrNull { it.id == id }?.displayName
+                        }
+                    }
+                    if (assistant.backgroundModelId == null && !globalBgModelName.isNullOrBlank()) {
+                        Text(
+                            text = "Using global background model: $globalBgModelName",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     ModelSelector(
                         modelId = assistant.backgroundModelId,
                         providers = providers,
                         type = ModelType.CHAT,
+                        allowClear = true,
+                        onClear = { onUpdate(assistant.copy(backgroundModelId = null)) },
                         onSelect = { onUpdate(assistant.copy(backgroundModelId = it.id)) },
                     )
                 }

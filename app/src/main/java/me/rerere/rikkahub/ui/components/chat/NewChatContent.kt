@@ -14,10 +14,25 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.Flight
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.LocalCafe
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -27,6 +42,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import me.rerere.rikkahub.data.repository.StarterPromptPreset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -55,6 +72,7 @@ fun NewChatContent(
     contentStyle: NewChatContentStyle,
     showAvatarInHeader: Boolean = true,
     hasBackgroundImage: Boolean = false,
+    dynamicPrompts: List<StarterPromptPreset> = emptyList(),
     onTemplateClick: (String) -> Unit,
     onNavigateToImageGen: (() -> Unit)? = null,
     onAvatarClick: (() -> Unit)? = null,
@@ -64,6 +82,35 @@ fun NewChatContent(
     val codePrompt = stringResource(R.string.new_chat_template_code_prompt) + " "
     val brainstormPrompt = stringResource(R.string.new_chat_template_brainstorm_prompt) + " "
     val learnPrompt = stringResource(R.string.new_chat_template_learn_prompt) + " "
+
+    val shuffleSeed = remember(assistant.id) { System.nanoTime() }
+    val selectedDynamicPrompts = remember(assistant.id, dynamicPrompts, shuffleSeed) {
+        if (dynamicPrompts.size <= 4) dynamicPrompts
+        else dynamicPrompts.shuffled(kotlin.random.Random(shuffleSeed)).take(4)
+    }
+
+    fun iconForPreset(key: String): ImageVector = when (key.lowercase()) {
+        "code" -> Icons.Rounded.Code
+        "edit", "write" -> Icons.Rounded.Edit
+        "book", "learn" -> Icons.AutoMirrored.Rounded.MenuBook
+        "image" -> Icons.Rounded.Image
+        "chat" -> Icons.Rounded.ChatBubbleOutline
+        "sparkle" -> Icons.Rounded.AutoAwesome
+        "music" -> Icons.Rounded.MusicNote
+        "explore" -> Icons.Rounded.Explore
+        "heart" -> Icons.Rounded.FavoriteBorder
+        "palette" -> Icons.Rounded.Palette
+        "terminal" -> Icons.Rounded.Terminal
+        "mic" -> Icons.Rounded.Mic
+        "camera" -> Icons.Rounded.CameraAlt
+        "star" -> Icons.Rounded.StarOutline
+        "bolt" -> Icons.Rounded.Bolt
+        "movie" -> Icons.Rounded.Movie
+        "coffee" -> Icons.Rounded.LocalCafe
+        "flight" -> Icons.Rounded.Flight
+        "fitness" -> Icons.Rounded.FitnessCenter
+        else -> Icons.Rounded.Lightbulb
+    }
 
     Column(
         modifier = modifier
@@ -132,30 +179,41 @@ fun NewChatContent(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     maxItemsInEachRow = 2
                 ) {
-                    TemplateCard(
-                        icon = Icons.Rounded.Edit,
-                        title = stringResource(R.string.new_chat_template_write),
-                        onClick = { onTemplateClick(writePrompt) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    TemplateCard(
-                        icon = Icons.Rounded.Code,
-                        title = stringResource(R.string.new_chat_template_code),
-                        onClick = { onTemplateClick(codePrompt) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    TemplateCard(
-                        icon = Icons.Rounded.Lightbulb,
-                        title = stringResource(R.string.new_chat_template_brainstorm),
-                        onClick = { onTemplateClick(brainstormPrompt) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    TemplateCard(
-                        icon = Icons.AutoMirrored.Rounded.MenuBook,
-                        title = stringResource(R.string.new_chat_template_learn),
-                        onClick = { onTemplateClick(learnPrompt) },
-                        modifier = Modifier.weight(1f)
-                    )
+                    if (selectedDynamicPrompts.size >= 4) {
+                        selectedDynamicPrompts.forEach { preset ->
+                            TemplateCard(
+                                icon = iconForPreset(preset.iconKey),
+                                title = preset.title,
+                                onClick = { onTemplateClick(preset.prompt) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    } else {
+                        TemplateCard(
+                            icon = Icons.Rounded.Edit,
+                            title = stringResource(R.string.new_chat_template_write),
+                            onClick = { onTemplateClick(writePrompt) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        TemplateCard(
+                            icon = Icons.Rounded.Code,
+                            title = stringResource(R.string.new_chat_template_code),
+                            onClick = { onTemplateClick(codePrompt) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        TemplateCard(
+                            icon = Icons.Rounded.Lightbulb,
+                            title = stringResource(R.string.new_chat_template_brainstorm),
+                            onClick = { onTemplateClick(brainstormPrompt) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        TemplateCard(
+                            icon = Icons.AutoMirrored.Rounded.MenuBook,
+                            title = stringResource(R.string.new_chat_template_learn),
+                            onClick = { onTemplateClick(learnPrompt) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 
@@ -169,46 +227,78 @@ fun NewChatContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (onNavigateToImageGen != null) {
+                    if (selectedDynamicPrompts.size >= 4) {
+                        val colors = listOf(primaryColor, brainstormColor, secondaryColor, writeColor)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            selectedDynamicPrompts.take(2).forEachIndexed { idx, preset ->
+                                ActionPill(
+                                    icon = iconForPreset(preset.iconKey),
+                                    text = preset.title,
+                                    iconColor = colors[idx],
+                                    hasBackgroundImage = hasBackgroundImage,
+                                    onClick = { onTemplateClick(preset.prompt) }
+                                )
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            selectedDynamicPrompts.drop(2).take(2).forEachIndexed { idx, preset ->
+                                ActionPill(
+                                    icon = iconForPreset(preset.iconKey),
+                                    text = preset.title,
+                                    iconColor = colors[idx + 2],
+                                    hasBackgroundImage = hasBackgroundImage,
+                                    onClick = { onTemplateClick(preset.prompt) }
+                                )
+                            }
+                        }
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (onNavigateToImageGen != null) {
+                                ActionPill(
+                                    icon = Icons.Rounded.Image,
+                                    text = stringResource(R.string.new_chat_action_create_image),
+                                    iconColor = primaryColor,
+                                    hasBackgroundImage = hasBackgroundImage,
+                                    onClick = onNavigateToImageGen
+                                )
+                            }
                             ActionPill(
-                                icon = Icons.Rounded.Image,
-                                text = stringResource(R.string.new_chat_action_create_image),
-                                iconColor = primaryColor,
+                                icon = Icons.Rounded.Lightbulb,
+                                text = stringResource(R.string.new_chat_template_brainstorm),
+                                iconColor = brainstormColor,
                                 hasBackgroundImage = hasBackgroundImage,
-                                onClick = onNavigateToImageGen
+                                onClick = { onTemplateClick(brainstormPrompt) }
                             )
                         }
-                        ActionPill(
-                            icon = Icons.Rounded.Lightbulb,
-                            text = stringResource(R.string.new_chat_template_brainstorm),
-                            iconColor = brainstormColor,
-                            hasBackgroundImage = hasBackgroundImage,
-                            onClick = { onTemplateClick(brainstormPrompt) }
-                        )
-                    }
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ActionPill(
-                            icon = Icons.Rounded.Code,
-                            text = stringResource(R.string.new_chat_template_code),
-                            iconColor = secondaryColor,
-                            hasBackgroundImage = hasBackgroundImage,
-                            onClick = { onTemplateClick(codePrompt) }
-                        )
-                        ActionPill(
-                            icon = Icons.Rounded.Edit,
-                            text = stringResource(R.string.new_chat_template_write),
-                            iconColor = writeColor,
-                            hasBackgroundImage = hasBackgroundImage,
-                            onClick = { onTemplateClick(writePrompt) }
-                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ActionPill(
+                                icon = Icons.Rounded.Code,
+                                text = stringResource(R.string.new_chat_template_code),
+                                iconColor = secondaryColor,
+                                hasBackgroundImage = hasBackgroundImage,
+                                onClick = { onTemplateClick(codePrompt) }
+                            )
+                            ActionPill(
+                                icon = Icons.Rounded.Edit,
+                                text = stringResource(R.string.new_chat_template_write),
+                                iconColor = writeColor,
+                                hasBackgroundImage = hasBackgroundImage,
+                                onClick = { onTemplateClick(writePrompt) }
+                            )
+                        }
                     }
                 }
             }

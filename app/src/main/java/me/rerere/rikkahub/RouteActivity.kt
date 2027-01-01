@@ -75,9 +75,16 @@ import me.rerere.rikkahub.ui.pages.backup.BackupPage
 import me.rerere.rikkahub.ui.pages.chat.ChatPage
 import me.rerere.rikkahub.ui.pages.developer.DeveloperPage
 import me.rerere.rikkahub.ui.pages.imggen.ImageGenPage
+import me.rerere.rikkahub.ui.pages.studio.StudioPage
+import me.rerere.rikkahub.ui.pages.studio.StoryStudioPage
+import me.rerere.rikkahub.ui.pages.studio.VoiceMemosPage
+import me.rerere.rikkahub.ui.pages.library.LibraryPage
 import me.rerere.rikkahub.ui.pages.menu.MenuPage
 import me.rerere.rikkahub.ui.pages.onboarding.OnboardingPage
 import me.rerere.rikkahub.ui.pages.setting.SettingAboutPage
+import me.rerere.rikkahub.ui.pages.security.AppLockManager
+import me.rerere.rikkahub.ui.pages.security.AppLockOverlayGate
+import me.rerere.rikkahub.ui.pages.security.SettingSecurityPage
 import me.rerere.rikkahub.ui.pages.setting.SettingChatStoragePage
 import me.rerere.rikkahub.ui.pages.setting.SettingDisplayPage
 
@@ -95,6 +102,8 @@ import me.rerere.rikkahub.ui.pages.setting.SettingTTSProviderDetailPage
 import me.rerere.rikkahub.ui.pages.setting.SettingTTSPage
 import me.rerere.rikkahub.ui.pages.setting.SettingWebPage
 import me.rerere.rikkahub.ui.pages.setting.SettingRpOptimizationsPage
+import me.rerere.rikkahub.ui.pages.setting.SettingArtifactsPage
+import me.rerere.rikkahub.ui.pages.setting.SettingTmdbPage
 import me.rerere.rikkahub.ui.pages.setting.SettingPromptInjectionsPage
 import me.rerere.rikkahub.ui.pages.setting.SettingLorebooksPage
 import me.rerere.rikkahub.ui.pages.setting.SettingAdditionalContextDetailPage
@@ -102,6 +111,9 @@ import me.rerere.rikkahub.ui.pages.setting.SettingLorebookSettingsPage
 import me.rerere.rikkahub.ui.pages.setting.SettingLorebookDetailPage
 import me.rerere.rikkahub.ui.pages.setting.SettingSkillDetailPage
 import me.rerere.rikkahub.ui.pages.setting.SettingSkillsPage
+import me.rerere.rikkahub.ui.pages.setting.SettingInstructionsPage
+import me.rerere.rikkahub.ui.pages.assistant.media.AssistantMediaPage
+import me.rerere.rikkahub.ui.pages.assistant.media.AssistantMediaDetailPage
 import me.rerere.rikkahub.ui.pages.share.handler.ShareHandlerPage
 import me.rerere.rikkahub.ui.pages.webview.WebViewPage
 import me.rerere.rikkahub.ui.pages.setting.SettingAndroidIntegrationPage
@@ -314,6 +326,10 @@ class RouteActivity : ComponentActivity() {
     private var pendingConversationId by mutableStateOf<String?>(null)
     private var pendingResolvedSpontaneousTarget by mutableStateOf<ResolvedSpontaneousChatTarget?>(null)
     private var pendingShareIntent by mutableStateOf<ResolvedSharePayload?>(null)
+    private var pendingOpenStudio by mutableStateOf(false)
+    private var pendingStudioItemId by mutableStateOf<String?>(null)
+    private var pendingOpenLibrary by mutableStateOf(false)
+    private var pendingNewChat by mutableStateOf(false)
     private var initialChatScreen by mutableStateOf<Screen.Chat?>(null)
     private var hasSuccessfulReplyBeforeSetup by mutableStateOf<Boolean?>(null)
 
@@ -354,6 +370,16 @@ class RouteActivity : ComponentActivity() {
                 null
             }
             val intentWebServerSettings = intent?.getBooleanExtra("webServerSettings", false) == true
+            if (intent?.getBooleanExtra(EXTRA_OPEN_STUDIO, false) == true) {
+                pendingOpenStudio = true
+                pendingStudioItemId = intent?.getStringExtra(EXTRA_STUDIO_ITEM_ID)
+            }
+            if (intent?.getBooleanExtra(EXTRA_OPEN_LIBRARY, false) == true) {
+                pendingOpenLibrary = true
+            }
+            if (intent?.getBooleanExtra(EXTRA_NEW_CHAT, false) == true) {
+                pendingNewChat = true
+            }
             pendingTextSelection = intent?.readQuickAskContinuationData()
             pendingShareIntent = intent?.readResolvedSharePayload()
             lifecycleScope.launch {
@@ -396,6 +422,30 @@ class RouteActivity : ComponentActivity() {
                                 navStack.navigate(Screen.SettingWeb)
                             }
                         }
+                        LaunchedEffect(pendingOpenStudio, pendingStudioItemId) {
+                            if (pendingOpenStudio) {
+                                val targetItemId = pendingStudioItemId
+                                pendingOpenStudio = false
+                                pendingStudioItemId = null
+                                navStack.navigate(Screen.Studio(itemId = targetItemId)) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
+                        LaunchedEffect(pendingOpenLibrary) {
+                            if (pendingOpenLibrary) {
+                                pendingOpenLibrary = false
+                                navStack.navigate(Screen.Library) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
+                        LaunchedEffect(pendingNewChat) {
+                            if (pendingNewChat) {
+                                pendingNewChat = false
+                                navigateToChatPage(navStack, chatId = Uuid.random())
+                            }
+                        }
                     }
                 }
             }
@@ -425,7 +475,52 @@ class RouteActivity : ComponentActivity() {
         }
     }
 
+    private var screenOffReceiver: android.content.BroadcastReceiver? = null
+
+    override fun onStart() {
+        super.onStart()
+        if (screenOffReceiver == null) {
+            screenOffReceiver = object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+                    if (intent?.action == android.content.Intent.ACTION_SCREEN_OFF) {
+                        AppLockManager.onScreenOff()
+                    }
+                }
+            }
+            registerReceiver(screenOffReceiver, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF))
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            AppLockManager.onAppBackgrounded()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AppLockManager.onAppForegrounded(settingsStore.settingsFlow.value.securitySettings)
+        // Republish dynamic shortcuts on every foreground visit. ShortcutManagerCompat
+        // rate-limits background callers, so the foreground is the one place a rejected
+        // (or launcher-dropped) publish can be retried safely - and when nothing changed
+        // AppShortcutManager skips the work in a cheap signature check.
+        lifecycleScope.launch {
+            val settings = settingsStore.settingsFlow.value
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    me.rerere.rikkahub.utils.AppShortcutManager(applicationContext)
+                        .updateAssistantShortcuts(settings.recentlyUsedAssistants, settings.assistants)
+                }
+            }.onFailure { android.util.Log.w(TAG, "Shortcut republish failed", it) }
+        }
+    }
+
     override fun onDestroy() {
+        screenOffReceiver?.let {
+            runCatching { unregisterReceiver(it) }
+            screenOffReceiver = null
+        }
         if (!isChangingConfigurations) {
             ChatSessionDraftStore.clear()
         }
@@ -584,44 +679,31 @@ class RouteActivity : ComponentActivity() {
     private fun TextSelectionHandler(navBackStack: NavHostController) {
         val data = pendingTextSelection
         val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
-        
-        
+
         LaunchedEffect(data) {
             if (data != null) {
-                pendingTextSelection = null
                 try {
                     val assistantId = data.assistantId?.takeIf { it.isNotBlank() }?.let {
-                        try { Uuid.parse(it) } catch (e: Exception) { null }
+                        runCatching { Uuid.parse(it) }.getOrNull()
                     } ?: settings.assistantId
 
                     // Select the right assistant and mark it as used
                     settingsStore.updateAssistant(assistantId)
                     settingsStore.markAssistantUsed(assistantId)
 
-                    val assistant = settings.assistants.find { it.id == assistantId }
-                        ?: settings.assistants.firstOrNull()
-                    val existingConvos = conversationRepo.getRecentConversations(assistantId, limit = 1)
-                    val seed = seedQuickAskChat(
+                    val conversationId = Uuid.random()
+                    val persisted = me.rerere.rikkahub.ui.activity.buildQuickAskPersistedConversation(
+                        conversationId = conversationId,
+                        assistantId = assistantId,
                         data = data,
-                        existingConversation = existingConvos.firstOrNull(),
-                        introNodes = assistant?.let {
-                            it.getInitialMessageNodes(promptPlaceholderResolver(this@RouteActivity, settings, it))
-                        }.orEmpty(),
                     )
-                    val conversationId = seed.reuseConversationId ?: Uuid.random()
-                    if (seed.messageNodes.isNotEmpty()) {
-                        val base = existingConvos.firstOrNull()?.takeIf { it.id == conversationId }
-                        val conversation = (base ?: me.rerere.rikkahub.data.model.Conversation.ofId(
-                            id = conversationId,
-                            assistantId = assistantId,
-                        )).copy(
-                            assistantId = assistantId,
-                            messageNodes = seed.messageNodes,
-                        )
-                        chatService.saveConversation(conversationId, conversation)
+                    if (persisted != null) {
+                        chatService.saveConversation(conversationId, persisted)
                     }
+                    pendingTextSelection = null
                     navigateToChatPage(navBackStack, chatId = conversationId)
                 } catch (e: Exception) {
+                    pendingTextSelection = null
                     e.printStackTrace()
                 }
             }
@@ -640,6 +722,19 @@ class RouteActivity : ComponentActivity() {
 
         if (intent.getBooleanExtra("webServerSettings", false)) {
             navStack?.navigate(Screen.SettingWeb)
+            return
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_STUDIO, false)) {
+            pendingStudioItemId = intent.getStringExtra(EXTRA_STUDIO_ITEM_ID)
+            pendingOpenStudio = true
+            return
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_LIBRARY, false)) {
+            pendingOpenLibrary = true
+            return
+        }
+        if (intent.getBooleanExtra(EXTRA_NEW_CHAT, false)) {
+            pendingNewChat = true
             return
         }
         intent.toSpontaneousNotificationData()?.let { notification ->
@@ -701,6 +796,10 @@ class RouteActivity : ComponentActivity() {
     companion object {
         const val EXTRA_CONVERSATION_ID = "conversationId"
         const val EXTRA_ASSISTANT_ID = "assistantId"
+        const val EXTRA_OPEN_STUDIO = "openStudio"
+        const val EXTRA_STUDIO_ITEM_ID = "studioItemId"
+        const val EXTRA_OPEN_LIBRARY = "openLibrary"
+        const val EXTRA_NEW_CHAT = "newChat"
     }
 
     @Composable
@@ -905,6 +1004,14 @@ class RouteActivity : ComponentActivity() {
                         }
                     }
 
+                    composable<Screen.MemorySummary> { backStackEntry ->
+                        val route = backStackEntry.toRoute<Screen.MemorySummary>()
+                        me.rerere.rikkahub.ui.pages.assistant.detail.MemorySummaryPage(
+                            assistantId = route.assistantId,
+                            navBackStack = navBackStack,
+                        )
+                    }
+
                     composable<Screen.Menu> {
                         MenuPage()
                     }
@@ -951,6 +1058,24 @@ class RouteActivity : ComponentActivity() {
 
                     composable<Screen.ImageGen> {
                         ImageGenPage()
+                    }
+
+                    composable<Screen.Studio> { backStackEntry ->
+                        val route = backStackEntry.toRoute<Screen.Studio>()
+                        StudioPage(initialItemId = route.itemId)
+                    }
+
+                    composable<Screen.StoryStudio> { backStackEntry ->
+                        val route = backStackEntry.toRoute<Screen.StoryStudio>()
+                        StoryStudioPage(initialStoryId = route.storyId)
+                    }
+
+                    composable<Screen.Library> {
+                        LibraryPage()
+                    }
+
+                    composable<Screen.VoiceMemos> {
+                        VoiceMemosPage()
                     }
 
                     composable<Screen.WebView> { backStackEntry ->
@@ -1041,8 +1166,14 @@ class RouteActivity : ComponentActivity() {
                         }
                     }
 
+                    composable<Screen.SettingSecurity> {
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.Security) {
+                            SettingSecurityPage()
+                        }
+                    }
+
                     composable<Screen.SettingAbout> {
-                        AdaptiveSettingsScaffold(selected = SettingsDestination.About) {
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.Security) {
                             SettingAboutPage()
                         }
                     }
@@ -1165,6 +1296,18 @@ class RouteActivity : ComponentActivity() {
                         }
                     }
 
+                    composable<Screen.SettingBrowser> {
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.Browser) {
+                            me.rerere.rikkahub.ui.pages.setting.SettingBrowserPage()
+                        }
+                    }
+
+                    composable<Screen.BrowserSecrets> {
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.BrowserSecrets) {
+                            me.rerere.rikkahub.ui.browser.BrowserSecretsScreen()
+                        }
+                    }
+
                     composable<Screen.SettingMcp> {
                         AdaptiveSettingsScaffold(selected = SettingsDestination.Mcp) {
                             SettingMcpPage()
@@ -1174,6 +1317,18 @@ class RouteActivity : ComponentActivity() {
                     composable<Screen.SettingRpOptimizations> {
                         AdaptiveSettingsScaffold(selected = SettingsDestination.RpOptimizations) {
                             SettingRpOptimizationsPage()
+                        }
+                    }
+
+                    composable<Screen.SettingArtifacts> {
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.RpOptimizations) {
+                            SettingArtifactsPage()
+                        }
+                    }
+
+                    composable<Screen.SettingTmdb> {
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.Mcp) {
+                            SettingTmdbPage()
                         }
                     }
 
@@ -1334,6 +1489,26 @@ class RouteActivity : ComponentActivity() {
                         }
                     }
 
+                    composable<Screen.SettingInstructions> {
+                        AdaptiveSettingsScaffold(selected = SettingsDestination.Skills) {
+                            SettingInstructionsPage()
+                        }
+                    }
+
+                    composable<Screen.AssistantMedia> { backStackEntry ->
+                        val route = backStackEntry.toRoute<Screen.AssistantMedia>()
+                        AssistantMediaPage(assistantId = route.assistantId)
+                    }
+
+                    composable<Screen.AssistantMediaDetail> { backStackEntry ->
+                        val route = backStackEntry.toRoute<Screen.AssistantMediaDetail>()
+                        AssistantMediaDetailPage(
+                            assistantId = route.assistantId,
+                            mediaId = route.mediaId,
+                            mediaType = route.mediaType
+                        )
+                    }
+
                     composable<Screen.Developer> {
                         DeveloperPage()
                     }
@@ -1371,6 +1546,19 @@ class RouteActivity : ComponentActivity() {
                         val route = backStackEntry.toRoute<Screen.WorkspaceTerminal>()
                         WorkspaceTerminalPage(route.id)
                     }
+                }
+                // Layer 1: Primary App Lock Overlay
+                val appUnlocked by AppLockManager.appUnlocked.collectAsStateWithLifecycle()
+                val securitySettings = settings.securitySettings
+                if (securitySettings.isAppLockActive() && !appUnlocked) {
+                    AppLockOverlayGate(
+                        securitySettings = securitySettings,
+                        credential = securitySettings.effectiveAppCredential(),
+                        title = "Unlock LastChat",
+                        subtitle = "Enter your lock credential to continue",
+                        onUnlocked = { AppLockManager.unlockApp() },
+                        onRecovered = { AppLockManager.unlockApp() },
+                    )
                 }
                 // Toast host must be last so it renders on top of all content
                 AppToasterHost(state = toastState)
@@ -1410,6 +1598,9 @@ sealed interface Screen {
     ) : Screen
 
     @Serializable
+    data class MemorySummary(val assistantId: String) : Screen
+
+    @Serializable
     data object Menu : Screen
 
     @Serializable
@@ -1426,6 +1617,18 @@ sealed interface Screen {
 
     @Serializable
     data object ImageGen : Screen
+
+    @Serializable
+    data class Studio(val itemId: String? = null) : Screen
+
+    @Serializable
+    data class StoryStudio(val storyId: String? = null) : Screen
+
+    @Serializable
+    data object Library : Screen
+
+    @Serializable
+    data object VoiceMemos : Screen
 
     @Serializable
     data class WebView(val url: String = "", val content: String = "") : Screen
@@ -1452,6 +1655,9 @@ sealed interface Screen {
     data object SettingAbout : Screen
 
     @Serializable
+    data object SettingSecurity : Screen
+
+    @Serializable
     data object SettingChatStorage : Screen
 
     @Serializable
@@ -1464,10 +1670,22 @@ sealed interface Screen {
     data object SettingWeb : Screen
 
     @Serializable
+    data object SettingBrowser : Screen
+
+    @Serializable
+    data object BrowserSecrets : Screen
+
+    @Serializable
     data object SettingMcp : Screen
 
     @Serializable
     data object SettingRpOptimizations : Screen
+
+    @Serializable
+    data object SettingArtifacts : Screen
+
+    @Serializable
+    data object SettingTmdb : Screen
 
     @Serializable
     data object SettingPromptInjections : Screen
@@ -1495,6 +1713,15 @@ sealed interface Screen {
 
     @Serializable
     data class SettingSkills(val scrollToSkillId: String? = null) : Screen
+
+    @Serializable
+    data object SettingInstructions : Screen
+
+    @Serializable
+    data class AssistantMedia(val assistantId: String) : Screen
+
+    @Serializable
+    data class AssistantMediaDetail(val assistantId: String, val mediaId: Long, val mediaType: String) : Screen
 
     @Serializable
     data class SettingSkillDetail(val id: String? = null) : Screen

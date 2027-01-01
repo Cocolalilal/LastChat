@@ -10,6 +10,8 @@ import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.data.ai.TOOL_RESULT_INJECT_USER_IMAGE_PARTS_KEY
 import me.rerere.rikkahub.data.ai.TOOL_RESULT_INJECT_USER_IMAGE_PROMPT_KEY
+import me.rerere.rikkahub.data.browser.BrowserSecretRedactor
+import me.rerere.rikkahub.data.browser.BrowserSecretsStore
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.workspace.WorkspaceCommandResult
 import me.rerere.workspace.WorkspaceFileEntry
@@ -26,6 +28,11 @@ val WorkspaceToolDefaultApprovals: Map<String, Boolean> = mapOf(
     "workspace_write_file" to false,
     "workspace_edit_file" to false,
     "workspace_shell" to true,
+    "python_server_start" to false,
+    "python_server_stop" to false,
+    "python_server_list" to false,
+    "mcp_add_local_connection" to false,
+    "python_extension_manage" to false,
 )
 
 fun resolveWorkspaceToolApproval(name: String, overrides: Map<String, Boolean>): Boolean =
@@ -36,18 +43,30 @@ suspend fun createWorkspaceTools(
     workspaceRepository: WorkspaceRepository,
     model: Model? = null,
     cwd: String? = null,
+    pythonPluginManager: me.rerere.rikkahub.data.repository.PythonPluginManager? = null,
+    secretsStore: BrowserSecretsStore? = null,
 ): List<Tool> {
     if (workspaceId.isNullOrBlank()) return emptyList()
     val approvalOverrides = workspaceRepository.getById(workspaceId)?.toolApprovalOverrides().orEmpty()
     fun needsApproval(name: String) = resolveWorkspaceToolApproval(name, approvalOverrides)
     val shellCwd = cwd?.removePrefix("/workspace/")?.removePrefix("/workspace")
 
-    return listOf(
+    val baseTools = mutableListOf(
         createReadFileTool(workspaceId, ::needsApproval, workspaceRepository, model),
         createWriteFileTool(workspaceId, ::needsApproval, workspaceRepository),
         createEditFileTool(workspaceId, ::needsApproval, workspaceRepository),
-        createShellTool(workspaceId, ::needsApproval, workspaceRepository, shellCwd),
+        createShellTool(workspaceId, ::needsApproval, workspaceRepository, shellCwd, secretsStore),
     )
+
+    if (pythonPluginManager != null) {
+        baseTools.add(createPythonServerStartTool(workspaceId, pythonPluginManager, ::needsApproval))
+        baseTools.add(createPythonServerStopTool(workspaceId, pythonPluginManager, ::needsApproval))
+        baseTools.add(createPythonServerListTool(pythonPluginManager, ::needsApproval))
+        baseTools.add(createMcpAddLocalConnectionTool(pythonPluginManager, ::needsApproval))
+        baseTools.add(createPythonExtensionManageTool(workspaceId, pythonPluginManager, ::needsApproval))
+    }
+
+    return baseTools
 }
 
 private fun createReadFileTool(
@@ -197,9 +216,14 @@ private fun createShellTool(
     needsApproval: (String) -> Boolean,
     workspaceRepository: WorkspaceRepository,
     defaultCwd: String?,
+    secretsStore: BrowserSecretsStore? = null,
 ) = Tool(
     name = "workspace_shell",
-    description = "Execute a shell command inside the assistant's bound workspace Rootfs.",
+    description = if (secretsStore != null) {
+        "Execute a shell command inside the assistant's bound workspace Rootfs. Granted Environmental Variables are injected into the shell process environment (use \$KEY, os.environ['KEY'], or process.env.KEY). {{SECRET:KEY}} placeholders are rewritten to \${KEY} so raw values never enter argv or /proc/<pid>/cmdline. Unknown keys abort before running; heredocs or file redirects containing {{SECRET:KEY}} are refused to avoid baking secrets to disk. Outputs are scrubbed for literal, case-insensitive, base64, hex, URL-encoded, and 6+ char window matches."
+    } else {
+        "Execute a shell command inside the assistant's bound workspace Rootfs."
+    },
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
@@ -229,13 +253,78 @@ private fun createShellTool(
             ?.coerceIn(1L, SHELL_TIMEOUT_MAX_SECONDS)
             ?.times(1_000L)
             ?: WorkspaceManager.DEFAULT_COMMAND_TIMEOUT_MS
-        val result = workspaceRepository.executeCommand(workspaceId, command, cwd, timeoutMillis)
+        val shellEnv = secretsStore?.envMapForShell().orEmpty()
+        val resolvedCommand = if (secretsStore != null && command.contains("{{SECRET:")) {
+            // 1. Refuse heredocs, file redirects (even without spaces, excluding 2>&1 / >&2), or tee
+            val hasHeredocOrTee = Regex("<<-?\\s*['\"]?\\w+|\\btee\\b").containsMatchIn(command)
+            val hasFileRedirect = Regex("(?<!2)>{1,2}(?!&[12]\\b)\\s*\\S+").containsMatchIn(command)
+            if (hasHeredocOrTee || hasFileRedirect) {
+                return@Tool buildJsonObject {
+                    put("exitCode", 1)
+                    put("stdout", "")
+                    put("stderr", "Refused: {{SECRET:KEY}} placeholder cannot be used inside a heredoc or file redirect (would write raw secret to disk). Reference \$KEY from the environment at runtime instead.")
+                    put("timedOut", false)
+                }
+            }
+            val referencedKeys = BrowserSecretsStore.PLACEHOLDER_REGEX.findAll(command)
+                .map { it.groupValues[1] }
+                .distinct()
+                .toList()
+            // 2. Verify all referenced keys exist in vault metadata
+            val missingKeys = referencedKeys.filterNot { secretsStore.hasKey(it) }
+            if (missingKeys.isNotEmpty()) {
+                return@Tool buildJsonObject {
+                    put("exitCode", 1)
+                    put("stdout", "")
+                    put("stderr", "Unknown secret key(s): ${missingKeys.joinToString(", ")}. Check env_list or save them first.")
+                    put("timedOut", false)
+                }
+            }
+            // 3. Fail loudly if any referenced key cannot be delivered in shellEnv (never expand to empty silently)
+            val undeliverableKeys = referencedKeys.filter { shellEnv[it].isNullOrEmpty() }
+            if (undeliverableKeys.isNotEmpty()) {
+                return@Tool buildJsonObject {
+                    put("exitCode", 1)
+                    put("stdout", "")
+                    put("stderr", "Secret key(s) cannot be delivered to the shell environment (value is empty, unreadable, or reserved): ${undeliverableKeys.joinToString(", ")}. Check env_list or re-save them.")
+                    put("timedOut", false)
+                }
+            }
+            // 4. Rewrite {{SECRET:KEY}} to \${KEY} so the raw secret NEVER sits in argv / /proc/<pid>/cmdline
+            BrowserSecretsStore.PLACEHOLDER_REGEX.replace(command) { match ->
+                val key = match.groupValues[1]
+                "\${$key}"
+            }
+        } else {
+            command
+        }
+        val result = workspaceRepository.executeCommand(
+            id = workspaceId,
+            command = resolvedCommand,
+            cwd = cwd,
+            timeoutMillis = timeoutMillis,
+            env = shellEnv,
+        )
+        val secretValues = if (secretsStore != null) secretsStore.allSecretValues() else emptyList()
+        val (safeStdout, stdoutRedacted) = if (secretValues.isNotEmpty()) {
+            BrowserSecretRedactor.redact(result.stdout, secretValues)
+        } else {
+            result.stdout to 0
+        }
+        val (safeStderr, stderrRedacted) = if (secretValues.isNotEmpty()) {
+            BrowserSecretRedactor.redact(result.stderr, secretValues)
+        } else {
+            result.stderr to 0
+        }
         buildJsonObject {
             put("exitCode", result.exitCode)
-            put("stdout", result.stdout)
-            put("stderr", result.stderr)
+            put("stdout", safeStdout)
+            put("stderr", safeStderr)
             put("timedOut", result.timedOut)
             if (result.truncated) put("truncated", true)
+            if (stdoutRedacted > 0 || stderrRedacted > 0) {
+                put("secretsRedacted", true)
+            }
         }
     },
 )
@@ -526,5 +615,433 @@ internal fun prepareImageForModelInspection(
         width = finalWidth,
         height = finalHeight,
     )
+}
+
+private fun createPythonServerStartTool(
+    workspaceId: String,
+    pythonPluginManager: me.rerere.rikkahub.data.repository.PythonPluginManager,
+    needsApproval: (String) -> Boolean,
+) = Tool(
+    name = "python_server_start",
+    description = "Start a persistent background Python server, daemon, or script in the Linux PRoot workspace. Automatically promotes LastChat to an Android foreground service with a persistent notification so the server is never terminated by Android's Low Memory Killer (LMK).",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("command", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Command to run inside workspace, e.g. 'python3 server.py --port 8000' or 'python3 -m http.server 8000'")
+                })
+                put("port", buildJsonObject {
+                    put("type", "integer")
+                    put("description", "Port number the server listens on (optional, e.g. 8000)")
+                })
+                put("name", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Display name for the server (optional, e.g. 'Local MCP Server')")
+                })
+            },
+            required = listOf("command"),
+        )
+    },
+    approvalMode = if (needsApproval("python_server_start")) ToolApprovalMode.RequiresApproval else ToolApprovalMode.Auto,
+    execute = { rawArgs ->
+        val args = rawArgs.jsonObject
+        val command = args["command"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val port = args["port"]?.jsonPrimitive?.intOrNull
+        val name = args["name"]?.jsonPrimitive?.contentOrNull ?: "Python Server"
+
+        val workspace = pythonPluginManager.getActiveWorkspace()
+        if (workspace == null) {
+            buildJsonObject { put("error", "No workspace active") }
+        } else {
+            val proc = pythonPluginManager.startServer(workspace, name, command, port)
+            buildJsonObject {
+                put("status", "running")
+                put("server_id", proc.id)
+                put("name", proc.name)
+                put("command", proc.command)
+                if (proc.port != null) put("port", proc.port)
+                put("log_file", proc.logFilePath)
+                put("note", "Server started in background with persistent Android foreground notification.")
+            }
+        }
+    },
+)
+
+private fun createPythonServerStopTool(
+    workspaceId: String,
+    pythonPluginManager: me.rerere.rikkahub.data.repository.PythonPluginManager,
+    needsApproval: (String) -> Boolean,
+) = Tool(
+    name = "python_server_stop",
+    description = "Stop a running background Python server or daemon by its server ID, name, or port number.",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("target", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Server ID, name, or port number to stop")
+                })
+            },
+            required = listOf("target"),
+        )
+    },
+    approvalMode = if (needsApproval("python_server_stop")) ToolApprovalMode.RequiresApproval else ToolApprovalMode.Auto,
+    execute = { rawArgs ->
+        val args = rawArgs.jsonObject
+        val target = args["target"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val servers = pythonPluginManager.runningServers.value
+        val matched = servers.values.firstOrNull {
+            it.id == target || it.name.equals(target, ignoreCase = true) || it.port?.toString() == target
+        }
+        if (matched != null) {
+            pythonPluginManager.stopServer(matched.id)
+            buildJsonObject {
+                put("status", "stopped")
+                put("server_id", matched.id)
+                put("name", matched.name)
+            }
+        } else {
+            buildJsonObject { put("error", "No running server matching '$target'") }
+        }
+    },
+)
+
+private fun createPythonServerListTool(
+    pythonPluginManager: me.rerere.rikkahub.data.repository.PythonPluginManager,
+    needsApproval: (String) -> Boolean,
+) = Tool(
+    name = "python_server_list",
+    description = "List all active background Python servers running in the Linux PRoot workspace, including their port numbers and status.",
+    parameters = { InputSchema.Obj(properties = buildJsonObject {}, required = emptyList()) },
+    approvalMode = if (needsApproval("python_server_list")) ToolApprovalMode.RequiresApproval else ToolApprovalMode.Auto,
+    execute = {
+        val servers = pythonPluginManager.runningServers.value.values.toList()
+        buildJsonObject {
+            put("count", servers.size)
+            put("servers", buildJsonArray {
+                servers.forEach { s ->
+                    add(buildJsonObject {
+                        put("id", s.id)
+                        put("name", s.name)
+                        put("command", s.command)
+                        if (s.port != null) put("port", s.port)
+                        put("uptime_seconds", (System.currentTimeMillis() - s.startedAt) / 1000)
+                        put("log_file", s.logFilePath)
+                    })
+                }
+            })
+        }
+    },
+)
+
+private fun createMcpAddLocalConnectionTool(
+    pythonPluginManager: me.rerere.rikkahub.data.repository.PythonPluginManager,
+    needsApproval: (String) -> Boolean,
+) = Tool(
+    name = "mcp_add_local_connection",
+    description = "Connect LastChat to a local MCP (Model Context Protocol) server running in the workspace (e.g. http://127.0.0.1:8000/sse). Immediately registers the MCP connection in app settings so its tools become available for the assistant.",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("name", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Unique human-readable name for the MCP server")
+                })
+                put("url", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Local HTTP or SSE URL, e.g. 'http://127.0.0.1:8000/sse' or 'http://127.0.0.1:8000'")
+                })
+                put("transport", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray { add("sse"); add("streamable_http") })
+                    put("description", "MCP transport: 'sse' (default) or 'streamable_http'")
+                })
+            },
+            required = listOf("name", "url"),
+        )
+    },
+    approvalMode = if (needsApproval("mcp_add_local_connection")) ToolApprovalMode.RequiresApproval else ToolApprovalMode.Auto,
+    execute = { rawArgs ->
+        val args = rawArgs.jsonObject
+        val name = args["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val url = args["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val transport = args["transport"]?.jsonPrimitive?.contentOrNull ?: "sse"
+        pythonPluginManager.addLocalMcpServer(name, url, transport)
+        buildJsonObject {
+            put("status", "connected")
+            put("name", name)
+            put("url", url)
+            put("transport", transport)
+            put("note", "Local MCP server successfully registered in LastChat.")
+        }
+    },
+)
+
+private fun createPythonExtensionManageTool(
+    workspaceId: String,
+    pythonPluginManager: me.rerere.rikkahub.data.repository.PythonPluginManager,
+    needsApproval: (String) -> Boolean,
+) = Tool(
+    name = "python_extension_manage",
+    description = "Inspect, enable, disable, or create Python extensions in /workspace/plugins/.",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("action", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray { add("list"); add("enable"); add("disable"); add("create"); add("read") })
+                    put("description", "Action to perform")
+                })
+                put("plugin_name", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Extension name or file name (required for enable/disable/create/read)")
+                })
+                put("code", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Python source code (required for action='create')")
+                })
+            },
+            required = listOf("action"),
+        )
+    },
+    approvalMode = if (needsApproval("python_extension_manage")) ToolApprovalMode.RequiresApproval else ToolApprovalMode.Auto,
+    execute = { rawArgs ->
+        val args = rawArgs.jsonObject
+        val action = args["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val pluginName = args["plugin_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val code = args["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val ws = pythonPluginManager.getActiveWorkspace()
+        if (ws == null) {
+            buildJsonObject { put("error", "No workspace active") }
+        } else {
+            when (action) {
+                "list" -> {
+                    val list = pythonPluginManager.listPlugins(ws)
+                    buildJsonObject {
+                        put("count", list.size)
+                        put("plugins", buildJsonArray {
+                            list.forEach { p ->
+                                add(buildJsonObject {
+                                    put("id", p.id)
+                                    put("name", p.name)
+                                    put("file", p.fileName)
+                                    put("enabled", p.enabled)
+                                    put("hooks", buildJsonArray { p.hooks.forEach { h -> add(h) } })
+                                })
+                            }
+                        })
+                    }
+                }
+                "enable" -> {
+                    pythonPluginManager.setPluginEnabled(pluginName.removeSuffix(".py"), true)
+                    buildJsonObject {
+                        put("status", "enabled")
+                        put("plugin", pluginName)
+                    }
+                }
+                "disable" -> {
+                    pythonPluginManager.setPluginEnabled(pluginName.removeSuffix(".py"), false)
+                    buildJsonObject {
+                        put("status", "disabled")
+                        put("plugin", pluginName)
+                    }
+                }
+                "read" -> {
+                    val content = pythonPluginManager.readPluginCode(ws, if (pluginName.endsWith(".py")) pluginName else "$pluginName.py")
+                    buildJsonObject {
+                        put("file", pluginName)
+                        put("content", content)
+                    }
+                }
+                "create" -> {
+                    val fName = if (pluginName.endsWith(".py")) pluginName else "$pluginName.py"
+                    pythonPluginManager.savePluginCode(ws, fName, code)
+                    buildJsonObject {
+                        put("status", "created")
+                        put("file", fName)
+                    }
+                }
+                else -> buildJsonObject { put("error", "Unknown action '$action'") }
+            }
+        }
+    },
+)
+
+internal fun workspaceToolDefinitionPreviews(
+    includePythonTools: Boolean = true,
+): List<LocalToolDefinitionPreview> = buildList {
+    add(
+        LocalToolDefinitionPreview(
+            name = "workspace_read_file",
+            description = "Read or visually inspect a file from the assistant's bound workspace Rootfs. Supports text/code/data files (returns file contents) and raster image files (PNG, JPG, JPEG, WEBP, GIF, BMP — delivers the image for private behind-the-scenes visual inspection when the model supports image input). Paths must be absolute inside Rootfs. Use /workspace for workspace files or /skills/<skill>/ for a read-only Agent Skill package.",
+            schema = InputSchema.Obj(
+                properties = buildJsonObject { putPathProperty(required = true) },
+                required = listOf("path"),
+            ),
+        )
+    )
+    add(
+        LocalToolDefinitionPreview(
+            name = "workspace_write_file",
+            description = "Write a UTF-8 text file using the assistant's bound workspace Rootfs. Paths must be absolute inside Rootfs. Use /workspace for the workspace files area.",
+            schema = InputSchema.Obj(
+                properties = buildJsonObject {
+                    putPathProperty(required = true)
+                    put("text", buildJsonObject {
+                        put("type", "string")
+                        put("description", "UTF-8 text content to write")
+                    })
+                    put("overwrite", buildJsonObject {
+                        put("type", "boolean")
+                        put("description", "Whether to overwrite an existing file. Defaults to true.")
+                    })
+                },
+                required = listOf("path", "text"),
+            ),
+        )
+    )
+    add(
+        LocalToolDefinitionPreview(
+            name = "workspace_edit_file",
+            description = "Edit a UTF-8 text file using an exact text replacement inside the assistant's bound workspace Rootfs. Paths must be absolute inside Rootfs. Use /workspace for the workspace files area.",
+            schema = InputSchema.Obj(
+                properties = buildJsonObject {
+                    putPathProperty(required = true)
+                    put("old_text", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Exact text to replace")
+                    })
+                    put("new_text", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Replacement text")
+                    })
+                    put("replace_all", buildJsonObject {
+                        put("type", "boolean")
+                        put("description", "Whether to replace every occurrence. Defaults to false.")
+                    })
+                },
+                required = listOf("path", "old_text", "new_text"),
+            ),
+        )
+    )
+    add(
+        LocalToolDefinitionPreview(
+            name = "workspace_shell",
+            description = "Execute a shell command inside the assistant's bound workspace Rootfs.",
+            schema = InputSchema.Obj(
+                properties = buildJsonObject {
+                    put("command", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Shell command to execute. Examples: 'ls -la', 'python3 script.py'.")
+                    })
+                    put("cwd", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Optional absolute working directory inside Rootfs.")
+                    })
+                    put("timeout", buildJsonObject {
+                        put("type", "integer")
+                        put("description", "Command timeout in seconds. Defaults to 30.")
+                    })
+                },
+                required = listOf("command"),
+            ),
+        )
+    )
+    if (includePythonTools) {
+        add(
+            LocalToolDefinitionPreview(
+                name = "python_server_start",
+                description = "Start a persistent background Python server, daemon, or script in the Linux PRoot workspace. Automatically promotes LastChat to an Android foreground service with a persistent notification so the server is never terminated by Android's Low Memory Killer (LMK).",
+                schema = InputSchema.Obj(
+                    properties = buildJsonObject {
+                        put("command", buildJsonObject {
+                            put("type", "string")
+                            put("description", "Command to run inside workspace, e.g. 'python3 server.py --port 8000' or 'python3 -m http.server 8000'")
+                        })
+                        put("port", buildJsonObject {
+                            put("type", "integer")
+                            put("description", "Port number the server listens on (optional, e.g. 8000)")
+                        })
+                        put("name", buildJsonObject {
+                            put("type", "string")
+                            put("description", "Display name for the server (optional, e.g. 'Local MCP Server')")
+                        })
+                    },
+                    required = listOf("command"),
+                ),
+            )
+        )
+        add(
+            LocalToolDefinitionPreview(
+                name = "python_server_stop",
+                description = "Stop a running background Python server or daemon by its server ID, name, or port number.",
+                schema = InputSchema.Obj(
+                    properties = buildJsonObject {
+                        put("target", buildJsonObject {
+                            put("type", "string")
+                            put("description", "Server ID, name, or port number to stop")
+                        })
+                    },
+                    required = listOf("target"),
+                ),
+            )
+        )
+        add(
+            LocalToolDefinitionPreview(
+                name = "python_server_list",
+                description = "List all active background Python servers running in the Linux PRoot workspace, including their port numbers and status.",
+                schema = InputSchema.Obj(properties = buildJsonObject {}, required = emptyList()),
+            )
+        )
+        add(
+            LocalToolDefinitionPreview(
+                name = "mcp_add_local_connection",
+                description = "Connect LastChat to a local MCP (Model Context Protocol) server running in the workspace (e.g. http://127.0.0.1:8000/sse). Immediately registers the MCP connection in app settings so its tools become available for the assistant.",
+                schema = InputSchema.Obj(
+                    properties = buildJsonObject {
+                        put("name", buildJsonObject {
+                            put("type", "string")
+                            put("description", "Unique human-readable name for the MCP server")
+                        })
+                        put("url", buildJsonObject {
+                            put("type", "string")
+                            put("description", "Local HTTP or SSE URL, e.g. 'http://127.0.0.1:8000/sse' or 'http://127.0.0.1:8000'")
+                        })
+                        put("transport", buildJsonObject {
+                            put("type", "string")
+                            put("enum", buildJsonArray { add("sse"); add("streamable_http") })
+                            put("description", "MCP transport: 'sse' (default) or 'streamable_http'")
+                        })
+                    },
+                    required = listOf("name", "url"),
+                ),
+            )
+        )
+        add(
+            LocalToolDefinitionPreview(
+                name = "python_extension_manage",
+                description = "Inspect, enable, disable, or create Python extensions in /workspace/plugins/.",
+                schema = InputSchema.Obj(
+                    properties = buildJsonObject {
+                        put("action", buildJsonObject {
+                            put("type", "string")
+                            put("enum", buildJsonArray { add("list"); add("enable"); add("disable"); add("create"); add("read") })
+                            put("description", "Action to perform")
+                        })
+                        put("plugin_name", buildJsonObject {
+                            put("type", "string")
+                            put("description", "Extension name or file name (required for enable/disable/create/read)")
+                        })
+                        put("code", buildJsonObject {
+                            put("type", "string")
+                            put("description", "Python source code (required for action='create')")
+                        })
+                    },
+                    required = listOf("action"),
+                ),
+            )
+        )
+    }
 }
 

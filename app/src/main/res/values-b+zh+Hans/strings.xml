@@ -652,6 +652,8 @@
   <string name="backup_content_skills_desc">自定义技能与工具输出文件</string>
   <string name="backup_content_lorebooks">知识库 (Lorebooks)</string>
   <string name="backup_content_lorebooks_desc">世界设定集、词条与附件</string>
+  <string name="backup_content_studio">创意工作室与笔记</string>
+  <string name="backup_content_studio_desc">笔记、任务清单、提醒、附件、语音备忘录元数据与故事项目</string>
   <string name="backup_content_settings">应用设置</string>
   <string name="backup_content_settings_desc">显示、主题、字体、网络与音频偏好设置</string>
   <string name="backup_export_no_content_selected">请至少选择一项要导出的内容。</string>
@@ -1638,4 +1640,7 @@
   <string name="file_action_preview_loading">正在加载预览…</string>
   <string name="file_action_preview_failed">无法预览此文件</string>
   <string name="file_action_not_found">找不到文件</string>
+  <string name="setting_page_browser">浏览器</string>
+  <string name="assistant_page_local_tools_browser_title">智能体浏览器</string>
+  <string name="assistant_page_local_tools_browser_desc">浏览网页、点击交互、填写表单、执行 JS 并截取屏幕</string>
 </resources>

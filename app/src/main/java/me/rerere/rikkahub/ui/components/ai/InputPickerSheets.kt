@@ -14,8 +14,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Assignment
+import androidx.compose.material.icons.rounded.Book
+import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Notes
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -24,12 +28,15 @@ import androidx.compose.material3.LocalAbsoluteTonalElevation
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,9 +56,17 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.ui.activity.PrepareAssistantDialog
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.hooks.HapticPattern
+import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
+import me.rerere.rikkahub.ui.theme.AppShapes
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.McpStatus
+import me.rerere.rikkahub.data.model.SKILL_SELECTION_OVERRIDE_ID
+import me.rerere.rikkahub.data.model.hasManualSkillSelectionOverride
+import me.rerere.rikkahub.data.model.withoutSkillSelectionOverride
 import me.rerere.rikkahub.data.model.resolveAdditionalContexts
 import me.rerere.rikkahub.data.model.isAssignedTo
 import me.rerere.rikkahub.data.model.Assistant
@@ -65,6 +80,183 @@ import me.rerere.rikkahub.ui.modifier.lastChatSheetContainerColor
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.koin.compose.koinInject
+
+@Composable
+internal fun SkillsPickerSheet(
+    settings: Settings,
+    assistant: Assistant,
+    conversation: Conversation,
+    onUpdateConversation: (Conversation) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val amoledMode by rememberAmoledDarkMode()
+    val isDarkMode = LocalDarkMode.current
+    val cornerRadius = 28.dp
+    val smallCorner = 8.dp
+
+    val availableSkills = remember(settings.skills) {
+        settings.skills
+    }
+    val userInvocableSkills = remember(availableSkills) { availableSkills.filter { it.userInvocable } }
+    val availableSkillIds = remember(availableSkills) { availableSkills.map { it.id }.toSet() }
+    val assistantAvailableSkillIds = remember(settings.skills, assistant.id) {
+        settings.skills.filter { it.isAvailableForAssistant(assistant.id) }.map { it.id }.toSet()
+    }
+    val alwaysEnabledSkillIds = remember(availableSkills, assistantAvailableSkillIds) {
+        availableSkills.filter { it.alwaysEnabled && assistantAvailableSkillIds.contains(it.id) }.map { it.id }.toSet()
+    }
+    val effectiveEnabledIds = remember(
+        conversation.enabledModeIds,
+        assistant.enabledSkillIds,
+        availableSkillIds,
+        assistantAvailableSkillIds,
+        alwaysEnabledSkillIds
+    ) {
+        val hasOverride = conversation.enabledModeIds.hasManualSkillSelectionOverride()
+        val base = if (hasOverride || conversation.enabledModeIds.isNotEmpty()) {
+            conversation.enabledModeIds.withoutSkillSelectionOverride()
+        } else {
+            assistant.enabledSkillIds.intersect(assistantAvailableSkillIds)
+        }
+        (base + if (hasOverride) emptySet() else alwaysEnabledSkillIds).intersect(availableSkillIds)
+    }
+
+    var localEnabledIds by remember(conversation.id, conversation.enabledModeIds, assistant.enabledSkillIds) {
+        mutableStateOf(effectiveEnabledIds)
+    }
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+
+    ModalBottomSheet(
+        containerColor = lastChatSheetContainerColor(),
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = {
+            IconButton(
+                onClick = {
+                    scope.launch {
+                        sheetState.hide()
+                        onDismiss()
+                    }
+                }
+            ) {
+                Icon(Icons.Rounded.KeyboardArrowDown, null)
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.skills_picker_title),
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+
+            if (userInvocableSkills.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.skills_picker_none),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                userInvocableSkills.forEachIndexed { index, skill ->
+                    val isEnabled = localEnabledIds.contains(skill.id)
+
+                    val position = when {
+                        userInvocableSkills.size == 1 -> ItemPosition.ONLY
+                        index == 0 -> ItemPosition.FIRST
+                        index == userInvocableSkills.lastIndex -> ItemPosition.LAST
+                        else -> ItemPosition.MIDDLE
+                    }
+
+                    val shape = when (position) {
+                        ItemPosition.ONLY -> RoundedCornerShape(cornerRadius)
+                        ItemPosition.FIRST -> RoundedCornerShape(
+                            topStart = cornerRadius,
+                            topEnd = cornerRadius,
+                            bottomStart = smallCorner,
+                            bottomEnd = smallCorner
+                        )
+
+                        ItemPosition.MIDDLE -> RoundedCornerShape(smallCorner)
+                        ItemPosition.LAST -> RoundedCornerShape(
+                            topStart = smallCorner,
+                            topEnd = smallCorner,
+                            bottomStart = cornerRadius,
+                            bottomEnd = cornerRadius
+                        )
+                    }
+
+                    CompositionLocalProvider(LocalAbsoluteTonalElevation provides if (amoledMode && isDarkMode) 0.dp else LocalAbsoluteTonalElevation.current) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                            ),
+                            shape = shape
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 80.dp)
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = ModeIcons.getIcon(skill.icon ?: "category"),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(24.dp),
+                                    tint = if (isEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = skill.name.ifEmpty { stringResource(R.string.skills_page_unnamed) },
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+                                    Text(
+                                        text = when {
+                                            skill.description.isNotBlank() -> skill.description
+                                            skill.instructions.isNotBlank() -> skill.instructions.take(50) + if (skill.instructions.length > 50) "..." else ""
+                                            else -> stringResource(R.string.skills_page_empty_desc)
+                                        },
+                                        maxLines = 1,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                HapticSwitch(
+                                    checked = isEnabled,
+                                    onCheckedChange = { newEnabled ->
+                                        val newEnabledIds = if (newEnabled) {
+                                            localEnabledIds + skill.id
+                                        } else {
+                                            localEnabledIds - skill.id
+                                        }
+                                        localEnabledIds = newEnabledIds
+                                        onUpdateConversation(
+                                            conversation.copy(enabledModeIds = newEnabledIds + SKILL_SELECTION_OVERRIDE_ID)
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 @Composable
 internal fun LorebooksPickerSheet(
@@ -337,84 +529,342 @@ internal fun PluginsPickerSheet(
     }
 }
 
-/** The attachment menu uses the same per-chat selection and row interaction as lorebooks. */
 @Composable
-internal fun AdditionalContextPickerItem(
+internal fun ExtensionsPickerSheet(
     settings: Settings,
     assistant: Assistant,
     conversation: Conversation,
     onUpdateConversation: (Conversation) -> Unit,
-    onNavigateToContext: (String) -> Unit,
+    onNavigateToLorebook: (String) -> Unit,
+    onDismiss: () -> Unit
 ) {
-    if (settings.additionalContexts.isEmpty()) return
-    var open by remember { mutableStateOf(false) }
-    val count = resolveAdditionalContexts(settings.additionalContexts, assistant.id,
-        conversation.enabledAdditionalContextIds).size
-    MinimalPickerItem(
-        icon = { Icon(Icons.Rounded.Notes, null, Modifier.size(24.dp),
-            tint = if (count > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
-        title = "Additional context",
-        subtitle = "$count active",
-        onClick = { open = true },
-    )
-    if (open) AdditionalContextPickerSheet(settings, assistant, conversation, onUpdateConversation,
-        onNavigateToContext = { id -> open = false; onNavigateToContext(id) }, onDismiss = { open = false })
-}
-
-@Composable
-internal fun AdditionalContextPickerSheet(
-    settings: Settings,
-    assistant: Assistant,
-    conversation: Conversation,
-    onUpdateConversation: (Conversation) -> Unit,
-    onNavigateToContext: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val amoledMode by rememberAmoledDarkMode()
-    val isDarkMode = LocalDarkMode.current
-    val effectiveIds = resolveAdditionalContexts(settings.additionalContexts, assistant.id,
-        conversation.enabledAdditionalContextIds).map { it.id }.toSet()
-    var localIds by remember(conversation.id, conversation.enabledAdditionalContextIds,
-        assistant.id, settings.additionalContexts) {
-        // Keep explicit chat selections until their entries are deleted, even while prompts are empty.
-        val existingIds = settings.additionalContexts.map { it.id }.toSet()
-        mutableStateOf(conversation.enabledAdditionalContextIds?.intersect(existingIds) ?: effectiveIds)
-    }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val navController = LocalNavController.current
+    val haptics = rememberPremiumHaptics()
     val scope = rememberCoroutineScope()
-    ModalBottomSheet(
-        containerColor = lastChatSheetContainerColor(), sheetState = sheetState,
-        onDismissRequest = onDismiss, sheetGesturesEnabled = false,
-        dragHandle = { IconButton(onClick = { scope.launch { sheetState.hide(); onDismiss() } }) {
-            Icon(Icons.Rounded.KeyboardArrowDown, null)
-        } },
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    // Skills computation
+    val availableSkills = remember(settings.skills) { settings.skills }
+    val userInvocableSkills = remember(availableSkills) { availableSkills.filter { it.userInvocable } }
+    val availableSkillIds = remember(availableSkills) { availableSkills.map { it.id }.toSet() }
+    val assistantAvailableSkillIds = remember(settings.skills, assistant.id) {
+        settings.skills.filter { it.isAvailableForAssistant(assistant.id) }.map { it.id }.toSet()
+    }
+    val alwaysEnabledSkillIds = remember(availableSkills, assistantAvailableSkillIds) {
+        availableSkills.filter { it.alwaysEnabled && assistantAvailableSkillIds.contains(it.id) }.map { it.id }.toSet()
+    }
+    val effectiveSkillIds = remember(
+        conversation.enabledModeIds,
+        assistant.enabledSkillIds,
+        availableSkillIds,
+        assistantAvailableSkillIds,
+        alwaysEnabledSkillIds
     ) {
-        PrepareAssistantDialog()
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Additional context", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 8.dp))
-            settings.additionalContexts.forEachIndexed { index, snippet ->
-                val checked = snippet.id in localIds
-                CompositionLocalProvider(LocalAbsoluteTonalElevation provides
-                    if (amoledMode && isDarkMode) 0.dp else LocalAbsoluteTonalElevation.current) {
-                    Card(onClick = { onNavigateToContext(snippet.id.toString()) },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-                        shape = me.rerere.rikkahub.ui.pages.setting.components.addonItemShape(
-                            me.rerere.rikkahub.ui.pages.setting.components.addonItemPosition(index, settings.additionalContexts.size))) {
-                        Row(Modifier.fillMaxWidth().padding(start = 20.dp, top = 12.dp, end = 12.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(snippet.name.ifBlank { "Untitled context" }, style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (snippet.prompt.isNotBlank()) Text(snippet.prompt, style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        val hasOverride = conversation.enabledModeIds.hasManualSkillSelectionOverride()
+        val base = if (hasOverride || conversation.enabledModeIds.isNotEmpty()) {
+            conversation.enabledModeIds.withoutSkillSelectionOverride()
+        } else {
+            assistant.enabledSkillIds.intersect(assistantAvailableSkillIds)
+        }
+        (base + if (hasOverride) emptySet() else alwaysEnabledSkillIds).intersect(availableSkillIds)
+    }
+    var localSkillIds by remember(conversation.id, conversation.enabledModeIds, assistant.enabledSkillIds) {
+        mutableStateOf(effectiveSkillIds)
+    }
+
+    // Lorebooks computation
+    val lorebookIds = remember(settings.lorebooks) { settings.lorebooks.map { it.id }.toSet() }
+    val effectiveLorebookIds = (conversation.enabledLorebookIds ?: assistant.enabledLorebookIds).intersect(lorebookIds)
+    var localLorebookIds by remember(conversation.id, conversation.enabledLorebookIds, assistant.enabledLorebookIds, lorebookIds) {
+        mutableStateOf(effectiveLorebookIds)
+    }
+
+    // Instructions computation
+    val effectiveInstructionIds = conversation.enabledInstructionIds
+        ?: ((assistant.enabledInstructionIds.takeIf { it.isNotEmpty() }
+            ?: settings.instructions.filter { it.enabled }.map { it.id }.toSet()) - assistant.excludedInstructionIds)
+    var localInstructionIds by remember(
+        conversation.id,
+        conversation.enabledInstructionIds,
+        assistant.enabledInstructionIds,
+        assistant.excludedInstructionIds,
+    ) {
+        mutableStateOf(effectiveInstructionIds)
+    }
+
+    ModalBottomSheet(
+        containerColor = lastChatSheetContainerColor(),
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = {
+            IconButton(
+                onClick = {
+                    scope.launch {
+                        sheetState.hide()
+                        onDismiss()
+                    }
+                }
+            ) {
+                Icon(Icons.Rounded.KeyboardArrowDown, null)
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Extensions",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+
+                IconButton(
+                    onClick = {
+                        onDismiss()
+                        when (selectedTab) {
+                            0 -> navController.navigate(Screen.SettingInstructions)
+                            1 -> navController.navigate(Screen.SettingSkills())
+                            else -> navController.navigate(Screen.SettingLorebooks)
+                        }
+                    }
+                ) {
+                    Icon(
+                        Icons.Rounded.Settings,
+                        contentDescription = "Manage",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            SecondaryTabRow(
+                selectedTabIndex = selectedTab,
+                containerColor = Color.Transparent,
+                divider = {}
+            ) {
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = {
+                        haptics.perform(HapticPattern.Selection)
+                        selectedTab = 0
+                    },
+                    text = { Text("Additional Context") },
+                    icon = { Icon(Icons.AutoMirrored.Rounded.Assignment, null, modifier = Modifier.size(18.dp)) }
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = {
+                        haptics.perform(HapticPattern.Selection)
+                        selectedTab = 1
+                    },
+                    text = { Text("Skills") },
+                    icon = { Icon(Icons.Rounded.Category, null, modifier = Modifier.size(18.dp)) }
+                )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = {
+                        haptics.perform(HapticPattern.Selection)
+                        selectedTab = 2
+                    },
+                    text = { Text("Lorebooks") },
+                    icon = { Icon(Icons.Rounded.Book, null, modifier = Modifier.size(18.dp)) }
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                when (selectedTab) {
+                    0 -> {
+                        // Instructions Tab
+                        if (settings.instructions.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "No additional context configured yet. Tap settings to add.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
                             }
-                            HapticSwitch(checked = checked, enabled = snippet.prompt.isNotBlank(),
-                                onCheckedChange = { enabled ->
-                                    val ids = if (enabled) localIds + snippet.id else localIds - snippet.id
-                                    localIds = ids
-                                    onUpdateConversation(conversation.copy(enabledAdditionalContextIds = ids))
-                                }, modifier = Modifier.semantics { contentDescription = snippet.name })
+                        } else {
+                            settings.instructions.forEach { inst ->
+                                val isEnabled = localInstructionIds.contains(inst.id)
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = inst.name.ifBlank { "Untitled" },
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = inst.content,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        HapticSwitch(
+                                            checked = isEnabled,
+                                            onCheckedChange = { checked ->
+                                                val next = if (checked) localInstructionIds + inst.id else localInstructionIds - inst.id
+                                                localInstructionIds = next
+                                                onUpdateConversation(conversation.copy(enabledInstructionIds = next))
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    1 -> {
+                        // Skills Tab
+                        if (userInvocableSkills.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.skills_picker_none),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            userInvocableSkills.forEach { skill ->
+                                val isEnabled = localSkillIds.contains(skill.id)
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = skill.name.ifEmpty { stringResource(R.string.skills_page_unnamed) },
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = skill.description.ifBlank { skill.instructions.take(50) },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        HapticSwitch(
+                                            checked = isEnabled,
+                                            onCheckedChange = { newEnabled ->
+                                                val newIds = if (newEnabled) localSkillIds + skill.id else localSkillIds - skill.id
+                                                localSkillIds = newIds
+                                                onUpdateConversation(
+                                                    conversation.copy(enabledModeIds = newIds + SKILL_SELECTION_OVERRIDE_ID)
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    2 -> {
+                        // Lorebooks Tab
+                        if (settings.lorebooks.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.lorebooks_picker_none),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            settings.lorebooks.forEach { lorebook ->
+                                val isEnabled = localLorebookIds.contains(lorebook.id)
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    onClick = { onNavigateToLorebook(lorebook.id.toString()) },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = lorebook.name.ifEmpty { stringResource(R.string.lorebooks_page_unnamed) },
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = lorebook.description.ifBlank { "No description" },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        HapticSwitch(
+                                            checked = isEnabled,
+                                            onCheckedChange = { newEnabled ->
+                                                val newIds = if (newEnabled) localLorebookIds + lorebook.id else localLorebookIds - lorebook.id
+                                                localLorebookIds = newIds
+                                                onUpdateConversation(conversation.copy(enabledLorebookIds = newIds))
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

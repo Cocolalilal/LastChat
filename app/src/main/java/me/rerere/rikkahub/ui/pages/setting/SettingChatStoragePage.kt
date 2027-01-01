@@ -148,6 +148,7 @@ private const val CATEGORY_APP_CACHE = "app_cache"
 private const val CATEGORY_CODE_CACHE = "code_cache"
 private const val CATEGORY_OTHER_UPLOADS = "other_uploads"
 private const val CATEGORY_OTHER_APP_DATA = "other_app_data"
+private const val CATEGORY_ARTIFACTS = "in_world_artifacts"
 
 private enum class StorageFilter(
     @StringRes val labelRes: Int,
@@ -231,13 +232,66 @@ fun SettingChatStoragePage(
     fun loadOtherUploads() {
         scope.launch {
             isLoadingOtherUploads = true
-            otherUploadFiles = appStorageRepository.listOtherUploadFiles()
+            val ownersFile = java.io.File(context.filesDir, "library_upload_owners.json")
+            val owners = if (ownersFile.exists()) {
+                runCatching {
+                    me.rerere.rikkahub.utils.JsonInstant.decodeFromString<Map<String, String>>(ownersFile.readText())
+                }.getOrDefault(emptyMap())
+            } else emptyMap()
+            val sec = settings.securitySettings
+            val unlockedMedia = me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantMediaIds.value
+            val hasLockedMedia = sec.lockedAssistantMediaIds.any { it !in unlockedMedia }
+            otherUploadFiles = appStorageRepository.listOtherUploadFiles().filter { upload ->
+                val ownerId = owners[upload.path]?.takeIf { it.isNotBlank() }
+                    ?: return@filter !hasLockedMedia
+                !sec.isAssistantMediaLocked(ownerId) || ownerId in unlockedMedia
+            }
             isLoadingOtherUploads = false
         }
     }
 
-    val visibleFiles = remember(usage, filter, sort) {
-        val filtered = usage.filter { attachment ->
+    val storageUploadOwners = remember(otherUploadFiles, usage) {
+        val ownersFile = java.io.File(context.filesDir, "library_upload_owners.json")
+        if (ownersFile.exists()) {
+            runCatching {
+                me.rerere.rikkahub.utils.JsonInstant.decodeFromString<Map<String, String>>(ownersFile.readText())
+            }.getOrDefault(emptyMap())
+        } else emptyMap()
+    }
+    val unlockedMediaIds by me.rerere.rikkahub.ui.pages.security.AppLockManager.unlockedAssistantMediaIds.collectAsStateWithLifecycle()
+    val hasLockedAssistantMedia = remember(settings.securitySettings.lockedAssistantMediaIds, unlockedMediaIds) {
+        settings.securitySettings.lockedAssistantMediaIds.any { it !in unlockedMediaIds }
+    }
+    fun resolveAttachmentOwnerId(attachment: ChatAttachmentUsage): String? =
+        storageUploadOwners[attachment.uri]?.takeIf { it.isNotBlank() }
+            ?: storageUploadOwners[attachment.uri.removePrefix("file://")]?.takeIf { it.isNotBlank() }
+            ?: storageUploadOwners[attachment.id]?.takeIf { it.isNotBlank() }
+    val unassignedUsageFiles = remember(usage, storageUploadOwners) {
+        usage.filter { attachment -> resolveAttachmentOwnerId(attachment) == null }
+    }
+    val accessibleUsageFiles = remember(usage, storageUploadOwners, settings.securitySettings, unlockedMediaIds, hasLockedAssistantMedia) {
+        val sec = settings.securitySettings
+        usage.filter { attachment ->
+            val ownerId = resolveAttachmentOwnerId(attachment)
+            if (ownerId == null) {
+                !hasLockedAssistantMedia
+            } else {
+                !sec.isAssistantMediaLocked(ownerId) || ownerId in unlockedMediaIds
+            }
+        }
+    }
+    val visibleDuplicateSizeBytes = remember(accessibleUsageFiles) {
+        accessibleUsageFiles
+            .filter { !it.sha256.isNullOrBlank() }
+            .groupBy { it.sha256 }
+            .values
+            .filter { it.size > 1 }
+            .sumOf { group ->
+                (group.sumOf { it.sizeBytes } - group.first().sizeBytes).coerceAtLeast(0L)
+            }
+    }
+    val visibleFiles = remember(accessibleUsageFiles, filter, sort) {
+        val filtered = accessibleUsageFiles.filter { attachment ->
             filter.kind == null || attachment.kind == filter.kind
         }
         when (sort) {
@@ -280,6 +334,10 @@ fun SettingChatStoragePage(
                     AppStorageHeroCard(
                         snapshot = appStorageSnapshot,
                         chatSummary = chatSummary,
+                        accessibleChatBytes = accessibleUsageFiles.sumOf { it.sizeBytes },
+                        accessibleChatCount = accessibleUsageFiles.size,
+                        duplicateSizeBytes = visibleDuplicateSizeBytes,
+                        isFilteredByLock = accessibleUsageFiles.size != usage.size,
                     )
                 }
             }
@@ -399,10 +457,10 @@ fun SettingChatStoragePage(
                             }
                         )
 
-                        if (chatSummary.overview.duplicateSizeBytes > 0L) {
+                        if (visibleDuplicateSizeBytes > 0L) {
                             SettingGroupItem(
                                 title = stringResource(R.string.setting_chat_storage_duplicate_space),
-                                subtitle = chatSummary.overview.duplicateSizeBytes.fileSizeToString(),
+                                subtitle = visibleDuplicateSizeBytes.fileSizeToString(),
                                 icon = { Icon(Icons.Rounded.Inventory2, null) },
                             )
                         }
@@ -538,6 +596,16 @@ fun SettingChatStoragePage(
                             }
                         }
                     }
+                }
+            }
+
+            if (unassignedUsageFiles.isNotEmpty() && hasLockedAssistantMedia) {
+                item(span = StaggeredGridItemSpan.FullLine) {
+                    SettingGroupItem(
+                        title = "Unassigned legacy files (${unassignedUsageFiles.size})",
+                        subtitle = "${unassignedUsageFiles.sumOf { it.sizeBytes }.fileSizeToString()} hidden while an assistant's media lock is active. Unlock all locked assistants to inspect them.",
+                        icon = { Icon(Icons.Rounded.FolderOpen, null) },
+                    )
                 }
             }
 
@@ -841,6 +909,10 @@ fun SettingChatStoragePage(
 private fun AppStorageHeroCard(
     snapshot: AppStorageSnapshot,
     chatSummary: ChatStorageSummary,
+    accessibleChatBytes: Long,
+    accessibleChatCount: Int,
+    duplicateSizeBytes: Long,
+    isFilteredByLock: Boolean,
 ) {
     val settingsSurface = if (LocalDarkMode.current) {
         MaterialTheme.colorScheme.surfaceContainerLow
@@ -912,8 +984,8 @@ private fun AppStorageHeroCard(
                     } else {
                         stringResource(
                             R.string.setting_chat_storage_chat_usage_value,
-                            snapshot.chatBytes.fileSizeToString(),
-                            snapshot.chatCount
+                            (if (isFilteredByLock) accessibleChatBytes else snapshot.chatBytes).fileSizeToString(),
+                            if (isFilteredByLock) accessibleChatCount else snapshot.chatCount
                         )
                     },
                     style = MaterialTheme.typography.bodyMedium,
@@ -942,11 +1014,11 @@ private fun AppStorageHeroCard(
                                 snapshot.cacheBytes.fileSizeToString()
                             )
                         )
-                        if (chatSummary.overview.duplicateSizeBytes > 0L) {
+                        if (duplicateSizeBytes > 0L) {
                             StorageStatPill(
                                 text = stringResource(
                                     R.string.setting_chat_storage_stat_chat_dupes,
-                                    chatSummary.overview.duplicateSizeBytes.fileSizeToString()
+                                    duplicateSizeBytes.fileSizeToString()
                                 )
                             )
                         }
@@ -1410,6 +1482,7 @@ private fun StorageCategoryUsage.localizedLabel(context: Context): String {
         CATEGORY_CODE_CACHE -> context.getString(R.string.setting_chat_storage_category_code_cache)
         CATEGORY_OTHER_UPLOADS -> context.getString(R.string.setting_chat_storage_category_other_uploads)
         CATEGORY_OTHER_APP_DATA -> context.getString(R.string.setting_chat_storage_category_other_app_data)
+        CATEGORY_ARTIFACTS -> context.getString(R.string.setting_in_world_artifacts_title)
         else -> label
     }
 }
@@ -1430,6 +1503,7 @@ private fun StorageCategoryUsage.icon(): ImageVector {
         CATEGORY_CODE_CACHE -> Icons.Rounded.Code
         CATEGORY_OTHER_UPLOADS -> Icons.Rounded.FolderOpen
         CATEGORY_OTHER_APP_DATA -> Icons.Rounded.Storage
+        CATEGORY_ARTIFACTS -> Icons.Rounded.AutoAwesome
         else -> Icons.Rounded.Storage
     }
 }

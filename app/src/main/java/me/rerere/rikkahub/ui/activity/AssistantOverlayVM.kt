@@ -16,6 +16,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.resolveAssistantOverlayAssistant
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.AssistantOverlayConfig
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.service.ChatService
 import kotlin.uuid.Uuid
@@ -65,6 +66,9 @@ class AssistantOverlayVM(
             overlayAssistantId = conversation.assistantId
             phoneUseManager.registerAssistantConversation(conversation.id)
             chatService.addConversationReference(conversation.id)
+            // While registered, ChatService applies the AssistantOverlayConfig policy
+            // (model/reasoning/system prompt/memory/tools/isolation) to this conversation.
+            chatService.registerOverlayConversation(conversation.id)
             _conversationId.value = conversation.id
         }
     }
@@ -125,6 +129,15 @@ class AssistantOverlayVM(
         }
     }
 
+    /** Update the digital-assistant overlay configuration (model, reasoning, isolation, …). */
+    fun updateOverlayConfig(transform: (AssistantOverlayConfig) -> AssistantOverlayConfig) {
+        viewModelScope.launch {
+            settingsStore.update { s ->
+                s.copy(assistantOverlayConfig = transform(s.assistantOverlayConfig))
+            }
+        }
+    }
+
     fun saveConversation(conversation: Conversation) {
         viewModelScope.launch {
             chatService.saveConversation(conversation.id, conversation)
@@ -134,6 +147,7 @@ class AssistantOverlayVM(
     override fun onCleared() {
         super.onCleared()
         _conversationId.value?.let {
+            chatService.unregisterOverlayConversation(it)
             phoneUseManager.unregisterAssistantConversation(it)
             chatService.removeConversationReference(it)
         }

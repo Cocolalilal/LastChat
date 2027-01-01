@@ -33,8 +33,7 @@ fun SettingLorebookSettingsPage(id: String? = null, vm: SettingVM = koinViewMode
             }) }
         },
     ) else LorebookCreatorSheet(
-        saving = saving, onDismiss = { nav.popBackStack() },
-        onDiscardFiles = { vm.cleanupFilesIfUnreferenced(it) },
+        onDismiss = { nav.popBackStack() },
         onSave = { created ->
             saving = true
             vm.updateSettings(afterPersist = {

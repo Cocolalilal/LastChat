@@ -34,7 +34,19 @@ val appModule = module {
     }
 
     single {
-        LocalTools(get(), get(), get(), get(), get(), phoneUseManager = get())
+        LocalTools(
+            get(),
+            get(),
+            get(),
+            get(),
+            get(),
+            tmdbService = getOrNull(),
+            studioHubRepository = getOrNull(),
+            storyStudioRepository = getOrNull(),
+            voiceMemoRepository = getOrNull(),
+            browserTabPool = getOrNull(),
+            phoneUseManager = get(),
+        )
     }
 
     single {
@@ -80,6 +92,9 @@ val appModule = module {
             workspaceRepository = get(),
             mcpManager = get(),
             platformHttpClient = get(),
+            pythonPluginManager = get(),
+            studioHubRepository = getOrNull(),
+            browserTabPool = getOrNull(),
         )
     }
 

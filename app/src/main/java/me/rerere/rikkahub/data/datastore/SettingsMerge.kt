@@ -39,6 +39,11 @@ fun mergeSettingsEdit(base: Settings, edited: Settings, latest: Settings): Setti
             edited.summarizerModelId,
             latest.summarizerModelId,
         ),
+        backgroundModelId = selectEditedValue(
+            base.backgroundModelId,
+            edited.backgroundModelId,
+            latest.backgroundModelId,
+        ),
         summarizerThinkingBudget = selectEditedValue(
             base.summarizerThinkingBudget,
             edited.summarizerThinkingBudget,
@@ -49,6 +54,11 @@ fun mergeSettingsEdit(base: Settings, edited: Settings, latest: Settings): Setti
             base.subagentThinkingBudget,
             edited.subagentThinkingBudget,
             latest.subagentThinkingBudget,
+        ),
+        studioEnhanceModelId = selectEditedValue(
+            base.studioEnhanceModelId,
+            edited.studioEnhanceModelId,
+            latest.studioEnhanceModelId,
         ),
         imageGenerationModelId = selectEditedValue(
             base.imageGenerationModelId,
@@ -144,6 +154,7 @@ fun mergeSettingsEdit(base: Settings, edited: Settings, latest: Settings): Setti
         modes = mergeSettingsValue(base.modes, edited.modes, latest.modes),
         lorebooks = mergeSettingsValue(base.lorebooks, edited.lorebooks, latest.lorebooks),
         skills = mergeSettingsValue(base.skills, edited.skills, latest.skills),
+        instructions = mergeSettingsValue(base.instructions, edited.instructions, latest.instructions),
         additionalContexts = mergeSettingsValue(base.additionalContexts, edited.additionalContexts, latest.additionalContexts),
         chatStorage = mergeSettingsValue(base.chatStorage, edited.chatStorage, latest.chatStorage),
         textSelectionConfig = mergeSettingsValue(
@@ -155,6 +166,46 @@ fun mergeSettingsEdit(base: Settings, edited: Settings, latest: Settings): Setti
             base.assistantOverlayConfig,
             edited.assistantOverlayConfig,
             latest.assistantOverlayConfig,
+        ),
+        enableVoiceMemosMemoryBridge = selectEditedValue(
+            base.enableVoiceMemosMemoryBridge,
+            edited.enableVoiceMemosMemoryBridge,
+            latest.enableVoiceMemosMemoryBridge,
+        ),
+        enableStudioHubBridge = selectEditedValue(
+            base.enableStudioHubBridge,
+            edited.enableStudioHubBridge,
+            latest.enableStudioHubBridge,
+        ),
+        studioAppearance = mergeSettingsValue(
+            base.studioAppearance,
+            edited.studioAppearance,
+            latest.studioAppearance,
+        ),
+        smartMicProfiles = mergeSettingsValue(
+            base.smartMicProfiles,
+            edited.smartMicProfiles,
+            latest.smartMicProfiles,
+        ),
+        selectedSmartMicProfileId = selectEditedValue(
+            base.selectedSmartMicProfileId,
+            edited.selectedSmartMicProfileId,
+            latest.selectedSmartMicProfileId,
+        ),
+        tmdbSetting = mergeSettingsValue(
+            base.tmdbSetting,
+            edited.tmdbSetting,
+            latest.tmdbSetting,
+        ),
+        browserSettings = mergeSettingsValue(
+            base.browserSettings,
+            edited.browserSettings,
+            latest.browserSettings,
+        ),
+        securitySettings = mergeSettingsValue(
+            base.securitySettings,
+            edited.securitySettings,
+            latest.securitySettings,
         ),
     )
 }

@@ -31,11 +31,14 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Spacer
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import me.rerere.rikkahub.ui.activity.PrepareAssistantDialog
 import me.rerere.rikkahub.ui.components.ui.SearchProviderIcon
 import me.rerere.search.SearchServiceOptions
 import coil3.compose.AsyncImage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.findProvider
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.draw.clip
@@ -61,7 +64,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -78,8 +80,12 @@ import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Add
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.ui.components.ui.HapticSwitch
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -137,6 +143,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -168,10 +175,11 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.resolveConversationContext
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.data.model.resolveLorebooks
 import me.rerere.rikkahub.data.model.canManuallySummarizeConversation
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.hasManualSkillSelectionOverride
 import me.rerere.rikkahub.data.model.Skill
+import me.rerere.rikkahub.data.model.withoutSkillSelectionOverride
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.ui.components.crop.CropImageScreen
 import me.rerere.rikkahub.ui.components.chat.LastChatComposerAddButton
@@ -201,12 +209,19 @@ import me.rerere.rikkahub.ui.hooks.HapticPattern
 import me.rerere.rikkahub.ui.hooks.mergeCommittedSttTranscript
 import me.rerere.rikkahub.ui.hooks.rememberPremiumHaptics
 import me.rerere.rikkahub.ui.hooks.shouldApplyPendingSttTranscript
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.ui.draw.clip
+import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.modifier.blurredContainerColor
 import me.rerere.rikkahub.ui.modifier.lastChatBlurEffect
 import me.rerere.rikkahub.ui.modifier.lastChatSoftEdgeBorder
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.ai.tools.AskUserAnswer
 import me.rerere.rikkahub.data.ai.tools.AskUserAnswerPayload
+import me.rerere.rikkahub.data.ai.tools.AskUserOption
+import me.rerere.rikkahub.data.ai.tools.AskUserQuestionnaire
 import me.rerere.rikkahub.data.ai.tools.ASK_USER_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.findPendingAskUserToolCall
 import me.rerere.rikkahub.data.ai.tools.toJsonElement
@@ -251,12 +266,12 @@ fun MinimalChatInput(
     onSendClick: () -> Unit,
     onLongSendClick: () -> Unit,
     onNavigateToLorebook: (String) -> Unit = {},
-    onNavigateToAdditionalContext: (String) -> Unit = {},
     onRefreshContext: () -> Unit = {},
     contextCompressionStatus: me.rerere.rikkahub.service.ContextCompressionStatus? = null,
     contextUsage: me.rerere.ai.context.ContextUsageBreakdown? = null,
     onCancelContextCompression: () -> Unit = {},
     onDeleteFile: (Uri) -> Unit = {},
+    topAccessory: @Composable (() -> Unit)? = null,
     bottomAccessory: @Composable (() -> Unit)? = null,
     showScrollToBottomButton: Boolean = false,
     onScrollToBottomClick: () -> Unit = {},
@@ -276,8 +291,19 @@ fun MinimalChatInput(
     val haptics = rememberPremiumHaptics(enabled = settings.displaySetting.enableUIHaptics)
     val workspaceRepository = koinInject<WorkspaceRepository>()
     val modelCatalog = koinInject<ModelCatalogService>()
+    val settingsStore = koinInject<me.rerere.rikkahub.data.datastore.SettingsStore>()
+    val providerManager = koinInject<me.rerere.ai.provider.ProviderManager>()
+    val secretKeyManager = koinInject<me.rerere.rikkahub.data.datastore.SecretKeyManager>()
+    var showSmartMicProfiles by remember { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
+    val availableSkills = remember(settings.skills) {
+        settings.skills
+    }
+    val availableSkillIds = remember(availableSkills) { availableSkills.map { it.id }.toSet() }
+    val assistantAvailableSkillIds = remember(settings.skills, assistant.id) {
+        settings.skills.filter { it.isAvailableForAssistant(assistant.id) }.map { it.id }.toSet()
+    }
     val pendingQuestionnaire = remember(conversation.messageNodes) {
         conversation.currentMessages.findPendingAskUserToolCall()
     }
@@ -290,24 +316,6 @@ fun MinimalChatInput(
         }
     }
     val isToolApprovalActive = pendingToolApproval != null
-    var dismissedSkillQuery by remember(conversation.id) { mutableStateOf<String?>(null) }
-    val commandText = state.textContent.text.toString()
-    val slashQuery = commandText.takeIf { it.startsWith("/") && it.none(Char::isWhitespace) }
-    LaunchedEffect(slashQuery) {
-        if (slashQuery == null) dismissedSkillQuery = null
-    }
-    val skillCommandState = if (slashQuery != null && slashQuery != dismissedSkillQuery &&
-        !state.loading && !isQuestionnaireActive && !isToolApprovalActive
-    ) {
-        val query = slashQuery.drop(1)
-        SkillCommandCardState(query, settings.skills.filter {
-            it.isAvailableForAssistant(assistant.id) && it.instructions.isNotBlank() &&
-                it.name.isNotBlank() && it.name.contains(query, ignoreCase = true)
-        })
-    } else null
-    androidx.activity.compose.BackHandler(enabled = skillCommandState != null) {
-        dismissedSkillQuery = slashQuery
-    }
     val questionnaire = pendingQuestionnaire?.questionnaire
     val questionnaireToolCallId = pendingQuestionnaire?.toolCallId
     var questionnaireIndex by rememberSaveable(questionnaireToolCallId) { mutableStateOf(0) }
@@ -340,7 +348,7 @@ fun MinimalChatInput(
     // Sheet uses surfaceContainerLow always, buttons inside handle OLED colors
     val pickerSheetColor = MaterialTheme.colorScheme.surfaceContainerLow
     val pickerSheetShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
-
+    
     // Camera permission - must be in parent, not inside ModalBottomSheet
     val cameraPermission = rememberPermissionState(PermissionCamera)
     val microphonePermission = rememberPermissionState(PermissionMicrophone)
@@ -408,13 +416,48 @@ fun MinimalChatInput(
                 ) {
                     val transcript = sttDraft.trim()
                     if (transcript.isNotBlank()) {
-                        state.setMessageText(
-                            mergeCommittedSttTranscript(
-                                existing = state.textContent.text.toString(),
-                                transcript = transcript,
+                        val activeProfile = settings.smartMicProfiles.firstOrNull { it.id == settings.selectedSmartMicProfileId }
+                        val postModel = (activeProfile?.modelId ?: settings.chatModelId)?.let { settings.findModelById(it) }
+                        if (activeProfile != null && postModel != null && activeProfile.prompt.isNotBlank()) {
+                            scope.launch(Dispatchers.IO) {
+                                val processed = runCatching {
+                                    val rawProv = postModel.findProvider(settings.providers) ?: return@runCatching transcript
+                                    val prov = secretKeyManager.populateProviderSecrets(rawProv)
+                                    val handler = providerManager.getProviderByType(prov)
+                                    val resp = handler.generateText(
+                                        providerSetting = prov,
+                                        messages = listOf(
+                                            UIMessage.system(activeProfile.prompt),
+                                            UIMessage.user(transcript)
+                                        ),
+                                        params = TextGenerationParams(
+                                            model = postModel,
+                                            temperature = 0.2f,
+                                            maxTokens = 1000
+                                        )
+                                    )
+                                    resp.choices.firstOrNull()?.message?.toContentText()?.trim().orEmpty().ifBlank { transcript }
+                                }.getOrDefault(transcript)
+
+                                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                    state.setMessageText(
+                                        mergeCommittedSttTranscript(
+                                            existing = state.textContent.text.toString(),
+                                            transcript = processed,
+                                        )
+                                    )
+                                    runCatching { state.focusRequester.requestFocus() }
+                                }
+                            }
+                        } else {
+                            state.setMessageText(
+                                mergeCommittedSttTranscript(
+                                    existing = state.textContent.text.toString(),
+                                    transcript = transcript,
+                                )
                             )
-                        )
-                        runCatching { state.focusRequester.requestFocus() }
+                            runCatching { state.focusRequester.requestFocus() }
+                        }
                     }
                 }
             }
@@ -423,20 +466,10 @@ fun MinimalChatInput(
             discardSttWhenIdle = false
         }
     }
-
+    
     var showPicker by remember { mutableStateOf(false) }
     var isFocused by remember { mutableStateOf(false) }
     var isExpandedFullScreen by remember { mutableStateOf(false) }
-    var restoreComposerFocus by remember { mutableStateOf(false) }
-    LaunchedEffect(isExpandedFullScreen) {
-        if (isExpandedFullScreen) {
-            restoreComposerFocus = true
-        } else if (restoreComposerFocus) {
-            restoreComposerFocus = false
-            // The compact editor is recreated after closing fullscreen; restore its cursor/focus.
-            runCatching { state.focusRequester.requestFocus() }
-        }
-    }
     var imageToCrop by remember { mutableStateOf<PendingImageCrop?>(null) }
     var pendingAttachmentImports by remember { mutableIntStateOf(0) }
     val isImportingAttachments = pendingAttachmentImports > 0
@@ -444,14 +477,6 @@ fun MinimalChatInput(
     val onAttachmentImportFinished = {
         pendingAttachmentImports = (pendingAttachmentImports - 1).coerceAtLeast(0)
     }
-
-    val longTextPasteHandler = rememberLongTextPasteHandler(
-        state = state,
-        mode = settings.displaySetting.longTextPasteMode,
-        enabled = !isQuestionnaireActive && !isToolApprovalActive,
-        onImportStarted = onAttachmentImportStarted,
-        onImportFinished = onAttachmentImportFinished,
-    )
 
     LaunchedEffect(questionnaireToolCallId, questionnaire?.questions?.size) {
         if (questionnaire == null) {
@@ -481,14 +506,15 @@ fun MinimalChatInput(
         toolApprovalTextState.setTextAndPlaceCursorAtEnd("")
     }
 
-    // Collapse picker when keyboard opens
-    val imeVisible = WindowInsets.isImeVisible
     val focusManager = LocalFocusManager.current
-    LaunchedEffect(imeVisible) {
-        if (imeVisible) {
-            showPicker = false
-        } else {
+    LaunchedEffect(showPicker) {
+        if (showPicker) {
             focusManager.clearFocus()
+        }
+    }
+    LaunchedEffect(isFocused) {
+        if (isFocused) {
+            showPicker = false
         }
     }
     LaunchedEffect(isQuestionnaireActive, isToolApprovalActive) {
@@ -642,7 +668,7 @@ fun MinimalChatInput(
             }
         )
     }
-
+    
     Box(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.BottomCenter
@@ -651,7 +677,7 @@ fun MinimalChatInput(
             modifier = Modifier
                 .then(if (applyBottomInsets) Modifier.imePadding().navigationBarsPadding() else Modifier)
                 .padding(bottom = bottomPadding, start = horizontalPadding, end = horizontalPadding)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState(), enabled = isQuestionnaireActive || isToolApprovalActive),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val showSuggestions = !isQuestionnaireActive && !isToolApprovalActive && chatSuggestions.isNotEmpty()
@@ -693,6 +719,7 @@ fun MinimalChatInput(
                     }
                 }
             }
+            topAccessory?.invoke()
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = isWorkspaceRequiredCardVisible && !isQuestionnaireActive && !isToolApprovalActive,
@@ -705,6 +732,49 @@ fun MinimalChatInput(
                         onDismiss = {
                             dismissedWorkspaceRequiredCardForAttachments = dismissedWorkspaceRequiredCardForAttachments + doc.url
                             haptics.perform(HapticPattern.Pop)
+                        }
+                    )
+                }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isQuestionnaireActive && questionnaire != null,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                questionnaire?.let { activeQuestionnaire ->
+                    CharacterQuestionsCard(
+                        questionnaire = activeQuestionnaire,
+                        currentIndex = questionnaireIndex,
+                        selectedOptionLabel = currentQuestion?.let { question ->
+                            questionnaireSelectedOptions[question.id]
+                        },
+                        onPrevious = {
+                            questionnaireIndex = (questionnaireIndex - 1).coerceAtLeast(0)
+                            haptics.perform(HapticPattern.Pop)
+                        },
+                        onNext = {
+                            questionnaireIndex = (questionnaireIndex + 1)
+                                .coerceAtMost(activeQuestionnaire.questions.lastIndex)
+                            haptics.perform(HapticPattern.Pop)
+                        },
+                        onDismiss = {
+                            currentQuestion?.let { question ->
+                                questionnaireCustomAnswers =
+                                    questionnaireCustomAnswers + (question.id to questionnaireTextState.text.toString())
+                            }
+                            submitQuestionnaire(dismissed = true)
+                        },
+                        onSelectOption = { option ->
+                            val question = currentQuestion ?: return@CharacterQuestionsCard
+                            questionnaireSelectedOptions = questionnaireSelectedOptions + (question.id to option.label)
+                            questionnaireCustomAnswers = questionnaireCustomAnswers + (question.id to "")
+                            questionnaireTextState.setTextAndPlaceCursorAtEnd("")
+                            haptics.perform(HapticPattern.Pop)
+                            if (!isFinalQuestion) {
+                                questionnaireIndex = (questionnaireIndex + 1)
+                                    .coerceAtMost(activeQuestionnaire.questions.lastIndex)
+                            }
                         }
                     )
                 }
@@ -728,466 +798,463 @@ fun MinimalChatInput(
                     )
                 }
             }
-
-            // Keep the question and composer in one layout slot: their gap animates with the card.
-            Column {
-                AnimatedQuestionnaireCard(
-                    state = pendingQuestionnaire?.let { pending ->
-                        QuestionnaireCardState(pending.toolCallId, pending.questionnaire, questionnaireIndex,
-                            currentQuestion?.let { questionnaireSelectedOptions[it.id] })
-                    },
-                    onPrevious = {
-                        questionnaireIndex = (questionnaireIndex - 1).coerceAtLeast(0)
-                        haptics.perform(HapticPattern.Pop)
-                    },
-                    onNext = {
-                        questionnaireIndex = (questionnaireIndex + 1)
-                            .coerceAtMost(questionnaire?.questions?.lastIndex ?: 0)
-                        haptics.perform(HapticPattern.Pop)
-                    },
-                    onDismiss = {
-                        currentQuestion?.let { question ->
-                            questionnaireCustomAnswers =
-                                questionnaireCustomAnswers + (question.id to questionnaireTextState.text.toString())
-                        }
-                        submitQuestionnaire(dismissed = true)
-                    },
-                    onSelectOption = { option ->
-                        val question = currentQuestion ?: return@AnimatedQuestionnaireCard
-                        questionnaireSelectedOptions = questionnaireSelectedOptions + (question.id to option.label)
-                        questionnaireCustomAnswers = questionnaireCustomAnswers + (question.id to "")
-                        questionnaireTextState.setTextAndPlaceCursorAtEnd("")
-                        if (!isFinalQuestion) {
-                            questionnaireIndex = (questionnaireIndex + 1)
-                                .coerceAtMost(questionnaire?.questions?.lastIndex ?: 0)
-                        }
-                    },
-                )
-
-                SkillCommandCard(
-                    state = skillCommandState,
-                    onSelect = { skill ->
-                        val draft = state.textContent.text.toString().trimStart()
-                        val body = if (draft.startsWith("/")) draft.dropWhile { !it.isWhitespace() }.trimStart() else draft
-                        state.setMessageTextAndFocus("/${skill.name} $body", scope)
-                    },
-                )
-
-                // Content receiver for clipboard image paste (must be outside Surface lambda)
-                val receiveContentListener = remember(isQuestionnaireActive) {
-                    ReceiveContentListener { transferableContent ->
-                        when {
-                            isQuestionnaireActive -> transferableContent
-                            transferableContent.hasMediaType(MediaType.Image) -> {
-                                transferableContent.consume { item ->
-                                    item.uri?.let { uri ->
-                                        onAttachmentImportStarted()
-                                        scope.launch {
-                                            try {
-                                                val importedUris = withContext(Dispatchers.IO) {
-                                                    ChatAttachmentManager.importChatFiles(listOf(uri))
-                                                }
-                                                if (importedUris.isNotEmpty()) {
-                                                    state.addImages(importedUris)
-                                                }
-                                            } finally {
-                                                onAttachmentImportFinished()
+            
+            // Content receiver for clipboard image paste (must be outside Surface lambda)
+            val receiveContentListener = remember(isQuestionnaireActive) {
+                ReceiveContentListener { transferableContent ->
+                    when {
+                        isQuestionnaireActive -> transferableContent
+                        transferableContent.hasMediaType(MediaType.Image) -> {
+                            transferableContent.consume { item ->
+                                item.uri?.let { uri ->
+                                    onAttachmentImportStarted()
+                                    scope.launch {
+                                        try {
+                                            val importedUris = withContext(Dispatchers.IO) {
+                                                ChatAttachmentManager.importChatFiles(listOf(uri))
                                             }
+                                            if (importedUris.isNotEmpty()) {
+                                                state.addImages(importedUris)
+                                            }
+                                        } finally {
+                                            onAttachmentImportFinished()
                                         }
                                     }
-                                    item.uri != null
                                 }
+                                item.uri != null
                             }
-                            else -> transferableContent
+                        }
+                        else -> transferableContent
+                    }
+                }
+            }
+            
+            // Floating Smart Mic Profiles Pill Strip
+            AnimatedVisibility(
+                visible = showSmartMicProfiles && !sttRecording,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+                modifier = Modifier.padding(bottom = 6.dp)
+            ) {
+                Surface(
+                    shape = AppShapes.ButtonPill,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        settings.smartMicProfiles.forEach { profile ->
+                            val isSelected = profile.id == settings.selectedSmartMicProfileId
+                            Surface(
+                                shape = AppShapes.ButtonPill,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                modifier = Modifier.clickable {
+                                    haptics.perform(HapticPattern.Tick)
+                                    scope.launch {
+                                        settingsStore.update { current ->
+                                            current.copy(selectedSmartMicProfileId = profile.id)
+                                        }
+                                    }
+                                    showSmartMicProfiles = false
+                                    startSttRecording()
+                                }
+                            ) {
+                                Text(
+                                    text = profile.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
+            }
 
-                // Minimal input bar - plus button + text field with embedded action button
-                val leadingVisible = !isQuestionnaireActive && !isToolApprovalActive
-                val leadingEnabled by androidx.compose.runtime.rememberUpdatedState(leadingVisible)
-                val leadingProgress = rememberComposerLeadingProgress(leadingVisible)
-                LastChatComposerRow(spacing = 8.dp * leadingProgress) {
-                    // Retain the pill while its measured width and shared gap settle together.
-                    ComposerLeadingReveal(leadingProgress, leadingVisible) {
-                        LastChatComposerAddButton(
-                            onLongClick = {
-                                if (leadingEnabled && !sttRecording && !sttFinalizing && hasSelectedSttProvider) {
-                                    haptics.perform(HapticPattern.Pop)
-                                    startSttRecording()
-                                }
-                            },
-                            onClick = {
-                                if (leadingEnabled) {
-                                    haptics.perform(HapticPattern.Pop)
-                                    if (sttRecording) {
-                                        stopSttRecording(accept = true)
-                                    } else {
-                                        showPicker = true
-                                        keyboardController?.hide()
-                                    }
-                                }
-                            },
-                            containerColor = blurredContainerColor(MaterialTheme.colorScheme.surfaceContainer),
-                            border = lastChatSoftEdgeBorder(),
-                            modifier = Modifier
-                                .size(AppSize.ChromePill)
-                                .lastChatBlurEffect(MaterialTheme.colorScheme.surfaceContainer, CircleShape),
-                        ) {
-                            Icon(
-                                imageVector = if (sttRecording) Icons.Rounded.Stop else Icons.Rounded.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(24.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    // Text field capsule with embedded action button
-                    // Corner radius = 24dp (user confirmed this was correct)
-                    val inputShape = LastChatComposerInputShape
-                    LastChatComposerCapsule(
+            // Minimal input bar - plus button + text field with embedded action button
+            LastChatComposerRow {
+                // Plus button - 48dp pill button
+                if (!isQuestionnaireActive && !isToolApprovalActive) {
+                    LastChatComposerAddButton(
+                        onClick = {
+                            haptics.perform(HapticPattern.Pop)
+                            if (sttRecording) {
+                                stopSttRecording(accept = true)
+                            } else {
+                                showPicker = true
+                                keyboardController?.hide()
+                            }
+                        },
                         containerColor = blurredContainerColor(MaterialTheme.colorScheme.surfaceContainer),
                         border = lastChatSoftEdgeBorder(),
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = AppSize.ChromePill)
-                            .lastChatBlurEffect(MaterialTheme.colorScheme.surfaceContainer, inputShape),
+                            .size(AppSize.ChromePill)
+                            .lastChatBlurEffect(MaterialTheme.colorScheme.surfaceContainer, CircleShape),
                     ) {
-                        Column(
+                        Icon(
+                            imageVector = if (sttRecording) Icons.Rounded.Stop else Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                // Text field capsule with embedded action button
+                // Corner radius = 24dp (user confirmed this was correct)
+                val inputShape = LastChatComposerInputShape
+                LastChatComposerCapsule(
+                    containerColor = blurredContainerColor(MaterialTheme.colorScheme.surfaceContainer),
+                    border = lastChatSoftEdgeBorder(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = AppSize.ChromePill)
+                        .lastChatBlurEffect(MaterialTheme.colorScheme.surfaceContainer, inputShape),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !isQuestionnaireActive && !isToolApprovalActive && state.messageContent.isNotEmpty(),
+                            enter = fadeIn(
+                                animationSpec = spring(dampingRatio = 0.6f, stiffness = 300f)
+                            ) + expandVertically(
+                                animationSpec = spring(dampingRatio = 0.6f, stiffness = 300f),
+                                expandFrom = Alignment.Top
+                            ),
+                            exit = fadeOut(
+                                animationSpec = spring(dampingRatio = 0.75f, stiffness = 360f)
+                            ) + shrinkVertically(
+                                animationSpec = spring(dampingRatio = 0.75f, stiffness = 360f),
+                                shrinkTowards = Alignment.Top
+                            )
+                        ) {
+                            MediaFileInputRow(
+                                state = state,
+                                onDelete = { uri ->
+                                    haptics.perform(HapticPattern.Pop)
+                                    onDeleteFile(uri)
+                                },
+                                onCropImage = { instanceId, image ->
+                                    haptics.perform(HapticPattern.Pop)
+                                    imageToCrop = PendingImageCrop(instanceId, image)
+                                }
+                            )
+                        }
+
+                        // Editing indicator - shown when editing a message
+                        if (!isQuestionnaireActive && !isToolApprovalActive && state.isEditing()) {
+                            Surface(
+                                color = if (LocalDarkMode.current) 
+                                    MaterialTheme.colorScheme.surfaceContainerLowest  // Darker in dark mode
+                                else 
+                                    MaterialTheme.colorScheme.surfaceContainerHighest,  // Darker in light mode
+                                shape = RoundedCornerShape(16.dp),  // Optical roundness: 24dp outer - 8dp padding = 16dp
+                                modifier = Modifier.padding(start = 12.dp, top = 10.dp, end = 8.dp, bottom = 4.dp)  // Aligned with text
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.editing),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(end = 8.dp)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            state.editingMessage = null
+                                            state.clearInput()
+                                        },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = stringResource(R.string.cancel),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        
+                        // Text input with content receiver for paste + overlaid action button
+                        Box(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             androidx.compose.animation.AnimatedVisibility(
-                                visible = !isQuestionnaireActive && !isToolApprovalActive && state.messageContent.isNotEmpty(),
-                                enter = fadeIn(
-                                    animationSpec = spring(dampingRatio = 0.6f, stiffness = 300f)
-                                ) + expandVertically(
-                                    animationSpec = spring(dampingRatio = 0.6f, stiffness = 300f),
-                                    expandFrom = Alignment.Top
-                                ),
-                                exit = fadeOut(
-                                    animationSpec = spring(dampingRatio = 0.75f, stiffness = 360f)
-                                ) + shrinkVertically(
-                                    animationSpec = spring(dampingRatio = 0.75f, stiffness = 360f),
-                                    shrinkTowards = Alignment.Top
-                                )
+                                visible = (sttRecording || sttFinalizing) && hasSelectedSttProvider,
+                                enter = fadeIn(spring(dampingRatio = 0.6f, stiffness = 300f)),
+                                exit = fadeOut(tween(140)),
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .zIndex(10f)
                             ) {
-                                MediaFileInputRow(
-                                    state = state,
-                                    onDelete = { uri ->
-                                        haptics.perform(HapticPattern.Pop)
-                                        onDeleteFile(uri)
-                                    },
-                                    onCropImage = { instanceId, image ->
-                                        haptics.perform(HapticPattern.Pop)
-                                        imageToCrop = PendingImageCrop(instanceId, image)
-                                    }
-                                )
-                            }
-
-                            // Editing indicator - shown when editing a message
-                            if (!isQuestionnaireActive && !isToolApprovalActive && state.isEditing()) {
                                 Surface(
-                                    color = if (LocalDarkMode.current)
-                                        MaterialTheme.colorScheme.surfaceContainerLowest  // Darker in dark mode
-                                    else
-                                        MaterialTheme.colorScheme.surfaceContainerHighest,  // Darker in light mode
-                                    shape = RoundedCornerShape(16.dp),  // Optical roundness: 24dp outer - 8dp padding = 16dp
-                                    modifier = Modifier.padding(start = 12.dp, top = 10.dp, end = 8.dp, bottom = 4.dp)  // Aligned with text
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.editing),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            modifier = Modifier.padding(end = 8.dp)
-                                        )
-                                        IconButton(
-                                            onClick = {
-                                                state.editingMessage = null
-                                                state.clearInput()
-                                            },
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = stringResource(R.string.cancel),
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Text input with content receiver for paste + overlaid action button
-                            Box(
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                androidx.compose.animation.AnimatedVisibility(
-                                    visible = (sttRecording || sttFinalizing) && hasSelectedSttProvider,
-                                    enter = fadeIn(spring(dampingRatio = 0.6f, stiffness = 300f)),
-                                    exit = fadeOut(tween(140)),
+                                    color = blurredContainerColor(MaterialTheme.colorScheme.surfaceContainer),
                                     modifier = Modifier
-                                        .matchParentSize()
-                                        .zIndex(10f)
-                                ) {
-                                    Surface(
-                                        color = blurredContainerColor(MaterialTheme.colorScheme.surfaceContainer),
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .lastChatBlurEffect(MaterialTheme.colorScheme.surfaceContainer, inputShape)
-                                            .clickable(
-                                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                                indication = null
-                                            ) {
-                                                if (sttRecording || sttFinalizing) {
-                                                    haptics.perform(HapticPattern.Pop)
-                                                    stopSttRecording(accept = true)
-                                                }
-                                            }
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.fillMaxSize().padding(
-                                                top = 12.dp,
-                                                bottom = 12.dp,
-                                            ),
-                                            contentAlignment = Alignment.Center
+                                        .fillMaxSize()
+                                        .lastChatBlurEffect(MaterialTheme.colorScheme.surfaceContainer, inputShape)
+                                        .clickable(
+                                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                            indication = null
                                         ) {
-                                            androidx.compose.animation.AnimatedVisibility(
-                                                visible = true,
-                                                enter = slideInHorizontally(
-                                                    initialOffsetX = { it / 2 },
-                                                    animationSpec = spring(dampingRatio = 0.6f, stiffness = 300f)
-                                                ),
-                                                exit = slideOutHorizontally(
-                                                    targetOffsetX = { it / 2 },
-                                                    animationSpec = tween(140)
-                                                )
-                                            ) {
-                                                if (sttFinalizing) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(24.dp),
-                                                        strokeWidth = 2.dp,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                    )
-                                                } else {
-                                                    STTWaveformLine(
-                                                        amplitudes = sttState.amplitudes,
-                                                        active = sttRecording,
-                                                        modifier = Modifier.fillMaxWidth().height(24.dp),
-                                                    )
-                                                }
+                                            if (sttRecording || sttFinalizing) {
+                                                haptics.perform(HapticPattern.Pop)
+                                                stopSttRecording(accept = true)
                                             }
                                         }
-                                    }
-                                }
-                                val activeTextState = when {
-                                    isQuestionnaireActive -> questionnaireTextState
-                                    isToolApprovalActive -> toolApprovalTextState
-                                    else -> state.textContent
-                                }
-                                var visualLineCount by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(1) }
-                                // Only one editor should measure the draft while fullscreen is open.
-                                if (!isExpandedFullScreen) {
-                                    TextField(
-                                        state = activeTextState,
-                                        inputTransformation = longTextPasteHandler,
-                                        onTextLayout = { getResult ->
-                                            val result = getResult()
-                                            if (result != null) {
-                                                visualLineCount = result.lineCount
-                                            }
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .defaultMinSize(minHeight = 1.dp)  // Override internal min height (56dp)
-                                            .focusRequester(state.focusRequester)
-                                            .then(
-                                                if (isQuestionnaireActive || isToolApprovalActive) {
-                                                    Modifier
-                                                } else {
-                                                    Modifier.contentReceiver(receiveContentListener)
-                                                }
-                                            )
-                                            .onFocusChanged {
-                                                isFocused = it.isFocused
-                                                onInputFocusChanged(it.isFocused)
-                                            },
-                                        placeholder = {
-                                            androidx.compose.animation.AnimatedVisibility(
-                                                visible = !((sttRecording || sttFinalizing) && hasSelectedSttProvider),
-                                                enter = fadeIn(tween(220)),
-                                                exit = fadeOut(tween(140))
-                                            ) {
-                                                Text(
-                                                    text = if (isQuestionnaireActive) {
-                                                        stringResource(R.string.character_questions_custom_answer_placeholder)
-                                                    } else if (isToolApprovalActive) {
-                                                        stringResource(R.string.tool_approval_input_placeholder)
-                                                    } else {
-                                                        stringResource(R.string.minimal_chat_input_placeholder, assistant.name)
-                                                    },
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    color = chatInputHintColor(),
-                                                )
-                                            }
-                                        },
-                                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
-                                        contentPadding = PaddingValues(
-                                            start = 16.dp,
+                                ) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize().padding(
                                             top = 12.dp,
-                                            end = androidx.compose.animation.core.animateDpAsState(
-                                                targetValue = if ((sttRecording || sttFinalizing) && hasSelectedSttProvider) 150.dp else 52.dp,
-                                                animationSpec = tween(220),
-                                                label = "input_padding"
-                                            ).value,
                                             bottom = 12.dp,
                                         ),
-                                        colors = TextFieldDefaults.colors().copy(
-                                            unfocusedIndicatorColor = Color.Transparent,
-                                            focusedIndicatorColor = Color.Transparent,
-                                            focusedContainerColor = Color.Transparent,
-                                            unfocusedContainerColor = Color.Transparent,
-                                        )
-                                    )
-                                }
-
-                                ExpandButtonOverlay(
-                                    isVisible = !isExpandedFullScreen && visualLineCount >= 5 && !isQuestionnaireActive && !isToolApprovalActive,
-                                    onExpand = {
-                                        haptics.perform(HapticPattern.Pop)
-                                        isExpandedFullScreen = true
-                                    },
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(end = 4.dp, top = 4.dp)
-                                )
-
-                                // Action button - bottom-right for multiline, optically centered when collapsed
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
-                                ) {
-                                    AttachmentImportAction(
-                                        isImporting = isImportingAttachments,
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        val currentAction = when {
-                                        isQuestionnaireActive && isFinalQuestion ->
-                                            LastChatComposerAction.QuestionnaireSubmit
-                                        isQuestionnaireActive -> LastChatComposerAction.QuestionnaireNext
-                                        isToolApprovalActive -> LastChatComposerAction.ToolApprovalDeny
-                                        state.loading -> LastChatComposerAction.Loading
-                                        !state.isEmpty() -> LastChatComposerAction.Send
-                                        hasSelectedSttProvider && sttRecording ->
-                                            LastChatComposerAction.SttRecording
-                                        hasSelectedSttProvider && sttFinalizing ->
-                                            LastChatComposerAction.SttFinalizing
-                                        hasSelectedSttProvider && settings.displaySetting.sttReplaceModelIcon ->
-                                            LastChatComposerAction.Stt
-                                        else -> LastChatComposerAction.Picker
-                                    }
-                                    LastChatComposerActionButton(
-                                        action = currentAction,
-                                        onClick = {
-                                            when (currentAction) {
-                                                LastChatComposerAction.Send,
-                                                LastChatComposerAction.Loading,
-                                                LastChatComposerAction.ToolApprovalDeny,
-                                                LastChatComposerAction.QuestionnaireNext,
-                                                LastChatComposerAction.QuestionnaireSubmit -> sendMessage()
-                                                LastChatComposerAction.Stt -> {
-                                                    haptics.perform(HapticPattern.Pop)
-                                                    startSttRecording()
-                                                }
-                                                LastChatComposerAction.SttRecording -> {
-                                                    haptics.perform(HapticPattern.Pop)
-                                                    stopSttRecording(accept = true)
-                                                }
-                                                LastChatComposerAction.Picker,
-                                                LastChatComposerAction.SttFinalizing -> {
-                                                    showPicker = true
-                                                }
-                                            }
-                                        },
-                                    ) { action ->
-                                        when (action) {
-                                            LastChatComposerAction.Loading -> {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Stop,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                                )
-                                            }
-                                            LastChatComposerAction.Send,
-                                            LastChatComposerAction.QuestionnaireSubmit -> {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.ArrowUpward,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                                )
-                                            }
-                                            LastChatComposerAction.QuestionnaireNext -> {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                                )
-                                            }
-                                            LastChatComposerAction.ToolApprovalDeny -> {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                                )
-                                            }
-                                            LastChatComposerAction.Stt,
-                                            LastChatComposerAction.SttRecording -> {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Mic,
-                                                    contentDescription = null,
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = true,
+                                            enter = slideInHorizontally(
+                                                initialOffsetX = { it / 2 },
+                                                animationSpec = spring(dampingRatio = 0.6f, stiffness = 300f)
+                                            ),
+                                            exit = slideOutHorizontally(
+                                                targetOffsetX = { it / 2 },
+                                                animationSpec = tween(140)
+                                            )
+                                        ) {
+                                            if (sttFinalizing) {
+                                                CircularProgressIndicator(
                                                     modifier = Modifier.size(24.dp),
-                                                    tint = if (action == LastChatComposerAction.SttRecording) {
-                                                        MaterialTheme.colorScheme.onPrimary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    },
+                                                    strokeWidth = 2.dp,
+                                                    color = MaterialTheme.colorScheme.primary,
                                                 )
-                                            }
-                                            LastChatComposerAction.SttFinalizing -> Unit
-                                            LastChatComposerAction.Picker -> {
-                                                ModelSelector(
-                                                    modelId = assistant.chatModelId ?: settings.chatModelId,
-                                                    providers = settings.providers,
-                                                    onSelect = { onUpdateChatModel(it) },
-                                                    type = me.rerere.ai.provider.ModelType.CHAT,
-                                                    onlyIcon = true,
-                                                    modifier = Modifier.size(34.dp),
+                                            } else {
+                                                STTWaveformLine(
+                                                    amplitudes = sttState.amplitudes,
+                                                    active = sttRecording,
+                                                    modifier = Modifier.fillMaxWidth().height(24.dp),
                                                 )
                                             }
                                         }
                                     }
+                                }
+                            }
+                            val activeTextState = when {
+                                isQuestionnaireActive -> questionnaireTextState
+                                isToolApprovalActive -> toolApprovalTextState
+                                else -> state.textContent
+                            }
+                            var visualLineCount by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(1) }
+                            val lineCount = androidx.compose.runtime.derivedStateOf {
+                                maxOf(activeTextState.text.toString().lines().size, visualLineCount)
+                            }
+                            TextField(
+                                state = activeTextState,
+                                onTextLayout = { getResult ->
+                                    val result = getResult()
+                                    if (result != null) {
+                                        visualLineCount = result.lineCount
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 1.dp)  // Override internal min height (56dp)
+                                    .focusRequester(state.focusRequester)
+                                    .then(
+                                        if (isQuestionnaireActive || isToolApprovalActive) {
+                                            Modifier
+                                        } else {
+                                            Modifier.contentReceiver(receiveContentListener)
+                                        }
+                                    )
+                                    .onFocusChanged {
+                                        isFocused = it.isFocused
+                                        onInputFocusChanged(it.isFocused)
+                                    },
+                                placeholder = {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = !((sttRecording || sttFinalizing) && hasSelectedSttProvider),
+                                        enter = fadeIn(tween(220)),
+                                        exit = fadeOut(tween(140))
+                                    ) {
+                                        Text(
+                                            text = if (isQuestionnaireActive) {
+                                                stringResource(R.string.character_questions_custom_answer_placeholder)
+                                            } else if (isToolApprovalActive) {
+                                                stringResource(R.string.tool_approval_input_placeholder)
+                                            } else {
+                                                stringResource(R.string.minimal_chat_input_placeholder, assistant.name)
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = chatInputHintColor(),
+                                        )
+                                    }
+                                },
+                                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    top = 12.dp,
+                                    end = androidx.compose.animation.core.animateDpAsState(
+                                        targetValue = if ((sttRecording || sttFinalizing) && hasSelectedSttProvider) 150.dp else 52.dp,
+                                        animationSpec = tween(220),
+                                        label = "input_padding"
+                                    ).value,
+                                    bottom = 12.dp,
+                                ),
+                                colors = TextFieldDefaults.colors().copy(
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                )
+                            )
+                            
+                            ExpandButtonOverlay(
+                                isVisible = !isExpandedFullScreen && lineCount.value >= 5 && !isQuestionnaireActive && !isToolApprovalActive,
+                                onExpand = {
+                                    haptics.perform(HapticPattern.Pop)
+                                    isExpandedFullScreen = true
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(end = 4.dp, top = 4.dp)
+                            )
+                            
+                            // Action button - bottom-right for multiline, optically centered when collapsed
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                            ) {
+                                AttachmentImportAction(
+                                    isImporting = isImportingAttachments,
+                                ) {
+                                    val currentAction = when {
+                                    isQuestionnaireActive && isFinalQuestion ->
+                                        LastChatComposerAction.QuestionnaireSubmit
+                                    isQuestionnaireActive -> LastChatComposerAction.QuestionnaireNext
+                                    isToolApprovalActive -> LastChatComposerAction.ToolApprovalDeny
+                                    state.loading -> LastChatComposerAction.Loading
+                                    !state.isEmpty() -> LastChatComposerAction.Send
+                                    hasSelectedSttProvider && sttRecording ->
+                                        LastChatComposerAction.SttRecording
+                                    hasSelectedSttProvider && sttFinalizing ->
+                                        LastChatComposerAction.SttFinalizing
+                                    hasSelectedSttProvider && settings.displaySetting.sttReplaceModelIcon ->
+                                        LastChatComposerAction.Stt
+                                    else -> LastChatComposerAction.Picker
+                                }
+                                LastChatComposerActionButton(
+                                    action = currentAction,
+                                    onLongClick = if (currentAction == LastChatComposerAction.Stt) {
+                                        {
+                                            if (!sttRecording && !sttFinalizing && hasSelectedSttProvider) {
+                                                haptics.perform(HapticPattern.Pop)
+                                                showSmartMicProfiles = !showSmartMicProfiles
+                                            }
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        when (currentAction) {
+                                            LastChatComposerAction.Send,
+                                            LastChatComposerAction.Loading,
+                                            LastChatComposerAction.ToolApprovalDeny,
+                                            LastChatComposerAction.QuestionnaireNext,
+                                            LastChatComposerAction.QuestionnaireSubmit -> sendMessage()
+                                            LastChatComposerAction.Stt -> {
+                                                haptics.perform(HapticPattern.Pop)
+                                                startSttRecording()
+                                            }
+                                            LastChatComposerAction.SttRecording -> {
+                                                haptics.perform(HapticPattern.Pop)
+                                                stopSttRecording(accept = true)
+                                            }
+                                            LastChatComposerAction.Picker,
+                                            LastChatComposerAction.SttFinalizing -> {
+                                                showPicker = true
+                                            }
+                                        }
+                                    },
+                                ) { action ->
+                                    when (action) {
+                                        LastChatComposerAction.Loading -> {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Stop,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            )
+                                        }
+                                        LastChatComposerAction.Send,
+                                        LastChatComposerAction.QuestionnaireSubmit -> {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowUpward,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                            )
+                                        }
+                                        LastChatComposerAction.QuestionnaireNext -> {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                            )
+                                        }
+                                        LastChatComposerAction.ToolApprovalDeny -> {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            )
+                                        }
+                                        LastChatComposerAction.Stt,
+                                        LastChatComposerAction.SttRecording -> {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Mic,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(24.dp),
+                                                tint = if (action == LastChatComposerAction.SttRecording) {
+                                                    MaterialTheme.colorScheme.onPrimary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                            )
+                                        }
+                                        LastChatComposerAction.SttFinalizing -> Unit
+                                        LastChatComposerAction.Picker -> {
+                                            ModelSelector(
+                                                modelId = assistant.chatModelId ?: settings.chatModelId,
+                                                providers = settings.providers,
+                                                onSelect = { onUpdateChatModel(it) },
+                                                type = me.rerere.ai.provider.ModelType.CHAT,
+                                                onlyIcon = true,
+                                                modifier = Modifier.size(34.dp),
+                                            )
+                                        }
                                     }
                                 }
-                            }  // Box for TextField + Action button ends
-                        }  // Column ends
-                    }  // Surface ends
-                }  // Row ends
+                                }
+                            }
+                        }  // Box for TextField + Action button ends
+                    }  // Column ends
+                }  // Surface ends
+            }  // Row ends
 
-                if (bottomAccessory != null) {
-                    Spacer(Modifier.height(8.dp))
-                    bottomAccessory()
-                }
-            }  // Question and composer column ends
+            bottomAccessory?.invoke()
         }  // Column ends
     }  // Box ends
-
+    
     if (isExpandedFullScreen) {
         Dialog(
             onDismissRequest = { isExpandedFullScreen = false },
@@ -1196,50 +1263,9 @@ fun MinimalChatInput(
                 decorFitsSystemWindows = false
             )
         ) {
-            PrepareAssistantDialog()
             val dialogView = LocalView.current
             val isDarkTheme = LocalDarkMode.current
-            // Invariant: The editor background and text colours are chosen together as a
-            // guaranteed contrast pair, never inherited separately from unrelated theme slots.
-            // The collapsed composer uses surfaceContainer; in light mode we ensure the pane is
-            // genuinely light even if an assistant or system theme resolves a dark canvas.
-            val editorBackgroundColor = if (isDarkTheme) {
-                MaterialTheme.colorScheme.surfaceContainer
-            } else {
-                val candidate = MaterialTheme.colorScheme.surfaceContainer
-                if (candidate.luminance() > 0.5f) {
-                    candidate
-                } else {
-                    val lightest = MaterialTheme.colorScheme.surfaceContainerLowest
-                    if (lightest.luminance() > 0.5f) lightest else Color.White
-                }
-            }
-            val isLightEditor = editorBackgroundColor.luminance() > 0.5f
-            val editorTextColor = MaterialTheme.colorScheme.onSurface.let { onSurface ->
-                if (isLightEditor) {
-                    if (onSurface.luminance() < 0.5f) onSurface else Color(0xFF1C1B1F)
-                } else {
-                    if (onSurface.luminance() > 0.5f) onSurface else Color(0xFFE6E1E5)
-                }
-            }
-            val editorCursorColor = if (isLightEditor) {
-                if (MaterialTheme.colorScheme.primary.luminance() < 0.65f) MaterialTheme.colorScheme.primary else editorTextColor
-            } else {
-                if (MaterialTheme.colorScheme.primary.luminance() > 0.35f) MaterialTheme.colorScheme.primary else editorTextColor
-            }
-            val editorPlaceholderColor = if (isLightEditor) {
-                if (MaterialTheme.colorScheme.onSurfaceVariant.luminance() < 0.5f) {
-                    chatInputHintColor()
-                } else {
-                    editorTextColor.copy(alpha = CHAT_INPUT_HINT_ALPHA)
-                }
-            } else {
-                if (MaterialTheme.colorScheme.onSurfaceVariant.luminance() > 0.5f) {
-                    chatInputHintColor()
-                } else {
-                    editorTextColor.copy(alpha = CHAT_INPUT_HINT_ALPHA)
-                }
-            }
+            val backgroundColor = MaterialTheme.colorScheme.background
 
             SideEffect {
                 val dialogWindow = findDialogWindow(dialogView)
@@ -1250,7 +1276,7 @@ fun MinimalChatInput(
                     @Suppress("DEPRECATION")
                     window.navigationBarColor = android.graphics.Color.TRANSPARENT
                     WindowCompat.getInsetsController(window, window.decorView).apply {
-                        isAppearanceLightStatusBars = editorBackgroundColor.luminance() > 0.5f
+                        isAppearanceLightStatusBars = backgroundColor.luminance() > 0.5f
                         isAppearanceLightNavigationBars = !isDarkTheme
                     }
                 }
@@ -1260,14 +1286,14 @@ fun MinimalChatInput(
             LaunchedEffect(Unit) {
                 transitionState.targetState = true
             }
-
+            
             // Share the same activeTextState so the text is preserved
             val activeTextState = when {
                 isQuestionnaireActive -> questionnaireTextState
                 isToolApprovalActive -> toolApprovalTextState
                 else -> state.textContent
             }
-
+            
             // Request focus when dialog opens
             val expandedFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
             LaunchedEffect(transitionState.currentState) {
@@ -1290,7 +1316,7 @@ fun MinimalChatInput(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(editorBackgroundColor)
+                        .background(backgroundColor)
                         .statusBarsPadding()
                         .imePadding()
                 ) {
@@ -1305,19 +1331,19 @@ fun MinimalChatInput(
                             horizontalArrangement = Arrangement.End
                         ) {
                             IconButton(
-                                onClick = {
+                                onClick = { 
                                     haptics.perform(HapticPattern.Pop)
-                                    isExpandedFullScreen = false
+                                    isExpandedFullScreen = false 
                                 }
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.FullscreenExit,
                                     contentDescription = "Minimize",
-                                    tint = editorTextColor
+                                    tint = MaterialTheme.colorScheme.onBackground
                                 )
                             }
                         }
-
+                        
                         // Text input field taking up remaining space
                         Box(
                             modifier = Modifier
@@ -1326,7 +1352,6 @@ fun MinimalChatInput(
                         ) {
                             TextField(
                                 state = activeTextState,
-                                inputTransformation = longTextPasteHandler,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .focusRequester(expandedFocusRequester),
@@ -1339,7 +1364,7 @@ fun MinimalChatInput(
                                         } else {
                                             stringResource(R.string.minimal_chat_input_placeholder, assistant.name)
                                         },
-                                        color = editorPlaceholderColor,
+                                        color = chatInputHintColor(),
                                     )
                                 },
                                 lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 5),
@@ -1350,18 +1375,13 @@ fun MinimalChatInput(
                                     bottom = 80.dp, // Leave space for send button
                                 ),
                                 colors = TextFieldDefaults.colors().copy(
-                                    focusedTextColor = editorTextColor,
-                                    unfocusedTextColor = editorTextColor,
-                                    cursorColor = editorCursorColor,
-                                    focusedPlaceholderColor = editorPlaceholderColor,
-                                    unfocusedPlaceholderColor = editorPlaceholderColor,
                                     unfocusedIndicatorColor = Color.Transparent,
                                     focusedIndicatorColor = Color.Transparent,
                                     focusedContainerColor = Color.Transparent,
                                     unfocusedContainerColor = Color.Transparent,
                                 )
                             )
-
+                            
                             // Floating send button at the bottom right
                             Box(
                                 modifier = Modifier
@@ -1467,7 +1487,6 @@ fun MinimalChatInput(
             shape = pickerSheetShape,
             dragHandle = null
         ) {
-            PrepareAssistantDialog()
             MinimalPickerContent(
                 state = state,
                 conversation = conversation,
@@ -1482,7 +1501,6 @@ fun MinimalChatInput(
                 onUpdateAssistant = onUpdateAssistant,
                 onUpdateSearchService = onUpdateSearchService,
                 onNavigateToLorebook = onNavigateToLorebook,
-                onNavigateToAdditionalContext = onNavigateToAdditionalContext,
                 onManageContext = {
                     scope.launch {
                         attachmentSheetState.hideBeforeDialog(
@@ -1594,13 +1612,398 @@ private fun WorkspaceRequiredCard(
     }
 }
 
-private data class PendingToolApproval(
-    val toolCallId: String,
-    val toolName: String,
-    val arguments: String,
+@Composable
+private fun CharacterQuestionsCard(
+    questionnaire: AskUserQuestionnaire,
+    currentIndex: Int,
+    selectedOptionLabel: String?,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onDismiss: () -> Unit,
+    onSelectOption: (AskUserOption) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val isWorkspaceTool: Boolean
-        get() = toolName.startsWith("workspace_")
+    val question = questionnaire.questions.getOrNull(currentIndex) ?: return
+    val totalCount = questionnaire.questions.size
+    val canGoPrevious = currentIndex > 0
+    val canGoNext = currentIndex < questionnaire.questions.lastIndex
+    val haptics = rememberPremiumHaptics()
+
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 2.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Relay Expressive header: circular nav pills + expanding dot progress pill + morphing close
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val prevInteraction = remember { MutableInteractionSource() }
+                    val prevPressed by prevInteraction.collectIsPressedAsState()
+                    val prevScale by animateFloatAsState(
+                        targetValue = if (prevPressed && canGoPrevious) 0.88f else 1f,
+                        animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+                        label = "ask_prev_scale",
+                    )
+                    Surface(
+                        onClick = {
+                            haptics.perform(HapticPattern.Tick)
+                            onPrevious()
+                        },
+                        enabled = canGoPrevious,
+                        shape = CircleShape,
+                        color = if (canGoPrevious) {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f)
+                        },
+                        interactionSource = prevInteraction,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .graphicsLayer {
+                                scaleX = prevScale
+                                scaleY = prevScale
+                            },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowLeft,
+                                contentDescription = stringResource(R.string.previous),
+                                tint = if (canGoPrevious) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.character_questions_progress,
+                                    currentIndex + 1,
+                                    totalCount,
+                                ),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            if (totalCount > 1) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    repeat(totalCount) { idx ->
+                                        val isActive = idx == currentIndex
+                                        val dotWidth by androidx.compose.animation.core.animateDpAsState(
+                                            targetValue = if (isActive) 14.dp else 5.dp,
+                                            animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+                                            label = "ask_dot_w_$idx",
+                                        )
+                                        val dotColor by androidx.compose.animation.animateColorAsState(
+                                            targetValue = if (isActive) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.28f)
+                                            },
+                                            animationSpec = spring(dampingRatio = 1.0f, stiffness = 1600f),
+                                            label = "ask_dot_c_$idx",
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = dotWidth, height = 5.dp)
+                                                .clip(CircleShape)
+                                                .background(dotColor),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val nextInteraction = remember { MutableInteractionSource() }
+                    val nextPressed by nextInteraction.collectIsPressedAsState()
+                    val nextScale by animateFloatAsState(
+                        targetValue = if (nextPressed && canGoNext) 0.88f else 1f,
+                        animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+                        label = "ask_next_scale",
+                    )
+                    Surface(
+                        onClick = {
+                            haptics.perform(HapticPattern.Tick)
+                            onNext()
+                        },
+                        enabled = canGoNext,
+                        shape = CircleShape,
+                        color = if (canGoNext) {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f)
+                        },
+                        interactionSource = nextInteraction,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .graphicsLayer {
+                                scaleX = nextScale
+                                scaleY = nextScale
+                            },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowRight,
+                                contentDescription = stringResource(R.string.next),
+                                tint = if (canGoNext) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Morphing close button (11.dp -> 17.dp, 90deg twist, errorContainer tint on press)
+                val closeInteraction = remember { MutableInteractionSource() }
+                val closePressed by closeInteraction.collectIsPressedAsState()
+                val closeCorner by androidx.compose.animation.core.animateDpAsState(
+                    targetValue = if (closePressed) 17.dp else 11.dp,
+                    animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+                    label = "ask_close_corner",
+                )
+                val closeRot by animateFloatAsState(
+                    targetValue = if (closePressed) 90f else 0f,
+                    animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+                    label = "ask_close_rot",
+                )
+                val closeBg by androidx.compose.animation.animateColorAsState(
+                    targetValue = if (closePressed) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    animationSpec = spring(dampingRatio = 1.0f, stiffness = 1600f),
+                    label = "ask_close_bg",
+                )
+                Surface(
+                    onClick = {
+                        haptics.perform(HapticPattern.Tick)
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(closeCorner),
+                    color = closeBg,
+                    interactionSource = closeInteraction,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .graphicsLayer { rotationZ = closeRot },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.banner_dismiss),
+                            tint = if (closePressed) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            // High-contrast expressive headline
+            Text(
+                text = question.question,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 18.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+
+            // Grouped tonal option stack (22.dp outer, 8.dp inner, 4.dp gaps, no wireframe borders)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                question.options.forEachIndexed { index, option ->
+                    val isFirst = index == 0
+                    val isLast = index == question.options.lastIndex
+                    CharacterQuestionOptionRow(
+                        option = option,
+                        selected = selectedOptionLabel == option.label,
+                        badgeLabel = ('A' + index).toString(),
+                        topCorner = if (isFirst) 22.dp else 8.dp,
+                        bottomCorner = if (isLast) 22.dp else 8.dp,
+                        onClick = { onSelectOption(option) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CharacterQuestionOptionRow(
+    option: AskUserOption,
+    selected: Boolean,
+    badgeLabel: String,
+    topCorner: androidx.compose.ui.unit.Dp,
+    bottomCorner: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberPremiumHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+        label = "question_option_scale"
+    )
+    val animTop by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (isPressed || selected) 22.dp else topCorner,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+        label = "question_option_top",
+    )
+    val animBottom by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (isPressed || selected) 22.dp else bottomCorner,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 780f),
+        label = "question_option_bottom",
+    )
+    val containerColor by androidx.compose.animation.animateColorAsState(
+        targetValue = when {
+            selected -> MaterialTheme.colorScheme.primaryContainer
+            isPressed -> MaterialTheme.colorScheme.surfaceContainerHighest
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = spring(dampingRatio = 1.0f, stiffness = 1600f),
+        label = "question_option_bg",
+    )
+    val badgeBg by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        },
+        animationSpec = spring(dampingRatio = 1.0f, stiffness = 1600f),
+        label = "question_badge_bg",
+    )
+    val badgeFg by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = spring(dampingRatio = 1.0f, stiffness = 1600f),
+        label = "question_badge_fg",
+    )
+
+    Surface(
+        onClick = {
+            haptics.perform(HapticPattern.Pop)
+            onClick()
+        },
+        shape = RoundedCornerShape(
+            topStart = animTop,
+            topEnd = animTop,
+            bottomStart = animBottom,
+            bottomEnd = animBottom,
+        ),
+        color = containerColor,
+        interactionSource = interactionSource,
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = badgeFg,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = badgeFg,
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = option.label,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                )
+                option.description?.takeIf { it.isNotBlank() }?.let { description ->
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
 }
 
 private fun List<me.rerere.ai.ui.UIMessage>.findPendingToolApproval(): PendingToolApproval? {
@@ -1616,6 +2019,15 @@ private fun List<me.rerere.ai.ui.UIMessage>.findPendingToolApproval(): PendingTo
             )
         }
     }
+}
+
+private data class PendingToolApproval(
+    val toolCallId: String,
+    val toolName: String,
+    val arguments: String,
+) {
+    val isWorkspaceTool: Boolean
+        get() = toolName.startsWith("workspace_")
 }
 
 @Composable
@@ -1824,7 +2236,6 @@ private fun MinimalPickerContent(
     onUpdateAssistant: (Assistant) -> Unit,
     onUpdateSearchService: (Int) -> Unit,
     onNavigateToLorebook: (String) -> Unit,
-    onNavigateToAdditionalContext: (String) -> Unit,
     onManageContext: () -> Unit,
     importScope: CoroutineScope,
     onAttachmentImportStarted: () -> Unit,
@@ -1835,25 +2246,47 @@ private fun MinimalPickerContent(
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
     val haptics = rememberPremiumHaptics(enabled = settings.displaySetting.enableUIHaptics)
+    val availableSkills = remember(settings.skills) {
+        settings.skills
+    }
+    val availableSkillIds = remember(availableSkills) { availableSkills.map { it.id }.toSet() }
+    val assistantAvailableSkillIds = remember(settings.skills, assistant.id) {
+        settings.skills.filter { it.isAvailableForAssistant(assistant.id) }.map { it.id }.toSet()
+    }
+    
     // OLED dark mode detection for buttons (not sheet backgrounds)
     val amoledMode by me.rerere.rikkahub.ui.hooks.rememberAmoledDarkMode()
     val isDarkMode = me.rerere.rikkahub.ui.theme.LocalDarkMode.current
     val isAmoled = amoledMode && isDarkMode
     // Sheet background uses surfaceContainerLow always
     val sheetContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
-
+    
     // Camera state
     var cameraOutputUri by remember { mutableStateOf<Uri?>(null) }
     var cameraOutputFile by remember { mutableStateOf<File?>(null) }
-
+    
     // Sub-picker states
     var showModelPicker by remember { mutableStateOf(false) }
     var showReasoningPicker by remember { mutableStateOf(false) }
+    var showExtensionsPicker by remember { mutableStateOf(false) }
+    var showSkillsPicker by remember { mutableStateOf(false) }
     var showLorebooksPicker by remember { mutableStateOf(false) }
     var showPluginsPicker by remember { mutableStateOf(false) }
     var showSearchPicker by remember { mutableStateOf(false) }
+    val settingsStore: SettingsStore = koinInject()
     val modelCatalogService: ModelCatalogService = koinInject()
     val catalogSnapshot by modelCatalogService.snapshotFlow.collectAsStateWithLifecycle()
+    val assistantDefaultSkillIds = assistant.enabledSkillIds.intersect(assistantAvailableSkillIds)
+    val alwaysEnabledSkillIds = availableSkills
+        .filter { it.alwaysEnabled && assistantAvailableSkillIds.contains(it.id) }
+        .map { it.id }
+        .toSet()
+    val effectiveActiveSkillIds = if (conversation.enabledModeIds.hasManualSkillSelectionOverride() || conversation.enabledModeIds.isNotEmpty()) {
+        conversation.enabledModeIds.withoutSkillSelectionOverride()
+    } else {
+        assistantDefaultSkillIds + alwaysEnabledSkillIds
+    }.intersect(availableSkillIds)
+    
     // Track the last valid search provider index so selection persists when search is disabled
     // Initialize from assistant's searchMode if available, otherwise use global setting
     val initialProviderIndex = when (val mode = assistant.searchMode) {
@@ -1861,7 +2294,7 @@ private fun MinimalPickerContent(
         else -> settings.searchServiceSelected.coerceAtLeast(0)
     }
     var lastValidProviderIndex by rememberSaveable(initialProviderIndex) { mutableStateOf(initialProviderIndex) }
-
+    
     // Update lastValidProviderIndex when a valid external index is set
     val currentProviderIndex = when (val mode = assistant.searchMode) {
         is me.rerere.rikkahub.data.model.AssistantSearchMode.Provider -> mode.index
@@ -1871,14 +2304,14 @@ private fun MinimalPickerContent(
     if (currentProviderIndex >= 0 && currentProviderIndex < settings.searchServices.size && currentProviderIndex != lastValidProviderIndex) {
         lastValidProviderIndex = currentProviderIndex
     }
-
+    
     // Calculate effective provider index (use tracked value when current is invalid)
     val effectiveProviderIndex = if (currentProviderIndex >= 0 && currentProviderIndex < settings.searchServices.size) {
         currentProviderIndex
     } else {
         lastValidProviderIndex.coerceIn(0, (settings.searchServices.size - 1).coerceAtLeast(0))
     }
-
+    
     // Button shapes for grouped appearance (24dp outer corners, 10dp inner, matches floating toolbar)
     val leftButtonShape = RoundedCornerShape(topStart = 24.dp, topEnd = 10.dp, bottomStart = 24.dp, bottomEnd = 10.dp)
     val middleButtonShape = RoundedCornerShape(10.dp)
@@ -1911,7 +2344,7 @@ private fun MinimalPickerContent(
             }
         }
     }
-
+    
     // Camera launcher
     val cameraLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture()
@@ -1934,7 +2367,7 @@ private fun MinimalPickerContent(
             cameraOutputUri = null
         }
     }
-
+    
     // Photo picker launcher
     val imagePickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia()
@@ -1944,7 +2377,7 @@ private fun MinimalPickerContent(
             importImages(uris = selectedUris)
         }
     }
-
+    
     // File picker launcher - categorizes files by type
     val filePickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetMultipleContents()
@@ -1986,7 +2419,7 @@ private fun MinimalPickerContent(
             }
         }
     }
-
+    
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2024,7 +2457,7 @@ private fun MinimalPickerContent(
                     )
                 }
             }
-
+            
             // Photos button - icon only, no label
             MinimalFileButtonGroupedIconOnly(
                 icon = Icons.Rounded.Image,
@@ -2038,7 +2471,7 @@ private fun MinimalPickerContent(
                     )
                 }
             )
-
+            
             // Files button - icon only, no label
             MinimalFileButtonGroupedIconOnly(
                 icon = Icons.Rounded.FolderOpen,
@@ -2049,7 +2482,7 @@ private fun MinimalPickerContent(
                 }
             )
         }
-
+        
         // Model picker - uses actual model icon, full-width clickable
         val currentModel = currentChatModel
         val provider = currentModel?.findProvider(providers = settings.providers)
@@ -2073,12 +2506,12 @@ private fun MinimalPickerContent(
             },
             title = currentModel?.displayName ?: "Select Model",
             subtitle = currentModel?.modelId ?: "Choose a model to use",
-            onClick = {
+            onClick = { 
                 // Open model selector sheet
                 showModelPicker = true
             }
         )
-
+        
         // Reasoning picker - only show if model has reasoning ability (same as floating toolbar)
         if (currentModel?.abilities?.contains(me.rerere.ai.provider.ModelAbility.REASONING) == true) {
             MinimalPickerItem(
@@ -2091,22 +2524,35 @@ private fun MinimalPickerContent(
                 },
                 title = stringResource(R.string.minimal_input_thinking),
                 subtitle = stringResource(R.string.minimal_input_thinking_desc),
-                onClick = {
+                onClick = { 
                     showReasoningPicker = true
                 }
             )
         }
-
-        // Search picker - show selected provider if enabled (use effectiveProviderIndex to track current selection)
+        
+        // Tools picker (Web Search + In-World Visual Artifacts + Movies & TV)
+        val navController = LocalNavController.current
         val searchService = settings.searchServices.getOrNull(effectiveProviderIndex)
         val searchProviderName = if (searchService != null) {
             SearchServiceOptions.TYPES[searchService::class]
         } else null
-
-        // Show provider icon when search is enabled and a provider is configured
+        val artifactsEnabled = settings.displaySetting.enableInWorldArtifacts
+        val tmdbEnabled = settings.tmdbSetting.enabled
+        val browserEnabled = assistant.localTools.contains(LocalToolOption.Browser)
+        val studioHubEnabled = assistant.localTools.contains(LocalToolOption.StudioHub)
+        val activeToolsCount = (if (enableSearch) 1 else 0) +
+            (if (artifactsEnabled) 1 else 0) +
+            (if (tmdbEnabled) 1 else 0) +
+            (if (browserEnabled) 1 else 0) +
+            (if (studioHubEnabled) 1 else 0)
+        val isAnyToolActive = activeToolsCount > 0
+        val toolsSubtitle = when (activeToolsCount) {
+            0 -> stringResource(R.string.chat_tools_subtitle_none)
+            else -> "$activeToolsCount enabled"
+        }
+        
         MinimalPickerItem(
             icon = {
-                // Only show provider icon when search is actually enabled
                 if (enableSearch && searchProviderName != null) {
                     SearchProviderIcon(
                         name = searchProviderName,
@@ -2116,45 +2562,66 @@ private fun MinimalPickerContent(
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Rounded.Search,
+                        imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
                         modifier = Modifier.size(24.dp),
-                        tint = if (enableSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (isAnyToolActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
-            title = if (enableSearch && searchProviderName != null) searchProviderName else stringResource(R.string.minimal_input_search),
-            subtitle = if (enableSearch) stringResource(R.string.web_search_enabled) else stringResource(R.string.minimal_input_search_desc),
-            onClick = {
+            title = stringResource(R.string.chat_tools_menu_title),
+            subtitle = toolsSubtitle,
+            onClick = { 
                 showSearchPicker = true
             }
         )
+        
+        val hasAnyExtensions = settings.instructions.isNotEmpty() || settings.skills.isNotEmpty() || settings.lorebooks.isNotEmpty()
+        if (hasAnyExtensions) {
+            val activeInstructionsCount = settings.instructions.count { inst ->
+                if (conversation.enabledInstructionIds != null) {
+                    conversation.enabledInstructionIds.contains(inst.id)
+                } else if (assistant.excludedInstructionIds.contains(inst.id)) {
+                    false
+                } else if (assistant.enabledInstructionIds.isNotEmpty()) {
+                    assistant.enabledInstructionIds.contains(inst.id)
+                } else {
+                    inst.enabled
+                }
+            }
+            val activeSkills = availableSkills.filter { skill ->
+                effectiveActiveSkillIds.contains(skill.id)
+            }
+            val activeSkillsCount = activeSkills.size
+            val lorebookIds = settings.lorebooks.map { it.id }.toSet()
+            val activeLorebookIds = (conversation.enabledLorebookIds ?: assistant.enabledLorebookIds).intersect(lorebookIds)
+            val activeLorebooksCount = activeLorebookIds.size
+            val totalActive = activeInstructionsCount + activeSkillsCount + activeLorebooksCount
+            val extensionsActive = totalActive > 0
 
-        AdditionalContextPickerItem(
-            settings = settings,
-            assistant = assistant,
-            conversation = conversation,
-            onUpdateConversation = onUpdateConversation,
-            onNavigateToContext = onNavigateToAdditionalContext,
-        )
+            val extSubtitle = if (totalActive > 0) {
+                val parts = mutableListOf<String>()
+                if (activeInstructionsCount > 0) parts.add("$activeInstructionsCount additional context")
+                if (activeSkillsCount > 0) parts.add("$activeSkillsCount skills")
+                if (activeLorebooksCount > 0) parts.add("$activeLorebooksCount lorebooks")
+                parts.joinToString(" • ")
+            } else {
+                "Additional context, skills & lorebooks"
+            }
 
-        if (settings.lorebooks.isNotEmpty()) {
-            // Lorebooks - show active count and blue icon when enabled
-            val activeLorebooksCount = resolveLorebooks(settings.lorebooks, assistant, conversation.enabledLorebookIds).size
-            val lorebooksActive = activeLorebooksCount > 0
             MinimalPickerItem(
                 icon = {
                     Icon(
-                        imageVector = Icons.Rounded.Book,
+                        imageVector = Icons.Rounded.Extension,
                         contentDescription = null,
                         modifier = Modifier.size(24.dp),
-                        tint = if (lorebooksActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (extensionsActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 },
-                title = stringResource(R.string.minimal_input_lorebooks),
-                subtitle = if (activeLorebooksCount > 0) "$activeLorebooksCount active" else stringResource(R.string.minimal_input_lorebooks_desc),
+                title = "Extensions",
+                subtitle = extSubtitle,
                 onClick = {
-                    showLorebooksPicker = true
+                    showExtensionsPicker = true
                 }
             )
         }
@@ -2204,7 +2671,7 @@ private fun MinimalPickerContent(
             )
         }
     }
-
+    
     // Reasoning picker sheet
     if (showReasoningPicker) {
         ReasoningPicker(
@@ -2217,7 +2684,7 @@ private fun MinimalPickerContent(
             }
         )
     }
-
+    
     // Model picker sheet - direct ModalBottomSheet (not ModelSelector which shows its own button)
     LaunchedEffect(showModelPicker) {
         if (showModelPicker) me.rerere.rikkahub.ui.components.avatar.animated.AvatarStage.Global
@@ -2225,10 +2692,10 @@ private fun MinimalPickerContent(
     }
     if (showModelPicker) {
         val modelPickerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val filteredProviders = settings.providers.filter {
+        val filteredProviders = settings.providers.filter { 
             it.enabled && it.models.any { model -> model.type == me.rerere.ai.provider.ModelType.CHAT }
         }
-
+        
         ModalBottomSheet(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             onDismissRequest = { showModelPicker = false },
@@ -2247,7 +2714,6 @@ private fun MinimalPickerContent(
                 }
             }
         ) {
-            PrepareAssistantDialog()
             Column(
                 modifier = Modifier
                     .fillMaxHeight(0.8f)
@@ -2258,7 +2724,6 @@ private fun MinimalPickerContent(
                     currentModel = assistant.chatModelId ?: settings.chatModelId,
                     providers = filteredProviders,
                     modelType = me.rerere.ai.provider.ModelType.CHAT,
-                    allowBackendModels = false,
                     onSelect = { selectedModel: Model ->
                         onUpdateChatModel(selectedModel)
                         scope.launch {
@@ -2276,7 +2741,33 @@ private fun MinimalPickerContent(
             }
         }
     }
+    
+    // Extensions picker sheet (Instructions, Skills & Lorebooks)
+    if (showExtensionsPicker) {
+        ExtensionsPickerSheet(
+            settings = settings,
+            assistant = assistant,
+            conversation = conversation,
+            onUpdateConversation = onUpdateConversation,
+            onNavigateToLorebook = { lorebookId ->
+                showExtensionsPicker = false
+                onNavigateToLorebook(lorebookId)
+            },
+            onDismiss = { showExtensionsPicker = false }
+        )
+    }
 
+    // Skills picker sheet
+    if (showSkillsPicker) {
+        SkillsPickerSheet(
+            settings = settings,
+            assistant = assistant,
+            conversation = conversation,
+            onUpdateConversation = onUpdateConversation,
+            onDismiss = { showSkillsPicker = false }
+        )
+    }
+    
     // Lorebooks picker sheet
     if (showLorebooksPicker) {
         LorebooksPickerSheet(
@@ -2300,29 +2791,213 @@ private fun MinimalPickerContent(
             onDismiss = { showPluginsPicker = false },
         )
     }
-
+    
     if (showSearchPicker) {
         val chatModel = currentChatModel
-
+        
         ModalBottomSheet(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             onDismissRequest = { showSearchPicker = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
-            PrepareAssistantDialog()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp)
-                    .padding(bottom = 16.dp),
+                    .padding(bottom = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                val navController = LocalNavController.current
                 Text(
-                    text = stringResource(R.string.search_picker_title),
+                    text = stringResource(R.string.chat_tools_title),
                     style = MaterialTheme.typography.titleLarge
                 )
 
+                // Agent Browser Quick Toggle
+                val browserToolEnabled = assistant.localTools.contains(LocalToolOption.Browser)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AppShapes.ListItem)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        androidx.compose.material.icons.Icons.Rounded.Public,
+                        contentDescription = null,
+                        tint = if (browserToolEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.setting_page_browser),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (browserToolEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = {
+                            showSearchPicker = false
+                            navController.navigate(Screen.SettingBrowser)
+                        }
+                    ) {
+                        Icon(
+                            Icons.Rounded.Settings,
+                            contentDescription = stringResource(R.string.setting_page_browser),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    HapticSwitch(
+                        checked = browserToolEnabled,
+                        onCheckedChange = { enabled ->
+                            haptics.perform(HapticPattern.Pop)
+                            val updatedTools = if (enabled) {
+                                (assistant.localTools + LocalToolOption.Browser).distinct()
+                            } else {
+                                assistant.localTools - LocalToolOption.Browser
+                            }
+                            onUpdateAssistant(assistant.copy(localTools = updatedTools))
+                        }
+                    )
+                }
+
+                // Creative Studio Hub Quick Toggle
+                val studioToolEnabled = assistant.localTools.contains(LocalToolOption.StudioHub)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AppShapes.ListItem)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (studioToolEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Creative Studio",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (studioToolEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HapticSwitch(
+                        checked = studioToolEnabled,
+                        onCheckedChange = { enabled ->
+                            haptics.perform(HapticPattern.Pop)
+                            val updatedTools = if (enabled) {
+                                (assistant.localTools + LocalToolOption.StudioHub).distinct()
+                            } else {
+                                assistant.localTools - LocalToolOption.StudioHub
+                            }
+                            onUpdateAssistant(assistant.copy(localTools = updatedTools))
+                        }
+                    )
+                }
+
+                // In-World Visual Artifacts Quick Toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AppShapes.ListItem)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (settings.displaySetting.enableInWorldArtifacts) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.setting_in_world_artifacts_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (settings.displaySetting.enableInWorldArtifacts) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = {
+                            showSearchPicker = false
+                            navController.navigate(Screen.SettingArtifacts)
+                        }
+                    ) {
+                        Icon(
+                            Icons.Rounded.Settings,
+                            contentDescription = stringResource(R.string.setting_in_world_artifacts_title),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    HapticSwitch(
+                        checked = settings.displaySetting.enableInWorldArtifacts,
+                        onCheckedChange = { enabled ->
+                            haptics.perform(HapticPattern.Pop)
+                            scope.launch {
+                                settingsStore.update { current ->
+                                    current.copy(
+                                        displaySetting = current.displaySetting.copy(
+                                            enableInWorldArtifacts = enabled
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    )
+                }
+
+                // Movies & TV Shows Quick Toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AppShapes.ListItem)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Rounded.Movie,
+                        contentDescription = null,
+                        tint = if (settings.tmdbSetting.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Movies & TV Shows",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (settings.tmdbSetting.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = {
+                            showSearchPicker = false
+                            navController.navigate(Screen.SettingTmdb)
+                        }
+                    ) {
+                        Icon(
+                            Icons.Rounded.Settings,
+                            contentDescription = "Movies & TV Settings",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    HapticSwitch(
+                        checked = settings.tmdbSetting.enabled,
+                        onCheckedChange = { enabled ->
+                            haptics.perform(HapticPattern.Pop)
+                            scope.launch {
+                                settingsStore.update { current ->
+                                    current.copy(
+                                        tmdbSetting = current.tmdbSetting.copy(
+                                            enabled = enabled
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    )
+                }
+                
                 // Direct SearchPicker content
                 SearchPicker(
                     enableSearch = enableSearch,
@@ -2377,7 +3052,7 @@ private fun STTWaveformLine(
             }
         }
     }
-
+    
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
@@ -2482,7 +3157,7 @@ private fun MinimalFileButtonGrouped(
     val isDarkMode = me.rerere.rikkahub.ui.theme.LocalDarkMode.current
     val isAmoled = amoledMode && isDarkMode
     val buttonColor = MaterialTheme.colorScheme.surfaceContainerHighest
-
+    
     Surface(
         onClick = onClick,
         shape = shape,
@@ -2523,7 +3198,7 @@ private fun MinimalFileButtonGroupedIconOnly(
     val isDarkMode = me.rerere.rikkahub.ui.theme.LocalDarkMode.current
     val isAmoled = amoledMode && isDarkMode
     val buttonColor = MaterialTheme.colorScheme.surfaceContainerHighest
-
+    
     Surface(
         onClick = onClick,
         shape = shape,
@@ -2545,7 +3220,7 @@ private fun MinimalFileButtonGroupedIconOnly(
 }
 
 @Composable
-internal fun MinimalPickerItem(
+private fun MinimalPickerItem(
     icon: @Composable () -> Unit,
     title: String,
     subtitle: String,
@@ -2830,17 +3505,17 @@ private fun ChatSuggestionsRow(
             val isPressed = pressedSuggestionIndex == index
             val isAnythingSelected = selectedSuggestionIndex != null
             val isAnythingPressed = pressedSuggestionIndex != null
-
+            
             val targetScale = when {
                 isSelected -> 1.05f
                 isPressed -> 0.9f
                 else -> 1f
             }
-
+            
             val targetAlpha = when {
                 isSelected -> 0f
                 isAnythingSelected -> 0f
-                isAnythingPressed && !isPressed -> 0.5f
+                isAnythingPressed && !isPressed -> 0.5f 
                 visible -> 1f
                 else -> 0f
             }
@@ -2856,7 +3531,7 @@ private fun ChatSuggestionsRow(
                 animationSpec = spring(dampingRatio = 0.8f, stiffness = 300f),
                 label = "suggestion_alpha"
             )
-
+            
             LaunchedEffect(isSelected) {
                 if (isSelected) {
                     kotlinx.coroutines.delay(200)
