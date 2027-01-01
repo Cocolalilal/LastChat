@@ -79,6 +79,15 @@ data class ProvenanceBackfillApplyResult(
     val sharedCreateAtMatchCount: Int,
 )
 
+data class ProvenanceAuditResult(
+    val totalWithSource: Int,
+    val resolvedCount: Int,
+    val deletedSourceCount: Int,
+    val unresolvedCount: Int,
+    val gapHistogram: ProvenanceGapHistogram,
+    val staleMatches: List<ProvenanceBackfillMatch>,
+)
+
 class MemoryRepository(
     private val memoryDAO: MemoryDAO,
     private val chatEpisodeDAO: ChatEpisodeDAO,
@@ -1110,6 +1119,117 @@ class MemoryRepository(
             ),
             staleMatches = staleMatches,
             matches = matches,
+        )
+    }
+
+    private data class DecodedConvForAudit(
+        val assistantId: String,
+        val title: String,
+        val deletedAt: Long?,
+        val messageById: Map<String, me.rerere.ai.ui.UIMessage>,
+    )
+
+    /**
+     * Read-only audit of existing stored provenance (conversation_id IS NOT NULL)
+     * scoped to [assistantId]. Uses the exact same Kotlin local-timezone conversion
+     * and 5-bucket gap histogram as [previewProvenanceBackfill].
+     */
+    suspend fun auditStoredProvenance(assistantId: String): ProvenanceAuditResult {
+        val memories = memoryDAO.getMemoriesWithProvenance(assistantId)
+        val conversationDAO = database.conversationDao()
+        val tz = TimeZone.currentSystemDefault()
+        val convCache = HashMap<String, DecodedConvForAudit?>()
+
+        var resolvedCount = 0
+        var deletedSourceCount = 0
+        var unresolvedCount = 0
+        var within1Minute = 0
+        var within1Hour = 0
+        var within6Hours = 0
+        var within24Hours = 0
+        var over24Hours = 0
+        val staleMatches = ArrayList<ProvenanceBackfillMatch>()
+
+        for (memory in memories) {
+            val rawConvId = memory.conversationId?.takeIf { it.isNotBlank() }
+            val rawMsgId = memory.messageId?.takeIf { it.isNotBlank() }
+            if (rawConvId == null || rawMsgId == null) {
+                unresolvedCount++
+                continue
+            }
+            val decodedConv = convCache.getOrPut(rawConvId) {
+                val entity = conversationDAO.getConversationById(rawConvId) ?: return@getOrPut null
+                val nodes = runCatching {
+                    JsonInstant.decodeFromString<List<MessageNode>>(entity.nodes)
+                }.getOrNull().orEmpty()
+                val msgMap = nodes.currentVersionMessagesIncludingDeleted()
+                    .associateBy { it.id.toString() }
+                DecodedConvForAudit(
+                    assistantId = entity.assistantId,
+                    title = entity.title,
+                    deletedAt = entity.deletedAt,
+                    messageById = msgMap,
+                )
+            }
+            if (decodedConv == null || decodedConv.assistantId != assistantId) {
+                unresolvedCount++
+                continue
+            }
+            val matchedMsg = decodedConv.messageById[rawMsgId]
+            val isDeleted = decodedConv.deletedAt != null || matchedMsg?.deleted == true
+            if (matchedMsg == null) {
+                if (decodedConv.deletedAt != null) {
+                    deletedSourceCount++
+                } else {
+                    unresolvedCount++
+                }
+                continue
+            }
+            if (isDeleted) {
+                deletedSourceCount++
+            } else {
+                resolvedCount++
+            }
+            val msgMs = matchedMsg.createdAt.toInstant(tz).toEpochMilliseconds()
+            val previewText = memory.content
+                .replace('\n', ' ')
+                .trim()
+                .let { if (it.length > 90) it.take(90) + "…" else it }
+            val match = ProvenanceBackfillMatch(
+                memoryId = memory.id,
+                memoryPreview = previewText,
+                memoryCreatedAtMs = memory.createdAt,
+                conversationId = rawConvId,
+                conversationTitle = decodedConv.title.ifBlank { rawConvId.take(8) },
+                messageId = rawMsgId,
+                messageTimestampMs = msgMs,
+                isSharedCreateAtConversation = false,
+            )
+            when {
+                match.gapMs <= GAP_1_MINUTE_MS -> within1Minute++
+                match.gapMs <= GAP_1_HOUR_MS -> within1Hour++
+                match.gapMs <= GAP_6_HOURS_MS -> within6Hours++
+                match.gapMs <= STALE_PROVENANCE_GAP_MS -> within24Hours++
+                else -> {
+                    over24Hours++
+                    staleMatches.add(match)
+                }
+            }
+        }
+
+        return ProvenanceAuditResult(
+            totalWithSource = memories.size,
+            resolvedCount = resolvedCount,
+            deletedSourceCount = deletedSourceCount,
+            unresolvedCount = unresolvedCount,
+            gapHistogram = ProvenanceGapHistogram(
+                within1Minute = within1Minute,
+                within1Hour = within1Hour,
+                within6Hours = within6Hours,
+                within24Hours = within24Hours,
+                over24Hours = over24Hours,
+            ),
+            staleMatches = staleMatches,
         )
     }
 

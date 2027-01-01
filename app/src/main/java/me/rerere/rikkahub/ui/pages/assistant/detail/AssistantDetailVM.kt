@@ -35,6 +35,7 @@ import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Tag
 import me.rerere.rikkahub.data.repository.AppStorageRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.repository.ProvenanceAuditResult
 import me.rerere.rikkahub.data.repository.ProvenanceBackfillApplyResult
 import me.rerere.rikkahub.data.repository.ProvenanceBackfillPlan
 import me.rerere.rikkahub.data.repository.ProvenanceCounts
@@ -107,6 +108,13 @@ data class ProvenanceBackfillUiState(
     val canApply: Boolean
         get() = !isBusy && preview != null && preview.matchedCount > 0 && applyResult == null
 }
+
+@Immutable
+data class ProvenanceAuditUiState(
+    val isLoading: Boolean = false,
+    val result: ProvenanceAuditResult? = null,
+    val error: String? = null,
+)
 
 class AssistantDetailVM(
     private val id: String,
@@ -367,6 +375,32 @@ class AssistantDetailVM(
     private val _provenanceBackfillState = MutableStateFlow(ProvenanceBackfillUiState())
     val provenanceBackfillState: StateFlow<ProvenanceBackfillUiState> = _provenanceBackfillState.asStateFlow()
 
+    private val _provenanceAuditState = MutableStateFlow(ProvenanceAuditUiState())
+    val provenanceAuditState: StateFlow<ProvenanceAuditUiState> = _provenanceAuditState.asStateFlow()
+
+    fun loadProvenanceAudit() {
+        if (_provenanceAuditState.value.isLoading) return
+        _provenanceAuditState.value = ProvenanceAuditUiState(isLoading = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = memoryRepository.auditStoredProvenance(assistantId.toString())
+                _provenanceAuditState.value = ProvenanceAuditUiState(
+                    isLoading = false,
+                    result = result,
+                    error = null,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _provenanceAuditState.value = ProvenanceAuditUiState(
+                    isLoading = false,
+                    result = null,
+                    error = e.message ?: "Failed to audit stored provenance",
+                )
+            }
+        }
+    }
+
     fun previewProvenanceBackfill() {
         val current = _provenanceBackfillState.value
         if (current.isBusy) return
@@ -437,6 +471,7 @@ class AssistantDetailVM(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val cleared = memoryRepository.clearProvenanceOfAssistant(assistantId.toString())
+                _provenanceAuditState.value = ProvenanceAuditUiState()
                 _provenanceBackfillState.value = ProvenanceBackfillUiState(
                     isClearing = false,
                     preview = null,

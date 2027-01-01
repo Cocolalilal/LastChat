@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
@@ -328,7 +329,22 @@ fun AssistantMemorySettings(
     val memorySummary by assistantDetailVM.memorySummary.collectAsStateWithLifecycle(null)
     val provenanceCounts by assistantDetailVM.provenanceCounts.collectAsStateWithLifecycle()
     val provenanceBackfillState by assistantDetailVM.provenanceBackfillState.collectAsStateWithLifecycle()
+    val provenanceAuditState by assistantDetailVM.provenanceAuditState.collectAsStateWithLifecycle()
+    var showProvenanceAuditDialog by remember { mutableStateOf(false) }
     var showClearProvenanceConfirmation by remember { mutableStateOf(false) }
+
+    if (showProvenanceAuditDialog) {
+        LaunchedEffect(Unit) {
+            assistantDetailVM.loadProvenanceAudit()
+        }
+        ProvenanceAuditDialog(
+            provenanceCounts = provenanceCounts,
+            auditState = provenanceAuditState,
+            isClearing = provenanceBackfillState.isClearing,
+            onDismiss = { showProvenanceAuditDialog = false },
+            onRequestClearBackfill = { showClearProvenanceConfirmation = true },
+        )
+    }
 
     if (showClearProvenanceConfirmation) {
         AlertDialog(
@@ -343,6 +359,7 @@ fun AssistantMemorySettings(
                 TextButton(
                     onClick = {
                         showClearProvenanceConfirmation = false
+                        showProvenanceAuditDialog = false
                         assistantDetailVM.clearProvenanceBackfill()
                     }
                 ) {
@@ -624,10 +641,7 @@ fun AssistantMemorySettings(
                 memories = memories,
                 estimatedMemoryCapacity = estimatedMemoryCapacity,
                 provenanceCounts = provenanceCounts,
-                isClearingProvenance = provenanceBackfillState.isClearing,
-                onRequestClearBackfill = if (provenanceCounts.withSourceCount > 0) {
-                    { showClearProvenanceConfirmation = true }
-                } else null,
+                onOpenProvenanceAudit = { showProvenanceAuditDialog = true },
             )
         }
 
@@ -1000,8 +1014,7 @@ private fun MemoryStatisticsCard(
     memories: List<AssistantMemory>,
     estimatedMemoryCapacity: Int,
     provenanceCounts: me.rerere.rikkahub.data.repository.ProvenanceCounts,
-    isClearingProvenance: Boolean = false,
-    onRequestClearBackfill: (() -> Unit)? = null,
+    onOpenProvenanceAudit: () -> Unit,
 ) {
     val coreMemories = memories.count { it.type == 0 }
     val episodicMemories = memories.count { it.type == 1 }
@@ -1074,24 +1087,31 @@ private fun MemoryStatisticsCard(
                 )
             }
 
-            Row(
+            Surface(
+                onClick = onOpenProvenanceAudit,
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "${provenanceCounts.withSourceCount} of ${provenanceCounts.totalCoreCount} memories have a source",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                if (onRequestClearBackfill != null) {
-                    TextButton(
-                        onClick = onRequestClearBackfill,
-                        enabled = !isClearingProvenance,
-                    ) {
-                        Text("Clear backfill")
-                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${provenanceCounts.withSourceCount} of ${provenanceCounts.totalCoreCount} memories have a source",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Audit memory provenance",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
@@ -2342,4 +2362,168 @@ private fun ProvenanceMetricRow(
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
+}
+
+@Composable
+private fun ProvenanceAuditDialog(
+    provenanceCounts: me.rerere.rikkahub.data.repository.ProvenanceCounts,
+    auditState: ProvenanceAuditUiState,
+    isClearing: Boolean,
+    onDismiss: () -> Unit,
+    onRequestClearBackfill: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Provenance Audit") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "${provenanceCounts.withSourceCount} of ${provenanceCounts.totalCoreCount} memories have a recorded source.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                when {
+                    auditState.isLoading -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Text(
+                                text = "Auditing stored provenance...",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    auditState.error != null -> {
+                        Text(
+                            text = auditState.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    auditState.result != null -> {
+                        val res = auditState.result
+                        val h = res.gapHistogram
+                        val bucketedTotal = h.within1Minute + h.within1Hour + h.within6Hours + h.within24Hours + h.over24Hours
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                            thickness = 0.5.dp,
+                        )
+                        ProvenanceMetricRow(
+                            label = "Status",
+                            value = buildString {
+                                append("${res.resolvedCount} live")
+                                if (res.deletedSourceCount > 0) append(" • ${res.deletedSourceCount} deleted")
+                                if (res.unresolvedCount > 0) append(" • ${res.unresolvedCount} unresolved")
+                            },
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                            thickness = 0.5.dp,
+                        )
+                        Text(
+                            text = "Match gap histogram (memory created_at − message time)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (bucketedTotal == 0) {
+                            Text(
+                                text = "No resolved source timestamps to audit.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            ProvenanceMetricRow("Within 1 minute", formatBucketCount(h.within1Minute, bucketedTotal))
+                            ProvenanceMetricRow("Within 1 hour", formatBucketCount(h.within1Hour, bucketedTotal))
+                            ProvenanceMetricRow("Within 6 hours", formatBucketCount(h.within6Hours, bucketedTotal))
+                            ProvenanceMetricRow("Within 24 hours", formatBucketCount(h.within24Hours, bucketedTotal))
+                            ProvenanceMetricRow("Over 24 hours", formatBucketCount(h.over24Hours, bucketedTotal))
+                            val hoursOutCount = h.within6Hours + h.within24Hours + h.over24Hours
+                            if (hoursOutCount * 5 >= bucketedTotal) {
+                                Text(
+                                    text = "Warning: $hoursOutCount of $bucketedTotal matches land >1h before memory creation. Consider clearing and re-running.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                        if (res.staleMatches.isNotEmpty()) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                thickness = 0.5.dp,
+                            )
+                            Text(
+                                text = "Matches >24h before memory creation (${res.staleMatches.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            res.staleMatches.forEach { match ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = "#${match.memoryId} • ${formatGapDuration(match.gapMs)} gap • ${match.conversationTitle}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "Memory: ${formatEpochMsLocal(match.memoryCreatedAtMs)} → Msg: ${formatEpochMsLocal(match.messageTimestampMs)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (match.memoryPreview.isNotBlank()) {
+                                            Text(
+                                                text = match.memoryPreview,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+        dismissButton = if (provenanceCounts.withSourceCount > 0) {
+            {
+                TextButton(
+                    onClick = onRequestClearBackfill,
+                    enabled = !isClearing,
+                ) {
+                    Text(
+                        text = "Clear backfill",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        } else null,
+    )
 }
