@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Sort
 import org.koin.compose.koinInject
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -157,6 +158,7 @@ fun AssistantMemorySettings(
     onNavigateToSummarizerSettings: () -> Unit = {},
     onNavigateToMemorySummary: () -> Unit = {},
     onNavigateToAssistantMedia: () -> Unit = {},
+    onJumpToSource: (convId: String, msgId: String) -> Unit = { _, _ -> },
 ) {
     var showReembedConfirmation by remember { mutableStateOf(false) }
     val requestEmbeddingRegeneration = onRegenerateEmbeddings?.let {
@@ -223,27 +225,97 @@ fun AssistantMemorySettings(
         )
     }
 
+    val summaryUiState by assistantDetailVM.summaryUiState.collectAsStateWithLifecycle()
+
     // Memory edit dialog
     memoryDialogState.EditStateContent { memory, update ->
+        if (memory.id > 0) {
+            LaunchedEffect(memory.id) {
+                assistantDetailVM.inspectMemoryReceipt(assistant.id.toString(), memory.id)
+            }
+        }
+        val isMatchingReceipt = summaryUiState.inspectedMemoryId == memory.id
+        val isLoadingSource = memory.id > 0 && (!isMatchingReceipt || summaryUiState.isLoadingReceipt)
+        val provenanceStatus = if (isMatchingReceipt) summaryUiState.inspectedProvenanceStatus else null
+        val sourceConvId = if (isMatchingReceipt) summaryUiState.inspectedSourceConvId else null
+        val sourceMsgId = if (isMatchingReceipt) summaryUiState.inspectedSourceMsgId else null
+        val canJumpToSource = memory.id > 0 &&
+            !isLoadingSource &&
+            provenanceStatus == null &&
+            sourceConvId != null &&
+            sourceMsgId != null
+
         AlertDialog(
-            onDismissRequest = { memoryDialogState.dismiss() },
+            onDismissRequest = {
+                assistantDetailVM.dismissReceiptSheet()
+                memoryDialogState.dismiss()
+            },
             title = { Text(stringResource(R.string.assistant_page_manage_memory_title)) },
             text = {
-                TextField(
-                    value = memory.content,
-                    onValueChange = { update(memory.copy(content = it)) },
-                    label = { Text(stringResource(R.string.assistant_page_manage_memory_title)) },
-                    minLines = 1,
-                    maxLines = 8
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TextField(
+                        value = memory.content,
+                        onValueChange = { update(memory.copy(content = it)) },
+                        label = { Text(stringResource(R.string.assistant_page_manage_memory_title)) },
+                        minLines = 1,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (memory.id > 0) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FilledTonalButton(
+                                enabled = canJumpToSource,
+                                onClick = {
+                                    val targetConvId = sourceConvId ?: return@FilledTonalButton
+                                    val targetMsgId = sourceMsgId ?: return@FilledTonalButton
+                                    assistantDetailVM.dismissReceiptSheet()
+                                    memoryDialogState.dismiss()
+                                    onJumpToSource(targetConvId, targetMsgId)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Jump to source")
+                                Spacer(Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            if (isLoadingSource) {
+                                Text(
+                                    text = "Checking source...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else if (!canJumpToSource && !provenanceStatus.isNullOrBlank()) {
+                                Text(
+                                    text = provenanceStatus,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
-                TextButton(onClick = { memoryDialogState.confirm() }) {
+                TextButton(
+                    onClick = {
+                        assistantDetailVM.dismissReceiptSheet()
+                        memoryDialogState.confirm()
+                    }
+                ) {
                     Text(stringResource(R.string.assistant_page_save))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { memoryDialogState.dismiss() }) {
+                TextButton(
+                    onClick = {
+                        assistantDetailVM.dismissReceiptSheet()
+                        memoryDialogState.dismiss()
+                    }
+                ) {
                     Text(stringResource(R.string.assistant_page_cancel))
                 }
             }

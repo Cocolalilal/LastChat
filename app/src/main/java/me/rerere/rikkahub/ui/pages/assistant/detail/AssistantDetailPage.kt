@@ -535,6 +535,16 @@ fun AssistantDetailPage(
                     onNavigateToSummarizerSettings = { rootNavController.navigate(Screen.SettingModels) },
                     onNavigateToMemorySummary = { rootNavController.navigate(Screen.MemorySummary(assistant.id.toString())) },
                     onNavigateToAssistantMedia = { rootNavController.navigate(Screen.AssistantMedia(assistant.id.toString())) },
+                    onJumpToSource = { convId, msgId ->
+                        vm.dismissReceiptSheet()
+                        vm.switchToAssistant(assistant.id.toString())
+                        rootNavController.navigate(
+                            Screen.Chat(
+                                id = convId,
+                                scrollToMessageId = msgId,
+                            )
+                        )
+                    },
                 )
             }
 
