@@ -77,4 +77,27 @@ interface MemoryDAO {
         """
     )
     suspend fun getMemoriesCreatedAfter(assistantId: String, sinceTimestamp: Long): List<MemoryEntity>
+
+    @Query(
+        """
+        SELECT * FROM memoryentity
+        WHERE assistant_id = :assistantId AND conversation_id IS NULL
+        ORDER BY created_at ASC, id ASC
+        """
+    )
+    suspend fun getMemoriesMissingProvenance(assistantId: String): List<MemoryEntity>
+
+    @Query(
+        """
+        UPDATE memoryentity
+        SET conversation_id = :conversationId, message_id = :messageId
+        WHERE assistant_id = :assistantId AND id = :id AND conversation_id IS NULL
+        """
+    )
+    suspend fun backfillProvenanceIfNull(
+        assistantId: String,
+        id: Int,
+        conversationId: String,
+        messageId: String,
+    ): Int
 }

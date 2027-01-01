@@ -26,7 +26,43 @@ import kotlinx.coroutines.coroutineScope
 import androidx.room.withTransaction
 import me.rerere.ai.memory.MemoryVectorMath
 import me.rerere.common.platform.PlatformLog
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
+import me.rerere.ai.ui.MessageNode
+import me.rerere.ai.ui.currentVersionMessages
 import me.rerere.rikkahub.data.db.AppDatabase
+
+data class ProvenanceBackfillMatch(
+    val memoryId: Int,
+    val memoryPreview: String,
+    val memoryCreatedAtMs: Long,
+    val conversationId: String,
+    val conversationTitle: String,
+    val messageId: String,
+    val messageTimestampMs: Long,
+    val isSharedCreateAtConversation: Boolean,
+) {
+    val gapMs: Long get() = (memoryCreatedAtMs - messageTimestampMs).coerceAtLeast(0L)
+}
+
+data class ProvenanceBackfillPlan(
+    val nullProvenanceCount: Int,
+    val oldestMessageMs: Long?,
+    val newestMessageMs: Long?,
+    val olderThanOldestMessageCount: Int,
+    val sharedCreateAtMatchCount: Int,
+    val matchedCount: Int,
+    val orphanedCount: Int,
+    val staleMatches: List<ProvenanceBackfillMatch>,
+    val matches: List<ProvenanceBackfillMatch>,
+)
+
+data class ProvenanceBackfillApplyResult(
+    val updatedCount: Int,
+    val orphanedCount: Int,
+    val staleMatchCount: Int,
+    val sharedCreateAtMatchCount: Int,
+)
 
 class MemoryRepository(
     private val memoryDAO: MemoryDAO,
@@ -917,9 +953,184 @@ class MemoryRepository(
         return successCount to failureCount
     }
 
+    private data class MessageCandidate(
+        val timestampMs: Long,
+        val isFork: Boolean,
+        val conversationCreateAtMs: Long,
+        val conversationId: String,
+        val conversationTitle: String,
+        val messageId: String,
+        val messageIndex: Int,
+    )
+
+    /**
+     * Read-only dry run for provenance backfill scoped strictly to [assistantId].
+     * Uses Kotlin local-timezone conversion on [me.rerere.ai.ui.UIMessage.createdAt]
+     * (never SQLite strftime) and skips soft-deleted conversations.
+     */
+    suspend fun previewProvenanceBackfill(assistantId: String): ProvenanceBackfillPlan {
+        val nullMemories = memoryDAO.getMemoriesMissingProvenance(assistantId)
+        val conversationDAO = database.conversationDao()
+        val tz = TimeZone.currentSystemDefault()
+        val bestByTimestamp = HashMap<Long, MessageCandidate>()
+        val createAtCounts = HashMap<Long, Int>()
+        var oldestMessageMs: Long? = null
+        var newestMessageMs: Long? = null
+        var offset = 0
+
+        while (true) {
+            val batch = conversationDAO.getActiveConversationsOfAssistantBatch(
+                assistantId = assistantId,
+                limit = PROVENANCE_CONVERSATION_BATCH_SIZE,
+                offset = offset,
+            )
+            if (batch.isEmpty()) break
+            for (entity in batch) {
+                createAtCounts[entity.createAt] = (createAtCounts[entity.createAt] ?: 0) + 1
+                val nodes = runCatching {
+                    JsonInstant.decodeFromString<List<MessageNode>>(entity.nodes)
+                }.getOrNull().orEmpty()
+                val messages = nodes.currentVersionMessages()
+                for ((msgIdx, msg) in messages.withIndex()) {
+                    val msgMs = msg.createdAt.toInstant(tz).toEpochMilliseconds()
+                    if (oldestMessageMs == null || msgMs < oldestMessageMs) {
+                        oldestMessageMs = msgMs
+                    }
+                    if (newestMessageMs == null || msgMs > newestMessageMs) {
+                        newestMessageMs = msgMs
+                    }
+                    val candidate = MessageCandidate(
+                        timestampMs = msgMs,
+                        isFork = entity.isFork,
+                        conversationCreateAtMs = entity.createAt,
+                        conversationId = entity.id,
+                        conversationTitle = entity.title,
+                        messageId = msg.id.toString(),
+                        messageIndex = msgIdx,
+                    )
+                    val existing = bestByTimestamp[msgMs]
+                    if (existing == null || MESSAGE_CANDIDATE_TIE_BREAKER.compare(candidate, existing) < 0) {
+                        bestByTimestamp[msgMs] = candidate
+                    }
+                }
+            }
+            offset += batch.size
+            if (batch.size < PROVENANCE_CONVERSATION_BATCH_SIZE) break
+        }
+
+        val sharedCreateAtSet = createAtCounts.filterValues { it > 1 }.keys
+        val sortedTimeline = bestByTimestamp.values.sortedBy { it.timestampMs }
+
+        val matches = ArrayList<ProvenanceBackfillMatch>(nullMemories.size)
+        val staleMatches = ArrayList<ProvenanceBackfillMatch>()
+        var olderThanOldestCount = 0
+        var orphanedCount = 0
+        var sharedCreateAtMatchCount = 0
+
+        for (memory in nullMemories) {
+            if (oldestMessageMs != null && memory.createdAt < oldestMessageMs) {
+                olderThanOldestCount++
+            }
+            val candidate = findNearestPrecedingCandidate(sortedTimeline, memory.createdAt)
+            if (candidate == null) {
+                orphanedCount++
+                continue
+            }
+            val isSharedCreateAt = candidate.conversationCreateAtMs in sharedCreateAtSet
+            if (isSharedCreateAt) {
+                sharedCreateAtMatchCount++
+            }
+            val previewText = memory.content
+                .replace('\n', ' ')
+                .trim()
+                .let { if (it.length > 90) it.take(90) + "…" else it }
+            val match = ProvenanceBackfillMatch(
+                memoryId = memory.id,
+                memoryPreview = previewText,
+                memoryCreatedAtMs = memory.createdAt,
+                conversationId = candidate.conversationId,
+                conversationTitle = candidate.conversationTitle.ifBlank { candidate.conversationId.take(8) },
+                messageId = candidate.messageId,
+                messageTimestampMs = candidate.timestampMs,
+                isSharedCreateAtConversation = isSharedCreateAt,
+            )
+            matches.add(match)
+            if (match.gapMs > STALE_PROVENANCE_GAP_MS) {
+                staleMatches.add(match)
+            }
+        }
+
+        return ProvenanceBackfillPlan(
+            nullProvenanceCount = nullMemories.size,
+            oldestMessageMs = oldestMessageMs,
+            newestMessageMs = newestMessageMs,
+            olderThanOldestMessageCount = olderThanOldestCount,
+            sharedCreateAtMatchCount = sharedCreateAtMatchCount,
+            matchedCount = matches.size,
+            orphanedCount = orphanedCount,
+            staleMatches = staleMatches,
+            matches = matches,
+        )
+    }
+
+    /**
+     * Applies a previewed provenance backfill plan inside a single Room transaction.
+     * Safe to re-run: only updates rows where conversation_id IS NULL.
+     */
+    suspend fun applyProvenanceBackfill(
+        assistantId: String,
+        plan: ProvenanceBackfillPlan,
+    ): ProvenanceBackfillApplyResult {
+        var updatedCount = 0
+        database.withTransaction {
+            for (match in plan.matches) {
+                updatedCount += memoryDAO.backfillProvenanceIfNull(
+                    assistantId = assistantId,
+                    id = match.memoryId,
+                    conversationId = match.conversationId,
+                    messageId = match.messageId,
+                )
+            }
+        }
+        return ProvenanceBackfillApplyResult(
+            updatedCount = updatedCount,
+            orphanedCount = plan.orphanedCount,
+            staleMatchCount = plan.staleMatches.size,
+            sharedCreateAtMatchCount = plan.sharedCreateAtMatchCount,
+        )
+    }
+
+    private fun findNearestPrecedingCandidate(
+        timeline: List<MessageCandidate>,
+        targetMs: Long,
+    ): MessageCandidate? {
+        if (timeline.isEmpty() || targetMs < timeline.first().timestampMs) return null
+        var low = 0
+        var high = timeline.lastIndex
+        var best = -1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (timeline[mid].timestampMs <= targetMs) {
+                best = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return if (best >= 0) timeline[best] else null
+    }
+
     private companion object {
         const val TAG = "MemoryRepository"
         const val MAX_RETRIEVAL_LIMIT = 1_000
         const val DURABLE_FALLBACK_LIMIT = 3
+        const val PROVENANCE_CONVERSATION_BATCH_SIZE = 20
+        const val STALE_PROVENANCE_GAP_MS = 24L * 60L * 60L * 1000L
+        val MESSAGE_CANDIDATE_TIE_BREAKER = compareBy<MessageCandidate>(
+            { it.isFork },
+            { it.conversationCreateAtMs },
+            { it.conversationId },
+            { it.messageIndex },
+        )
     }
 }

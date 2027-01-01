@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -325,6 +326,7 @@ fun AssistantMemorySettings(
     val memorySearchQuery by assistantDetailVM.memorySearchQuery.collectAsState()
     val currentEmbeddingModelId by assistantDetailVM.currentEmbeddingModelId.collectAsState()
     val memorySummary by assistantDetailVM.memorySummary.collectAsStateWithLifecycle(null)
+    val provenanceBackfillState by assistantDetailVM.provenanceBackfillState.collectAsStateWithLifecycle()
     val currentMode = getMemoryMode(assistant)
 
     CollapseSpacingColumn(
@@ -592,6 +594,17 @@ fun AssistantMemorySettings(
                 assistant = assistant,
                 memories = memories,
                 estimatedMemoryCapacity = estimatedMemoryCapacity
+            )
+        }
+
+        // ═══════════════════════════════════════════════════════════════════
+        // PROVENANCE BACKFILL (when memory is enabled; manual Preview -> Apply)
+        // ═══════════════════════════════════════════════════════════════════
+        ExpandableContent(visible = assistant.enableMemory) {
+            ProvenanceBackfillCard(
+                state = provenanceBackfillState,
+                onPreview = { assistantDetailVM.previewProvenanceBackfill() },
+                onApply = { assistantDetailVM.applyProvenanceBackfill() },
             )
         }
 
@@ -1984,5 +1997,235 @@ private fun MemorySummarySettingsCard(
                 }
             }
         }
+    }
+}
+
+private fun formatEpochMsLocal(epochMs: Long): String {
+    return java.time.Instant.ofEpochMilli(epochMs)
+        .atZone(java.time.ZoneId.systemDefault())
+        .toLocalDateTime()
+        .toLocalString()
+}
+
+private fun formatGapDuration(gapMs: Long): String {
+    val totalHours = gapMs / (60L * 60L * 1000L)
+    val days = totalHours / 24L
+    val hours = totalHours % 24L
+    return if (days > 0L) "${days}d ${hours}h" else "${hours}h"
+}
+
+@Composable
+private fun ProvenanceBackfillCard(
+    state: ProvenanceBackfillUiState,
+    onPreview: () -> Unit,
+    onApply: () -> Unit,
+) {
+    val isDark = LocalDarkMode.current
+    Surface(
+        color = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest,
+        shape = RoundedCornerShape(24.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Provenance Backfill",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Link memories missing a source to the nearest preceding message in this assistant's active conversations. Runs only when tapped.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = onPreview,
+                    enabled = !state.isPreviewRunning && !state.isApplying,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (state.isPreviewRunning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text("Preview")
+                }
+                Button(
+                    onClick = onApply,
+                    enabled = state.canApply,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (state.isApplying) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text("Apply")
+                }
+            }
+
+            state.error?.let { errorMsg ->
+                Text(
+                    text = errorMsg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            state.preview?.let { plan ->
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    thickness = 0.5.dp,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ProvenanceMetricRow(
+                        label = "A. Missing source (conversation_id IS NULL)",
+                        value = plan.nullProvenanceCount.toString(),
+                    )
+                    ProvenanceMetricRow(
+                        label = "B. Message timestamp range",
+                        value = if (plan.oldestMessageMs != null && plan.newestMessageMs != null) {
+                            "${formatEpochMsLocal(plan.oldestMessageMs)} — ${formatEpochMsLocal(plan.newestMessageMs)}"
+                        } else {
+                            "No messages"
+                        },
+                    )
+                    ProvenanceMetricRow(
+                        label = "C. Older than oldest message (would orphan)",
+                        value = plan.olderThanOldestMessageCount.toString(),
+                    )
+                    ProvenanceMetricRow(
+                        label = "D. Matches in shared-create_at import batch",
+                        value = plan.sharedCreateAtMatchCount.toString(),
+                    )
+                    ProvenanceMetricRow(
+                        label = "Would match / would orphan",
+                        value = "${plan.matchedCount} matched • ${plan.orphanedCount} orphaned",
+                    )
+                }
+
+                if (plan.staleMatches.isNotEmpty()) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        thickness = 0.5.dp,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Matches >24h before memory creation (${plan.staleMatches.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            plan.staleMatches.forEach { match ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = "#${match.memoryId} • ${formatGapDuration(match.gapMs)} gap • ${match.conversationTitle}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "Memory: ${formatEpochMsLocal(match.memoryCreatedAtMs)} → Msg: ${formatEpochMsLocal(match.messageTimestampMs)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (match.memoryPreview.isNotBlank()) {
+                                            Text(
+                                                text = match.memoryPreview,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Matches >24h before memory creation: 0",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            state.applyResult?.let { result ->
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Backfill applied: ${result.updatedCount} matched, ${result.orphanedCount} orphaned (${result.staleMatchCount} >24h gap, ${result.sharedCreateAtMatchCount} in shared-create_at batch).",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Text(
+                            text = "Safe to re-run: only memories where conversation_id IS NULL are updated.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProvenanceMetricRow(
+    label: String,
+    value: String,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }

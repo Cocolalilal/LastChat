@@ -122,4 +122,18 @@ interface ConversationDAO {
     // Batch query for backfill tasks to prevent OOM
     @Query("SELECT * FROM conversationentity WHERE deleted_at IS NULL ORDER BY update_at DESC LIMIT :limit OFFSET :offset")
     suspend fun getBackfillDataBatch(limit: Int, offset: Int): List<ConversationEntity>
+
+    @Query(
+        """
+        SELECT * FROM conversationentity
+        WHERE assistant_id = :assistantId AND deleted_at IS NULL
+        ORDER BY is_fork ASC, create_at ASC, id ASC
+        LIMIT :limit OFFSET :offset
+        """
+    )
+    suspend fun getActiveConversationsOfAssistantBatch(
+        assistantId: String,
+        limit: Int,
+        offset: Int,
+    ): List<ConversationEntity>
 }

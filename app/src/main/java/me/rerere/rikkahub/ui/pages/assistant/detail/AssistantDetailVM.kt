@@ -34,6 +34,8 @@ import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Tag
 import me.rerere.rikkahub.data.repository.AppStorageRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.repository.ProvenanceBackfillApplyResult
+import me.rerere.rikkahub.data.repository.ProvenanceBackfillPlan
 import me.rerere.rikkahub.data.ai.MemorySummaryService
 import me.rerere.rikkahub.data.db.entity.MemorySummaryEntity
 import me.rerere.rikkahub.data.memory.MemoryChangeType
@@ -86,6 +88,18 @@ data class MemorySummaryUiState(
     val inspectedSourceMsgId: String? = null,
     val inspectedProvenanceStatus: String? = null,
 )
+
+@Immutable
+data class ProvenanceBackfillUiState(
+    val isPreviewRunning: Boolean = false,
+    val isApplying: Boolean = false,
+    val preview: ProvenanceBackfillPlan? = null,
+    val applyResult: ProvenanceBackfillApplyResult? = null,
+    val error: String? = null,
+) {
+    val canApply: Boolean
+        get() = !isPreviewRunning && !isApplying && preview != null && preview.matchedCount > 0 && applyResult == null
+}
 
 class AssistantDetailVM(
     private val id: String,
@@ -327,6 +341,65 @@ class AssistantDetailVM(
         _inspectedMemory.value = null
         _inspectedProvenance.value = ReceiptProvenanceState()
         _isLoadingReceipt.value = false
+    }
+
+    private val _provenanceBackfillState = MutableStateFlow(ProvenanceBackfillUiState())
+    val provenanceBackfillState: StateFlow<ProvenanceBackfillUiState> = _provenanceBackfillState.asStateFlow()
+
+    fun previewProvenanceBackfill() {
+        val current = _provenanceBackfillState.value
+        if (current.isPreviewRunning || current.isApplying) return
+        _provenanceBackfillState.value = current.copy(
+            isPreviewRunning = true,
+            applyResult = null,
+            error = null,
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val plan = memoryRepository.previewProvenanceBackfill(assistantId.toString())
+                _provenanceBackfillState.value = ProvenanceBackfillUiState(
+                    isPreviewRunning = false,
+                    isApplying = false,
+                    preview = plan,
+                    applyResult = null,
+                    error = null,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _provenanceBackfillState.value = _provenanceBackfillState.value.copy(
+                    isPreviewRunning = false,
+                    error = e.message ?: "Failed to preview provenance backfill",
+                )
+            }
+        }
+    }
+
+    fun applyProvenanceBackfill() {
+        val current = _provenanceBackfillState.value
+        val plan = current.preview ?: return
+        if (!current.canApply) return
+        _provenanceBackfillState.value = current.copy(
+            isApplying = true,
+            error = null,
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = memoryRepository.applyProvenanceBackfill(assistantId.toString(), plan)
+                _provenanceBackfillState.value = _provenanceBackfillState.value.copy(
+                    isApplying = false,
+                    applyResult = result,
+                    error = null,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _provenanceBackfillState.value = _provenanceBackfillState.value.copy(
+                    isApplying = false,
+                    error = e.message ?: "Failed to apply provenance backfill",
+                )
+            }
+        }
     }
 
     fun updateRawMemoryFromReceipt(assistantId: String, memoryId: Int, newContent: String) {
