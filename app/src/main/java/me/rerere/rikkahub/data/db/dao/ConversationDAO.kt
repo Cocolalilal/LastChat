@@ -22,28 +22,29 @@ interface ConversationDAO {
         id: String, summary: String, upToIndex: Int, refreshedAt: Long,
         expectedNodes: String, expectedSummary: String, expectedIndex: Int, expectedRefresh: Long,
     ): Int
-    @Query("SELECT * FROM conversationentity ORDER BY is_pinned DESC, update_at DESC")
+    @Query("SELECT * FROM conversationentity WHERE deleted_at IS NULL ORDER BY is_pinned DESC, update_at DESC")
     fun getAll(): Flow<List<ConversationEntity>>
 
-    @Query("SELECT id, assistant_id as assistantId, title, is_pinned as isPinned, create_at as createAt, update_at as updateAt, is_consolidated as isConsolidated, is_fork as isFork FROM conversationentity ORDER BY update_at DESC")
+    @Query("SELECT id, assistant_id as assistantId, title, is_pinned as isPinned, create_at as createAt, update_at as updateAt, is_consolidated as isConsolidated, is_fork as isFork FROM conversationentity WHERE deleted_at IS NULL ORDER BY update_at DESC")
     fun getAllLight(): Flow<List<LightConversationEntity>>
 
-    @Query("SELECT * FROM conversationentity WHERE assistant_id = :assistantId ORDER BY is_pinned DESC, update_at DESC")
+    @Query("SELECT * FROM conversationentity WHERE assistant_id = :assistantId AND deleted_at IS NULL ORDER BY is_pinned DESC, update_at DESC")
     fun getConversationsOfAssistant(assistantId: String): Flow<List<ConversationEntity>>
 
-    @Query("SELECT id, assistant_id as assistantId, title, is_pinned as isPinned, create_at as createAt, update_at as updateAt, is_consolidated as isConsolidated, is_fork as isFork FROM conversationentity WHERE assistant_id = :assistantId ORDER BY is_pinned DESC, update_at DESC")
+    @Query("SELECT id, assistant_id as assistantId, title, is_pinned as isPinned, create_at as createAt, update_at as updateAt, is_consolidated as isConsolidated, is_fork as isFork FROM conversationentity WHERE assistant_id = :assistantId AND deleted_at IS NULL ORDER BY is_pinned DESC, update_at DESC")
     fun getConversationsOfAssistantPaging(assistantId: String): PagingSource<Int, LightConversationEntity>
 
-    @Query("SELECT * FROM conversationentity WHERE assistant_id = :assistantId ORDER BY is_pinned DESC, update_at DESC LIMIT :limit")
+    @Query("SELECT * FROM conversationentity WHERE assistant_id = :assistantId AND deleted_at IS NULL ORDER BY is_pinned DESC, update_at DESC LIMIT :limit")
     suspend fun getRecentConversationsOfAssistant(assistantId: String, limit: Int): List<ConversationEntity>
 
-    @Query("SELECT * FROM conversationentity WHERE assistant_id = :assistantId AND is_consolidated = 0 ORDER BY update_at ASC LIMIT :limit")
+    @Query("SELECT * FROM conversationentity WHERE assistant_id = :assistantId AND deleted_at IS NULL AND is_consolidated = 0 ORDER BY update_at ASC LIMIT :limit")
     suspend fun getPendingMemoryConversations(assistantId: String, limit: Int): List<ConversationEntity>
 
     @Query(
         """
         SELECT conversationentity.* FROM conversationentity
         WHERE assistant_id = :assistantId
+          AND deleted_at IS NULL
           AND is_consolidated = 1
           AND NOT EXISTS (
               SELECT 1 FROM ChatEpisodeEntity
@@ -58,16 +59,16 @@ interface ConversationDAO {
         limit: Int,
     ): List<ConversationEntity>
 
-    @Query("SELECT * FROM conversationentity WHERE (title LIKE '%' || :searchText || '%' OR nodes LIKE '%' || :searchText || '%') ORDER BY is_pinned DESC, update_at DESC")
+    @Query("SELECT * FROM conversationentity WHERE deleted_at IS NULL AND (title LIKE '%' || :searchText || '%' OR nodes LIKE '%' || :searchText || '%') ORDER BY is_pinned DESC, update_at DESC")
     fun searchConversations(searchText: String): Flow<List<ConversationEntity>>
 
-    @Query("SELECT id, assistant_id as assistantId, title, is_pinned as isPinned, create_at as createAt, update_at as updateAt, is_consolidated as isConsolidated, is_fork as isFork FROM conversationentity WHERE (title LIKE '%' || :searchText || '%' OR nodes LIKE '%' || :searchText || '%') ORDER BY is_pinned DESC, update_at DESC")
+    @Query("SELECT id, assistant_id as assistantId, title, is_pinned as isPinned, create_at as createAt, update_at as updateAt, is_consolidated as isConsolidated, is_fork as isFork FROM conversationentity WHERE deleted_at IS NULL AND (title LIKE '%' || :searchText || '%' OR nodes LIKE '%' || :searchText || '%') ORDER BY is_pinned DESC, update_at DESC")
     fun searchConversationsPaging(searchText: String): PagingSource<Int, LightConversationEntity>
 
-    @Query("SELECT * FROM conversationentity WHERE assistant_id = :assistantId AND (title LIKE '%' || :searchText || '%' OR nodes LIKE '%' || :searchText || '%') ORDER BY is_pinned DESC, update_at DESC")
+    @Query("SELECT * FROM conversationentity WHERE assistant_id = :assistantId AND deleted_at IS NULL AND (title LIKE '%' || :searchText || '%' OR nodes LIKE '%' || :searchText || '%') ORDER BY is_pinned DESC, update_at DESC")
     fun searchConversationsOfAssistant(assistantId: String, searchText: String): Flow<List<ConversationEntity>>
 
-    @Query("SELECT id, assistant_id as assistantId, title, is_pinned as isPinned, create_at as createAt, update_at as updateAt, is_consolidated as isConsolidated, is_fork as isFork FROM conversationentity WHERE assistant_id = :assistantId AND (title LIKE '%' || :searchText || '%' OR nodes LIKE '%' || :searchText || '%') ORDER BY is_pinned DESC, update_at DESC")
+    @Query("SELECT id, assistant_id as assistantId, title, is_pinned as isPinned, create_at as createAt, update_at as updateAt, is_consolidated as isConsolidated, is_fork as isFork FROM conversationentity WHERE assistant_id = :assistantId AND deleted_at IS NULL AND (title LIKE '%' || :searchText || '%' OR nodes LIKE '%' || :searchText || '%') ORDER BY is_pinned DESC, update_at DESC")
     fun searchConversationsOfAssistantPaging(assistantId: String, searchText: String): PagingSource<Int, LightConversationEntity>
 
     @Query("SELECT * FROM conversationentity WHERE id = :id")
@@ -78,6 +79,10 @@ interface ConversationDAO {
 
     @Update
     suspend fun update(conversation: ConversationEntity)
+
+    // Hard deletes are forbidden. No cleanup job may remove a tombstone row.
+    @Query("UPDATE conversationentity SET deleted_at = :deletedAt WHERE id = :id")
+    suspend fun softDeleteById(id: String, deletedAt: Long)
 
     @Delete
     suspend fun delete(conversation: ConversationEntity)
@@ -92,20 +97,21 @@ interface ConversationDAO {
     suspend fun updateTitle(id: String, title: String, updateAt: Long)
 
     // Stats queries for MenuVM optimization
-    @Query("SELECT COUNT(*) FROM conversationentity")
+    @Query("SELECT COUNT(*) FROM conversationentity WHERE deleted_at IS NULL")
     fun getConversationCountFlow(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM conversationentity WHERE assistant_id = :assistantId")
+    @Query("SELECT COUNT(*) FROM conversationentity WHERE assistant_id = :assistantId AND deleted_at IS NULL")
     suspend fun getConversationCountOfAssistant(assistantId: String): Int
 
-    @Query("SELECT DISTINCT assistant_id FROM conversationentity")
+    @Query("SELECT DISTINCT assistant_id FROM conversationentity WHERE deleted_at IS NULL")
     suspend fun getDistinctAssistantIds(): List<String>
 
     @Query(
         """
         SELECT EXISTS(
             SELECT 1 FROM conversationentity
-            WHERE (nodes LIKE '%"role":"USER"%' OR nodes LIKE '%"role":"user"%')
+            WHERE deleted_at IS NULL
+              AND (nodes LIKE '%"role":"USER"%' OR nodes LIKE '%"role":"user"%')
               AND (nodes LIKE '%"role":"ASSISTANT"%' OR nodes LIKE '%"role":"assistant"%')
             LIMIT 1
         )

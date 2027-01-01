@@ -61,7 +61,10 @@ fun UIMessage.toMessageNode(): MessageNode {
  * Regenerated tool/assistant turns can have different numbers of nodes, so a node that has no
  * snapshot for the active tag must be omitted rather than falling back to another reply.
  */
-fun List<MessageNode>.currentVersionMessages(): List<UIMessage> {
+fun List<MessageNode>.currentVersionMessages(): List<UIMessage> =
+    currentVersionMessagesIncludingDeleted().filter { !it.deleted }
+
+fun List<MessageNode>.currentVersionMessagesIncludingDeleted(): List<UIMessage> {
     val result = mutableListOf<UIMessage>()
     var index = 0
     while (index < size) {
@@ -116,6 +119,14 @@ fun List<MessageNode>.currentVersionMessages(): List<UIMessage> {
  * node and appending genuinely new messages as new nodes. versionTag from the active assistant
  * turn propagates to new snapshots so tool results stay linked to their generation.
  */
+fun List<MessageNode>.nextTurnIndex(): Int {
+    val maxExisting = asSequence()
+        .flatMap { it.messages.asSequence() }
+        .mapNotNull { it.turnIndex }
+        .maxOrNull()
+    return if (maxExisting != null) maxOf(maxExisting + 1, size) else size
+}
+
 fun List<MessageNode>.mergeCurrentVersionMessages(messages: List<UIMessage>): List<MessageNode> {
     if (messages.isEmpty()) return this
 
@@ -142,11 +153,16 @@ fun List<MessageNode>.mergeCurrentVersionMessages(messages: List<UIMessage>): Li
                     if (existingMessage == lastMessage && lastNode.selectIndex == messageIndex) {
                         return this
                     }
+                    val preservedLast = if (existingMessage != null && lastMessage.turnIndex == null) {
+                        lastMessage.copy(turnIndex = existingMessage.turnIndex)
+                    } else {
+                        lastMessage
+                    }
                     val newMessages = lastNode.messages.toMutableList()
                     if (messageIndex >= 0) {
-                        newMessages[messageIndex] = lastMessage
+                        newMessages[messageIndex] = preservedLast
                     } else {
-                        newMessages.add(lastMessage)
+                        newMessages.add(preservedLast)
                     }
                     val updatedSelectIndex = if (messageIndex >= 0) messageIndex else newMessages.lastIndex
                     val updatedLastNode = lastNode.copy(
@@ -174,11 +190,11 @@ fun List<MessageNode>.mergeCurrentVersionMessages(messages: List<UIMessage>): Li
                     .lastOrNull { it.role == MessageRole.ASSISTANT }
                     ?.currentMessage?.versionTag
                 val lastIncoming = messages.last()
-                val messageWithTag = if (activeVersionTag != null && lastIncoming.versionTag == null) {
-                    lastIncoming.copy(versionTag = activeVersionTag)
-                } else {
-                    lastIncoming
-                }
+                val assignedTurn = lastIncoming.turnIndex ?: this.nextTurnIndex()
+                val messageWithTag = lastIncoming.copy(
+                    versionTag = if (activeVersionTag != null && lastIncoming.versionTag == null) activeVersionTag else lastIncoming.versionTag,
+                    turnIndex = assignedTurn,
+                )
                 val newNodes = this.toMutableList()
                 newNodes.add(messageWithTag.toMessageNode())
                 return newNodes
@@ -203,15 +219,19 @@ fun List<MessageNode>.mergeCurrentVersionMessages(messages: List<UIMessage>): Li
     var newNodes: MutableList<MessageNode>? = null
     var hasChanges = false
     var previousNodeIndex = -1
+    var nextTurn = this.nextTurnIndex()
 
     messages.forEach { message ->
         val existingNodeIndex = messageIdToNodeIndex[message.id] ?: -1
         val isNewGeneratedMessage = existingNodeIndex == -1
 
-        // Propagate versionTag ONLY to new messages that don't have one
-        // This ensures tool results and newly spawned assistant nodes inherit the tag
-        val messageWithTag = if (isNewGeneratedMessage && activeVersionTag != null && message.versionTag == null) {
-            message.copy(versionTag = activeVersionTag)
+        // Propagate versionTag ONLY to new messages that don't have one; assign permanent turn_index at insert
+        val messageWithTag = if (isNewGeneratedMessage) {
+            val assignedTurn = message.turnIndex ?: nextTurn++
+            message.copy(
+                versionTag = if (activeVersionTag != null && message.versionTag == null) activeVersionTag else message.versionTag,
+                turnIndex = assignedTurn,
+            )
         } else {
             message
         }
@@ -221,15 +241,20 @@ fun List<MessageNode>.mergeCurrentVersionMessages(messages: List<UIMessage>): Li
             val node = currentNodes[existingNodeIndex]
             val messageIndex = node.messages.indexOfFirst { it.id == messageWithTag.id }
             val existingMessage = if (messageIndex >= 0) node.messages[messageIndex] else null
-            if (existingMessage != messageWithTag || node.selectIndex != messageIndex) {
+            val preservedMessage = if (existingMessage != null && messageWithTag.turnIndex == null) {
+                messageWithTag.copy(turnIndex = existingMessage.turnIndex)
+            } else {
+                messageWithTag
+            }
+            if (existingMessage != preservedMessage || node.selectIndex != messageIndex) {
                 if (newNodes == null) {
                     newNodes = this.toMutableList()
                 }
                 val newMessages = node.messages.toMutableList()
                 if (messageIndex >= 0) {
-                    newMessages[messageIndex] = messageWithTag
+                    newMessages[messageIndex] = preservedMessage
                 } else {
-                    newMessages.add(messageWithTag)
+                    newMessages.add(preservedMessage)
                 }
                 val updatedSelectIndex = if (messageIndex >= 0) messageIndex else newMessages.lastIndex
                 newNodes[existingNodeIndex] = node.copy(

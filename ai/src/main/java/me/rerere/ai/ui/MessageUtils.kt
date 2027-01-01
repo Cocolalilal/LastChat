@@ -34,7 +34,10 @@ data class UIMessage(
     val usedLorebookEntries: List<UsedLorebookEntry>? = null, // Lorebook entries used in this message
     val usedModes: List<UsedMode>? = null, // Modes used in this message
     val usedMemories: List<UsedMemory>? = null, // Memories used in this message
-    val versionTag: String? = null // Links messages from same generation for multi-node turn versioning
+    val versionTag: String? = null, // Links messages from same generation for multi-node turn versioning
+    val deleted: Boolean = false,
+    @SerialName("turn_index")
+    val turnIndex: Int? = null,
 ) {
     private fun appendChunk(chunk: MessageChunk): UIMessage {
         val choice = chunk.choices.getOrNull(0)

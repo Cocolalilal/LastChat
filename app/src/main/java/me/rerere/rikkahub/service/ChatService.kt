@@ -2846,39 +2846,35 @@ class ChatService(
             .indexOfFirst { it.role == MessageRole.USER }
             .let { if (it == -1) conversation.messageNodes.size else nodeIndex + it }
 
-        return if (node.messages.size == 1 && deleteVersionTag == null) {
-            conversation.copy(
-                messageNodes = conversation.messageNodes.filterIndexed { index, _ -> index != nodeIndex }
-            )
-        } else {
-            val updatedNodes = conversation.messageNodes.mapIndexedNotNull { index, messageNode ->
-                val canDeleteByVersionTag = deleteVersionTag != null &&
-                    index in turnStartIndex until turnEndIndex &&
-                    messageNode.role != MessageRole.USER
+        // Hard deletes are forbidden. No cleanup job may remove a tombstone row.
+        val updatedNodes = conversation.messageNodes.mapIndexed { index, messageNode ->
+            val canDeleteByVersionTag = deleteVersionTag != null &&
+                index in turnStartIndex until turnEndIndex &&
+                messageNode.role != MessageRole.USER
 
-                val remainingMessages = messageNode.messages.filter { currentMessage ->
-                    if (canDeleteByVersionTag && currentMessage.versionTag == deleteVersionTag) {
-                        false
-                    } else {
-                        currentMessage.id != message.id
-                    }
-                }
-
-                if (remainingMessages.isEmpty()) {
-                    null
-                } else {
-                    messageNode.copy(
-                        messages = remainingMessages,
-                        selectIndex = if (messageNode.selectIndex >= remainingMessages.size) {
-                            remainingMessages.lastIndex
-                        } else {
-                            messageNode.selectIndex
-                        }
+            val tombstonedMessages = messageNode.messages.map { currentMessage ->
+                val shouldTombstone = (canDeleteByVersionTag && currentMessage.versionTag == deleteVersionTag) ||
+                    currentMessage.id == message.id
+                if (shouldTombstone) {
+                    currentMessage.copy(
+                        deleted = true,
+                        turnIndex = currentMessage.turnIndex ?: index,
                     )
+                } else {
+                    currentMessage
                 }
             }
-            conversation.copy(messageNodes = updatedNodes)
+            val nextSelectIndex = if (tombstonedMessages.getOrNull(messageNode.selectIndex)?.deleted == true) {
+                tombstonedMessages.indexOfFirst { !it.deleted }.takeIf { it >= 0 } ?: messageNode.selectIndex
+            } else {
+                messageNode.selectIndex
+            }
+            messageNode.copy(
+                messages = tombstonedMessages,
+                selectIndex = nextSelectIndex,
+            )
         }
+        return conversation.copy(messageNodes = updatedNodes)
     }
 
     private suspend fun updateConversation(conversationId: Uuid, conversation: Conversation) {

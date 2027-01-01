@@ -54,6 +54,7 @@ data class Conversation(
     val lastPruneMessageCount: Int = 0, // Messages pruned in last auto-prune
     val lastRefreshTime: Long = 0L, // Timestamp of last manual refresh
     val isFork: Boolean = false,
+    val deletedAt: Long? = null,
 ) {
     val files: List<Uri>
         get() {

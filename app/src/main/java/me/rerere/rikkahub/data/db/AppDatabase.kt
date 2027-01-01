@@ -77,7 +77,7 @@ import kotlinx.serialization.json.put
         MemoryProjectionEntity::class,
         MemorySummaryEntity::class,
     ],
-    version = 45,
+    version = 46,
     autoMigrations = [
         AutoMigration(from = 30, to = 31),
         AutoMigration(from = 1, to = 2),
@@ -696,6 +696,29 @@ abstract class AppDatabase : RoomDatabase() {
                     "CREATE INDEX IF NOT EXISTS `index_MemoryEntity_conversation_id_message_id` ON `MemoryEntity` (`conversation_id`, `message_id`)"
                 )
                 Log.i(TAG, "migrate: migrate from 44 to 45 success")
+            }
+        }
+
+        val MIGRATION_45_46 = object : Migration(45, 46) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                Log.i(TAG, "migrate: start migrate from 45 to 46")
+                var hasDeletedAt = false
+                val cursor = db.query("PRAGMA table_info(`ConversationEntity`)")
+                try {
+                    val nameIdx = cursor.getColumnIndex("name")
+                    while (cursor.moveToNext()) {
+                        if (nameIdx >= 0 && cursor.getString(nameIdx) == "deleted_at") {
+                            hasDeletedAt = true
+                            break
+                        }
+                    }
+                } finally {
+                    cursor.close()
+                }
+                if (!hasDeletedAt) {
+                    db.execSQL("ALTER TABLE `ConversationEntity` ADD COLUMN `deleted_at` INTEGER")
+                }
+                Log.i(TAG, "migrate: migrate from 45 to 46 success")
             }
         }
     }

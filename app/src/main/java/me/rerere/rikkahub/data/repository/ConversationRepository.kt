@@ -146,7 +146,8 @@ class ConversationRepository(
     }
 
     suspend fun insertConversation(conversation: Conversation) {
-        val syncedConversation = chatAttachmentRepository.syncConversationAttachments(conversation)
+        val indexedConversation = assignInitialTurnIndices(conversation)
+        val syncedConversation = chatAttachmentRepository.syncConversationAttachments(indexedConversation)
         conversationDAO.insert(
             conversationToConversationEntity(syncedConversation)
         )
@@ -206,9 +207,27 @@ class ConversationRepository(
         ) == 1
     }
 
+    private fun assignInitialTurnIndices(conversation: Conversation): Conversation {
+        var changed = false
+        val indexedNodes = conversation.messageNodes.mapIndexed { nodeIdx, node ->
+            val updatedMsgs = node.messages.map { msg ->
+                if (msg.turnIndex == null) {
+                    changed = true
+                    msg.copy(turnIndex = nodeIdx)
+                } else {
+                    msg
+                }
+            }
+            if (updatedMsgs != node.messages) node.copy(messages = updatedMsgs) else node
+        }
+        return if (changed) conversation.copy(messageNodes = indexedNodes) else conversation
+    }
+
     suspend fun deleteConversation(conversation: Conversation, deleteFiles: Boolean = true) {
-        conversationDAO.delete(
-            conversationToConversationEntity(conversation)
+        // Hard deletes are forbidden. No cleanup job may remove a tombstone row.
+        conversationDAO.softDeleteById(
+            id = conversation.id.toString(),
+            deletedAt = System.currentTimeMillis(),
         )
         if (deleteFiles) {
             finalizeConversationDeletion(conversation.id)
@@ -271,6 +290,7 @@ class ConversationRepository(
             lastRefreshTime = conversation.lastRefreshTime,
             isFork = conversation.isFork,
             lastModelId = lastModelId,
+            deletedAt = conversation.deletedAt,
         )
     }
 
@@ -326,6 +346,7 @@ class ConversationRepository(
             lastPruneMessageCount = conversationEntity.lastPruneMessageCount,
             lastRefreshTime = conversationEntity.lastRefreshTime,
             isFork = conversationEntity.isFork,
+            deletedAt = conversationEntity.deletedAt,
         )
     }
 

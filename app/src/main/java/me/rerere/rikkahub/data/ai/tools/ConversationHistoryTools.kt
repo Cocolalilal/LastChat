@@ -22,6 +22,7 @@ import kotlinx.serialization.json.putJsonObject
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.currentVersionMessagesIncludingDeleted
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import kotlin.uuid.Uuid
@@ -43,18 +44,33 @@ internal fun conversationToolError(message: String): JsonObject = buildJsonObjec
     put("error", message)
 }
 
+internal sealed interface ConversationLookupResult {
+    data class Found(val position: Int, val conversation: Conversation) : ConversationLookupResult
+    data object Deleted : ConversationLookupResult
+    data object NotFound : ConversationLookupResult
+}
+
 internal suspend fun resolveAssistantConversationWithPosition(
     assistantId: String,
     convId: String,
     conversationRepo: ConversationRepository,
-): Pair<Int, Conversation>? {
-    val assistantUuid = runCatching { Uuid.parse(assistantId) }.getOrNull() ?: return null
+): ConversationLookupResult {
+    val assistantUuid = runCatching { Uuid.parse(assistantId) }.getOrNull()
+        ?: return ConversationLookupResult.NotFound
+    val convUuid = runCatching { Uuid.parse(convId) }.getOrNull()
+        ?: return ConversationLookupResult.NotFound
+    val direct = withContext(Dispatchers.IO) {
+        conversationRepo.getConversationById(convUuid)
+    } ?: return ConversationLookupResult.NotFound
+    if (direct.assistantId != assistantUuid) return ConversationLookupResult.NotFound
+    if (direct.deletedAt != null) return ConversationLookupResult.Deleted
+
     val conversations = withContext(Dispatchers.IO) {
         conversationRepo.getConversationsOfAssistant(assistantUuid).first()
     }
-    val idx = conversations.indexOfFirst { it.id.toString() == convId }
-    if (idx < 0) return null
-    return idx to conversations[idx]
+    val idx = conversations.indexOfFirst { it.id == convUuid }
+    if (idx < 0) return ConversationLookupResult.NotFound
+    return ConversationLookupResult.Found(idx, conversations[idx])
 }
 
 internal data class CappedMessageSlice(
@@ -79,7 +95,12 @@ internal fun buildCappedMessageSlice(
             capped = true
             break
         }
-        val rawContent = msg.toText()
+        val effectiveTurnNo = msg.turnIndex ?: turnNo
+        val rawContent = if (msg.deleted) {
+            "this message was deleted at turn $effectiveTurnNo"
+        } else {
+            msg.toText()
+        }
         if (contentCharsUsed + rawContent.length > maxContentChars) {
             capped = true
             if (items.isEmpty()) {
@@ -91,8 +112,9 @@ internal fun buildCappedMessageSlice(
                         put("role", msg.role.name.lowercase())
                         put("content", truncatedContent)
                         put("timestamp", msg.createdAt.toString())
-                        put("turn_no", turnNo)
+                        put("turn_no", effectiveTurnNo)
                         put("msg_id", msg.id.toString())
+                        if (msg.deleted) put("deleted", true)
                     }
                 )
             }
@@ -104,8 +126,9 @@ internal fun buildCappedMessageSlice(
                 put("role", msg.role.name.lowercase())
                 put("content", rawContent)
                 put("timestamp", msg.createdAt.toString())
-                put("turn_no", turnNo)
+                put("turn_no", effectiveTurnNo)
                 put("msg_id", msg.id.toString())
+                if (msg.deleted) put("deleted", true)
             }
         )
     }
@@ -168,25 +191,42 @@ internal fun buildFetchTurnTool(
         val window = (obj["window"]?.jsonPrimitive?.intOrNull ?: 0).coerceIn(0, MAX_FETCH_WINDOW)
 
         try {
-            val resolved = resolveAssistantConversationWithPosition(assistantId, convId, conversationRepo)
-                ?: return@Tool conversationToolError("conversation not found")
-            val (convPosition, conversation) = resolved
-            val messages = conversation.currentMessages
+            val (convPosition, conversation) = when (
+                val lookup = resolveAssistantConversationWithPosition(assistantId, convId, conversationRepo)
+            ) {
+                is ConversationLookupResult.Found -> lookup.position to lookup.conversation
+                ConversationLookupResult.Deleted -> return@Tool conversationToolError("this conversation was deleted")
+                ConversationLookupResult.NotFound -> return@Tool conversationToolError("conversation not found")
+            }
+            val messages = conversation.messageNodes.currentVersionMessagesIncludingDeleted()
 
             val targetIndex = if (msgId != null) {
                 messages.indexOfFirst { it.id.toString() == msgId }
             } else {
-                val idx = turnNo!!
-                if (idx in messages.indices) idx else -1
+                val requested = turnNo!!
+                val byStoredTurn = messages.indexOfFirst { it.turnIndex == requested }
+                if (byStoredTurn >= 0) {
+                    byStoredTurn
+                } else if (requested in messages.indices && messages[requested].turnIndex == null) {
+                    requested
+                } else {
+                    -1
+                }
             }
 
             if (targetIndex < 0) {
                 return@Tool conversationToolError("message not found")
             }
 
+            val targetMsg = messages[targetIndex]
+            val targetTurnNo = targetMsg.turnIndex ?: targetIndex
+            if (targetMsg.deleted) {
+                return@Tool conversationToolError("this message was deleted at turn $targetTurnNo")
+            }
+
             val start = (targetIndex - window).coerceAtLeast(0)
             val end = (targetIndex + window).coerceAtMost(messages.lastIndex)
-            val slice = (start..end).map { idx -> idx to messages[idx] }
+            val slice = (start..end).map { idx -> (messages[idx].turnIndex ?: idx) to messages[idx] }
             val capped = buildCappedMessageSlice(slice)
 
             buildJsonObject {
@@ -195,7 +235,7 @@ internal fun buildFetchTurnTool(
                 val title = conversation.title.trim().takeIf { it.isNotBlank() }
                 if (title != null) put("conv_name", title) else put("conv_name", JsonNull)
                 put("conv_position", convPosition)
-                put("target_turn_no", targetIndex)
+                put("target_turn_no", targetTurnNo)
                 put("window", window)
                 putJsonArray("messages") {
                     capped.items.forEach { add(it) }
@@ -259,17 +299,28 @@ internal fun buildFetchRangeTool(
         }
 
         try {
-            val resolved = resolveAssistantConversationWithPosition(assistantId, convId, conversationRepo)
-                ?: return@Tool conversationToolError("conversation not found")
-            val (convPosition, conversation) = resolved
-            val messages = conversation.currentMessages
+            val (convPosition, conversation) = when (
+                val lookup = resolveAssistantConversationWithPosition(assistantId, convId, conversationRepo)
+            ) {
+                is ConversationLookupResult.Found -> lookup.position to lookup.conversation
+                ConversationLookupResult.Deleted -> return@Tool conversationToolError("this conversation was deleted")
+                ConversationLookupResult.NotFound -> return@Tool conversationToolError("conversation not found")
+            }
+            val messages = conversation.messageNodes.currentVersionMessagesIncludingDeleted()
+            val indexedMessages = messages.mapIndexed { idx, msg -> (msg.turnIndex ?: idx) to msg }
+                .filter { (t, _) -> t in fromTurn..toTurn }
 
-            if (messages.isEmpty() || fromTurn > messages.lastIndex) {
+            if (indexedMessages.isEmpty()) {
                 return@Tool conversationToolError("message not found")
             }
 
-            val end = toTurn.coerceAtMost(messages.lastIndex)
-            val slice = (fromTurn..end).map { idx -> idx to messages[idx] }
+            if (indexedMessages.size == 1 && indexedMessages[0].second.deleted) {
+                val deletedTurn = indexedMessages[0].first
+                return@Tool conversationToolError("this message was deleted at turn $deletedTurn")
+            }
+
+            val end = indexedMessages.last().first
+            val slice = indexedMessages
             val capped = buildCappedMessageSlice(slice)
 
             buildJsonObject {

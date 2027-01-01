@@ -51,4 +51,6 @@ data class ConversationEntity(
     val isFork: Boolean = false,
     @ColumnInfo(name = "last_model_id", defaultValue = "")
     val lastModelId: String = "",
+    @ColumnInfo(name = "deleted_at")
+    val deletedAt: Long? = null,
 )
