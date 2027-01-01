@@ -248,6 +248,16 @@ fun MemorySummaryPage(
         onSaveRawMemory = { id, content -> vm.updateRawMemoryFromReceipt(assistantId, id, content) },
         onDeleteRawMemory = { id, prune -> vm.deleteRawMemoryFromReceipt(assistantId, id, prune) },
         onRemoveStaleCitation = { id -> vm.removeStaleCitation(assistantId, id) },
+        onJumpToSource = { convId, msgId ->
+            vm.dismissReceiptSheet()
+            vm.switchToAssistant(assistantId)
+            navBackStack.navigate(
+                Screen.Chat(
+                    id = convId,
+                    scrollToMessageId = msgId,
+                )
+            )
+        },
     )
 }
 
@@ -274,6 +284,7 @@ fun MemorySummaryPage(
     onSaveRawMemory: (Int, String) -> Unit,
     onDeleteRawMemory: (Int, Boolean) -> Unit,
     onRemoveStaleCitation: (Int) -> Unit,
+    onJumpToSource: (convId: String, msgId: String) -> Unit = { _, _ -> },
 ) {
     var isEditMode by rememberSaveable { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
@@ -726,6 +737,8 @@ fun MemorySummaryPage(
     }
 
     uiState.inspectedMemoryId?.let { inspectedId ->
+        val sourceConvId = uiState.inspectedSourceConvId
+        val sourceMsgId = uiState.inspectedSourceMsgId
         MemoryReceiptBottomSheet(
             memoryId = inspectedId,
             memory = uiState.inspectedMemory,
@@ -734,6 +747,12 @@ fun MemorySummaryPage(
             onSaveEdit = onSaveRawMemory,
             onDeleteMemory = onDeleteRawMemory,
             onRemoveStaleCitation = onRemoveStaleCitation,
+            provenanceStatus = uiState.inspectedProvenanceStatus,
+            onJumpToSource = if (uiState.inspectedProvenanceStatus == null && sourceConvId != null && sourceMsgId != null) {
+                { onJumpToSource(sourceConvId, sourceMsgId) }
+            } else {
+                null
+            },
         )
     }
 }

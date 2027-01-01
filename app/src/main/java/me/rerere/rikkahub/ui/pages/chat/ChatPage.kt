@@ -804,6 +804,7 @@ fun ChatPage(
     val searchQuery = target.searchQuery
     val persistenceMode = target.persistenceMode
     val focusLatestMessageKey = target.focusLatestMessageKey
+    val scrollToMessageId = target.scrollToMessageId
     val vm: ChatVM = koinViewModel(
         key = id.toString(),
         parameters = {
@@ -1738,6 +1739,26 @@ private fun ChatPageContent(
             }
             if (matchIndex >= 0) {
                 // Small delay to let the UI settle
+                delay(100)
+                chatListState.animateScrollToItem(matchIndex)
+            }
+        }
+    }
+
+    var consumedScrollToMessageId by rememberSaveable(conversation.id.toString()) {
+        mutableStateOf<String?>(null)
+    }
+    LaunchedEffect(scrollToMessageId, conversation.id, conversation.messageNodes.isNotEmpty()) {
+        if (
+            !scrollToMessageId.isNullOrBlank() &&
+            consumedScrollToMessageId != scrollToMessageId &&
+            conversation.messageNodes.isNotEmpty()
+        ) {
+            consumedScrollToMessageId = scrollToMessageId
+            val matchIndex = conversation.messageNodes.indexOfFirst { node ->
+                node.messages.any { it.id.toString() == scrollToMessageId }
+            }
+            if (matchIndex >= 0) {
                 delay(100)
                 chatListState.animateScrollToItem(matchIndex)
             }

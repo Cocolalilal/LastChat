@@ -82,6 +82,9 @@ data class MemorySummaryUiState(
     val inspectedMemoryId: Int? = null,
     val inspectedMemory: MemoryEntity? = null,
     val isLoadingReceipt: Boolean = false,
+    val inspectedSourceConvId: String? = null,
+    val inspectedSourceMsgId: String? = null,
+    val inspectedProvenanceStatus: String? = null,
 )
 
 class AssistantDetailVM(
@@ -202,9 +205,16 @@ class AssistantDetailVM(
         }
     }
 
+    private data class ReceiptProvenanceState(
+        val convId: String? = null,
+        val msgId: String? = null,
+        val status: String? = null,
+    )
+
     private val _inspectedMemoryId = MutableStateFlow<Int?>(null)
     private val _inspectedMemory = MutableStateFlow<MemoryEntity?>(null)
     private val _isLoadingReceipt = MutableStateFlow(false)
+    private val _inspectedProvenance = MutableStateFlow(ReceiptProvenanceState())
 
     val summaryUiState: StateFlow<MemorySummaryUiState> = combine(
         memoryRepository.getMemorySummaryFlow(assistantId.toString()),
@@ -215,6 +225,7 @@ class AssistantDetailVM(
         _inspectedMemoryId,
         _inspectedMemory,
         _isLoadingReceipt,
+        _inspectedProvenance,
     ) { args: Array<Any?> ->
         val summaryEntity = args[0] as? MemorySummaryEntity
         @Suppress("UNCHECKED_CAST")
@@ -225,6 +236,7 @@ class AssistantDetailVM(
         val inspectedId = args[5] as? Int
         val inspectedRow = args[6] as? MemoryEntity
         val loadingReceipt = args[7] as Boolean
+        val provenance = args[8] as? ReceiptProvenanceState ?: ReceiptProvenanceState()
 
         val parsedData = summaryEntity?.let { memorySummaryService.decodeSummaryEntity(it) } ?: MemorySummaryData()
         MemorySummaryUiState(
@@ -241,6 +253,9 @@ class AssistantDetailVM(
             inspectedMemoryId = inspectedId,
             inspectedMemory = inspectedRow,
             isLoadingReceipt = loadingReceipt,
+            inspectedSourceConvId = provenance.convId,
+            inspectedSourceMsgId = provenance.msgId,
+            inspectedProvenanceStatus = provenance.status,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -274,11 +289,34 @@ class AssistantDetailVM(
     fun inspectMemoryReceipt(assistantId: String, memoryId: Int) {
         _inspectedMemoryId.value = memoryId
         _inspectedMemory.value = null
+        _inspectedProvenance.value = ReceiptProvenanceState()
         _isLoadingReceipt.value = true
         viewModelScope.launch(Dispatchers.IO) {
             val row = memoryDAO?.getMemoriesByIds(assistantId, listOf(memoryId))?.firstOrNull()
+            val provenanceState = if (row == null) {
+                ReceiptProvenanceState(status = "no source recorded")
+            } else {
+                val rawConvId = row.conversationId?.takeIf { it.isNotBlank() }
+                val rawMsgId = row.messageId?.takeIf { it.isNotBlank() }
+                if (rawConvId == null || rawMsgId == null) {
+                    ReceiptProvenanceState(status = "no source recorded")
+                } else {
+                    val convUuid = runCatching { Uuid.parse(rawConvId) }.getOrNull()
+                    val conv = convUuid?.let { conversationRepository.getConversationById(it) }
+                    val msgExists = conv != null &&
+                        conv.deletedAt == null &&
+                        conv.assistantId.toString() == assistantId &&
+                        conv.currentMessages.any { it.id.toString() == rawMsgId }
+                    if (msgExists) {
+                        ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = null)
+                    } else {
+                        ReceiptProvenanceState(convId = rawConvId, msgId = rawMsgId, status = "source unresolved")
+                    }
+                }
+            }
             if (_inspectedMemoryId.value == memoryId) {
                 _inspectedMemory.value = row
+                _inspectedProvenance.value = provenanceState
                 _isLoadingReceipt.value = false
             }
         }
@@ -287,6 +325,7 @@ class AssistantDetailVM(
     fun dismissReceiptSheet() {
         _inspectedMemoryId.value = null
         _inspectedMemory.value = null
+        _inspectedProvenance.value = ReceiptProvenanceState()
         _isLoadingReceipt.value = false
     }
 

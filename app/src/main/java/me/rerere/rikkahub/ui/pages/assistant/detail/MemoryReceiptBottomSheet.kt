@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -64,6 +65,8 @@ fun MemoryReceiptBottomSheet(
     onSaveEdit: (memoryId: Int, newContent: String) -> Unit,
     onDeleteMemory: (memoryId: Int, alsoPruneCitation: Boolean) -> Unit,
     onRemoveStaleCitation: (memoryId: Int) -> Unit,
+    provenanceStatus: String? = "no source recorded",
+    onJumpToSource: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     @Suppress("DEPRECATION")
@@ -309,6 +312,32 @@ fun MemoryReceiptBottomSheet(
                                 }
                             }
                         } else {
+                            val canJumpToSource = provenanceStatus == null && onJumpToSource != null
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                FilledTonalButton(
+                                    enabled = canJumpToSource,
+                                    onClick = {
+                                        onJumpToSource?.invoke()
+                                        onDismiss()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Jump to source")
+                                    Spacer(Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                if (!canJumpToSource && !provenanceStatus.isNullOrBlank()) {
+                                    Text(
+                                        text = provenanceStatus,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
