@@ -22,6 +22,7 @@ import kotlinx.serialization.json.putJsonObject
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.canonicalTurnNo
 import me.rerere.ai.ui.currentVersionMessagesIncludingDeleted
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -96,7 +97,7 @@ internal fun buildCappedMessageSlice(
             capped = true
             break
         }
-        val effectiveTurnNo = msg.turnIndex ?: turnNo
+        val effectiveTurnNo = canonicalTurnNo(msg, turnNo)
         val rawContent = if (msg.deleted) {
             "this message was deleted at turn $effectiveTurnNo"
         } else {
@@ -165,7 +166,7 @@ internal fun buildTargetPrioritizedMessageSlice(
 
     fun renderMessage(idx: Int, contentOverride: String? = null): Pair<Int, JsonObject> {
         val msg = messages[idx]
-        val effectiveTurnNo = msg.turnIndex ?: idx
+        val effectiveTurnNo = canonicalTurnNo(msg, idx)
         val rawContent = if (msg.deleted) {
             "this message was deleted at turn $effectiveTurnNo"
         } else {
@@ -183,7 +184,7 @@ internal fun buildTargetPrioritizedMessageSlice(
     }
 
     val targetMsg = messages[targetIndex]
-    val targetTurnNo = targetMsg.turnIndex ?: targetIndex
+    val targetTurnNo = canonicalTurnNo(targetMsg, targetIndex)
     val targetRawContent = if (targetMsg.deleted) {
         "this message was deleted at turn $targetTurnNo"
     } else {
@@ -209,7 +210,7 @@ internal fun buildTargetPrioritizedMessageSlice(
                     break@outer
                 }
                 val candMsg = messages[candIdx]
-                val candTurnNo = candMsg.turnIndex ?: candIdx
+                val candTurnNo = canonicalTurnNo(candMsg, candIdx)
                 val candContent = if (candMsg.deleted) {
                     "this message was deleted at turn $candTurnNo"
                 } else {
@@ -331,7 +332,7 @@ internal fun buildFetchTurnTool(
             }
 
             val targetMsg = messages[targetIndex]
-            val targetTurnNo = targetMsg.turnIndex ?: targetIndex
+            val targetTurnNo = canonicalTurnNo(targetMsg, targetIndex)
             if (targetMsg.deleted) {
                 return@Tool conversationToolError("this message was deleted at turn $targetTurnNo")
             }
@@ -429,7 +430,7 @@ internal fun buildFetchRangeTool(
                 ConversationLookupResult.NotFound -> return@Tool conversationToolError("conversation not found")
             }
             val messages = conversation.messageNodes.currentVersionMessagesIncludingDeleted()
-            val indexedMessages = messages.mapIndexed { idx, msg -> (msg.turnIndex ?: idx) to msg }
+            val indexedMessages = messages.mapIndexed { idx, msg -> canonicalTurnNo(msg, idx) to msg }
                 .filter { (t, _) -> t in fromTurn..toTurn }
 
             if (indexedMessages.isEmpty()) {
@@ -787,8 +788,9 @@ internal fun buildSearchConversationsTool(
 
             for ((convIdx, conv) in indexedConversations) {
                 val convName = conv.title.trim().takeIf { it.isNotBlank() }
-                val messages = conv.currentMessages
-                messages.forEachIndexed { msgIdx, msg ->
+                val messages = conv.messageNodes.currentVersionMessagesIncludingDeleted()
+                messages.forEachIndexed { idx, msg ->
+                    if (msg.deleted) return@forEachIndexed
                     val roleName = msg.role.name.lowercase()
                     if (roleFilter != null && roleName != roleFilter) return@forEachIndexed
                     val msgMs = msg.createdAt.toInstant(tz).toEpochMilliseconds()
@@ -804,7 +806,7 @@ internal fun buildSearchConversationsTool(
                             convIndex = convIdx,
                             convName = convName,
                             msgId = msg.id.toString(),
-                            msgIndex = msgIdx,
+                            msgIndex = canonicalTurnNo(msg, idx),
                             role = roleName,
                             snippet = matched.first,
                             score = matched.second,

@@ -119,6 +119,9 @@ fun List<MessageNode>.currentVersionMessagesIncludingDeleted(): List<UIMessage> 
  * node and appending genuinely new messages as new nodes. versionTag from the active assistant
  * turn propagates to new snapshots so tool results stay linked to their generation.
  */
+fun canonicalTurnNo(msg: UIMessage, idxInIncludingDeletedList: Int): Int =
+    msg.turnIndex ?: idxInIncludingDeletedList
+
 fun List<MessageNode>.nextTurnIndex(): Int {
     val maxExisting = asSequence()
         .flatMap { it.messages.asSequence() }
