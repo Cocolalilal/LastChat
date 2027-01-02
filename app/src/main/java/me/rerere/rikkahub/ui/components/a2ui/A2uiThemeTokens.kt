@@ -46,6 +46,7 @@ data class A2uiEnvironment(
     val workspaceId: String? = null,
     val onSendMessage: (String) -> Unit = {},
     val onRequestAiTurn: (suspend (surfaceId: String, prompt: String, stateJson: JsonElement?) -> Result<JsonElement>)? = null,
+    val onNavigateChat: (suspend (convId: String, msgId: String?) -> Result<Unit>)? = null,
 )
 
 val LocalA2uiEnvironment = compositionLocalOf { A2uiEnvironment() }

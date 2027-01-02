@@ -1736,12 +1736,14 @@ private fun AssistantMessageTurn(
             nameAlpha = nameAlpha,
             pill = assistantPill,
         )
+        val parentA2uiEnv = me.rerere.rikkahub.ui.components.a2ui.LocalA2uiEnvironment.current
         val a2uiEnvironment = remember(
             assistant?.background,
             showAssistantBubbles,
             assistant?.workspaceId,
             onGenerativeUiAction,
             onRequestGenerativeUiTurn,
+            parentA2uiEnv.onNavigateChat,
         ) {
             me.rerere.rikkahub.ui.components.a2ui.A2uiEnvironment(
                 hasCustomBackground = !assistant?.background.isNullOrBlank(),
@@ -1749,6 +1751,7 @@ private fun AssistantMessageTurn(
                 workspaceId = assistant?.workspaceId?.toString(),
                 onSendMessage = onGenerativeUiAction,
                 onRequestAiTurn = onRequestGenerativeUiTurn,
+                onNavigateChat = parentA2uiEnv.onNavigateChat,
             )
         }
         androidx.compose.runtime.CompositionLocalProvider(

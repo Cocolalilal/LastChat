@@ -115,6 +115,7 @@ internal data class A2uiRenderContext(
 private val AutoBorderlessRootTypes = setOf(
     "PhotoCollage",
     "ShowcaseCard",
+    "SourceCard",
     "Carousel",
     "Image",
     "DataTable",
@@ -216,6 +217,7 @@ fun A2uiSurfaceCard(
     var busyActionKey by remember { mutableStateOf<String?>(null) }
     var activeModal by remember { mutableStateOf<A2uiModalRequest?>(null) }
     var fullscreenOpen by remember { mutableStateOf(false) }
+    var inlineActionError by remember(surface.surfaceId) { mutableStateOf<String?>(null) }
 
     fun copyText(text: String) {
         if (text.isBlank()) return
@@ -281,6 +283,40 @@ fun A2uiSurfaceCard(
                 } else {
                     haptics.perform(HapticPattern.Error)
                     showToast("Blocked unsafe URL", ToastType.Warning)
+                }
+            }
+
+            "navigate_chat" -> {
+                val convId = A2uiDataModel.resolveString(
+                    obj["conv_id"] ?: obj["convId"],
+                    dataModel,
+                    bindScope,
+                ).trim()
+                val msgId = A2uiDataModel.resolveString(
+                    obj["msg_id"] ?: obj["msgId"],
+                    dataModel,
+                    bindScope,
+                ).trim().takeIf { it.isNotBlank() }
+                if (convId.isBlank()) {
+                    haptics.perform(HapticPattern.Error)
+                    inlineActionError = "Missing conversation ID"
+                    return
+                }
+                val navigateChat = env.onNavigateChat
+                if (navigateChat == null) {
+                    haptics.perform(HapticPattern.Error)
+                    inlineActionError = "Source navigation is unavailable here"
+                    return
+                }
+                scope.launch {
+                    val result = navigateChat(convId, msgId)
+                    result.onSuccess {
+                        inlineActionError = null
+                        haptics.perform(HapticPattern.Pop)
+                    }.onFailure { err ->
+                        haptics.perform(HapticPattern.Error)
+                        inlineActionError = err.message ?: "Source conversation is unavailable"
+                    }
                 }
             }
 
@@ -533,6 +569,14 @@ fun A2uiSurfaceCard(
                     bindScope = A2uiBindScope(),
                     depth = 0,
                     visited = emptySet(),
+                )
+            }
+
+            if (!inlineActionError.isNullOrBlank()) {
+                Text(
+                    text = inlineActionError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.error,
                 )
             }
 

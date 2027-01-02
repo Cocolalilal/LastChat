@@ -231,7 +231,7 @@ object A2uiPayloadParser {
         "Column", "Row", "List", "Card", "Tabs", "Modal", "Divider", "Text", "Image",
         "Icon", "Video", "AudioPlayer", "Button", "TextField", "CheckBox", "Switch",
         "ChoicePicker", "Slider", "DateTimeInput", "MetricCard", "BentoGrid", "Chart",
-        "Checklist", "PhotoCollage", "ShowcaseCard", "ProgressRing", "ProgressBar",
+        "Checklist", "PhotoCollage", "ShowcaseCard", "SourceCard", "ProgressRing", "ProgressBar",
         "Timeline", "Badge", "ChipGroup", "Accordion", "DataTable", "Markdown",
         "CodeBlock", "Carousel", "Callout", "SegmentedToggle", "Rating", "Stepper",
         "WebCanvas", "McpApp",

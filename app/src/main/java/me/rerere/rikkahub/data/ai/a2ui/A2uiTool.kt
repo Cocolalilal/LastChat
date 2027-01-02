@@ -153,6 +153,7 @@ LastChat renders native Material You 3 UI wherever you place a fenced ` ```lastc
 - **Layout:** `Column`, `Row` (2–3 cards/columns auto-equal-width, top-aligned), `BentoGrid` (`columns: 2|3`, child `span?: 2`), `List`, `Tabs`, `Carousel`, `Modal`, `Divider`, `Card`
 - **Visual & Editorial:**
   - `ShowcaseCard`: `{ type: "ShowcaseCard", layout: "vertical"|"horizontal", image?, imageBadge?, title, subtitle?, badge?, badgeTone?, description?, bulletsTitle?, bullets?: [...], price?, priceSubtitle?, action? }`
+  - `SourceCard`: `{ type: "SourceCard", conv_name, turn_no, snippet, timestamp, conv_id, msg_id? }` — **when citing a memory or past conversation, render a `SourceCard` instead of a bare text citation.** Its "Jump to source" button dispatches `navigate_chat`.
   - `PhotoCollage`: `{ type: "PhotoCollage", images: [{ url, badge? }] }`
   - `DataTable`: `{ type: "DataTable", columns: [{ key, label, align? }], rows: [...] }` (borderless, sortable, auto-styles `Yes`/`No`)
   - `Timeline`, `Accordion`, `Callout`, `Badge`, `Text`, `Markdown`, `Image`, `CodeBlock`
@@ -163,6 +164,6 @@ LastChat renders native Material You 3 UI wherever you place a fenced ` ```lastc
   - `ChoicePicker` (`bind`, `style: "minimal|cards|chips"`, `multiple?`, `options`), `Button` (`label`, `variant: "primary|tonal|outlined|text"`, `fullWidth?`, `action`), `ProgressRing`, `ProgressBar`, `Slider`, `Stepper`, `Rating`, `SegmentedToggle`, `Switch`, `CheckBox`, `TextField`, `DateTimeInput`, `ChipGroup`
 
 ### Actions & Live In-UI AI (`WebCanvas`)
-- `update_data` (`path`, `value`), `send_message` (`prompt`, `context`), `copy`, `open_url`, `mcp_tool`, or **`ai_turn`** (`prompt`, `statePaths`, `targetPath`, `mergePatch: true`) to update the same widget in-place.
+- `update_data` (`path`, `value`), `send_message` (`prompt`, `context`), `copy`, `open_url`, `navigate_chat` (`conv_id`, optional `msg_id` to jump to a message or open at the bottom), `mcp_tool`, or **`ai_turn`** (`prompt`, `statePaths`, `targetPath`, `mergePatch: true`) to update the same widget in-place.
 - For bespoke games/simulations (`WebCanvas`, `chrome: "borderless"`): draw crisp **inline SVG** (never raw Unicode chess symbols), match theme CSS vars (`--lc-bg`, `--lc-surface`, `--lc-primary`, `--lc-text`, `--lc-text-muted`, `--lc-border`), call `window.lastchat.haptic("pop"|"tick"|"success")`, and for 2-player games play against the user live via `await window.lastchat.askAi(prompt, stateObject)` so the user never has to move both sides.
 """.trimIndent()

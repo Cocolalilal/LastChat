@@ -260,6 +260,7 @@ internal fun A2uiNodeRenderer(
         "Checklist" -> A2uiChecklistNode(node, ctx, bindScope, nodeMod)
         "PhotoCollage" -> A2uiPhotoCollageNode(node, ctx, bindScope, nodeMod)
         "ShowcaseCard" -> A2uiShowcaseCardNode(node, ctx, bindScope, nodeMod)
+        "SourceCard" -> A2uiSourceCardNode(node, ctx, bindScope, nodeMod)
 
         // ── Tier 3: Sandboxed WebCanvas & MCP Apps ──────────────────────────
         "WebCanvas" -> A2uiWebCanvasNode(node, ctx, bindScope, isMcpApp = false, modifier = nodeMod)
@@ -4226,4 +4227,135 @@ private fun A2uiWebCanvasNode(
         onToast = ctx.onToast,
         modifier = modifier,
     )
+}
+
+
+@Composable
+private fun A2uiSourceCardNode(
+    node: A2uiComponentNode,
+    ctx: A2uiRenderContext,
+    bindScope: A2uiBindScope,
+    modifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val convName = A2uiDataModel.resolveString(
+        node.props["conv_name"] ?: node.props["convName"] ?: node.props["title"],
+        ctx.dataModel,
+        bindScope,
+    ).trim().ifBlank { "Conversation" }
+    val turnNo = A2uiDataModel.resolveString(
+        node.props["turn_no"] ?: node.props["turnNo"],
+        ctx.dataModel,
+        bindScope,
+    ).trim()
+    val timestamp = A2uiDataModel.resolveString(
+        node.props["timestamp"],
+        ctx.dataModel,
+        bindScope,
+    ).trim()
+    val snippet = A2uiDataModel.resolveString(
+        node.props["snippet"] ?: node.props["text"],
+        ctx.dataModel,
+        bindScope,
+    ).trim()
+    val convId = A2uiDataModel.resolveString(
+        node.props["conv_id"] ?: node.props["convId"],
+        ctx.dataModel,
+        bindScope,
+    ).trim()
+    val msgId = A2uiDataModel.resolveString(
+        node.props["msg_id"] ?: node.props["msgId"],
+        ctx.dataModel,
+        bindScope,
+    ).trim().takeIf { it.isNotBlank() }
+
+    val subtitle = buildString {
+        if (turnNo.isNotBlank()) append("Turn $turnNo")
+        if (turnNo.isNotBlank() && timestamp.isNotBlank()) append(" · ")
+        if (timestamp.isNotBlank()) append(timestamp)
+    }
+    val canJump = convId.isNotBlank() && !msgId.isNullOrBlank()
+    val disabledReason = when {
+        convId.isBlank() -> "Conversation ID missing"
+        msgId.isNullOrBlank() -> "Message ID missing — cannot jump to turn"
+        else -> null
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = scheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = convName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (snippet.isNotBlank()) {
+                Text(
+                    text = snippet,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (disabledReason != null) {
+                    Text(
+                        text = disabledReason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                androidx.compose.material3.FilledTonalButton(
+                    enabled = canJump,
+                    onClick = {
+                        val actionObj = kotlinx.serialization.json.buildJsonObject {
+                            put("type", kotlinx.serialization.json.JsonPrimitive("navigate_chat"))
+                            put("conv_id", kotlinx.serialization.json.JsonPrimitive(convId))
+                            if (msgId != null) {
+                                put("msg_id", kotlinx.serialization.json.JsonPrimitive(msgId))
+                            }
+                        }
+                        ctx.onAction(actionObj, bindScope)
+                    },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "Jump to source",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+    }
 }

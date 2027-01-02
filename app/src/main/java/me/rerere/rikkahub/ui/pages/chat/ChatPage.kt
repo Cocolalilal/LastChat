@@ -858,6 +858,41 @@ fun ChatPage(
 
     val browserTabPool = org.koin.compose.koinInject<me.rerere.rikkahub.data.browser.BrowserTabPool>()
     val browserSecretsStore = org.koin.compose.koinInject<me.rerere.rikkahub.data.browser.BrowserSecretsStore>()
+    val a2uiConversationRepo = org.koin.compose.koinInject<me.rerere.rikkahub.data.repository.ConversationRepository>()
+    val a2uiNavigateChatHandler: suspend (String, String?) -> Result<Unit> = remember(
+        currentAssistant.id,
+        navController,
+        a2uiConversationRepo,
+    ) {
+        { targetConvId, targetMsgId ->
+            val convUuid = runCatching { Uuid.parse(targetConvId) }.getOrNull()
+            if (convUuid == null) {
+                Result.failure(IllegalArgumentException("Invalid conversation ID"))
+            } else {
+                val targetConv = withContext(Dispatchers.IO) {
+                    a2uiConversationRepo.getConversationById(convUuid)
+                }
+                when {
+                    targetConv == null -> Result.failure(IllegalStateException("Source conversation not found"))
+                    targetConv.assistantId != currentAssistant.id ->
+                        Result.failure(IllegalStateException("Source conversation belongs to another assistant"))
+                    targetConv.deletedAt != null ->
+                        Result.failure(IllegalStateException("Source conversation was deleted"))
+                    else -> {
+                        withContext(Dispatchers.Main) {
+                            navController.navigate(
+                                Screen.Chat(
+                                    id = targetConvId,
+                                    scrollToMessageId = targetMsgId?.takeIf { it.isNotBlank() },
+                                )
+                            )
+                        }
+                        Result.success(Unit)
+                    }
+                }
+            }
+        }
+    }
     val browserSheetOpen by browserTabPool.browserSheetOpen.collectAsStateWithLifecycle()
 
     LaunchedEffect(conversation.id) {
@@ -1855,6 +1890,12 @@ private fun ChatPageContent(
     }
 
     AssistantChatTheme(assistant = currentAssistant) {
+        val baseA2uiEnv = me.rerere.rikkahub.ui.components.a2ui.LocalA2uiEnvironment.current
+        CompositionLocalProvider(
+            me.rerere.rikkahub.ui.components.a2ui.LocalA2uiEnvironment provides baseA2uiEnv.copy(
+                onNavigateChat = a2uiNavigateChatHandler,
+            )
+        ) {
         ProvideAvatarMotionHints(hints = avatarMotionHints) {
             CompositionLocalProvider(LocalLastChatBlur provides blur) {
             Surface(
@@ -2696,6 +2737,7 @@ private fun ChatPageContent(
         }
         }
     }
+        }
 
 }
 
