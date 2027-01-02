@@ -178,6 +178,7 @@ import me.rerere.rikkahub.data.datastore.getEffectiveTTSProvider
 import me.rerere.rikkahub.data.datastore.getEffectiveTtsAutoplayMode
 import me.rerere.rikkahub.data.ai.VISUAL_TOOL_NAMES
 import me.rerere.rikkahub.data.ai.buildContextMapEntries
+import me.rerere.rikkahub.data.ai.PromptInjectionBundle
 import me.rerere.rikkahub.data.ai.buildPromptInjectionBundle
 import me.rerere.rikkahub.data.ai.computePreRequestToolAccounting
 import me.rerere.rikkahub.data.ai.contextUsageSourceKey
@@ -3727,7 +3728,7 @@ private data class CachedBaseContextMeter(
     val knownContextAttachments: List<UIMessagePart>,
     val knownContextMediaTokens: Int,
     val effectiveSmartInputBudget: Int?,
-    val sourceKey: String,
+    val sourceKey: Int,
     val enabledSkills: List<me.rerere.rikkahub.data.model.Skill>,
     val deterministicLoreEntriesWithBook: List<Pair<me.rerere.rikkahub.data.model.Lorebook, me.rerere.rikkahub.data.model.LorebookEntry>>,
     val toolMapEntries: List<ContextMapEntry>,
@@ -4024,8 +4025,7 @@ private fun rememberContextMeterUsage(
                     observedConditionalTokenTotals = observedConditionalTokenTotals,
                 )
                 val skillText = formatSkillsAccountingText(skillsRoot, enabledSkills)
-                val lorebookText = deterministicLoreEntries.joinToString("
-") { entry -> entry.prompt }
+                val lorebookText = deterministicLoreEntries.joinToString("\n") { entry -> entry.prompt }
                 val skillTokens = ContextTokenEstimator.textTokens(skillText, activeModel)
                 val lorebookTokens = ContextTokenEstimator.textTokens(lorebookText, activeModel)
                 fun me.rerere.rikkahub.data.model.ModeAttachment.toContextPart(): UIMessagePart = when (type) {
