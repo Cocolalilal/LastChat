@@ -127,7 +127,7 @@ private const val CORE_MEMORY_HOOK_MAX_CHARS = 120
 private val HOOK_SHORT_DATE_FMT: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH)
 private val HOOK_LEADING_DATE_REGEX = Regex(
-    "^(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2})",
+    """^(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2})""",
     RegexOption.IGNORE_CASE,
 )
 

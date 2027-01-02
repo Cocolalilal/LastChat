@@ -246,7 +246,6 @@ enum class AssistantAffectScope {
 }
 
 @Serializable
-@Serializable
 enum class CoreMemoryInjectionMode {
     HOOKS,
     FULL,
