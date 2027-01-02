@@ -87,6 +87,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -230,6 +231,7 @@ import me.rerere.rikkahub.utils.toLocalInferenceUserMessage
 import kotlinx.coroutines.Dispatchers
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import kotlin.uuid.Uuid
 import dev.chrisbanes.haze.rememberHazeState
@@ -1596,10 +1598,15 @@ private fun ChatPageContent(
     val reduceMotion = LocalMotionPolicy.current.reduceMotion
     val isGenerating = loadingJob != null
     var inputFocused by remember(conversation.id) { mutableStateOf(false) }
-    val composerText = inputState.textContent.text
-    val isTyping = inputFocused && composerText.isNotBlank()
-    val latestAssistantMessage = remember(conversation.messageNodes) {
-        conversation.currentMessages.lastOrNull { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }
+    val isTyping by remember(inputState) {
+        derivedStateOf { inputFocused && inputState.textContent.text.isNotBlank() }
+    }
+    val conversationNodesSig = conversationMeterSignature(conversation)
+    val cachedCurrentMessages = remember(conversationNodesSig) {
+        conversation.currentMessages
+    }
+    val latestAssistantMessage = remember(conversationNodesSig) {
+        cachedCurrentMessages.lastOrNull { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }
     }
     val hasStreamedTokens = latestAssistantMessage?.toText()?.isNotBlank() == true
     val isUsingTools = latestAssistantMessage?.getToolCalls()?.isNotEmpty() == true
@@ -1624,8 +1631,8 @@ private fun ChatPageContent(
     val avatarStage = LocalAvatarStage.current
     val messageCount = conversation.messageNodes.size
     var lastSeenMessageCount by remember(conversation.id) { mutableStateOf(messageCount) }
-    val userMessageCount = remember(conversation.messageNodes) {
-        conversation.currentMessages.count { it.role == me.rerere.ai.core.MessageRole.USER }
+    val userMessageCount = remember(conversationNodesSig) {
+        cachedCurrentMessages.count { it.role == me.rerere.ai.core.MessageRole.USER }
     }
     var lastSeenUserCount by remember(conversation.id) { mutableStateOf(userMessageCount) }
     LaunchedEffect(messageCount) {
@@ -1660,8 +1667,14 @@ private fun ChatPageContent(
         avatarLifecycleOwner.lifecycle.addObserver(observer)
         onDispose { avatarLifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    // What's in the composer (length, current line) — avatars may read along, rarely.
-    LaunchedEffect(composerText) { avatarStage.updateComposer(composerText) }
+    // What's in the composer (length, current line) — observe via snapshotFlow so typing never recomposes ChatPageContent.
+    LaunchedEffect(inputState, avatarStage) {
+        snapshotFlow { inputState.textContent.text.toString() }
+            .collectLatest { text ->
+                delay(150)
+                avatarStage.updateComposer(text)
+            }
+    }
     // Engine21 UI hooks: attachments and the message editor.
     val attachCount = inputState.pendingAttachments.size
     var lastAttachCount by remember(conversation.id) { mutableStateOf(attachCount) }
@@ -1713,14 +1726,15 @@ private fun ChatPageContent(
     val browserTabPool = org.koin.compose.koinInject<me.rerere.rikkahub.data.browser.BrowserTabPool>()
     val browserSecretsStore = org.koin.compose.koinInject<me.rerere.rikkahub.data.browser.BrowserSecretsStore>()
     val browserSecretsRevision by browserSecretsStore.revision.collectAsStateWithLifecycle()
-    val browserSteps = remember(conversation.currentMessages, isGenerating) {
-        me.rerere.rikkahub.ui.browser.collectBrowserSteps(conversation.currentMessages, isGenerating)
+    val browserSteps = remember(conversationNodesSig, isGenerating) {
+        me.rerere.rikkahub.ui.browser.collectBrowserSteps(cachedCurrentMessages, isGenerating)
     }
     var inspectedBrowserStepIndex by rememberSaveable(conversation.id) { mutableStateOf<Int?>(null) }
     val contextMeterUsage = rememberContextMeterUsage(
         enabled = setting.displaySetting.showContextTokenSummary,
         model = currentChatModel,
         conversation = conversation,
+        conversationSignature = conversationNodesSig,
         assistant = currentAssistant,
         settings = setting,
         memoryCandidates = assistantMemories,
@@ -1732,7 +1746,7 @@ private fun ChatPageContent(
         browserSecretsStore = browserSecretsStore,
         browserSecretsRevision = browserSecretsRevision,
         persistenceMode = activePersistenceMode,
-        pendingParts = inputState.getContents(),
+        inputState = inputState,
         requestUsage = requestContextUsage,
         isGenerating = isGenerating,
     )
@@ -2147,16 +2161,24 @@ private fun ChatPageContent(
                 // Detect keyboard visibility
                 val isKeyboardOpen = WindowInsets.isImeVisible
                 
-                // Hide new chat content when keyboard is open or text/media is in input
-                val hasTextInput = inputState.textContent.text.isNotEmpty() || inputState.messageContent.isNotEmpty()
-                val shouldShowNewChatContent = shouldShowNewChatContent(
-                    isTemporaryChat = isTemporaryChat,
-                    hasConversationMessages = hasConversationContent,
-                    hasAnyPresetMessages = hasAnyPresetMessages,
-                    showNewChatContent = showNewChatContent,
-                    hasTextInput = hasTextInput,
-                    isKeyboardOpen = isKeyboardOpen,
-                ) && !showModeComposer
+                // Hide new chat content when keyboard is open or text/media is in input.
+                // Guarded with derivedStateOf and skipped completely on non-empty chats so typing never recomposes ChatPageContent.
+                val canShowNewChatEmptyState = !isTemporaryChat &&
+                    !hasConversationContent &&
+                    !hasAnyPresetMessages &&
+                    showNewChatContent &&
+                    !isKeyboardOpen &&
+                    !showModeComposer
+                val hasTextInput by remember(inputState, canShowNewChatEmptyState) {
+                    derivedStateOf {
+                        if (!canShowNewChatEmptyState) {
+                            false
+                        } else {
+                            inputState.textContent.text.isNotEmpty() || inputState.messageContent.isNotEmpty()
+                        }
+                    }
+                }
+                val shouldShowNewChatContent = canShowNewChatEmptyState && !hasTextInput
                 
                 // State for assistant picker triggered from header avatar
                 var showHeaderAssistantPicker by remember { mutableStateOf(false) }
@@ -3644,15 +3666,84 @@ private fun ChatToolbar(
 }
 
 @Composable
+private fun conversationMeterSignature(conversation: Conversation): Long {
+    var hash = -3750763034362895579L
+    hash = (hash xor conversation.id.hashCode().toLong()) * 1099511628211L
+    hash = (hash xor conversation.messageNodes.size.toLong()) * 1099511628211L
+    hash = (hash xor conversation.truncateIndex.toLong()) * 1099511628211L
+    hash = (hash xor conversation.contextSummaryUpToIndex.toLong()) * 1099511628211L
+    hash = (hash xor (conversation.contextSummary?.hashCode()?.toLong() ?: 0L)) * 1099511628211L
+    hash = (hash xor conversation.enabledModeIds.hashCode().toLong()) * 1099511628211L
+    hash = (hash xor (conversation.enabledLorebookIds?.hashCode()?.toLong() ?: 0L)) * 1099511628211L
+    hash = (hash xor (conversation.enabledInstructionIds?.hashCode()?.toLong() ?: 0L)) * 1099511628211L
+    for (node in conversation.messageNodes) {
+        hash = (hash xor node.id.hashCode().toLong()) * 1099511628211L
+        hash = (hash xor node.selectIndex.toLong()) * 1099511628211L
+        val msg = node.messages.getOrNull(node.selectIndex) ?: node.messages.firstOrNull()
+        if (msg != null) {
+            hash = (hash xor msg.id.hashCode().toLong()) * 1099511628211L
+            hash = (hash xor (if (msg.deleted) 1L else 0L)) * 1099511628211L
+            hash = (hash xor msg.parts.size.toLong()) * 1099511628211L
+            for (part in msg.parts) {
+                hash = when (part) {
+                    is UIMessagePart.Text ->
+                        (hash xor 1L xor part.text.length.toLong() xor (part.text.hashCode().toLong() shl 20)) * 1099511628211L
+                    is UIMessagePart.ToolCall ->
+                        (hash xor 2L xor part.toolCallId.hashCode().toLong() xor part.arguments.length.toLong()) * 1099511628211L
+                    is UIMessagePart.ToolResult ->
+                        (hash xor 3L xor part.toolCallId.hashCode().toLong() xor part.toolName.hashCode().toLong()) * 1099511628211L
+                    is UIMessagePart.Reasoning ->
+                        (hash xor 4L xor part.reasoning.length.toLong()) * 1099511628211L
+                    else ->
+                        (hash xor part::class.hashCode().toLong()) * 1099511628211L
+                }
+            }
+        }
+    }
+    return hash
+}
+
+private data class CachedBaseContextMeter(
+    val baseKey: Long,
+    val breakdown: ContextUsageBreakdown,
+    val messages: List<UIMessage>,
+    val promptBundle: PromptInjectionBundle,
+    val customInstructionsTokens: Int,
+    val memorySummaryText: String,
+    val memorySummaryTokens: Int,
+    val featurePromptsTokens: Int,
+    val fixedMemoryText: String,
+    val fixedMemoryTokens: Int,
+    val displayedMemoryTokens: Int,
+    val displayedMemoryCount: Int,
+    val fixedMemorySelectionPresent: Boolean,
+    val skillText: String,
+    val lorebookText: String,
+    val skillTokens: Int,
+    val lorebookTokens: Int,
+    val toolDefinitionText: String,
+    val embeddedToolText: String,
+    val toolDefinitionTokens: Int,
+    val knownContextAttachments: List<UIMessagePart>,
+    val knownContextMediaTokens: Int,
+    val effectiveSmartInputBudget: Int?,
+    val sourceKey: String,
+    val enabledSkills: List<me.rerere.rikkahub.data.model.Skill>,
+    val deterministicLoreEntriesWithBook: List<Pair<me.rerere.rikkahub.data.model.Lorebook, me.rerere.rikkahub.data.model.LorebookEntry>>,
+    val toolMapEntries: List<ContextMapEntry>,
+)
+
+@Composable
 private fun rememberContextMeterUsage(
     enabled: Boolean,
     model: Model?,
     conversation: Conversation,
+    conversationSignature: Long,
     assistant: Assistant,
     settings: Settings,
     memoryCandidates: List<AssistantMemory>,
     persistenceMode: ChatPersistenceMode,
-    pendingParts: List<UIMessagePart>,
+    inputState: ChatInputState,
     requestUsage: ContextUsageBreakdown?,
     isGenerating: Boolean = false,
     memorySummary: MemorySummaryEntity? = null,
@@ -3667,614 +3758,626 @@ private fun rememberContextMeterUsage(
     val activeModel = model?.takeIf { (it.contextCapacityTokens ?: 0) > 0 } ?: return null
     val context = LocalContext.current
     val skillsRoot = remember(context) { File(context.filesDir, "skills") }
-    var lastStableUsage by remember(conversation.id) { mutableStateOf<ContextUsageBreakdown?>(null) }
-    val hasPendingInput = pendingParts.any { part ->
-        part !is UIMessagePart.Text || part.text.isNotBlank()
-    }
-    // During active generation streaming, avoid recomputing 200k+ token breakdowns on the UI thread 40 times/sec.
-    // requestUsage contains the exact context breakdown computed at request start.
-    if (isGenerating && !hasPendingInput) {
-        if (requestUsage != null) return requestUsage
-        if (lastStableUsage != null) return lastStableUsage
-    }
-    val smartActive = (activeModel.contextCapacityTokens ?: 0) > 0
-    val rawMessages = conversation.currentMessages
-    val messages = me.rerere.rikkahub.data.browser.ScreenshotBudget.apply(
-        effectiveHistoryForContext(
-            messages = rawMessages,
-            smartManagement = smartActive,
-            summaryUpToIndex = conversation.contextSummaryUpToIndex.takeIf {
-                !conversation.contextSummary.isNullOrBlank()
-            } ?: -1,
-            truncateIndex = conversation.truncateIndex,
-            manualHistoryLimit = assistant.maxHistoryMessages,
-        ),
-        maxScreenshots = settings.browserSettings.maxScreenshotsInContext,
-    )
-    val memoryContextEnabled = assistant.enableMemory && persistenceMode == ChatPersistenceMode.NORMAL
-    val eligibleMemoryCandidates = remember(memoryCandidates, assistant, memoryContextEnabled) {
-        if (!memoryContextEnabled) {
-            emptyList()
-        } else if (!assistant.useRagMemoryRetrieval) {
-            memoryCandidates.filter { memory -> memory.type == 0 }.take(50)
-        } else {
-            memoryCandidates.filter { memory ->
-                (memory.type == 0 && assistant.ragIncludeCore) ||
-                    (memory.type == 1 && assistant.ragIncludeEpisodes)
-            }.take(1_000)
+
+    // Cache eligible memory candidate token totals by (memoryRevision, modelKey) so unchanged memories are never re-tokenized.
+    val memoryTokenCache = remember { java.util.concurrent.ConcurrentHashMap<Pair<Int, String>, Int>() }
+    val baseMeterCache = remember(conversation.id) {
+        object {
+            @Volatile
+            var cached: CachedBaseContextMeter? = null
         }
     }
-    val memoryRevision = remember(eligibleMemoryCandidates) {
-        eligibleMemoryCandidates.map { memory ->
-            listOf(memory.id, memory.content, memory.type, memory.timestamp)
-        }.hashCode()
+
+    // Observe draft text & attachments inside a coroutine with 300ms debounce so keystrokes never recompose ChatPageContent.
+    var debouncedPendingParts by remember(conversation.id, inputState) {
+        mutableStateOf<List<UIMessagePart>>(emptyList())
     }
-    val memorySummaryRevision = remember(memoryContextEnabled, assistant.enableMemorySummary, memorySummary) {
+    LaunchedEffect(enabled, activeModel.id, conversation.id, inputState) {
+        snapshotFlow { inputState.textContent.text.toString() to inputState.pendingAttachments }
+            .collectLatest { (text, attachments) ->
+                val parts = if (text.isBlank() && attachments.isEmpty()) {
+                    emptyList()
+                } else {
+                    listOf(UIMessagePart.Text(text)) + attachments.map { it.part }
+                }
+                if (parts.isNotEmpty()) {
+                    delay(300L)
+                }
+                debouncedPendingParts = parts
+            }
+    }
+
+    val memoryContextEnabled = assistant.enableMemory && persistenceMode == ChatPersistenceMode.NORMAL
+    val memoryCandidatesSig = remember(memoryCandidates.size, memoryCandidates.firstOrNull()?.id, memoryCandidates.lastOrNull()?.id, memoryContextEnabled, assistant.useRagMemoryRetrieval, assistant.ragIncludeCore, assistant.ragIncludeEpisodes) {
+        var h = memoryCandidates.size.toLong()
+        for (m in memoryCandidates) {
+            h = (h xor m.id.toLong() xor m.timestamp xor (m.content.length.toLong() shl 16) xor (m.type.toLong() shl 48)) * 1099511628211L
+        }
+        h
+    }
+    val memorySummarySig = remember(memoryContextEnabled, assistant.enableMemorySummary, memorySummary?.updatedAt, memorySummary?.rawMarkdown?.length, assistant.memorySummaryTokenBudget) {
         if (memoryContextEnabled && assistant.enableMemorySummary && memorySummary != null) {
-            listOf(memorySummary.rawMarkdown, memorySummary.updatedAt).hashCode()
+            listOf(memorySummary.updatedAt, memorySummary.rawMarkdown.length, assistant.memorySummaryTokenBudget).hashCode()
         } else {
             0
         }
     }
-    val sourceKey = remember(
-        conversation,
+    val pendingPartsSig = remember(debouncedPendingParts) {
+        var h = debouncedPendingParts.size.toLong()
+        for (part in debouncedPendingParts) {
+            h = when (part) {
+                is UIMessagePart.Text -> (h xor part.text.length.toLong() xor (part.text.hashCode().toLong() shl 16)) * 1099511628211L
+                else -> (h xor part.hashCode().toLong()) * 1099511628211L
+            }
+        }
+        h
+    }
+    val workspaceReady = boundWorkspace?.shellStatus == WorkspaceShellStatus.READY.name
+    val baseComputeKey = remember(
+        conversationSignature,
+        activeModel.id,
+        activeModel.contextCapacityTokens,
         assistant,
-        activeModel,
         settings,
-        memoryRevision,
-        memorySummaryRevision,
+        memoryContextEnabled,
+        memoryCandidatesSig,
+        memorySummarySig,
+        workspaceReady,
         pythonExtensionsRevision,
         studioHubRevision,
         browserSecretsRevision,
     ) {
-        contextUsageSourceKey(
-            conversation = conversation,
-            assistant = assistant,
-            model = activeModel,
-            settings = settings,
-            memoryRevision = memoryRevision,
-            memorySummaryRevision = memorySummaryRevision,
-            pythonExtensionsRevision = pythonExtensionsRevision,
-            studioHubRevision = studioHubRevision,
-            browserSecretsRevision = browserSecretsRevision,
-        )
+        var h = conversationSignature
+        h = (h xor activeModel.id.hashCode().toLong()) * 1099511628211L
+        h = (h xor (activeModel.contextCapacityTokens ?: 0).toLong()) * 1099511628211L
+        h = (h xor assistant.hashCode().toLong()) * 1099511628211L
+        h = (h xor settings.hashCode().toLong()) * 1099511628211L
+        h = (h xor memoryCandidatesSig) * 1099511628211L
+        h = (h xor memorySummarySig.toLong()) * 1099511628211L
+        h = (h xor (if (workspaceReady) 1L else 0L)) * 1099511628211L
+        h = (h xor pythonExtensionsRevision.toLong()) * 1099511628211L
+        h = (h xor studioHubRevision.toLong()) * 1099511628211L
+        h = (h xor browserSecretsRevision.toLong()) * 1099511628211L
+        h
     }
-    val matchingRequestUsage = requestUsage?.takeIf { usage -> usage.sourceKey == sourceKey }
-    if (!hasPendingInput && matchingRequestUsage != null) return matchingRequestUsage
 
-    val observedMemoryTokenTotals = rawMessages.asReversed().mapNotNull { message ->
-        message.usedMemories.orEmpty()
-            .sumOf { memory ->
-                memory.contextTokenCount
-                    ?: ContextTokenEstimator.textTokens(memory.memoryContent, activeModel)
+    val computedUsage by produceState<ContextUsageBreakdown?>(
+        initialValue = requestUsage,
+        key1 = baseComputeKey,
+        key2 = pendingPartsSig,
+        key3 = Triple(isGenerating, requestUsage?.sourceKey, requestUsage?.usedTokens),
+    ) {
+        val pendingParts = debouncedPendingParts
+        val hasPendingInput = pendingParts.any { part ->
+            part !is UIMessagePart.Text || part.text.isNotBlank()
+        }
+        if (isGenerating && !hasPendingInput) {
+            if (requestUsage != null) {
+                value = requestUsage
             }
-            .takeIf { it > 0 }
-    }.take(6)
-    val availableSkills = settings.skills.filter { skill ->
-        skill.instructions.isNotBlank()
-    }
-    val allSkillIds = availableSkills.map { skill -> skill.id }.toSet()
-    val assistantAvailableSkillIds = availableSkills
-        .filter { skill -> skill.isAvailableForAssistant(assistant.id) }
-        .map { skill -> skill.id }
-        .toSet()
-    val assistantDefaultSkillIds = assistant.enabledSkillIds.intersect(assistantAvailableSkillIds)
-    val activeSkillIds = resolveActiveSkillIds(
-        assistantDefaultSkillIds = assistantDefaultSkillIds,
-        conversationSkillIds = conversation.enabledModeIds,
-        turnScopedSkillIds = emptySet(),
-        allSkillIds = allSkillIds,
-        alwaysEnabledSkillIds = availableSkills
-            .filter { skill -> skill.alwaysEnabled && skill.id in assistantAvailableSkillIds }
-            .map { skill -> skill.id }
-            .toSet(),
-    )
-    val enabledSkills = remember(availableSkills, activeSkillIds) {
-        availableSkills.filter { skill -> skill.id in activeSkillIds }
-    }
-    val activeLorebookIds = conversation.enabledLorebookIds ?: assistant.enabledLorebookIds
-    val activeLorebooks = remember(settings.lorebooks, activeLorebookIds) {
-        settings.lorebooks.filter { lorebook -> lorebook.enabled && lorebook.id in activeLorebookIds }
-    }
-    val activeLoreEntries = remember(activeLorebooks) {
-        activeLorebooks.flatMap { lorebook -> lorebook.entries.filter { it.enabled } }
-    }
-    val deterministicLoreEntriesWithBook = remember(activeLorebooks, rawMessages) {
-        val recentText = rawMessages.takeLast(10).joinToString(" ") { message -> message.toText() }
-        activeLorebooks.flatMap { lorebook ->
-            lorebook.entries
-                .filter { entry ->
-                    entry.enabled && when (entry.activationType) {
-                        LorebookActivationType.ALWAYS -> true
-                        LorebookActivationType.RAG -> false
-                        LorebookActivationType.KEYWORDS -> entry.keywords.any { keyword ->
-                            if (entry.useRegex) {
-                                runCatching {
-                                    val options = if (entry.caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
-                                    Regex(keyword, options).containsMatchIn(recentText)
-                                }.getOrDefault(false)
-                            } else if (entry.caseSensitive) {
-                                recentText.contains(keyword)
-                            } else {
-                                recentText.contains(keyword, ignoreCase = true)
+            return@produceState
+        }
+
+        val computed = withContext(Dispatchers.Default) {
+            val smartActive = (activeModel.contextCapacityTokens ?: 0) > 0
+            val cachedBase = baseMeterCache.cached?.takeIf { it.baseKey == baseComputeKey }
+
+            val base = if (cachedBase != null) {
+                cachedBase
+            } else {
+                val rawMessages = conversation.currentMessages
+                val messages = me.rerere.rikkahub.data.browser.ScreenshotBudget.apply(
+                    effectiveHistoryForContext(
+                        messages = rawMessages,
+                        smartManagement = smartActive,
+                        summaryUpToIndex = conversation.contextSummaryUpToIndex.takeIf {
+                            !conversation.contextSummary.isNullOrBlank()
+                        } ?: -1,
+                        truncateIndex = conversation.truncateIndex,
+                        manualHistoryLimit = assistant.maxHistoryMessages,
+                    ),
+                    maxScreenshots = settings.browserSettings.maxScreenshotsInContext,
+                )
+                val eligibleMemoryCandidates = if (!memoryContextEnabled) {
+                    emptyList()
+                } else if (!assistant.useRagMemoryRetrieval) {
+                    memoryCandidates.filter { memory -> memory.type == 0 }.take(50)
+                } else {
+                    memoryCandidates.filter { memory ->
+                        (memory.type == 0 && assistant.ragIncludeCore) ||
+                            (memory.type == 1 && assistant.ragIncludeEpisodes)
+                    }.take(1_000)
+                }
+                val memoryRevision = eligibleMemoryCandidates.fold(17) { acc, memory ->
+                    var r = acc * 31 + memory.id
+                    r = r * 31 + memory.content.length
+                    r = r * 31 + memory.type
+                    r = r * 31 + memory.timestamp.hashCode()
+                    r
+                }
+                val memorySummaryRevision = if (memoryContextEnabled && assistant.enableMemorySummary && memorySummary != null) {
+                    listOf(memorySummary.rawMarkdown.length, memorySummary.updatedAt).hashCode()
+                } else {
+                    0
+                }
+                val sourceKey = contextUsageSourceKey(
+                    conversation = conversation,
+                    assistant = assistant,
+                    model = activeModel,
+                    settings = settings,
+                    memoryRevision = memoryRevision,
+                    memorySummaryRevision = memorySummaryRevision,
+                    pythonExtensionsRevision = pythonExtensionsRevision,
+                    studioHubRevision = studioHubRevision,
+                    browserSecretsRevision = browserSecretsRevision,
+                )
+                val matchingRequestUsage = requestUsage?.takeIf { usage -> usage.sourceKey == sourceKey }
+                if (!hasPendingInput && matchingRequestUsage != null) {
+                    return@withContext matchingRequestUsage
+                }
+
+                val observedMemoryTokenTotals = rawMessages.asReversed().mapNotNull { message ->
+                    message.usedMemories.orEmpty()
+                        .sumOf { memory ->
+                            memory.contextTokenCount
+                                ?: ContextTokenEstimator.textTokens(memory.memoryContent, activeModel)
+                        }
+                        .takeIf { it > 0 }
+                }.take(6)
+                val availableSkills = settings.skills.filter { skill ->
+                    skill.instructions.isNotBlank()
+                }
+                val allSkillIds = availableSkills.map { skill -> skill.id }.toSet()
+                val assistantAvailableSkillIds = availableSkills
+                    .filter { skill -> skill.isAvailableForAssistant(assistant.id) }
+                    .map { skill -> skill.id }
+                    .toSet()
+                val assistantDefaultSkillIds = assistant.enabledSkillIds.intersect(assistantAvailableSkillIds)
+                val activeSkillIds = resolveActiveSkillIds(
+                    assistantDefaultSkillIds = assistantDefaultSkillIds,
+                    conversationSkillIds = conversation.enabledModeIds,
+                    turnScopedSkillIds = emptySet(),
+                    allSkillIds = allSkillIds,
+                    alwaysEnabledSkillIds = availableSkills
+                        .filter { skill -> skill.alwaysEnabled && skill.id in assistantAvailableSkillIds }
+                        .map { skill -> skill.id }
+                        .toSet(),
+                )
+                val enabledSkills = availableSkills.filter { skill -> skill.id in activeSkillIds }
+                val activeLorebookIds = conversation.enabledLorebookIds ?: assistant.enabledLorebookIds
+                val activeLorebooks = settings.lorebooks.filter { lorebook ->
+                    lorebook.enabled && lorebook.id in activeLorebookIds
+                }
+                val activeLoreEntries = activeLorebooks.flatMap { lorebook ->
+                    lorebook.entries.filter { it.enabled }
+                }
+                val recentText = rawMessages.takeLast(10).joinToString(" ") { message -> message.toText() }
+                val deterministicLoreEntriesWithBook = activeLorebooks.flatMap { lorebook ->
+                    lorebook.entries
+                        .filter { entry ->
+                            entry.enabled && when (entry.activationType) {
+                                LorebookActivationType.ALWAYS -> true
+                                LorebookActivationType.RAG -> false
+                                LorebookActivationType.KEYWORDS -> entry.keywords.any { keyword ->
+                                    if (entry.useRegex) {
+                                        runCatching {
+                                            val options = if (entry.caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+                                            Regex(keyword, options).containsMatchIn(recentText)
+                                        }.getOrDefault(false)
+                                    } else if (entry.caseSensitive) {
+                                        recentText.contains(keyword)
+                                    } else {
+                                        recentText.contains(keyword, ignoreCase = true)
+                                    }
+                                }
                             }
+                        }
+                        .map { entry -> lorebook to entry }
+                }
+                val deterministicLoreEntries = deterministicLoreEntriesWithBook.map { it.second }
+                fun loreEntryTokenCost(entry: me.rerere.rikkahub.data.model.LorebookEntry): Int =
+                    ContextTokenEstimator.textTokens(entry.prompt, activeModel) +
+                        entry.attachments.sumOf { attachment ->
+                            when (attachment.type) {
+                                ModeAttachmentType.IMAGE -> 1_024
+                                ModeAttachmentType.VIDEO -> 4_096
+                                ModeAttachmentType.AUDIO -> 2_000
+                                ModeAttachmentType.DOCUMENT -> 512
+                            }
+                        }
+                val loreEntryTokensById = activeLoreEntries.associate { entry ->
+                    entry.id.toString() to loreEntryTokenCost(entry)
+                }
+                val observedConditionalTokenTotals = rawMessages.asReversed().mapNotNull { message ->
+                    message.usedLorebookEntries.orEmpty()
+                        .filter { it.activationReason?.startsWith("RAG Match") == true }
+                        .sumOf { used ->
+                            used.contextTokenCount ?: loreEntryTokensById[used.entryId] ?: 0
+                        }
+                        .takeIf { it > 0 }
+                }.take(6)
+                val conditionalContextCandidateTokens = activeLoreEntries
+                    .filter { it.activationType == LorebookActivationType.RAG }
+                    .sumOf { entry -> loreEntryTokensById[entry.id.toString()] ?: 0 }
+
+                // Cached by (memoryRevision, modelKey) so unchanged memories are never re-tokenized.
+                val modelKey = activeModel.canonicalModelId ?: activeModel.modelId
+                val eligibleMemoryCandidateTokens = memoryTokenCache.getOrPut(memoryRevision to modelKey) {
+                    eligibleMemoryCandidates.sumOf { memory ->
+                        ContextTokenEstimator.textTokens(memory.content, activeModel).toLong()
+                    }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                }
+                val probableTemporaryTokens = probableTemporaryTokenReserve(
+                    model = activeModel,
+                    requestedOutputTokens = assistant.maxTokens,
+                    memoryEnabled = memoryContextEnabled,
+                    memoryRecallIsConditional = assistant.useRagMemoryRetrieval,
+                    memoryCandidateLimit = if (assistant.ragLimit > 50) 1_000 else assistant.ragLimit,
+                    memoryCandidateTokens = eligibleMemoryCandidateTokens,
+                    memoryBudgetFraction = when (assistant.contextPriority) {
+                        me.rerere.rikkahub.data.model.ContextPriority.CHAT_HISTORY -> 0.20
+                        me.rerere.rikkahub.data.model.ContextPriority.BALANCED -> 0.40
+                        me.rerere.rikkahub.data.model.ContextPriority.MEMORIES -> 0.65
+                    },
+                    observedMemoryTokenTotals = observedMemoryTokenTotals,
+                    conditionalContextCandidateTokens = conditionalContextCandidateTokens,
+                    observedConditionalTokenTotals = observedConditionalTokenTotals,
+                )
+                val skillText = formatSkillsAccountingText(skillsRoot, enabledSkills)
+                val lorebookText = deterministicLoreEntries.joinToString("
+") { entry -> entry.prompt }
+                val skillTokens = ContextTokenEstimator.textTokens(skillText, activeModel)
+                val lorebookTokens = ContextTokenEstimator.textTokens(lorebookText, activeModel)
+                fun me.rerere.rikkahub.data.model.ModeAttachment.toContextPart(): UIMessagePart = when (type) {
+                    ModeAttachmentType.IMAGE -> UIMessagePart.Image(url)
+                    ModeAttachmentType.VIDEO -> UIMessagePart.Video(url)
+                    ModeAttachmentType.AUDIO -> UIMessagePart.Audio(url)
+                    ModeAttachmentType.DOCUMENT -> UIMessagePart.Document(url, fileName, mime)
+                }
+                val knownContextAttachments = buildList {
+                    enabledSkills.flatMapTo(this) { skill -> skill.attachments.map { it.toContextPart() } }
+                    deterministicLoreEntries.flatMapTo(this) { entry -> entry.attachments.map { it.toContextPart() } }
+                }
+                val knownContextMediaTokens = knownContextAttachments.sumOf { part ->
+                    ContextTokenEstimator.partTokens(part, activeModel)
+                }
+                val toolAccounting = computePreRequestToolAccounting(
+                    model = activeModel,
+                    assistant = assistant,
+                    settings = settings,
+                    includeMemoryTools = memoryContextEnabled,
+                    availableSkills = availableSkills,
+                    assistantDefaultSkillIds = assistantDefaultSkillIds,
+                    conversationSkillIds = conversation.enabledModeIds,
+                    workspaceReady = workspaceReady,
+                    includePythonTools = true,
+                    browserSecretsStore = browserSecretsStore,
+                )
+                val toolDefinitionText = toolAccounting.toolDefinitionText
+                val embeddedToolText = if (matchingRequestUsage != null) "" else toolAccounting.embeddedToolText
+                val toolDefinitionTokens = matchingRequestUsage?.toolDefinitionTokens ?: toolAccounting.toolDefinitionTokens
+                val promptBundle = buildPromptInjectionBundle(
+                    assistant = assistant,
+                    settings = settings,
+                    model = activeModel,
+                    rawMessages = rawMessages,
+                    retainedMessages = messages,
+                    hasVisualTool = toolAccounting.toolNames.any { it in VISUAL_TOOL_NAMES },
+                    conversationEnabledInstructionIds = conversation.enabledInstructionIds,
+                    allowGlobalPromptInjections = true,
+                    studioItems = studioHubItems,
+                )
+                val memorySummaryText = if (memoryContextEnabled && assistant.enableMemorySummary) {
+                    memorySummary?.let { MemoryContextPlanner.buildHierarchicalSummarySystemBlock(it, null, assistant.memorySummaryTokenBudget) }.orEmpty()
+                } else {
+                    ""
+                }
+                val customInstructionsTokens = ContextTokenEstimator.textTokens(promptBundle.customInstructionsText, activeModel)
+                val memorySummaryTokens = ContextTokenEstimator.textTokens(memorySummaryText, activeModel)
+                val featurePromptsTokens = ContextTokenEstimator.textTokens(promptBundle.featurePromptsText, activeModel)
+                val baseSmartInputBudget = if (smartActive) {
+                    smartInputBudget(activeModel, assistant.maxTokens)
+                } else {
+                    null
+                }
+                val deterministicContextTokens = ContextTokenEstimator.textTokens(promptBundle.systemPromptText, activeModel) +
+                    customInstructionsTokens +
+                    memorySummaryTokens +
+                    ContextTokenEstimator.textTokens(conversation.contextSummary.orEmpty(), activeModel) +
+                    skillTokens + lorebookTokens + featurePromptsTokens +
+                    toolDefinitionTokens + ContextTokenEstimator.textTokens(embeddedToolText, activeModel) +
+                    knownContextMediaTokens
+                val fixedMemorySelection = if (
+                    !smartActive || assistant.useRagMemoryRetrieval ||
+                    eligibleMemoryCandidates.isEmpty() || baseSmartInputBudget == null
+                ) {
+                    null
+                } else {
+                    selectSmartMemoryContext(
+                        candidates = eligibleMemoryCandidates,
+                        model = activeModel,
+                        inputBudgetTokens = baseSmartInputBudget,
+                        requiredContextTokens = deterministicContextTokens,
+                        historyMessages = messages,
+                        contextPriority = assistant.contextPriority,
+                        episodeGroup = { "Older" },
+                    )
+                }
+                val fixedMemoryText = fixedMemorySelection?.promptText.orEmpty()
+                val fixedMemoryTokens = fixedMemorySelection?.promptTokens ?: 0
+                val ragEstimatedMemories = if (assistant.useRagMemoryRetrieval && fixedMemorySelection == null) {
+                    val limit = if (assistant.ragLimit > 50) 1_000 else assistant.ragLimit.coerceAtLeast(0)
+                    eligibleMemoryCandidates.take(limit)
+                } else {
+                    emptyList()
+                }
+                val ragEstimatedMemoryTokens = if (!assistant.useRagMemoryRetrieval || fixedMemorySelection != null) {
+                    0
+                } else if (observedMemoryTokenTotals.isNotEmpty()) {
+                    observedMemoryTokenTotals.average().toInt().coerceAtLeast(0)
+                } else if (ragEstimatedMemories.size == eligibleMemoryCandidates.size) {
+                    eligibleMemoryCandidateTokens
+                } else {
+                    ragEstimatedMemories.sumOf { memory ->
+                        ContextTokenEstimator.textTokens(memory.content, activeModel).toLong()
+                    }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                }
+                val displayedMemoryTokens = if (assistant.useRagMemoryRetrieval && fixedMemorySelection == null) {
+                    ragEstimatedMemoryTokens
+                } else {
+                    fixedMemoryTokens
+                }
+                val displayedMemoryCount = if (assistant.useRagMemoryRetrieval && fixedMemorySelection == null) {
+                    val lastRecalledCount = rawMessages.asReversed()
+                        .firstOrNull { !it.usedMemories.isNullOrEmpty() }
+                        ?.usedMemories
+                        ?.size
+                    lastRecalledCount ?: ragEstimatedMemories.size
+                } else {
+                    fixedMemorySelection?.memories?.size ?: 0
+                }
+                val effectiveSmartInputBudget = baseSmartInputBudget?.let { budget ->
+                    (budget - probableTemporaryTokens).coerceAtLeast(1)
+                }
+                val toolMapEntries = buildList {
+                    if (toolAccounting.localAndSearchTokens > 0) {
+                        add(
+                            ContextMapEntry(
+                                category = ContextMapCategory.TOOL_DEFINITIONS,
+                                id = "tools:local",
+                                label = "Local Tools & Search",
+                                subtitle = "${toolAccounting.localAndSearchCount} active ${if (toolAccounting.localAndSearchCount == 1) "tool" else "tools"}",
+                                tokens = toolAccounting.localAndSearchTokens,
+                                itemCount = toolAccounting.localAndSearchCount,
+                            )
+                        )
+                    }
+                    if (toolAccounting.mcpTokens > 0) {
+                        add(
+                            ContextMapEntry(
+                                category = ContextMapCategory.TOOL_DEFINITIONS,
+                                id = "tools:mcp",
+                                label = "MCP & Extensions",
+                                subtitle = "${toolAccounting.mcpCount} active MCP ${if (toolAccounting.mcpCount == 1) "tool" else "tools"}",
+                                tokens = toolAccounting.mcpTokens,
+                                itemCount = toolAccounting.mcpCount,
+                            )
+                        )
+                    }
+                    if (toolAccounting.workspaceTokens > 0) {
+                        add(
+                            ContextMapEntry(
+                                category = ContextMapCategory.TOOL_DEFINITIONS,
+                                id = "tools:workspace",
+                                label = "Workspace Tools",
+                                subtitle = "${toolAccounting.workspaceCount} active workspace ${if (toolAccounting.workspaceCount == 1) "tool" else "tools"}",
+                                tokens = toolAccounting.workspaceTokens,
+                                itemCount = toolAccounting.workspaceCount,
+                            )
+                        )
+                    }
+                }
+                val messagesToCount = if (smartActive) {
+                    val namedTokens = ContextTokenEstimator.textTokens(promptBundle.systemPromptText, activeModel) +
+                        customInstructionsTokens +
+                        memorySummaryTokens +
+                        ContextTokenEstimator.textTokens(conversation.contextSummary.orEmpty(), activeModel) +
+                        fixedMemoryTokens + skillTokens + lorebookTokens + featurePromptsTokens +
+                        toolDefinitionTokens + ContextTokenEstimator.textTokens(embeddedToolText, activeModel) +
+                        knownContextMediaTokens
+                    val messageBudget = ((effectiveSmartInputBudget ?: Int.MAX_VALUE) - namedTokens)
+                        .coerceAtLeast(1)
+                    smartFitContext(
+                        messages = messages,
+                        model = activeModel,
+                        messageBudgetTokens = messageBudget,
+                    )
+                } else {
+                    messages
+                }
+                val raw = ContextTokenEstimator.breakdown(
+                    messages = messagesToCount,
+                    model = activeModel,
+                    systemPromptText = promptBundle.systemPromptText,
+                    customInstructionsText = promptBundle.customInstructionsText,
+                    customInstructionsTokensOverride = customInstructionsTokens,
+                    memorySummaryText = memorySummaryText,
+                    memorySummaryTokensOverride = memorySummaryTokens,
+                    summaryText = conversation.contextSummary.orEmpty(),
+                    memoryText = fixedMemoryText,
+                    memoryTokensOverride = displayedMemoryTokens,
+                    skillText = skillText,
+                    lorebookText = lorebookText,
+                    skillTokensOverride = skillTokens,
+                    lorebookTokensOverride = lorebookTokens,
+                    featurePromptsText = promptBundle.featurePromptsText,
+                    featurePromptsTokensOverride = featurePromptsTokens,
+                    toolDefinitionText = toolDefinitionText,
+                    toolDefinitionTokensOverride = toolDefinitionTokens,
+                    embeddedToolText = embeddedToolText,
+                    pendingParts = knownContextAttachments,
+                    usableInputTokens = effectiveSmartInputBudget,
+                    sourceKey = sourceKey,
+                )
+                val baseBreakdown = raw.copy(
+                    mapEntries = buildContextMapEntries(
+                        model = activeModel,
+                        assistant = assistant,
+                        bundle = promptBundle,
+                        memorySummaryTokens = raw.memorySummaryTokens,
+                        memoryTokens = raw.memoryTokens,
+                        memoryCount = displayedMemoryCount,
+                        summaryTokens = raw.summaryTokens,
+                        enabledSkills = enabledSkills,
+                        skillsRoot = skillsRoot,
+                        activatedLorebookEntries = deterministicLoreEntriesWithBook,
+                        toolEntries = toolMapEntries,
+                        toolCallTokens = raw.toolCallTokens,
+                        conversationTokens = raw.conversationTokens,
+                        conversationMessageCount = messagesToCount.size,
+                        mediaTokens = raw.mediaTokens,
+                        imageCount = raw.imageCount,
+                        isMemoryEstimated = assistant.useRagMemoryRetrieval && fixedMemorySelection == null,
+                    )
+                )
+                CachedBaseContextMeter(
+                    baseKey = baseComputeKey,
+                    breakdown = baseBreakdown,
+                    messages = messages,
+                    promptBundle = promptBundle,
+                    customInstructionsTokens = customInstructionsTokens,
+                    memorySummaryText = memorySummaryText,
+                    memorySummaryTokens = memorySummaryTokens,
+                    featurePromptsTokens = featurePromptsTokens,
+                    fixedMemoryText = fixedMemoryText,
+                    fixedMemoryTokens = fixedMemoryTokens,
+                    displayedMemoryTokens = displayedMemoryTokens,
+                    displayedMemoryCount = displayedMemoryCount,
+                    fixedMemorySelectionPresent = fixedMemorySelection != null,
+                    skillText = skillText,
+                    lorebookText = lorebookText,
+                    skillTokens = skillTokens,
+                    lorebookTokens = lorebookTokens,
+                    toolDefinitionText = toolDefinitionText,
+                    embeddedToolText = embeddedToolText,
+                    toolDefinitionTokens = toolDefinitionTokens,
+                    knownContextAttachments = knownContextAttachments,
+                    knownContextMediaTokens = knownContextMediaTokens,
+                    effectiveSmartInputBudget = effectiveSmartInputBudget,
+                    sourceKey = sourceKey,
+                    enabledSkills = enabledSkills,
+                    deterministicLoreEntriesWithBook = deterministicLoreEntriesWithBook,
+                    toolMapEntries = toolMapEntries,
+                ).also { baseMeterCache.cached = it }
+            }
+
+            if (!hasPendingInput) {
+                base.breakdown
+            } else {
+                var pendingTextTokens = 0
+                var pendingMediaTokens = 0
+                var pendingImages = 0
+                pendingParts.forEach { part ->
+                    when (part) {
+                        is UIMessagePart.Image -> {
+                            pendingMediaTokens += ContextTokenEstimator.partTokens(part, activeModel)
+                            pendingImages++
+                        }
+                        is UIMessagePart.Video, is UIMessagePart.Audio, is UIMessagePart.Document -> {
+                            pendingMediaTokens += ContextTokenEstimator.partTokens(part, activeModel)
+                        }
+                        else -> {
+                            pendingTextTokens += ContextTokenEstimator.partTokens(part, activeModel)
                         }
                     }
                 }
-                .map { entry -> lorebook to entry }
-        }
-    }
-    val deterministicLoreEntries = remember(deterministicLoreEntriesWithBook) {
-        deterministicLoreEntriesWithBook.map { it.second }
-    }
-    fun loreEntryTokenCost(entry: me.rerere.rikkahub.data.model.LorebookEntry): Int =
-        ContextTokenEstimator.textTokens(entry.prompt, activeModel) +
-            entry.attachments.sumOf { attachment ->
-                when (attachment.type) {
-                    ModeAttachmentType.IMAGE -> 1_024
-                    ModeAttachmentType.VIDEO -> 4_096
-                    ModeAttachmentType.AUDIO -> 2_000
-                    ModeAttachmentType.DOCUMENT -> 512
-                }
-            }
-    val loreEntryTokensById = remember(activeLoreEntries, activeModel) {
-        activeLoreEntries.associate { entry ->
-            entry.id.toString() to loreEntryTokenCost(entry)
-        }
-    }
-    val observedConditionalTokenTotals = rawMessages.asReversed().mapNotNull { message ->
-        message.usedLorebookEntries.orEmpty()
-            .filter { it.activationReason?.startsWith("RAG Match") == true }
-            .sumOf { used ->
-                used.contextTokenCount ?: loreEntryTokensById[used.entryId] ?: 0
-            }
-            .takeIf { it > 0 }
-    }.take(6)
-    val conditionalContextCandidateTokens = remember(activeLoreEntries, loreEntryTokensById) {
-        activeLoreEntries
-            .filter { it.activationType == LorebookActivationType.RAG }
-            .sumOf { entry -> loreEntryTokensById[entry.id.toString()] ?: 0 }
-    }
-    val eligibleMemoryCandidateTokens = remember(eligibleMemoryCandidates, activeModel) {
-        eligibleMemoryCandidates.sumOf { memory ->
-            ContextTokenEstimator.textTokens(memory.content, activeModel).toLong()
-        }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    }
-    val probableTemporaryTokens = probableTemporaryTokenReserve(
-        model = activeModel,
-        requestedOutputTokens = assistant.maxTokens,
-        memoryEnabled = memoryContextEnabled,
-        memoryRecallIsConditional = assistant.useRagMemoryRetrieval,
-        memoryCandidateLimit = if (assistant.ragLimit > 50) 1_000 else assistant.ragLimit,
-        memoryCandidateTokens = eligibleMemoryCandidateTokens,
-        memoryBudgetFraction = when (assistant.contextPriority) {
-            me.rerere.rikkahub.data.model.ContextPriority.CHAT_HISTORY -> 0.20
-            me.rerere.rikkahub.data.model.ContextPriority.BALANCED -> 0.40
-            me.rerere.rikkahub.data.model.ContextPriority.MEMORIES -> 0.65
-        },
-        observedMemoryTokenTotals = observedMemoryTokenTotals,
-        conditionalContextCandidateTokens = conditionalContextCandidateTokens,
-        observedConditionalTokenTotals = observedConditionalTokenTotals,
-    )
-    val skillText = remember(enabledSkills, skillsRoot) {
-        formatSkillsAccountingText(skillsRoot, enabledSkills)
-    }
-    val lorebookText = remember(deterministicLoreEntries) {
-        deterministicLoreEntries.joinToString("\n") { entry -> entry.prompt }
-    }
-    val skillTokens = remember(skillText, activeModel) {
-        ContextTokenEstimator.textTokens(skillText, activeModel)
-    }
-    val lorebookTokens = remember(lorebookText, activeModel) {
-        ContextTokenEstimator.textTokens(lorebookText, activeModel)
-    }
-    fun me.rerere.rikkahub.data.model.ModeAttachment.toContextPart(): UIMessagePart = when (type) {
-        ModeAttachmentType.IMAGE -> UIMessagePart.Image(url)
-        ModeAttachmentType.VIDEO -> UIMessagePart.Video(url)
-        ModeAttachmentType.AUDIO -> UIMessagePart.Audio(url)
-        ModeAttachmentType.DOCUMENT -> UIMessagePart.Document(url, fileName, mime)
-    }
-    val knownContextAttachments = remember(enabledSkills, deterministicLoreEntries) {
-        buildList {
-            enabledSkills.flatMapTo(this) { skill -> skill.attachments.map { it.toContextPart() } }
-            deterministicLoreEntries.flatMapTo(this) { entry -> entry.attachments.map { it.toContextPart() } }
-        }
-    }
-    val knownContextMediaTokens = remember(knownContextAttachments, activeModel) {
-        knownContextAttachments.sumOf { part ->
-            ContextTokenEstimator.partTokens(part, activeModel)
-        }
-    }
-    val workspaceReady = boundWorkspace?.shellStatus == WorkspaceShellStatus.READY.name
-    val toolAccounting = remember(
-        activeModel,
-        assistant,
-        settings,
-        memoryContextEnabled,
-        availableSkills,
-        assistantDefaultSkillIds,
-        conversation.enabledModeIds,
-        workspaceReady,
-        pythonExtensionsRevision,
-        browserSecretsRevision,
-    ) {
-        computePreRequestToolAccounting(
-            model = activeModel,
-            assistant = assistant,
-            settings = settings,
-            includeMemoryTools = memoryContextEnabled,
-            availableSkills = availableSkills,
-            assistantDefaultSkillIds = assistantDefaultSkillIds,
-            conversationSkillIds = conversation.enabledModeIds,
-            workspaceReady = workspaceReady,
-            includePythonTools = true,
-            browserSecretsStore = browserSecretsStore,
-        )
-    }
-    val toolDefinitionText = toolAccounting.toolDefinitionText
-    val embeddedToolText = if (matchingRequestUsage != null) "" else toolAccounting.embeddedToolText
-    val toolDefinitionTokens = matchingRequestUsage?.toolDefinitionTokens ?: toolAccounting.toolDefinitionTokens
+                val framingDelta = if (base.messages.isEmpty()) 7 else 4
+                val estimatedTotalTokens = base.breakdown.usedTokens + pendingTextTokens + pendingMediaTokens + framingDelta
+                val budgetLimit = base.effectiveSmartInputBudget ?: Int.MAX_VALUE
 
-    val promptBundle = remember(
-        assistant,
-        settings,
-        activeModel,
-        rawMessages,
-        messages,
-        toolAccounting.toolNames,
-        conversation.enabledInstructionIds,
-        studioHubItems,
-    ) {
-        buildPromptInjectionBundle(
-            assistant = assistant,
-            settings = settings,
-            model = activeModel,
-            rawMessages = rawMessages,
-            retainedMessages = messages,
-            hasVisualTool = toolAccounting.toolNames.any { it in VISUAL_TOOL_NAMES },
-            conversationEnabledInstructionIds = conversation.enabledInstructionIds,
-            allowGlobalPromptInjections = true,
-            studioItems = studioHubItems,
-        )
-    }
-    val memorySummaryText = remember(memoryContextEnabled, assistant.enableMemorySummary, memorySummary, assistant.memorySummaryTokenBudget) {
-        if (memoryContextEnabled && assistant.enableMemorySummary) {
-            memorySummary?.let { MemoryContextPlanner.buildHierarchicalSummarySystemBlock(it, null, assistant.memorySummaryTokenBudget) }.orEmpty()
-        } else {
-            ""
-        }
-    }
-    val customInstructionsTokens = remember(promptBundle.customInstructionsText, activeModel) {
-        ContextTokenEstimator.textTokens(promptBundle.customInstructionsText, activeModel)
-    }
-    val memorySummaryTokens = remember(memorySummaryText, activeModel) {
-        ContextTokenEstimator.textTokens(memorySummaryText, activeModel)
-    }
-    val featurePromptsTokens = remember(promptBundle.featurePromptsText, activeModel) {
-        ContextTokenEstimator.textTokens(promptBundle.featurePromptsText, activeModel)
-    }
-    val baseSmartInputBudget = if (smartActive) {
-        smartInputBudget(activeModel, assistant.maxTokens)
-    } else {
-        null
-    }
-    val deterministicContextTokens = ContextTokenEstimator.textTokens(promptBundle.systemPromptText, activeModel) +
-        customInstructionsTokens +
-        memorySummaryTokens +
-        ContextTokenEstimator.textTokens(conversation.contextSummary.orEmpty(), activeModel) +
-        skillTokens + lorebookTokens + featurePromptsTokens +
-        toolDefinitionTokens + ContextTokenEstimator.textTokens(embeddedToolText, activeModel) +
-        knownContextMediaTokens
-    val fixedMemorySelection = remember(
-        eligibleMemoryCandidates,
-        activeModel,
-        baseSmartInputBudget,
-        deterministicContextTokens,
-        messages,
-        assistant.contextPriority,
-        assistant.useRagMemoryRetrieval,
-    ) {
-        if (
-            !smartActive || assistant.useRagMemoryRetrieval ||
-            eligibleMemoryCandidates.isEmpty() || baseSmartInputBudget == null
-        ) {
-            null
-        } else {
-            selectSmartMemoryContext(
-                candidates = eligibleMemoryCandidates,
-                model = activeModel,
-                inputBudgetTokens = baseSmartInputBudget,
-                requiredContextTokens = deterministicContextTokens,
-                historyMessages = messages,
-                contextPriority = assistant.contextPriority,
-                episodeGroup = { "Older" },
-            )
-        }
-    }
-    val fixedMemoryText = fixedMemorySelection?.promptText.orEmpty()
-    val fixedMemoryTokens = fixedMemorySelection?.promptTokens ?: 0
-    val ragEstimatedMemories = remember(
-        assistant.useRagMemoryRetrieval,
-        assistant.ragLimit,
-        fixedMemorySelection,
-        eligibleMemoryCandidates,
-    ) {
-        if (assistant.useRagMemoryRetrieval && fixedMemorySelection == null) {
-            val limit = if (assistant.ragLimit > 50) 1_000 else assistant.ragLimit.coerceAtLeast(0)
-            eligibleMemoryCandidates.take(limit)
-        } else {
-            emptyList()
-        }
-    }
-    val ragEstimatedMemoryTokens = remember(
-        assistant.useRagMemoryRetrieval,
-        fixedMemorySelection,
-        observedMemoryTokenTotals,
-        ragEstimatedMemories,
-        activeModel,
-    ) {
-        if (!assistant.useRagMemoryRetrieval || fixedMemorySelection != null) {
-            0
-        } else if (observedMemoryTokenTotals.isNotEmpty()) {
-            observedMemoryTokenTotals.average().toInt().coerceAtLeast(0)
-        } else {
-            ragEstimatedMemories.sumOf { memory ->
-                ContextTokenEstimator.textTokens(memory.content, activeModel).toLong()
-            }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        }
-    }
-    val displayedMemoryTokens = if (assistant.useRagMemoryRetrieval && fixedMemorySelection == null) {
-        ragEstimatedMemoryTokens
-    } else {
-        fixedMemoryTokens
-    }
-    val displayedMemoryCount = if (assistant.useRagMemoryRetrieval && fixedMemorySelection == null) {
-        val lastRecalledCount = rawMessages.asReversed()
-            .firstOrNull { !it.usedMemories.isNullOrEmpty() }
-            ?.usedMemories
-            ?.size
-        lastRecalledCount ?: ragEstimatedMemories.size
-    } else {
-        fixedMemorySelection?.memories?.size ?: 0
-    }
-    val effectiveSmartInputBudget = baseSmartInputBudget?.let { budget ->
-        (budget - probableTemporaryTokens).coerceAtLeast(1)
-    }
-
-    val toolMapEntries = remember(toolAccounting) {
-        buildList {
-            if (toolAccounting.localAndSearchTokens > 0) {
-                add(
-                    ContextMapEntry(
-                        category = ContextMapCategory.TOOL_DEFINITIONS,
-                        id = "tools:local",
-                        label = "Local Tools & Search",
-                        subtitle = "${toolAccounting.localAndSearchCount} active ${if (toolAccounting.localAndSearchCount == 1) "tool" else "tools"}",
-                        tokens = toolAccounting.localAndSearchTokens,
-                        itemCount = toolAccounting.localAndSearchCount,
+                if (smartActive && estimatedTotalTokens > budgetLimit) {
+                    val pendingMessage = UIMessage(role = MessageRole.USER, parts = pendingParts)
+                    val namedTokens = ContextTokenEstimator.textTokens(base.promptBundle.systemPromptText, activeModel) +
+                        base.customInstructionsTokens +
+                        base.memorySummaryTokens +
+                        ContextTokenEstimator.textTokens(conversation.contextSummary.orEmpty(), activeModel) +
+                        base.fixedMemoryTokens + base.skillTokens + base.lorebookTokens + base.featurePromptsTokens +
+                        base.toolDefinitionTokens + ContextTokenEstimator.textTokens(base.embeddedToolText, activeModel) +
+                        base.knownContextMediaTokens
+                    val messageBudget = (budgetLimit - namedTokens).coerceAtLeast(1)
+                    val messagesToCount = smartFitContext(
+                        messages = base.messages + listOf(pendingMessage),
+                        model = activeModel,
+                        messageBudgetTokens = messageBudget,
                     )
-                )
-            }
-            if (toolAccounting.mcpTokens > 0) {
-                add(
-                    ContextMapEntry(
-                        category = ContextMapCategory.TOOL_DEFINITIONS,
-                        id = "tools:mcp",
-                        label = "MCP & Extensions",
-                        subtitle = "${toolAccounting.mcpCount} active MCP ${if (toolAccounting.mcpCount == 1) "tool" else "tools"}",
-                        tokens = toolAccounting.mcpTokens,
-                        itemCount = toolAccounting.mcpCount,
+                    val raw = ContextTokenEstimator.breakdown(
+                        messages = messagesToCount,
+                        model = activeModel,
+                        systemPromptText = base.promptBundle.systemPromptText,
+                        customInstructionsText = base.promptBundle.customInstructionsText,
+                        customInstructionsTokensOverride = base.customInstructionsTokens,
+                        memorySummaryText = base.memorySummaryText,
+                        memorySummaryTokensOverride = base.memorySummaryTokens,
+                        summaryText = conversation.contextSummary.orEmpty(),
+                        memoryText = base.fixedMemoryText,
+                        memoryTokensOverride = base.displayedMemoryTokens,
+                        skillText = base.skillText,
+                        lorebookText = base.lorebookText,
+                        skillTokensOverride = base.skillTokens,
+                        lorebookTokensOverride = base.lorebookTokens,
+                        featurePromptsText = base.promptBundle.featurePromptsText,
+                        featurePromptsTokensOverride = base.featurePromptsTokens,
+                        toolDefinitionText = base.toolDefinitionText,
+                        toolDefinitionTokensOverride = base.toolDefinitionTokens,
+                        embeddedToolText = base.embeddedToolText,
+                        pendingParts = base.knownContextAttachments,
+                        usableInputTokens = base.effectiveSmartInputBudget,
+                        sourceKey = base.sourceKey,
                     )
-                )
-            }
-            if (toolAccounting.workspaceTokens > 0) {
-                add(
-                    ContextMapEntry(
-                        category = ContextMapCategory.TOOL_DEFINITIONS,
-                        id = "tools:workspace",
-                        label = "Workspace Tools",
-                        subtitle = "${toolAccounting.workspaceCount} active workspace ${if (toolAccounting.workspaceCount == 1) "tool" else "tools"}",
-                        tokens = toolAccounting.workspaceTokens,
-                        itemCount = toolAccounting.workspaceCount,
+                    raw.copy(
+                        mapEntries = buildContextMapEntries(
+                            model = activeModel,
+                            assistant = assistant,
+                            bundle = base.promptBundle,
+                            memorySummaryTokens = raw.memorySummaryTokens,
+                            memoryTokens = raw.memoryTokens,
+                            memoryCount = base.displayedMemoryCount,
+                            summaryTokens = raw.summaryTokens,
+                            enabledSkills = base.enabledSkills,
+                            skillsRoot = skillsRoot,
+                            activatedLorebookEntries = base.deterministicLoreEntriesWithBook,
+                            toolEntries = base.toolMapEntries,
+                            toolCallTokens = raw.toolCallTokens,
+                            conversationTokens = raw.conversationTokens,
+                            conversationMessageCount = messagesToCount.size,
+                            mediaTokens = raw.mediaTokens,
+                            imageCount = raw.imageCount,
+                            isMemoryEstimated = assistant.useRagMemoryRetrieval && !base.fixedMemorySelectionPresent,
+                        )
                     )
-                )
-            }
-        }
-    }
-
-    val baseBreakdown = remember(
-        messages,
-        activeModel,
-        promptBundle,
-        customInstructionsTokens,
-        memorySummaryText,
-        memorySummaryTokens,
-        featurePromptsTokens,
-        conversation.contextSummary,
-        fixedMemoryText,
-        fixedMemoryTokens,
-        skillText,
-        lorebookText,
-        skillTokens,
-        lorebookTokens,
-        toolDefinitionText,
-        embeddedToolText,
-        toolDefinitionTokens,
-        knownContextAttachments,
-        effectiveSmartInputBudget,
-        sourceKey,
-        toolMapEntries,
-    ) {
-        val messagesToCount = if (smartActive) {
-            val namedTokens = ContextTokenEstimator.textTokens(promptBundle.systemPromptText, activeModel) +
-                customInstructionsTokens +
-                memorySummaryTokens +
-                ContextTokenEstimator.textTokens(conversation.contextSummary.orEmpty(), activeModel) +
-                fixedMemoryTokens + skillTokens + lorebookTokens + featurePromptsTokens +
-                toolDefinitionTokens + ContextTokenEstimator.textTokens(embeddedToolText, activeModel) +
-                knownContextMediaTokens
-            val messageBudget = ((effectiveSmartInputBudget ?: Int.MAX_VALUE) - namedTokens)
-                .coerceAtLeast(1)
-            smartFitContext(
-                messages = messages,
-                model = activeModel,
-                messageBudgetTokens = messageBudget,
-            )
-        } else {
-            messages
-        }
-        val raw = ContextTokenEstimator.breakdown(
-            messages = messagesToCount,
-            model = activeModel,
-            systemPromptText = promptBundle.systemPromptText,
-            customInstructionsText = promptBundle.customInstructionsText,
-            customInstructionsTokensOverride = customInstructionsTokens,
-            memorySummaryText = memorySummaryText,
-            memorySummaryTokensOverride = memorySummaryTokens,
-            summaryText = conversation.contextSummary.orEmpty(),
-            memoryText = fixedMemoryText,
-            memoryTokensOverride = displayedMemoryTokens,
-            skillText = skillText,
-            lorebookText = lorebookText,
-            skillTokensOverride = skillTokens,
-            lorebookTokensOverride = lorebookTokens,
-            featurePromptsText = promptBundle.featurePromptsText,
-            featurePromptsTokensOverride = featurePromptsTokens,
-            toolDefinitionText = toolDefinitionText,
-            toolDefinitionTokensOverride = toolDefinitionTokens,
-            embeddedToolText = embeddedToolText,
-            pendingParts = knownContextAttachments,
-            usableInputTokens = effectiveSmartInputBudget,
-            sourceKey = sourceKey,
-        )
-        raw.copy(
-            mapEntries = buildContextMapEntries(
-                model = activeModel,
-                assistant = assistant,
-                bundle = promptBundle,
-                memorySummaryTokens = raw.memorySummaryTokens,
-                memoryTokens = raw.memoryTokens,
-                memoryCount = displayedMemoryCount,
-                summaryTokens = raw.summaryTokens,
-                enabledSkills = enabledSkills,
-                skillsRoot = skillsRoot,
-                activatedLorebookEntries = deterministicLoreEntriesWithBook,
-                toolEntries = toolMapEntries,
-                toolCallTokens = raw.toolCallTokens,
-                conversationTokens = raw.conversationTokens,
-                conversationMessageCount = messagesToCount.size,
-                mediaTokens = raw.mediaTokens,
-                imageCount = raw.imageCount,
-                isMemoryEstimated = assistant.useRagMemoryRetrieval && fixedMemorySelection == null,
-            )
-        )
-    }
-
-    val computedBreakdown = if (!hasPendingInput) {
-        baseBreakdown
-    } else {
-        var pendingTextTokens = 0
-        var pendingMediaTokens = 0
-        var pendingImages = 0
-        pendingParts.forEach { part ->
-            when (part) {
-                is UIMessagePart.Image -> {
-                    pendingMediaTokens += ContextTokenEstimator.partTokens(part, activeModel)
-                    pendingImages++
-                }
-                is UIMessagePart.Video, is UIMessagePart.Audio, is UIMessagePart.Document -> {
-                    pendingMediaTokens += ContextTokenEstimator.partTokens(part, activeModel)
-                }
-                else -> {
-                    pendingTextTokens += ContextTokenEstimator.partTokens(part, activeModel)
+                } else {
+                    val nextConversationTokens = base.breakdown.conversationTokens + pendingTextTokens + framingDelta
+                    val nextMediaTokens = base.breakdown.mediaTokens + pendingMediaTokens
+                    val nextImageCount = base.breakdown.imageCount + pendingImages
+                    base.breakdown.copy(
+                        conversationTokens = nextConversationTokens,
+                        mediaTokens = nextMediaTokens,
+                        imageCount = nextImageCount,
+                        usedTokens = estimatedTotalTokens,
+                        mapEntries = base.breakdown.mapEntries.map { entry ->
+                            when (entry.category) {
+                                ContextMapCategory.CONVERSATION -> entry.copy(tokens = nextConversationTokens)
+                                ContextMapCategory.MEDIA -> entry.copy(tokens = nextMediaTokens, itemCount = nextImageCount)
+                                else -> entry
+                            }
+                        },
+                    )
                 }
             }
         }
-        val framingDelta = if (messages.isEmpty()) 7 else 4
-        val estimatedTotalTokens = baseBreakdown.usedTokens + pendingTextTokens + pendingMediaTokens + framingDelta
-        val budgetLimit = effectiveSmartInputBudget ?: Int.MAX_VALUE
-
-        if (smartActive && estimatedTotalTokens > budgetLimit) {
-            val pendingMessage = UIMessage(role = MessageRole.USER, parts = pendingParts)
-            val namedTokens = ContextTokenEstimator.textTokens(promptBundle.systemPromptText, activeModel) +
-                customInstructionsTokens +
-                memorySummaryTokens +
-                ContextTokenEstimator.textTokens(conversation.contextSummary.orEmpty(), activeModel) +
-                fixedMemoryTokens + skillTokens + lorebookTokens + featurePromptsTokens +
-                toolDefinitionTokens + ContextTokenEstimator.textTokens(embeddedToolText, activeModel) +
-                knownContextMediaTokens
-            val messageBudget = (budgetLimit - namedTokens).coerceAtLeast(1)
-            val messagesToCount = smartFitContext(
-                messages = messages + listOf(pendingMessage),
-                model = activeModel,
-                messageBudgetTokens = messageBudget,
-            )
-            val raw = ContextTokenEstimator.breakdown(
-                messages = messagesToCount,
-                model = activeModel,
-                systemPromptText = promptBundle.systemPromptText,
-                customInstructionsText = promptBundle.customInstructionsText,
-                customInstructionsTokensOverride = customInstructionsTokens,
-                memorySummaryText = memorySummaryText,
-                memorySummaryTokensOverride = memorySummaryTokens,
-                summaryText = conversation.contextSummary.orEmpty(),
-                memoryText = fixedMemoryText,
-                memoryTokensOverride = displayedMemoryTokens,
-                skillText = skillText,
-                lorebookText = lorebookText,
-                skillTokensOverride = skillTokens,
-                lorebookTokensOverride = lorebookTokens,
-                featurePromptsText = promptBundle.featurePromptsText,
-                featurePromptsTokensOverride = featurePromptsTokens,
-                toolDefinitionText = toolDefinitionText,
-                toolDefinitionTokensOverride = toolDefinitionTokens,
-                embeddedToolText = embeddedToolText,
-                pendingParts = knownContextAttachments,
-                usableInputTokens = effectiveSmartInputBudget,
-                sourceKey = sourceKey,
-            )
-            raw.copy(
-                mapEntries = buildContextMapEntries(
-                    model = activeModel,
-                    assistant = assistant,
-                    bundle = promptBundle,
-                    memorySummaryTokens = raw.memorySummaryTokens,
-                    memoryTokens = raw.memoryTokens,
-                    memoryCount = displayedMemoryCount,
-                    summaryTokens = raw.summaryTokens,
-                    enabledSkills = enabledSkills,
-                    skillsRoot = skillsRoot,
-                    activatedLorebookEntries = deterministicLoreEntriesWithBook,
-                    toolEntries = toolMapEntries,
-                    toolCallTokens = raw.toolCallTokens,
-                    conversationTokens = raw.conversationTokens,
-                    conversationMessageCount = messagesToCount.size,
-                    mediaTokens = raw.mediaTokens,
-                    imageCount = raw.imageCount,
-                    isMemoryEstimated = assistant.useRagMemoryRetrieval && fixedMemorySelection == null,
-                )
-            )
-        } else {
-            val nextConversationTokens = baseBreakdown.conversationTokens + pendingTextTokens + framingDelta
-            val nextMediaTokens = baseBreakdown.mediaTokens + pendingMediaTokens
-            val nextImageCount = baseBreakdown.imageCount + pendingImages
-            baseBreakdown.copy(
-                conversationTokens = nextConversationTokens,
-                mediaTokens = nextMediaTokens,
-                imageCount = nextImageCount,
-                usedTokens = estimatedTotalTokens,
-                mapEntries = baseBreakdown.mapEntries.map { entry ->
-                    when (entry.category) {
-                        ContextMapCategory.CONVERSATION -> entry.copy(tokens = nextConversationTokens)
-                        ContextMapCategory.MEDIA -> entry.copy(tokens = nextMediaTokens, itemCount = nextImageCount)
-                        else -> entry
-                    }
-                },
-            )
-        }
+        value = computed
     }
-    lastStableUsage = computedBreakdown
-    return computedBreakdown
+    return computedUsage
 }
 
 /** The original token-usage panel, including its context-limit editor. */
