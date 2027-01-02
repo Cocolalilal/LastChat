@@ -5,6 +5,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 
 class WorkspaceManager(
     private val baseDir: File,
@@ -180,24 +181,55 @@ class WorkspaceManager(
     }
 }
 
+private val ROOTFS_SHELL_CANDIDATES = listOf(
+    "bin/bash",
+    "usr/bin/bash",
+    "bin/sh",
+    "usr/bin/sh",
+)
+
+/**
+ * Resolves [path] inside this rootfs the way PRoot resolves it for the guest: the rootfs is `/`,
+ * so an absolute symlink target such as Alpine's `/bin/sh -> /bin/busybox` points at the rootfs'
+ * own `bin/busybox`, not at the Android host's `/bin`. Plain `File.isFile` follows the link on
+ * the host filesystem and misses it (which made Alpine ARMv7 installs fail the usable-shell
+ * check after extraction).
+ *
+ * Returns the resolved regular file, or null when the path is missing, resolves to a directory,
+ * escapes the rootfs or loops.
+ */
+fun File.resolveRootfsFile(path: String, maxSymlinkHops: Int = 16): File? {
+    val root = absoluteFile.toPath().normalize()
+    var relative = path.trim().replace('\\', '/').trimStart('/')
+    var hops = 0
+    while (hops <= maxSymlinkHops) {
+        val candidate = root.resolve(relative).normalize()
+        if (candidate == root || !candidate.startsWith(root)) return null
+        if (Files.isSymbolicLink(candidate)) {
+            val target = runCatching { Files.readSymbolicLink(candidate).toString() }.getOrNull()
+                ?: return null
+            if (target.startsWith("/")) {
+                relative = target.trimStart('/')
+            } else {
+                val resolved = candidate.parent.resolve(target).normalize()
+                if (resolved == root || !resolved.startsWith(root)) return null
+                relative = root.relativize(resolved).toString()
+            }
+            hops++
+            continue
+        }
+        return candidate.toFile().takeIf { it.isFile }
+    }
+    return null
+}
+
 fun File.hasUsableRootfs(): Boolean {
     if (!isDirectory) return false
-    val hasShell = listOf(
-        "bin/bash",
-        "usr/bin/bash",
-        "bin/sh",
-        "usr/bin/sh",
-    ).any { File(this, it).isFile }
-    return hasShell
+    return ROOTFS_SHELL_CANDIDATES.any { resolveRootfsFile(it) != null }
 }
 
 fun File.rootfsInterpreter(): String? {
-    val candidate = listOf(
-        "bin/bash",
-        "usr/bin/bash",
-        "bin/sh",
-        "usr/bin/sh",
-    ).map { File(this, it) }.firstOrNull { it.isFile } ?: return null
+    val candidate = ROOTFS_SHELL_CANDIDATES.firstNotNullOfOrNull { resolveRootfsFile(it) } ?: return null
 
     return runCatching { candidate.elfInterpreter() }.getOrNull()
 }
@@ -314,7 +346,7 @@ fun File.detectRootfsArchitecture(): WorkspaceRootfsArchitecture? {
         "usr/bin/sh",
         "usr/bin/env",
         "bin/env",
-    ).map { File(this, it) }.firstOrNull { it.isFile } ?: return null
+    ).firstNotNullOfOrNull { resolveRootfsFile(it) } ?: return null
 
     candidate.inputStream().use { input ->
         val header = ByteArray(20)

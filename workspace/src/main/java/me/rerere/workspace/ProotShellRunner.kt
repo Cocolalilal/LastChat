@@ -174,7 +174,7 @@ class ProotShellRunner(
     }
 
     private fun File.rootfsShellCommand(): List<String> {
-        val shell = ROOTFS_SHELLS.firstOrNull { File(this, it.removePrefix("/")).isFile }
+        val shell = ROOTFS_SHELLS.firstOrNull { resolveRootfsFile(it.removePrefix("/")) != null }
             ?: "/bin/sh"
         return if (shell.endsWith("bash")) {
             listOf(shell, "-l")

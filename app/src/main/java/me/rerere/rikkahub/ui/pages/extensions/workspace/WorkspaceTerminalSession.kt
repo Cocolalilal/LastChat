@@ -24,6 +24,7 @@ import me.rerere.workspace.ProotRuntimes
 import me.rerere.workspace.RootfsPatchOptions
 import me.rerere.workspace.RootfsPatcher
 import me.rerere.workspace.hasUsableRootfs
+import me.rerere.workspace.resolveRootfsFile
 import java.io.File
 
 internal fun createWorkspaceTerminalSession(
@@ -355,7 +356,7 @@ private val ROOTFS_SHELLS = listOf(
 )
 
 private fun File.rootfsShellCommand(): List<String> {
-    val shell = ROOTFS_SHELLS.firstOrNull { File(this, it.removePrefix("/")).isFile }
+    val shell = ROOTFS_SHELLS.firstOrNull { resolveRootfsFile(it.removePrefix("/")) != null }
         ?: "/bin/sh"
     return if (shell.endsWith("bash")) {
         listOf(shell, "-l")
