@@ -480,6 +480,7 @@ class AssistantDetailVM(
     fun updateRawMemoryFromReceipt(assistantId: String, memoryId: Int, newContent: String) {
         viewModelScope.launch(Dispatchers.IO) {
             memoryDAO?.updateContentById(assistantId, memoryId, newContent)
+            memoryRepository.mirrorClaimStatementUpdate(memoryId, newContent)
             memorySummaryService.onMemoryChanged(assistantId, MemoryChangeType.UPDATED, newContent)
             val updated = memoryDAO?.getMemoriesByIds(assistantId, listOf(memoryId))?.firstOrNull()
             if (_inspectedMemoryId.value == memoryId) {
@@ -492,6 +493,7 @@ class AssistantDetailVM(
     fun deleteRawMemoryFromReceipt(assistantId: String, memoryId: Int, pruneCitation: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             memoryDAO?.deleteById(assistantId, memoryId)
+            memoryRepository.mirrorClaimSoftClose(memoryId)
             if (pruneCitation) {
                 memorySummaryService.removeStaleCitation(assistantId, memoryId)
             } else {

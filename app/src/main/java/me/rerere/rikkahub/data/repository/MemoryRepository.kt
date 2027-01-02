@@ -11,7 +11,12 @@ import me.rerere.rikkahub.data.db.dao.EmbeddingCacheDAO
 import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.db.entity.ChatEpisodeEntity
 import me.rerere.rikkahub.data.db.entity.EmbeddingCacheEntity
+import me.rerere.rikkahub.data.db.entity.MemoryClaimEntity
+import me.rerere.rikkahub.data.db.entity.MemoryClaimKind
+import me.rerere.rikkahub.data.db.entity.MemoryClaimStatus
 import me.rerere.rikkahub.data.db.entity.MemoryEntity
+import me.rerere.rikkahub.data.db.entity.MemorySensitivity
+import me.rerere.rikkahub.data.db.entity.MemorySourceKind
 import me.rerere.rikkahub.data.db.entity.MemorySummaryEntity
 import me.rerere.rikkahub.data.db.entity.MemoryType
 import me.rerere.rikkahub.data.memory.MemoryChangeType
@@ -434,6 +439,24 @@ class MemoryRepository(
             embeddingModelId = embeddingResult?.modelId,
         )
         memoryDAO.updateMemory(newMemory)
+        runCatching {
+            val now = System.currentTimeMillis()
+            val temporalDao = database.temporalMemoryDao()
+            val updated = temporalDao.updateMirroredClaimByLegacyId(
+                legacyMemoryId = id,
+                statement = content,
+                embeddingBlob = blob,
+                embeddingModelId = embeddingResult?.modelId,
+                recordedAt = now,
+                status = MemoryClaimStatus.ACTIVE,
+            )
+            if (updated == 0) {
+                temporalDao.insertClaimIgnore(newMemory.toMirroredClaim(now))
+            }
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            PlatformLog.w(TAG, "Failed to mirror edit_memory #$id into memory_claim: ${e.message}")
+        }
 
         // Invalidate old cache
         embeddingCacheDAO.deleteByMemoryId(id, MemoryType.CORE)
@@ -548,6 +571,14 @@ class MemoryRepository(
         )
 
         val id = memoryDAO.insertMemory(entity)
+        runCatching {
+            database.temporalMemoryDao().insertClaimIgnore(
+                entity.copy(id = id.toInt()).toMirroredClaim(System.currentTimeMillis())
+            )
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            PlatformLog.w(TAG, "Failed to mirror create_memory #${id.toInt()} into memory_claim: ${e.message}")
+        }
 
         if (embeddingResult != null) {
              val modelId = embeddingResult.modelId
@@ -582,6 +613,11 @@ class MemoryRepository(
         database.withTransaction {
             memoryDAO.deleteMemory(id)
             embeddingCacheDAO.deleteByMemoryId(id, MemoryType.CORE)
+            database.temporalMemoryDao().setClaimStatusByLegacyId(
+                legacyMemoryId = id,
+                status = MemoryClaimStatus.CLOSED,
+                recordedAt = System.currentTimeMillis(),
+            )
         }
         removeCachedEmbeddings(listOf(id), MemoryType.CORE)
         if (memory != null) {
@@ -1343,6 +1379,99 @@ class MemoryRepository(
             }
         }
         return if (best >= 0) timeline[best] else null
+    }
+
+    private fun MemoryEntity.toMirroredClaim(nowMs: Long = System.currentTimeMillis()): MemoryClaimEntity =
+        MemoryClaimEntity(
+            assistantId = assistantId,
+            subject = "",
+            predicate = "",
+            objectValue = null,
+            statement = content,
+            kind = MemoryClaimKind.DURATIVE,
+            status = MemoryClaimStatus.ACTIVE,
+            confidence = 1f,
+            importance = 3,
+            sensitivity = MemorySensitivity.NORMAL,
+            observedAt = createdAt,
+            recordedAt = nowMs,
+            source = MemorySourceKind.EXTRACTED,
+            sourceConversationId = conversationId,
+            sourceMessageId = messageId,
+            embeddingBlob = embeddingBlob,
+            embeddingModelId = embeddingModelId,
+            legacyMemoryId = id,
+        )
+
+    /**
+     * Stage B write-only mirror helper for receipt-sheet direct edits.
+     */
+    suspend fun mirrorClaimStatementUpdate(memoryId: Int, newStatement: String) {
+        runCatching {
+            val now = System.currentTimeMillis()
+            val temporalDao = database.temporalMemoryDao()
+            val existing = memoryDAO.getMemoryById(memoryId)
+            val updated = temporalDao.updateMirroredClaimByLegacyId(
+                legacyMemoryId = memoryId,
+                statement = newStatement,
+                embeddingBlob = existing?.embeddingBlob,
+                embeddingModelId = existing?.embeddingModelId,
+                recordedAt = now,
+                status = MemoryClaimStatus.ACTIVE,
+            )
+            if (updated == 0 && existing != null) {
+                temporalDao.insertClaimIgnore(existing.copy(content = newStatement).toMirroredClaim(now))
+            }
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            PlatformLog.w(TAG, "Failed to mirror receipt edit #$memoryId into memory_claim: ${e.message}")
+        }
+    }
+
+    /**
+     * Stage B write-only mirror helper for receipt-sheet direct deletes (never hard-deletes claim).
+     */
+    suspend fun mirrorClaimSoftClose(memoryId: Int) {
+        runCatching {
+            database.temporalMemoryDao().setClaimStatusByLegacyId(
+                legacyMemoryId = memoryId,
+                status = MemoryClaimStatus.CLOSED,
+                recordedAt = System.currentTimeMillis(),
+            )
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            PlatformLog.w(TAG, "Failed to mirror receipt delete #$memoryId into memory_claim: ${e.message}")
+        }
+    }
+
+    /**
+     * Stage B idempotent one-time backfill: mirrors existing MemoryEntity rows into `memory_claim`
+     * keyed by unique `legacy_memory_id`. Does NOT populate FTS tables and never overwrites existing claims.
+     *
+     * @return Pair of (mirroredCount, skippedCount)
+     */
+    suspend fun backfillLegacyMemoriesToClaimsIfNeeded(): Pair<Int, Int> {
+        val allMemories = memoryDAO.getAllMemories()
+        if (allMemories.isEmpty()) return 0 to 0
+        val temporalDao = database.temporalMemoryDao()
+        val existingLegacyIds = temporalDao.getMirroredLegacyMemoryIds().toHashSet()
+        val missing = allMemories.filter { it.id !in existingLegacyIds }
+        val skipped = allMemories.size - missing.size
+        if (missing.isEmpty()) {
+            return 0 to skipped
+        }
+        val now = System.currentTimeMillis()
+        var mirrored = 0
+        database.withTransaction {
+            for (memory in missing) {
+                val insertedId = temporalDao.insertClaimIgnore(memory.toMirroredClaim(now))
+                if (insertedId != -1L) {
+                    mirrored++
+                }
+            }
+        }
+        PlatformLog.i(TAG, "Stage B memory_claim backfill complete: mirrored=$mirrored, skipped=$skipped, total=${allMemories.size}")
+        return mirrored to skipped
     }
 
     private companion object {

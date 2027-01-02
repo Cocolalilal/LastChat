@@ -321,6 +321,7 @@ class RouteActivity : ComponentActivity() {
     private val spontaneousMessagingStateStore by inject<SpontaneousMessagingStateStore>()
     private val chatService by inject<me.rerere.rikkahub.service.ChatService>()
     private val conversationRepo by inject<me.rerere.rikkahub.data.repository.ConversationRepository>()
+    private val memoryRepo by inject<me.rerere.rikkahub.data.repository.MemoryRepository>()
     private var navStack by mutableStateOf<NavHostController?>(null)
     private var pendingTextSelection by mutableStateOf<QuickAskContinuationData?>(null)
     private var pendingConversationId by mutableStateOf<String?>(null)
@@ -354,6 +355,8 @@ class RouteActivity : ComponentActivity() {
                     .onFailure { android.util.Log.e(TAG, "daily activity backfill failed", it) }
                 runCatching { conversationRepo.backfillUsageStatsFromHistoryIfNeeded() }
                     .onFailure { android.util.Log.e(TAG, "usage stats backfill failed", it) }
+                runCatching { memoryRepo.backfillLegacyMemoriesToClaimsIfNeeded() }
+                    .onFailure { android.util.Log.e(TAG, "memory_claim Stage B backfill failed", it) }
                 runCatching { conversationRepo.incrementAppLaunches() }
                     .onFailure { android.util.Log.e(TAG, "increment app launches failed", it) }
             }

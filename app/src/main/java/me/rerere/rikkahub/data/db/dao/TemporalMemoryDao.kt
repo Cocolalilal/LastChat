@@ -21,6 +21,39 @@ interface TemporalMemoryDao {
     @Insert
     suspend fun insertClaim(claim: MemoryClaimEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertClaimIgnore(claim: MemoryClaimEntity): Long
+
+    @Query("SELECT legacy_memory_id FROM memory_claim WHERE legacy_memory_id IS NOT NULL")
+    suspend fun getMirroredLegacyMemoryIds(): List<Int>
+
+    @Query(
+        """
+        UPDATE memory_claim
+        SET statement = :statement,
+            embedding_blob = :embeddingBlob,
+            embedding_model_id = :embeddingModelId,
+            recorded_at = :recordedAt,
+            status = :status
+        WHERE legacy_memory_id = :legacyMemoryId
+        """
+    )
+    suspend fun updateMirroredClaimByLegacyId(
+        legacyMemoryId: Int,
+        statement: String,
+        embeddingBlob: ByteArray?,
+        embeddingModelId: String?,
+        recordedAt: Long,
+        status: Int,
+    ): Int
+
+    @Query("UPDATE memory_claim SET status = :status, recorded_at = :recordedAt WHERE legacy_memory_id = :legacyMemoryId")
+    suspend fun setClaimStatusByLegacyId(
+        legacyMemoryId: Int,
+        status: Int,
+        recordedAt: Long,
+    ): Int
+
     @Update
     suspend fun updateClaim(claim: MemoryClaimEntity)
 

@@ -16,6 +16,9 @@ interface MemoryDAO {
     @Query("SELECT * FROM memoryentity WHERE assistant_id = :assistantId")
     suspend fun getMemoriesOfAssistant(assistantId: String): List<MemoryEntity>
 
+    @Query("SELECT * FROM memoryentity ORDER BY id ASC")
+    suspend fun getAllMemories(): List<MemoryEntity>
+
     @Query("SELECT COUNT(*) FROM memoryentity WHERE assistant_id = :assistantId")
     suspend fun getMemoryCountOfAssistant(assistantId: String): Int
 
