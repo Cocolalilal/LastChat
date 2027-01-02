@@ -72,6 +72,7 @@ data class Assistant(
     val enableMemoryConsolidation: Boolean = false, // Enable episodic memory creation from chats (requires RAG)
     val enableMemorySummary: Boolean = false, // Inject compact baseline summary on every turn
     val memorySummaryTokenBudget: Int = 2048, // 200 - 10000 tokens
+    val coreMemoryInjectionMode: CoreMemoryInjectionMode = CoreMemoryInjectionMode.HOOKS,
     val memorySummaryCadence: MemorySummaryCadence = MemorySummaryCadence.IMMEDIATE,
     val customMemorySummaryPrompt: String? = null,
     val memorySummaryThinkingBudget: Int? = null, // Null inherits global summarizerThinkingBudget; 0=Off, -1=Auto, >0=tokens
@@ -245,6 +246,12 @@ enum class AssistantAffectScope {
 }
 
 @Serializable
+@Serializable
+enum class CoreMemoryInjectionMode {
+    HOOKS,
+    FULL,
+}
+
 enum class ContextPriority {
     CHAT_HISTORY,
     BALANCED,

@@ -11,6 +11,11 @@ import me.rerere.rikkahub.data.memory.MemorySummaryMarkdownCodec
 import me.rerere.rikkahub.data.memory.TokenEstimator
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.ContextPriority
+import me.rerere.rikkahub.data.model.CoreMemoryInjectionMode
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 object MemoryContextPlanner {
     private const val MAX_SUMMARY_CONTEXT_TOKENS = 3_500
@@ -117,6 +122,81 @@ internal data class MemoryContextSelection(
  * consume otherwise unused history capacity, while context priority controls contention when both
  * history and memory want the same space.
  */
+internal const val CORE_MEMORY_HOOK_CAP = 40
+private const val CORE_MEMORY_HOOK_MAX_CHARS = 120
+private val HOOK_SHORT_DATE_FMT: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH)
+private val HOOK_LEADING_DATE_REGEX = Regex(
+    "^(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2})",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * Derives a compact 1-line hook from [AssistantMemory.content] without any DB schema change:
+ * - First non-blank line of `content`
+ * - Strips leading star/emoji/bullet markers while preserving any date prefix
+ * - Prepends short date from `timestamp` if no date prefix is present
+ * - Caps body at 120 chars
+ * Format: `[#689] Dec 31 · The efficiency argument + global conversation search`
+ */
+internal fun formatCoreMemoryHook(memory: AssistantMemory): String {
+    val firstLine = memory.content
+        .lineSequence()
+        .map { it.trim() }
+        .firstOrNull { it.isNotEmpty() }
+        .orEmpty()
+
+    // Strip leading star/emoji/bullet/symbol markers while preserving letters, digits, and brackets
+    var startIdx = 0
+    while (startIdx < firstLine.length) {
+        val cp = firstLine.codePointAt(startIdx)
+        val charCount = Character.charCount(cp)
+        val type = Character.getType(cp)
+        val isLeadingMarker = Character.isWhitespace(cp) ||
+            cp == '*'.code ||
+            cp == '-'.code ||
+            cp == '•'.code ||
+            cp == '#'.code ||
+            cp == '★'.code ||
+            cp == '☆'.code ||
+            cp == '⭐'.code ||
+            cp == 0xFE0F || // variation selector
+            cp == 0x200D || // ZWJ
+            type == Character.OTHER_SYMBOL.toInt() ||
+            type == Character.MODIFIER_SYMBOL.toInt()
+        if (isLeadingMarker) {
+            startIdx += charCount
+        } else {
+            break
+        }
+    }
+    val cleaned = firstLine.substring(startIdx).trim()
+    val withDate = if (cleaned.isNotEmpty() && HOOK_LEADING_DATE_REGEX.containsMatchIn(cleaned)) {
+        cleaned
+    } else if (memory.timestamp > 0L) {
+        val shortDate = runCatching {
+            Instant.ofEpochMilli(memory.timestamp)
+                .atZone(ZoneId.systemDefault())
+                .format(HOOK_SHORT_DATE_FMT)
+        }.getOrNull()
+        if (!shortDate.isNullOrBlank() && cleaned.isNotEmpty()) {
+            "$shortDate · $cleaned"
+        } else if (!shortDate.isNullOrBlank()) {
+            shortDate
+        } else {
+            cleaned
+        }
+    } else {
+        cleaned
+    }
+    val capped = if (withDate.length > CORE_MEMORY_HOOK_MAX_CHARS) {
+        withDate.take(CORE_MEMORY_HOOK_MAX_CHARS - 1).trimEnd() + "…"
+    } else {
+        withDate
+    }
+    return "[#${memory.id}] $capped"
+}
+
 internal fun selectSmartMemoryContext(
     candidates: List<AssistantMemory>,
     model: Model,
@@ -127,9 +207,17 @@ internal fun selectSmartMemoryContext(
     episodeGroup: (Long) -> String,
     memorySummary: String? = null,
     includeWriteTools: Boolean = true,
+    coreMemoryInjectionMode: CoreMemoryInjectionMode = CoreMemoryInjectionMode.HOOKS,
 ): MemoryContextSelection {
     if (candidates.isEmpty()) {
-        val toolPrompt = renderMemoryContextPrompt(model, emptyList(), episodeGroup, memorySummary, includeWriteTools)
+        val toolPrompt = renderMemoryContextPrompt(
+            model = model,
+            memories = emptyList(),
+            episodeGroup = episodeGroup,
+            memorySummary = memorySummary,
+            includeWriteTools = includeWriteTools,
+            coreMemoryInjectionMode = coreMemoryInjectionMode,
+        )
         if (toolPrompt.isBlank()) return MemoryContextSelection(emptyList(), "", 0, 0)
         val toolTokens = ContextTokenEstimator.textTokens(toolPrompt, model)
         val remaining = (inputBudgetTokens - requiredContextTokens).coerceAtLeast(0)
@@ -155,22 +243,77 @@ internal fun selectSmartMemoryContext(
     val allocation = ((discretionaryPool * memoryShare).toInt() + historySurplus)
         .coerceIn(0, remaining)
 
+    val totalCoreCandidates = candidates.count { it.type == 0 }
+    val effectiveCandidates = if (coreMemoryInjectionMode == CoreMemoryInjectionMode.HOOKS) {
+        var coreSeen = 0
+        candidates.filter { candidate ->
+            if (candidate.type == 0) {
+                coreSeen++
+                coreSeen <= CORE_MEMORY_HOOK_CAP
+            } else {
+                true
+            }
+        }
+    } else {
+        candidates
+    }
+
     val selected = mutableListOf<AssistantMemory>()
     var rendered = ""
     var renderedTokens = 0
-    candidates.forEach { candidate ->
+    for (candidate in effectiveCandidates) {
         val proposed = selected + candidate
-        val proposedText = renderMemoryContextPrompt(model, proposed, episodeGroup, memorySummary, includeWriteTools)
+        val proposedCoreCount = proposed.count { it.type == 0 }
+        val tentativeOmitted = if (coreMemoryInjectionMode == CoreMemoryInjectionMode.HOOKS) {
+            (totalCoreCandidates - proposedCoreCount).coerceAtLeast(0)
+        } else 0
+        val proposedText = renderMemoryContextPrompt(
+            model = model,
+            memories = proposed,
+            episodeGroup = episodeGroup,
+            memorySummary = memorySummary,
+            includeWriteTools = includeWriteTools,
+            coreMemoryInjectionMode = coreMemoryInjectionMode,
+            omittedCoreCount = tentativeOmitted,
+        )
         val proposedTokens = ContextTokenEstimator.textTokens(proposedText, model)
         if (proposedTokens <= allocation) {
             selected += candidate
             rendered = proposedText
             renderedTokens = proposedTokens
+        } else if (coreMemoryInjectionMode == CoreMemoryInjectionMode.HOOKS && candidate.type == 0) {
+            // Drop from the bottom when hook list exceeds budget.
+            break
+        }
+    }
+
+    if (rendered.isNotEmpty() && coreMemoryInjectionMode == CoreMemoryInjectionMode.HOOKS) {
+        val finalOmitted = (totalCoreCandidates - selected.count { it.type == 0 }).coerceAtLeast(0)
+        val finalText = renderMemoryContextPrompt(
+            model = model,
+            memories = selected,
+            episodeGroup = episodeGroup,
+            memorySummary = memorySummary,
+            includeWriteTools = includeWriteTools,
+            coreMemoryInjectionMode = coreMemoryInjectionMode,
+            omittedCoreCount = finalOmitted,
+        )
+        val finalTokens = ContextTokenEstimator.textTokens(finalText, model)
+        if (finalTokens <= allocation) {
+            rendered = finalText
+            renderedTokens = finalTokens
         }
     }
 
     if (rendered.isEmpty() && ((includeWriteTools && ModelAbility.TOOL in model.abilities) || !memorySummary.isNullOrBlank())) {
-        val toolPrompt = renderMemoryContextPrompt(model, emptyList(), episodeGroup, memorySummary, includeWriteTools)
+        val toolPrompt = renderMemoryContextPrompt(
+            model = model,
+            memories = emptyList(),
+            episodeGroup = episodeGroup,
+            memorySummary = memorySummary,
+            includeWriteTools = includeWriteTools,
+            coreMemoryInjectionMode = coreMemoryInjectionMode,
+        )
         val toolTokens = ContextTokenEstimator.textTokens(toolPrompt, model)
         if (toolTokens <= allocation) {
             rendered = toolPrompt
@@ -186,20 +329,31 @@ internal fun renderMemoryRecordsAndToolPrompt(
     memories: List<AssistantMemory>,
     episodeGroup: (Long) -> String,
     includeWriteTools: Boolean = true,
+    coreMemoryInjectionMode: CoreMemoryInjectionMode = CoreMemoryInjectionMode.HOOKS,
+    omittedCoreCount: Int = 0,
 ): String {
     val hasToolAbility = includeWriteTools && ModelAbility.TOOL in model.abilities
-    if (memories.isEmpty() && !hasToolAbility) return ""
+    if (memories.isEmpty() && omittedCoreCount <= 0 && !hasToolAbility) return ""
 
     val coreMemories = memories.filter { it.type == 0 }
     val episodicMemories = memories.filter { it.type == 1 }
     return buildString {
-        if (memories.isNotEmpty()) {
+        if (memories.isNotEmpty() || omittedCoreCount > 0) {
             append("## Memories\n")
             append("These are memories that you can reference in future conversations.\n")
-            if (coreMemories.isNotEmpty()) {
+            if (coreMemories.isNotEmpty() || omittedCoreCount > 0) {
                 append("### Core Memories\n")
-                coreMemories.forEach { memory ->
-                    append("- [ID: ${memory.id}] ${memory.content}\n")
+                if (coreMemoryInjectionMode == CoreMemoryInjectionMode.HOOKS) {
+                    coreMemories.forEach { memory ->
+                        append("- ${formatCoreMemoryHook(memory)}\n")
+                    }
+                    if (omittedCoreCount > 0) {
+                        append("... ($omittedCoreCount more core memories omitted — use get_memories or search_memory to inspect)\n")
+                    }
+                } else {
+                    coreMemories.forEach { memory ->
+                        append("- [ID: ${memory.id}] ${memory.content}\n")
+                    }
                 }
             }
             if (episodicMemories.isNotEmpty()) {
@@ -249,6 +403,8 @@ internal fun renderMemoryContextPrompt(
     episodeGroup: (Long) -> String,
     memorySummary: String? = null,
     includeWriteTools: Boolean = true,
+    coreMemoryInjectionMode: CoreMemoryInjectionMode = CoreMemoryInjectionMode.HOOKS,
+    omittedCoreCount: Int = 0,
 ): String {
     val summarySection = memorySummary.orEmpty().trim()
     val recordsAndToolSection = renderMemoryRecordsAndToolPrompt(
@@ -256,6 +412,8 @@ internal fun renderMemoryContextPrompt(
         memories = memories,
         episodeGroup = episodeGroup,
         includeWriteTools = includeWriteTools,
+        coreMemoryInjectionMode = coreMemoryInjectionMode,
+        omittedCoreCount = omittedCoreCount,
     )
     if (summarySection.isBlank() && recordsAndToolSection.isBlank()) return ""
     return buildString {

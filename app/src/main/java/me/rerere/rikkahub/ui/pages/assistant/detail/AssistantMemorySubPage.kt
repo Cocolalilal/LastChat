@@ -493,6 +493,36 @@ fun AssistantMemorySettings(
                 )
             }
 
+            // Core Memory Injection Mode Toggle (HOOKS default vs FULL ~12k tokens/turn)
+            ExpandableContent(visible = assistant.enableMemory) {
+                val isFullMode = assistant.coreMemoryInjectionMode == me.rerere.rikkahub.data.model.CoreMemoryInjectionMode.FULL
+                MemorySettingsItem(
+                    title = "Full-Text Core Memories",
+                    subtitle = if (isFullMode) {
+                        "Full text injected (~12,000 tokens per turn). Turn off for compact 1-line hooks (~800 tokens for 40 memories)."
+                    } else {
+                        "Off (default): injects 1-line hooks + [#ID] pointers (~800 tokens for 40 memories). Full mode costs ~12,000 tokens per turn."
+                    },
+                    position = "MIDDLE",
+                    trailing = {
+                        HapticSwitch(
+                            checked = isFullMode,
+                            onCheckedChange = { enabled ->
+                                onUpdateAssistant(
+                                    assistant.copy(
+                                        coreMemoryInjectionMode = if (enabled) {
+                                            me.rerere.rikkahub.data.model.CoreMemoryInjectionMode.FULL
+                                        } else {
+                                            me.rerere.rikkahub.data.model.CoreMemoryInjectionMode.HOOKS
+                                        }
+                                    )
+                                )
+                            }
+                        )
+                    }
+                )
+            }
+
             // RAG Toggle (when memory enabled)
             ExpandableContent(visible = assistant.enableMemory) {
                 MemorySettingsItem(

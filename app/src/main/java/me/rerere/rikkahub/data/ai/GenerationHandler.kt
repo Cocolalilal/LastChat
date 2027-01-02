@@ -1507,6 +1507,7 @@ class GenerationHandler(
                     episodeGroup = runtimeInfo::episodicMemoryGroup,
                     memorySummary = memorySummary,
                     includeWriteTools = allowMemoryWritePrompt,
+                    coreMemoryInjectionMode = assistant.coreMemoryInjectionMode,
                 )
                 selectedMemories.addAll(memorySelection.memories)
                 selectedMemoryPromptText = memorySelection.promptText

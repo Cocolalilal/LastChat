@@ -4101,6 +4101,7 @@ private fun rememberContextMeterUsage(
                         historyMessages = messages,
                         contextPriority = assistant.contextPriority,
                         episodeGroup = { "Older" },
+                        coreMemoryInjectionMode = assistant.coreMemoryInjectionMode,
                     )
                 }
                 val fixedMemoryText = fixedMemorySelection?.promptText.orEmpty()

@@ -1736,7 +1736,12 @@ class ChatService(
                             memoryRepository.retrieveRelevantMemories(
                                 assistantId = conversation.assistantId.toString(),
                                 query = lastUserMessage,
-                                limit = if (assistant.ragLimit > 50) 9999 else assistant.ragLimit,
+                                limit = when {
+                                    assistant.ragLimit > 50 -> 9999
+                                    assistant.coreMemoryInjectionMode == me.rerere.rikkahub.data.model.CoreMemoryInjectionMode.HOOKS ->
+                                        maxOf(assistant.ragLimit, me.rerere.rikkahub.data.ai.CORE_MEMORY_HOOK_CAP)
+                                    else -> assistant.ragLimit
+                                },
                                 similarityThreshold = assistant.ragSimilarityThreshold,
                                 includeCore = assistant.ragIncludeCore,
                                 includeEpisodes = assistant.ragIncludeEpisodes,
